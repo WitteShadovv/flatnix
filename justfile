@@ -401,6 +401,12 @@ bench *args:
 media:
     scripts/media
 
+# The README's demo in docs/media (demo.gif, demo.png, demo.txt) from the
+# vm-demo VM test (needs KVM). Starts no app on the host. FLATNIX_VM_LOCK=<file>
+# runs the VM test under flock.
+demo:
+    scripts/media-demo
+
 # Refresh db/*.json from Flathub, cross-checked against `flatpak remote-info`
 # (a throwaway flatpak user installation; the real ones are not touched).
 db-update *args="--validate":

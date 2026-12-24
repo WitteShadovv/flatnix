@@ -49,11 +49,11 @@ explanation.
 
 ## What state is flatnix in? Is it ready for daily use?
 
-It is at version 0.3, experimental, with one author, and has had no
+It is at version 0.3, experimental, and has had no
 outside security review. The first release, 0.1.0, was in December 2026,
-and 0.1 to 0.3 came within a few days of each other ([README](../README.md#status-and-limits)). Most of
-its code and documentation was written with an LLM coding assistant. Read
-it as you would any young security tool from a single developer: the tests
+and 0.1 to 0.3 came within a few days of each other ([README](../README.md#status-and-limits)). Its code,
+tests and documentation were written mostly by LLM coding agents, directed, reviewed and tested by one maintainer. Read
+it as you would any young security tool with a single maintainer: the tests
 and the trade-off pages say what is checked, and nothing more is claimed
 ([Has it been audited?](#has-it-been-audited-is-it-safe)). Until 1.0 a
 minor release may still change options and defaults
@@ -152,7 +152,8 @@ flatnix, xdg-desktop-portal and one sample app (gnome-calculator). Try it
 as a VM:
 
 ```sh
-nixos-rebuild build-vm --flake .#flatnix-demo && ./result/bin/run-*-vm
+nix build .#nixosConfigurations.flatnix-demo.config.system.build.vm
+./result/bin/run-flatnix-demo-vm
 ```
 
 The comments in its `flake.nix` say how to log in and how to adapt it to
@@ -266,7 +267,7 @@ No outside security review has been done. What exists instead:
   installed apps, and that canary files in the home directory are hidden
   unless a grant covers them ([app-matrix.md §6](app-matrix.md#6-per-app-checks)).
 
-Tests written by the same author are not a review. Treat flatnix as a
+Tests the project writes for itself are not an outside review. Treat flatnix as a
 layer that narrows an app's access to your files, buses and network
 compared with running it directly, not as a boundary against a
 determined attacker. How much it narrows depends on the app's Flathub

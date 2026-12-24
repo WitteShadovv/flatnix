@@ -102,6 +102,12 @@ pub struct Facts {
     /// A cli profile: only crash signals count; a tool's non-zero status
     /// is its own business.
     pub cli: bool,
+    /// [+] The command is not the app's main program (`command.default`):
+    /// `flatpak run --command=<cmd>`, a command line after `--` that names
+    /// another program, a relaunch. Like a cli tool's, its non-zero status
+    /// is its own business (it printed its own error), and nothing about
+    /// the app's window or display applies to it: only crash signals count.
+    pub chosen_command: bool,
     /// FHS mode: the package's FHS root is `/`.
     pub fhs: bool,
     /// The multiarch seccomp filter (32-bit system calls) is on.
@@ -140,16 +146,36 @@ impl Facts {
     pub fn log_path(&self) -> String {
         format!("{}/{}/{}/{}.log", self.real_rt, LOG_DIR[0], LOG_DIR[1], self.app_id)
     }
+
+    /// The status belongs to the program (a cli tool, a chosen command):
+    /// only crash signals are failed starts, and no display hint applies.
+    fn own_status(&self) -> bool {
+        self.cli || self.chosen_command
+    }
+}
+
+/// [+] Whether the command line's program `given` is the app's main
+/// program, `command.default`'s first word `default0`. The same name, or
+/// both resolve (`resolve`: `command.path` lookup of a bare name, the
+/// normalized path of an absolute one, then its real path) to the same
+/// file. Anything not shown to be the main program counts as chosen.
+pub fn names_main_program(given: &str, default0: Option<&str>, resolve: impl Fn(&str) -> Option<String>) -> bool {
+    let Some(d) = default0 else {
+        return false;
+    };
+    given == d || resolve(given).is_some_and(|g| resolve(d).is_some_and(|d| g == d))
 }
 
 /// Whether `end`, `elapsed` after the start, is a failed start.
-pub fn is_failure(end: End, elapsed: Duration, cli: bool) -> bool {
+/// `own_status`: the program's non-zero status is its own business (a cli
+/// tool, a chosen command), so only crash signals count.
+pub fn is_failure(end: End, elapsed: Duration, own_status: bool) -> bool {
     if elapsed > WINDOW {
         return false;
     }
     match end.signal() {
         Some(s) => CRASH_SIGNALS.contains(&s),
-        None => !cli && end != End::Exited(0),
+        None => !own_status && end != End::Exited(0),
     }
 }
 
@@ -330,7 +356,9 @@ pub fn classify(end: End, f: &Facts, program: &Program) -> Option<Advice> {
         }
         _ => {}
     }
-    if f.cli {
+    // a cli tool or a chosen command has no window to open: the display
+    // hints are about the app's main program only
+    if f.own_status() {
         return None;
     }
     if !f.x11 && !f.wayland {
@@ -432,7 +460,12 @@ pub fn log_text(f: &Facts, end: End, elapsed: Duration, advice: Option<&Advice>,
 /// the log. `forwarded`: the launcher passed a stop signal to the sandbox
 /// (^C, SIGTERM), so the end was asked for.
 pub fn after_exit(f: &Facts, end: End, elapsed: Duration, forwarded: bool) {
-    if forwarded || !is_failure(end, elapsed, f.cli) {
+    if forwarded || !is_failure(end, elapsed, f.own_status()) {
+        if f.chosen_command && end != End::Exited(0) && !forwarded {
+            // the status passes through unchanged; the command printed
+            // its own error, so nothing goes to the terminal
+            crate::debug(&format!("chosen command {} ended: {:?}, no advice", f.command, end));
+        }
         return;
     }
     let program = inspect_program(&f.command);
@@ -538,6 +571,63 @@ mod tests {
         assert_eq!(End::Exited(1).signal(), None);
         assert_eq!(End::Exited(128).signal(), None);
         assert_eq!(End::Exited(255).signal(), None);
+    }
+
+    /// [+] `flatpak run --command=false <appId>` and `--command=sh -c
+    /// 'exit 3'`: a chosen command that ends non-zero at once printed its
+    /// own error. It is no failed start, and never gets the X11 or display
+    /// advice of the app's main program; a crash still counts.
+    #[test]
+    fn a_chosen_command_keeps_its_own_status() {
+        let x = Facts {
+            fallback_x11: true,
+            chosen_command: true,
+            ..facts()
+        };
+        for code in [1, 3, 2, 126, 127] {
+            assert!(!is_failure(End::Exited(code), S, x.own_status()), "{}", code);
+        }
+        assert_eq!(classify(End::Exited(1), &x, &Program::Other), None);
+        let none = Facts {
+            wayland: false,
+            host_display: false,
+            chosen_command: true,
+            ..facts()
+        };
+        assert!(!is_failure(End::Exited(1), S, none.own_status()));
+        assert_eq!(classify(End::Exited(1), &none, &Program::Other), None);
+        // the main program with the same facts still gets the X11 hint
+        let main = Facts {
+            chosen_command: false,
+            ..x.clone()
+        };
+        assert!(is_failure(End::Exited(1), S, main.own_status()));
+        assert!(classify(End::Exited(1), &main, &Program::Other).is_some_and(|a| a.try_.contains("x11")));
+        // a crash of the chosen command is still a failed start, and
+        // SIGSYS still names the multiarch filter
+        assert!(is_failure(sigsys(), S, x.own_status()));
+        assert!(is_failure(End::Signaled(libc::SIGSEGV), S, x.own_status()));
+        assert!(classify(sigsys(), &x, &Program::Other).is_some_and(|a| a.try_.contains("multiarch")));
+    }
+
+    #[test]
+    fn main_program_of_a_command_line() {
+        let app = "/nix/store/00000000000000000000000000000000-app/bin/app";
+        let resolve = |c: &str| -> Option<String> {
+            match c {
+                "app" | "/nix/store/00000000000000000000000000000000-app/bin/app" => Some(app.into()),
+                "false" => Some("/nix/store/11111111111111111111111111111111-coreutils/bin/false".into()),
+                _ => None,
+            }
+        };
+        assert!(names_main_program(app, Some(app), resolve));
+        assert!(names_main_program("app", Some(app), resolve));
+        assert!(names_main_program(app, Some("app"), resolve));
+        assert!(!names_main_program("false", Some(app), resolve));
+        assert!(!names_main_program("sh", Some(app), resolve));
+        // nothing resolves: not shown to be the main program
+        assert!(!names_main_program("x", Some("y"), |_| None));
+        assert!(!names_main_program("app", None, resolve));
     }
 
     #[test]

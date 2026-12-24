@@ -29,7 +29,8 @@
   cliWrappers ? [ ],
   # Wrap functions of another configuration whose wrappers the hooks leave
   # alone (lib/wrapPackage.nix genuineWrapper): Home Manager inside NixOS
-  # passes the NixOS module's `security.flatnix.wrapPackage`.
+  # passes the NixOS module's `security.flatnix.wrapPackage`, the NixOS
+  # module those of its Home Manager users.
   knownWrapFns ? [ ],
   # The store paths of Home Manager's environments (`home.path` of every
   # user) that the hooks leave alone, or null: the exact name
@@ -938,6 +939,164 @@ in
     candidates:
     lib.unique (map lib.getName (lib.filter (flatnixLib.isClaimedWrapper wrapCfg) candidates));
 
+  # One package per app ID (docs/architecture.md 6.15), as far as evaluation
+  # knows it: the GUI wrappers of `packages` (one installation's list) whose
+  # app ID is set explicitly (`apps.<name>.appId`, a wrapPackage `appId`),
+  # grouped by that ID, where more than one package has it. Launcher-only
+  # packages (local-only builds, `userLaunchers`) take another app's
+  # identity and are not counted, nor is an ID whose `apps.<appId>.enable`
+  # is false (its groups pass through unsandboxed). IDs resolved at build
+  # time (Flathub matches, aliases, desktop IDs) are checked by the app
+  # index (modules/app-index.py), which fails the build with the same
+  # message. [ { appId; packages = [ { name; pname; } ]; } ]
+  explicitAppIdClashes =
+    packages:
+    let
+      idOf =
+        p:
+        if
+          lib.isDerivation p
+          && (p.flatnixWrapped or false)
+          && !(p ? flatnixCli)
+          && (p.flatnixSpec.appIdOverride or null) != null
+        then
+          p.flatnixSpec.appIdOverride
+        else
+          null;
+      u = p: p.unwrapped or p;
+      launcherOnly =
+        p:
+        ((u p).preferLocalBuild or false) && ((u p).allowSubstitutes or true) == false
+        || (p.flatnixSpec.package.userLauncher or null) != null;
+      counted = lib.filter (
+        p:
+        let
+          id = idOf p;
+        in
+        id != null && !(launcherOnly p) && ((apps.${id} or { }).enable or true)
+      ) packages;
+      # one entry per store path (a package listed twice is one package)
+      byId = lib.mapAttrs (
+        _: ps: lib.attrValues (lib.listToAttrs (map (p: lib.nameValuePair (outPathOf p) p) ps))
+      ) (lib.groupBy idOf counted);
+      entry = p: {
+        name = builtins.unsafeDiscardStringContext (u p).name;
+        pname = builtins.unsafeDiscardStringContext (lib.getName (u p));
+      };
+      clashes = lib.mapAttrsToList (appId: ps: {
+        inherit appId;
+        packages = lib.sort (a: b: a.name < b.name) (map entry ps);
+      }) (lib.filterAttrs (_: ps: builtins.length ps > 1) byId);
+      # A list whose wrappers throw (a refused bind, a bad tool path) has an
+      # assertion or error of its own for that; this check then reports
+      # nothing rather than replace that message with the throw.
+      checked = builtins.tryEval (builtins.deepSeq clashes clashes);
+    in
+    if checked.success then checked.value else [ ];
+
+  # The message for one entry of explicitAppIdClashes, in `where` (the
+  # list's option). The same text as modules/app-index.py conflict_message.
+  appIdClashMessage =
+    where: c:
+    let
+      keywords = [
+        "assert"
+        "else"
+        "if"
+        "in"
+        "inherit"
+        "let"
+        "or"
+        "rec"
+        "then"
+        "with"
+      ];
+      nixAttr =
+        n:
+        if builtins.match "[A-Za-z_][A-Za-z0-9_'-]*" n != null && !(builtins.elem n keywords) then
+          n
+        else
+          builtins.toJSON n;
+      lastOf = id: lib.toLower (lib.last (lib.splitString "." id));
+      # modules/app-index.py suggested_app_id
+      suggested =
+        pname:
+        let
+          last = lastOf c.appId;
+          n0 = lib.toLower pname;
+          ll = builtins.stringLength last;
+          stripped =
+            if
+              lib.hasPrefix last n0
+              && builtins.stringLength n0 > ll + 1
+              && builtins.elem (builtins.substring ll 1 n0) [
+                "-"
+                "_"
+                "."
+              ]
+            then
+              builtins.substring (ll + 1) (builtins.stringLength n0) n0
+            else
+              n0;
+          n1 = lib.concatMapStrings (ch: if builtins.match "[a-z0-9_]" ch != null then ch else "_") (
+            lib.stringToCharacters stripped
+          );
+          n = if n1 == "" || builtins.match "[0-9].*" n1 != null then "_" + n1 else n1;
+          s = "${c.appId}.${n}";
+        in
+        # modules/app-index.py is_valid_app_id
+        if
+          builtins.stringLength s <= 255
+          &&
+            builtins.match "[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+\\.[A-Za-z_-][A-Za-z0-9_-]*" s
+            != null
+        then
+          s
+        else
+          null;
+      keep = lib.findFirst (
+        h: lib.toLower h.pname == lastOf c.appId
+      ) (builtins.head c.packages) c.packages;
+      others = lib.filter (h: h != keep) c.packages;
+      pnames = map (h: h.pname) c.packages;
+      isShared = h: builtins.length (lib.filter (n: n == h.pname) pnames) > 1;
+      shared = lib.unique (map (h: h.pname) (lib.filter isShared others));
+      fixes = lib.concatMap (
+        h:
+        let
+          s = suggested h.pname;
+        in
+        lib.optional (s != null) "  security.flatnix.apps.${nixAttr h.pname}.appId = \"${s}\";"
+      ) (lib.filter (h: !(isShared h)) others);
+    in
+    lib.concatStringsSep "\n" (
+      [
+        "security.flatnix: the app ID ${c.appId} belongs to more than one installed package in ${where}:"
+      ]
+      ++ map (h: "  ${h.name} (security.flatnix.apps.${nixAttr h.pname})") c.packages
+      ++ [
+        "Like Flatpak, flatnix installs one package per app ID. The app ID names the data directory (~/.var/app/${c.appId}), the portal permissions, the desktop file and the sandbox profile, so these packages would share them and one profile would silently win."
+      ]
+      ++ (
+        if fixes != [ ] then
+          [ "Keep one of them, or give the others an app ID of their own:" ]
+          ++ fixes
+          ++ [
+            "An app ID that is not in the Flathub database starts from the strict profile: add what the app needs with security.flatnix.apps.<name>.permissions."
+          ]
+        else
+          [ "Keep one of them." ]
+      )
+      ++
+        lib.optional (lib.length (lib.unique (map (h: h.name) c.packages)) < lib.length c.packages)
+          "Packages with one name are usually one app listed twice, for example by a programs.<name>.enable option and in a package list, or in users.users.<name>.packages and in home.packages: remove one of them."
+      ++ map (
+        p:
+        "Packages with one package name (${p}) share security.flatnix.apps.${nixAttr p}. To keep more than one, install the others under a package name of their own, e.g. (<package> // { pname = \"${p}-<variant>\"; }), and set security.flatnix.apps.\"${p}-<variant>\".appId = \"${c.appId}.<variant>\";"
+      ) shared
+      ++ [ "See docs/troubleshooting.md, \"Two packages with one app ID\"." ]
+    );
+
   # Names among `candidates` (originals) that stay unwrapped only because of
   # the built-in excludes, in categories Flathub normally sandboxes.
   builtinExcludedApps =
@@ -1099,6 +1258,185 @@ in
       sandboxed = lib.concatMap (x: x.sandboxed) all;
       notInstalled = lib.concatMap (x: x.notInstalled) all;
     };
+
+  # Configuration that the configuration writes for a sandboxed app where
+  # the app does not read it (docs/security-tradeoffs.md 4.20): the app's
+  # $XDG_CONFIG_HOME and $XDG_DATA_HOME are ~/.var/app/<appId>/config and
+  # data, its persistent directories (Flathub's `--persist=.mozilla`) are
+  # under ~/.var/app/<appId> too, and its /etc is the sandbox's own. Matched
+  # by name only, never by a list of programs: a file whose first directory
+  # below ~/.config, ~/.local/share, ~ (`.<name>`) or /etc is a name of a
+  # wrapped app that looks graphical (likelyGui). The names of an app: its
+  # `lib.getName` (also without -bin and the like), `meta.mainProgram`, the
+  # last component of an app ID known at evaluation time
+  # (org.chromium.Chromium -> chromium) and its Flathub entry's persistent
+  # directories (.mozilla -> mozilla). A file is left out when a grant
+  # brings exactly it to where the app reads it: `xdg-config/<path>` or
+  # `xdg-data/<path>` (Flatpak shows those in the app's own directories), a
+  # `~/<path>` grant or an `extraBinds` source naming the file, and for /etc
+  # an `extraBinds` source at or above it. A grant of a directory above a
+  # home file does not count: the files Home Manager links lead into the
+  # store, which the sandbox does not show.
+  #   packages: the hooked package lists
+  #   homeFiles: [ path relative to the home ] (Home Manager: home.file targets)
+  #   etcFiles: [ path relative to /etc ] (NixOS: environment.etc targets)
+  #   configDir, dataDir: $XDG_CONFIG_HOME and $XDG_DATA_HOME relative to the
+  #   home
+  # -> [ { app; file; fix; } ], `file` as ~/<path> or /etc/<path>
+  ignoredConfigFiles =
+    {
+      packages,
+      homeFiles ? [ ],
+      etcFiles ? [ ],
+      configDir ? ".config",
+      dataDir ? ".local/share",
+    }:
+    let
+      lower = lib.toLower;
+      comps = p: lib.filter (c: c != "" && c != ".") (lib.splitString "/" p);
+      join = lib.concatStringsSep "/";
+      under =
+        dir: path:
+        let
+          d = comps dir;
+          c = comps path;
+        in
+        builtins.length c > builtins.length d && lib.take (builtins.length d) c == d;
+      below = dir: path: join (lib.drop (builtins.length (comps dir)) (comps path));
+      stripMode = g: builtins.head (lib.splitString ":" g);
+      info =
+        p:
+        let
+          u = p.unwrapped;
+          n = lib.getName u;
+          byName = apps.${n} or null;
+          appId =
+            if byName != null && byName.appId != null then
+              byName.appId
+            else
+              broadAliases.${n} or broadAliases.${stripSuffixes n} or null;
+          byId = if appId == null then null else apps.${appId} or null;
+          entries = lib.filter (e: e != null) [
+            byId
+            byName
+          ];
+          db = if appId == null then null else broadDb.${appId} or null;
+          dbContext =
+            if db == null || lib.any (e: e.replacePermissions) entries then { } else db.context or { };
+          persistent = dbContext.persistent or [ ];
+          granted = map stripMode (
+            lib.optionals (db != null && !(lib.any (e: e.replacePermissions) entries)) (entryFilesystems db)
+            ++ map (lib.removePrefix "--filesystem=") (
+              lib.filter (lib.hasPrefix "--filesystem=") (lib.concatMap (e: e.permissions) entries)
+            )
+          );
+          binds = map (b: b.src) (lib.concatMap (e: e.extraBinds) entries);
+        in
+        {
+          inherit n binds;
+          granted = lib.unique granted;
+          names = lib.unique (
+            map lower (
+              lib.filter (x: x != null && x != "") [
+                n
+                (stripSuffixes n)
+                (u.meta.mainProgram or null)
+                (if appId == null then null else lib.last (lib.splitString "." appId))
+              ]
+              ++ map (lib.removePrefix ".") persistent
+            )
+          );
+          persistent = map lower persistent;
+        };
+      wrapped = map info (lib.filter (p: isGuiWrapper p && likelyGui (lib.getName p.unwrapped)) packages);
+      first = p: lower (builtins.head (comps p ++ [ "" ]));
+      homeHit =
+        a: t:
+        if under configDir t then
+          builtins.elem (first (below configDir t)) a.names
+        else if under dataDir t then
+          builtins.elem (first (below dataDir t)) a.names
+        else
+          let
+            c = first t;
+          in
+          lib.hasPrefix "." c
+          && builtins.length (comps t) > 1
+          && (builtins.elem (lib.removePrefix "." c) a.names || builtins.elem c a.persistent);
+      homeCovered =
+        a: t:
+        let
+          rel = join (comps t);
+        in
+        builtins.elem "~/${rel}" (a.granted ++ a.binds)
+        || (under configDir t && builtins.elem "xdg-config/${below configDir t}" a.granted)
+        || (under dataDir t && builtins.elem "xdg-data/${below dataDir t}" a.granted);
+      homeFix =
+        a: t:
+        if under configDir t then
+          ''apps.${a.n}.permissions = [ "--filesystem=xdg-config/${below configDir t}:ro" ];''
+        else if under dataDir t then
+          ''apps.${a.n}.permissions = [ "--filesystem=xdg-data/${below dataDir t}:ro" ];''
+        else
+          null;
+      etcCovered =
+        a: e:
+        lib.any (
+          b:
+          let
+            bc = comps b;
+          in
+          lib.hasPrefix "/" b && lib.take (builtins.length bc) (comps "etc/${e}") == bc
+        ) a.binds;
+      hits =
+        what: hit: covered: fix: files:
+        lib.concatMap (
+          a:
+          map (f: {
+            app = a.n;
+            file = what f;
+            fix = fix a f;
+          }) (lib.filter (f: hit a f && !(covered a f)) files)
+        ) wrapped;
+    in
+    hits (t: "~/${join (comps t)}") homeHit homeCovered homeFix homeFiles
+    ++
+      hits (e: "/etc/${join (comps e)}")
+        (a: e: builtins.length (comps e) > 1 && builtins.elem (first e) a.names)
+        etcCovered
+        (a: e: ''apps.${a.n}.extraBinds = [ { src = "/etc/${first e}"; mode = "ro"; } ];'')
+        etcFiles;
+
+  # The warning for the hits of ignoredConfigFiles (both modules): every
+  # file, and one example of a grant per app.
+  ignoredConfigWarning =
+    hits:
+    let
+      fixes = lib.unique (
+        lib.concatMap (
+          app: lib.take 1 (lib.filter (f: f != null) (map (h: h.fix) (lib.filter (h: h.app == app) hits)))
+        ) (lib.unique (map (h: h.app) hits))
+      );
+    in
+    ''
+      security.flatnix: this configuration writes files for these sandboxed apps
+      where they most likely do not read them:
+        ${lib.concatMapStringsSep "\n  " (h: "${h.app}: ${h.file}") hits}
+      A sandboxed app reads its configuration from ~/.var/app/<appId>
+      ($XDG_CONFIG_HOME, $XDG_DATA_HOME and its persistent directories point
+      there), and its /etc is the sandbox's own, so settings and policies
+      written by Home Manager's `programs.*`, `xdg.configFile`, `home.file` or
+      NixOS's `environment.etc` (`programs.chromium.extraOpts` too) have no
+      effect on it. To have the app read a file, grant that file read-only
+      where the app reads it${
+        if fixes != [ ] then ", for example\n  ${lib.concatStringsSep "\n  " fixes}\n" else " "
+      }(for a file in the home, a grant of its directory is not enough: Home
+      Manager's links lead into the store, which the sandbox does not show;
+      the file's directory must exist in ~/.var/app/<appId>/config).
+      This does not suit files the app writes itself, such as a browser
+      profile. See "A sandboxed app ignores my configuration" in
+      docs/troubleshooting.md, and docs/security-tradeoffs.md 4.20. Set `security.flatnix.warnIgnoredConfig = false` to silence this.
+    '';
 
   # The file sources of environment.etc and home.file entries: `text`, and
   # `source` or, for a derivation, the string `text` (pkgs.writeTextFile)

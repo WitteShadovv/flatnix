@@ -1,12 +1,12 @@
 # flatnix documentation
 
 A map of the documentation, in the order most readers need it. Installation
-and a quick start are in the [README](../README.md).
+and trying it in a VM are in the [README](../README.md).
 
 ## Start here
 
-- [README](../README.md): what flatnix is, its status and limits,
-  requirements and a quick start. `nix flake init -t github:WitteShadovv/flatnix` gives a
+- [README](../README.md): what flatnix is, who it is for, its status and
+  limits, a demo, trying it in a VM, requirements and installation. `nix flake init -t github:WitteShadovv/flatnix` gives a
   new NixOS system with flatnix, the portals and one sample app.
 - [`first-hour.md`](first-hour.md): one page from installing to undoing:
   the report, `flatnix doctor`, the three most common fixes (a missing
@@ -110,6 +110,8 @@ For contributors, and for readers who want to know how a feature works.
 - [`app-matrix.md`](app-matrix.md): the app matrix, which tests whether
   Flathub's most installed apps start under flatnix: its checks,
   verdicts, data formats, CI and what a PASS means.
+- [`media/`](media/README.md): the demo files the README and the docs
+  show, and how each is made.
 - [`examples/`](examples/): example profiles, which the `profile-schema`
   check validates against the schema, and an example `host.json`.
 

@@ -279,7 +279,10 @@ the fields of each entry.
     a wrapper that the NixOS module's settings made
     (`osConfig.security.flatnix.wrapPackage`), by the same test with the
     NixOS module's wrap function: the system's configuration, not the
-    package, chose its sandbox. Any other package that carries
+    package, chose its sandbox. The NixOS module, the other way round,
+    leaves alone a wrapper that a Home Manager user's settings made
+    (`config.home-manager.users.<name>.security.flatnix.wrapPackage`).
+    Any other package that carries
     `flatnixWrapped` is wrapped like every package;
   - Home Manager's environment `home-manager-path` in
     `users.users.<name>.packages`. The NixOS module recognises it by store
@@ -362,7 +365,10 @@ the fields of each entry.
   installed as it is, with the system's settings, not the user's, and the
   report lists it as already wrapped. Home Manager's diagnostics (broad
   grants, desktop components) do not cover it, and the NixOS ones do not
-  read `home.packages`.
+  read `home.packages`. A Home Manager wrapper in
+  `environment.systemPackages` is not wrapped again either: it is
+  installed for every user with that Home Manager user's settings, and the
+  NixOS report lists it as already wrapped.
 - **How to decide.** For each package that a warning or a `CHECK` names:
   if you know why it opts out or where the wrapper comes from, and you
   want it as it is, list it in `exclude`. To sandbox it with your
@@ -388,7 +394,8 @@ the fields of each entry.
   CLI sandboxes alone), `eval-systemd-packages` (a fake `system-path` is
   wrapped), `eval-home-manager-nixos` (a fake `home-manager-path` is
   wrapped) and `eval-home-manager-wrappers` (a wrapper as a module's
-  `package`, a NixOS wrapper in `home.packages`). Unit tests: `test_package_opt_outs_report` and the
+  `package`, a NixOS wrapper in `home.packages`, a Home Manager wrapper
+  in `environment.systemPackages`). Unit tests: `test_package_opt_outs_report` and the
   `ForeignWrappers` class in `lib/tests/test_mkprofile.py` (a marker with
   a `flatnix-run` of the package's own, a marker with a linked desktop
   entry, wrappers inside another package, `extraPackagesToWrap`, the

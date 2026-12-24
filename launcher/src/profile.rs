@@ -565,8 +565,8 @@ pub struct Options {
     pub document_portal: bool,
     pub a11y_bus: bool,
     pub extra_env_passthrough: Vec<String>,
-    /// Merge `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides`
-    /// at launch (docs/roadmap-v2.md section 5). Off unless the profile
+    /// Merge `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides`
+    /// (below the passwd home) at launch (docs/roadmap-v2.md section 5). Off unless the profile
     /// says so; absent in older profiles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runtime_overrides: bool,

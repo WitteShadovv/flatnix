@@ -91,6 +91,10 @@ let
       true
     ]
     [
+      [ "warnIgnoredConfig" ]
+      false
+    ]
+    [
       [ "broadGrantsCheck" ]
       "error"
     ]

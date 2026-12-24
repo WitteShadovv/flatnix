@@ -1596,7 +1596,7 @@ in
         entry is applied last. Changing an app ID keyed entry rebuilds every
         wrapper (they are tiny).
         ${lib.optionalString (!isNixOS)
-          "Inside NixOS these are merged over `osConfig.security.flatnix.apps` (the Home Manager entry replaces a NixOS entry of the same key)."
+          "Inside NixOS these are merged over `osConfig.security.flatnix.apps`: the Home Manager entry replaces a NixOS entry of the same key as a whole, and evaluation warns about each NixOS setting that is lost that way (docs/security-tradeoffs.md 4.21)."
         }
       '';
     };
@@ -1625,6 +1625,30 @@ in
         '';
       }
       // dflt [ "warnBroadGrants" ] false null
+    );
+
+    warnIgnoredConfig = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Warn about configuration files that this configuration writes for a
+          sandboxed app where the app does not read them:
+          ${
+            if isNixOS then
+              "`environment.etc` files below a directory named like a wrapped app (`/etc/chromium/...`, which `programs.chromium.extraOpts` writes), since the sandbox has its own `/etc`"
+            else
+              "`home.file` targets (`xdg.configFile`, `xdg.dataFile` and the files of `programs.*`) below `$XDG_CONFIG_HOME/<name>`, `$XDG_DATA_HOME/<name>` or `~/.<name>` of a wrapped app, since the app's own directories are under `~/.var/app/<appId>`"
+          }.
+          An app is matched by its names only: `lib.getName`,
+          `meta.mainProgram`, the last component of an app ID known at
+          evaluation time and the persistent directories of its Flathub
+          entry. A file that a grant brings to where the app reads it is not
+          listed (`--filesystem=xdg-config/<path>`, `xdg-data/<path>`,
+          `~/<path>`, or an `extraBinds` source). See
+          `docs/security-tradeoffs.md` 4.20.
+        '';
+      }
+      // dflt [ "warnIgnoredConfig" ] true null
     );
 
     broadGrantsCheck = mkOption (
@@ -2131,7 +2155,7 @@ in
           Experimental (see "Per-user permission overrides (`flatpak
           override`, Flatseal)" in docs/roadmap-v2.md): at every launch, merge
           `/etc/flatnix/overrides/{global,<appId>}` and
-          `$XDG_DATA_HOME/flatnix/overrides/{global,<appId>}` (the
+          `~/.local/share/flatnix/overrides/{global,<appId>}` (the
           `flatpak override` keyfile format) over the profile's permissions.
           The files can grant as well as restrict. The user directory is
           hidden from every sandbox whether or not this is enabled; an app

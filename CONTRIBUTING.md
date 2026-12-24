@@ -65,7 +65,7 @@ nix fmt                              # nixfmt
 |---|---|
 | pre-commit | over the staged files: file hygiene, detect-secrets, nixfmt, deadnix, statix, a check for hard-coded store paths, ruff, shellcheck, actionlint, zizmor, cargo fmt, clang-format, and the profile schema |
 | commit-msg | checks that the subject is a Conventional Commit ([Commit messages](#commit-messages)) |
-| pre-push | `just check-changed`: the parts of `just check` that the changed files need. `FLATNIX_FULL_CHECK=1 git push` runs all of `just check` |
+| pre-push | `just check-changed`: the parts of `just check` that the changed files need. `FLATNIX_FULL_CHECK=1 git push` runs all of `just check`; `FLAKE_CHECK_NIX` runs its evaluation on another machine ([Evaluating on another machine](#evaluating-on-another-machine)) |
 
 Do not bypass the hooks with `--no-verify`. CI runs the same checks, plus
 the builds and the VM tests.
@@ -137,6 +137,8 @@ Before pushing a change that cuts across components, run
 | `override-precedence` | with `apps.<app ID>` and `apps.<pname>` both set, the pname-keyed value reaches the profile (`options.x11`, `options.spawn`) |
 | `flatnix-migrate`, `app-index` | `flatnix-migrate` and the app index it reads |
 | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-narrowing`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-fhs-disabled` | module evaluation; with `enable = false` the system is unchanged; the `warnBroadGrants` warning; the default `strictness` leaves every wrapper's spec unchanged and the option reaches it; `fhs.enable = false` names the FHS packages it leaves unsandboxed; the warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client; a host without unprivileged user namespaces is refused; with `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only); a 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, (also for CLI sandboxes only, and for a quoted list), an older one sets the report's kernel line instead; none of it for `landlock = "off"` everywhere or without a kernel of its own |
+| `activation-commands` | every command in flatnix's Home Manager and NixOS activation snippets is a bash builtin, a function, a store path or on the activation PATH that the pinned Home Manager and nixpkgs set ([`tests/activation-commands.py`](tests/activation-commands.py)); the scanner refuses the bare `systemctl` the shim's check once used |
+| `eval-ignored-config`, `eval-home-manager-shadowed-apps` | the warnings about configuration files a sandboxed app does not read (`warnIgnoredConfig`) and about NixOS `apps` settings a Home Manager entry drops |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched; a standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces`, `desktopComponents`, and the type check of `apps.<name>.permissions` |
 | `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `report-runtime-overrides`, `report-stock-system`, `flatpak-shim-report`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
@@ -213,6 +215,29 @@ To measure one evaluation:
 scripts/eval-cost one-test eval --raw .#checks.x86_64-linux.vm-basic.drvPath
 scripts/eval-cost flake-check flake check --no-build
 ```
+
+### Evaluating on another machine
+
+The evaluation needs a few GiB of memory (the table above). To run it on
+another machine instead, set `FLAKE_CHECK_NIX` to a command that runs
+`nix` there with the arguments it is given, in a copy of the working
+tree, for example a wrapper that copies the tree to a remote machine
+over SSH and runs `nix "$@"` in it:
+
+```sh
+FLAKE_CHECK_NIX=/path/to/remote-nix git push
+```
+
+`scripts/flake-eval` then runs each of its `nix eval` commands with
+`$FLAKE_CHECK_NIX` (split into words) in place of `nix`; everything else
+the hook runs stays local. Unset, it runs `nix`, as before. As the
+wrapper copies the working tree and not a commit, `scripts/flake-eval`
+refuses to use it unless the tree is clean (no changes, no untracked
+files), and, in the pre-push hook, unless HEAD is the commit being
+pushed: the commit that is evaluated is then the one that is pushed.
+The wrapper's machine must evaluate for the same system (x86_64-linux,
+say), and the copy must hold the tracked files only (a path flake there
+sees every file it is given, where `.#` here sees only what git tracks).
 
 ## Branches
 
@@ -318,6 +343,35 @@ adds the job's start-up time (about half a minute) to the critical path. In
 return it saves one duplicate build per VM job, and a broken launcher build
 fails once instead of on every runner. The other checks (`checks-x86_64`)
 do not gate the VM tests; they run next to them.
+
+### Binary caches in CI
+
+Users substitute from the public Cachix cache (`CACHIX_NAME`, secret
+`CACHIX_AUTH_TOKEN`). Whoever holds its token can upload any content under
+any store path, so a job that holds it could plant a changed launcher for
+every user who trusts the cache. A pull request's job runs code nobody has
+reviewed yet: its build scripts, tests and the workflow file itself.
+
+So only reviewed code pushes to the public cache: in `ci.yml` and
+`vm-test.yml`, a run on `main` or `development` that is not a pull request
+(the daily run, a push to `main`, a manual run on either branch). Every
+other run only reads the public cache: pull requests, manual runs on any
+other branch, and the commit that the Flathub database update proposes
+(`db-update.yml` passes it no public token). The other workflows only read
+it already.
+
+- **Default:** without a CI-only cache, those runs push nowhere. A pull
+  request then builds what it changed in every job that needs it, which
+  costs runner time, not correctness.
+- **Optional CI-only cache:** set the repository variable `CACHIX_CI_NAME`
+  and the secret `CACHIX_CI_AUTH_TOKEN` (a separate Cachix cache with its
+  own write token; users never add it). Then those runs push to it and read
+  both caches, so the VM test jobs substitute what `build-x86_64` built. A
+  leaked CI token can poison only that cache, which only CI reads. Both must
+  be set; with either missing, the runs fall back to the default.
+- **Risk left:** a same-repository pull request can still read
+  `CACHIX_CI_AUTH_TOKEN`, and anyone who can push a branch here can change
+  a workflow. Pull requests from forks get no secrets at all.
 
 ### Fuzzing in pull requests
 

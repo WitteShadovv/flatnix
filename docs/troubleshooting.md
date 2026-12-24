@@ -11,6 +11,8 @@ each one.
   their fixes, refused bus names, services an app links
 - [When an app fails at start](#when-an-app-fails-at-start): the hint
   the launcher prints, the log it keeps and the notices it shows
+- [When the configuration does not build](#when-the-configuration-does-not-build):
+  two packages with one app ID
 - [Reading the report](#reading-the-report): every line of the report and
   what to do about it
 - [Debugging commands](#debugging-commands)
@@ -257,6 +259,74 @@ for Evolution. The grant shares the host's data with the sandboxed app; the
 alternative is to leave the app unsandboxed with
 `apps.<name>.enable = false`, which shares everything else as well.
 
+### A sandboxed app ignores my configuration
+
+A sandboxed app does not read the configuration files of your home or of
+the host's `/etc`, as under Flatpak:
+
+- its `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` are
+  `~/.var/app/<appId>/config` and `~/.var/app/<appId>/data`, so it does not
+  read `~/.config/<app>` or `~/.local/share/<app>`;
+- the persistent directories of its Flathub entry (`--persist`, such as
+  Firefox's `.mozilla` and Thunderbird's `.thunderbird`) are under
+  `~/.var/app/<appId>` too;
+- its `/etc` is the sandbox's own small one, without the host's
+  `/etc/<app>` ([Different from Flatpak](flatpak-comparison.md#different-from-flatpak)).
+
+So the files that Home Manager's `programs.*` modules, `xdg.configFile`,
+`xdg.dataFile` and `home.file` write, and the NixOS `environment.etc`
+files (also the browser policies of `programs.chromium.extraOpts` and
+`programs.firefox.policies`), have no effect on the sandboxed app.
+Evaluation warns about such files:
+
+```text
+security.flatnix: this configuration writes files for these sandboxed apps
+where they most likely do not read them:
+  mpv-with-scripts: ~/.config/mpv/mpv.conf
+```
+
+The warning matches files by name only: the first directory below
+`~/.config`, `~/.local/share`, `~` (`.<name>`) or `/etc` must be a name of
+a wrapped app (its package name, `meta.mainProgram`, the last component of
+an app ID known at evaluation time, or a persistent directory of its Flathub
+entry). It misses a directory named otherwise, and it may name a file the
+app does not read anyway.
+
+To have the app read a file, grant that file read-only where the app reads
+it. Grant the file itself, not its directory: the files Home Manager writes
+are links into the Nix store, and the sandbox does not show the store paths
+behind the links of a granted directory. The file is shown only when its
+directory exists in `~/.var/app/<appId>/config` (or `data`): an app usually
+creates it on its first start, and until then the launcher skips the grant
+with `warning: Unable to resolve bind mount destination parent directory
+...`. Create it yourself (`mkdir -p ~/.var/app/<appId>/config/mpv`) if the
+app needs the file on its first start.
+
+```nix
+# Home Manager: shown at ~/.var/app/<appId>/config/mpv/mpv.conf
+security.flatnix.apps.mpv-with-scripts.permissions = [
+  "--filesystem=xdg-config/mpv/mpv.conf:ro"
+];
+
+# NixOS: /etc/chromium (with the store files behind its links)
+security.flatnix.apps.chromium.extraBinds = [
+  { src = "/etc/chromium"; mode = "ro"; }
+];
+```
+
+`vm-home-manager-standalone` checks the first form: of two files Home
+Manager writes into a test app's configuration directory, the granted one
+is in the app's `$XDG_CONFIG_HOME` once its directory exists there, and the
+other is not. The second form is
+how Firefox's policies are bound ([Does it work with
+`programs.firefox`?](faq.md#does-it-work-with-programsfirefox), where
+Firefox reads them from `/app/etc/firefox`); that Chromium reads its
+policies from `/etc/chromium` in the sandbox is not tested. A read-only
+grant does not suit files the app writes itself, such as a browser
+profile: leave those to the app. `security.flatnix.warnIgnoredConfig =
+false` turns the warning off. The trade-off is
+[4.20](security-tradeoffs/04-identity-permissions-and-data.md#420-configuration-written-outside-the-sandbox-is-not-read).
+
 ## When an app fails at start
 
 When an app ends within 10 seconds of its start with a non-zero exit
@@ -294,6 +364,11 @@ app whose nixpkgs package is broken fails the same way without flatnix
 This holds for CLI sandboxes too: a tool that passes on a child's status
 of 129 or more (such as 139) is read as a crash. CLI sandboxes otherwise
 report only crash signals: a non-zero status of a terminal tool is normal.
+The same goes for a command you chose instead of the app's main program,
+such as `flatpak run --command=sh org.example.App -c 'exit 3'`: its status
+is passed through unchanged with no line of the launcher's (it printed its
+own error), and only a crash signal is reported. A command line that names
+the main program, by name or by path, counts as the app.
 An app whose X11 grant you removed with `x11 = "deny"`, or that never asked
 for X11, gets no X11 hint.
 
@@ -393,6 +468,76 @@ on one of the host's own addresses, that is intended: those addresses are
 refused in both modes. When the app
 cannot reach something on your LAN or on the host, that is what the option
 does; set `network = "host"` (or remove it) for that app.
+
+## When the configuration does not build
+
+### Two packages with one app ID
+
+flatnix installs one package per app ID, as Flatpak does in one
+installation. The app ID names the app's data directory
+(`~/.var/app/<appId>`), its portal permissions, its desktop file and its
+sandbox profile, so two packages with one ID would share all of them. On
+NixOS one of their profiles would silently win the lookup by app ID in
+the system profile, while the app index records the ID as ambiguous and
+`flatpak run <appId>` refuses it. Since 0.4 the configuration does not
+build then:
+
+```text
+error: flatnix: the app ID org.example.Editor belongs to more than one installed package in environment.systemPackages:
+  example-editor-2.1 (security.flatnix.apps.example-editor)
+  example-editor-nightly-2.2 (security.flatnix.apps.example-editor-nightly)
+Like Flatpak, flatnix installs one package per app ID. The app ID names the data directory (~/.var/app/org.example.Editor), the portal permissions, the desktop file and the sandbox profile, so these packages would share them and one profile would silently win.
+Keep one of them, or give the others an app ID of their own:
+  security.flatnix.apps.example-editor-nightly.appId = "org.example.Editor.nightly";
+An app ID that is not in the Flathub database starts from the strict profile: add what the app needs with security.flatnix.apps.<name>.permissions.
+See docs/troubleshooting.md, "Two packages with one app ID".
+```
+
+When an `apps.<name>.appId` (or a `wrapPackage` `appId`) gives two
+packages one ID, the evaluation fails with the same text, starting with
+`security.flatnix:`. An ID that flatnix found itself (a Flathub match, the
+alias table, the package's desktop or metainfo ID) is known only when the
+wrappers are built, so the build of the app index fails with it. The
+system profile and Home Manager's profile depend on that index, so its
+message comes before anything else that the two packages would break.
+
+The list is one installation: `environment.systemPackages`, one user's
+`users.users.<name>.packages` together with that user's Home Manager
+`home.packages`, or a standalone Home Manager's `home.packages`. A package
+in the system's list and another with the same app ID in a user's list
+are allowed, as a Flatpak app installed both system-wide and per user.
+Not counted: launcher entries that start an installed app under its
+identity (they hold no app of their own), packages left unsandboxed
+(`apps.<name>.enable = false`, `exclude`), and CLI sandboxes.
+
+To fix it:
+
+- **Keep one package.** Usually two builds of one app were installed by
+  accident (two versions, a `-bin` and a source build). Two packages of
+  one name are usually one app listed twice: by an option that installs
+  it (`programs.firefox.enable` installs its own Firefox build) and again
+  in `environment.systemPackages`, or in both `users.users.<name>.packages`
+  and that user's `home.packages`. Remove the second listing.
+- **Give the other its own app ID**, with the line the message prints.
+  That app then has its own `~/.var/app/<new ID>`, which starts empty, and
+  since such an ID is normally not on Flathub, the strict profile: grant
+  what it needs with `apps.<name>.permissions`
+  ([configuration.md](configuration.md#one-package-per-app-id)). Data the
+  two used to share stays in `~/.var/app/<old ID>`; copy what the other
+  build needs.
+- **Two packages with one package name** (`lib.getName`) cannot be told
+  apart by `apps.<name>`: in nixpkgs `firefox-esr` has the package name
+  `firefox`, as `firefox` has. The message then says to install one of
+  them under a package name of its own, for example
+  `(pkgs.firefox-esr // { pname = "firefox-esr"; })`, which changes
+  nothing about the package but its name in the configuration, and to
+  give it an app ID with `security.flatnix.apps.firefox-esr.appId`. In
+  Home Manager these two Firefox builds cannot be installed together
+  anyway, with or without flatnix: they ship the same files under
+  `lib/firefox`.
+
+The trade-off is
+[security-tradeoffs.md 4.19](security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id).
 
 ## Reading the report
 
@@ -528,7 +673,7 @@ The report opens with these lines, then a blank line:
   follows when it is too old ([Database age](updates.md#1-database-age)).
 - With `runtimeOverrides` on: `NOTE: runtimeOverrides is on: ...`, because
   override files read at launch can grant more than the report shows, and
-  `NOTE: these apps can write $XDG_DATA_HOME/flatnix/overrides ...` with
+  `NOTE: these apps can write ~/.local/share/flatnix/overrides ...` with
   one line per app that could plant such a file
   ([trade-off 4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)).
 
@@ -617,7 +762,7 @@ list every line, grouped by topic, with what to do.
 | `NOTE: runtime-directory grant added by security.flatnix.apps.<name>...` | A grant into `$XDG_RUNTIME_DIR` that your configuration added, read-only ones included. A `host` or `host-root` grant carries it too, and gets the `not meaningfully sandboxed` line instead. | The same. |
 | `NOTE: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.<name>...` | Your configuration grants Hyprland's, sway's, niri's or i3's IPC socket. Flathub's own grants of them are dropped ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)). | Keep it only for a compositor tool you trust as much as an unsandboxed one. |
 | `NOTE: Flathub renamed <old> to <new> ...`, `NOTE: Flathub moved <old> to <new> ...`, `NOTE: end-of-life on Flathub: ...` | Flathub marks the app end-of-life or renamed it. | Nothing, usually. [End-of-life apps and renamed apps](updates.md#3-end-of-life-apps-and-renamed-apps) explains which ID the app keeps and when its data moves. |
-| `CHECK: one app ID for several packages` (a section at the end) | Several packages resolved to one app ID. They share `~/.var/app/<appId>` and portal permissions. | Give one of them an `apps.<name>.appId`. |
+| `CHECK: one app ID for several packages` (a section at the end) | Packages of the report resolved to one app ID that is not a Flathub match. They share `~/.var/app/<appId>` and portal permissions. In one list the configuration does not build ([Two packages with one app ID](#two-packages-with-one-app-id)); the report also lists packages of different lists, such as a system package and a user's. | Give one of them an `apps.<name>.appId`. |
 
 The section "Broad filesystem grants kept from Flathub" at the end lists
 every app with a broad Flathub grant, `host` included.
