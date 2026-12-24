@@ -107,17 +107,15 @@ in a patch release, and they are the only exceptions to the rules above:
 
 A **release line** is `<major>.<minor>`, so `<line>` is, for example,
 `0.1`, and its branch `release-0.1.x` takes the `0.1.<patch>` releases.
-The table below lists the release lines that still receive fixes, with
-their branch:
+Only the newest release line receives fixes, next to `main`:
 
 | Release line | Branch | Receives |
 |---|---|---|
 | 0.3 | `release-0.3.x` | bug fixes, security fixes and database refreshes (section 3) |
-| 0.2 | `release-0.2.x` | bug fixes, security fixes and database refreshes (section 3) |
-| 0.1 | `release-0.1.x` | bug fixes, security fixes and database refreshes (section 3) |
 
-When a line stops receiving fixes, its row goes and the branch stays, so
-that pinned inputs keep resolving.
+`release-0.1.x` and `release-0.2.x` stay for reference, so that pinned
+inputs keep resolving, and get no further fixes. The same happens to a line
+when the next one is released.
 
 ## 2. Cutting a release
 
@@ -183,8 +181,9 @@ that pinned inputs keep resolving.
    so that the notes point to the documentation of that release. Links
    to other sites are left as they are.
 7. **For the first release of a new line** (a `.0` patch number, such as
-   `0.2.0`), create its branch from the tag and add its row to the table
-   in section 1:
+   `0.2.0`), create its branch from the tag, put its row in the table in
+   section 1 in place of the old line's, and name it in
+   [`SECURITY.md`](../SECURITY.md#supported-versions):
 
    ```sh
    git push origin "v<version>^{commit}:refs/heads/release-<line>.x"
@@ -238,7 +237,7 @@ to narrow a sandbox at once is a bug fix here, not a changed default
 (section 1.1).
 
 A fix lands in `development` first, with its test and changelog fragment,
-and is then copied to each release branch that needs it:
+and is then copied to the newest line's release branch if it needs it:
 
 ```sh
 git switch -c fix/<name>-<line> origin/release-<line>.x
