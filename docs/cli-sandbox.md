@@ -89,7 +89,7 @@ The launcher refuses these as a project (exit 125):
 
 - `/`, your home directory and its ancestors, `~/.var`, the runtime
   directory and system directories;
-- a directory at, in or above `$XDG_DATA_HOME/flatnix/overrides` or
+- a directory at, in or above `~/.local/share/flatnix/overrides` or
   Flatpak's user directory (`~/.local`, `~/.local/share` and so on),
   which every sandbox hides;
 - a directory every user can write, such as `/tmp`, because other
@@ -674,7 +674,7 @@ New invariants for cli profiles (profiles with a `cli` object):
 
 | # | Invariant |
 |---|---|
-| C1 | The project root is never `/`, `$HOME` or an ancestor of it, a directory under `/nix`, `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/boot`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/efi` or `/root`, `$XDG_RUNTIME_DIR`, `~/.var` or anything below `~/.var`, or a directory at, in or above `$XDG_DATA_HOME/flatnix/overrides` or Flatpak's user directory. Nor is it a directory every user can write (`/tmp`, `/var/tmp`: other programs keep sockets there, and a socket works across the network namespace), or a directory that directly holds one (`/var`). The check runs on the realpath, and on the directory the launcher opened once and binds by fd. A violation is exit 125 with a message naming the option to use. Nor is the root chosen through a symbolic link that is not owned by root and leads out of the directory that holds it (the working directory as `$PWD` names it, or `--project DIR`): exit 125. |
+| C1 | The project root is never `/`, `$HOME` or an ancestor of it, a directory under `/nix`, `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/boot`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/efi` or `/root`, `$XDG_RUNTIME_DIR`, `~/.var` or anything below `~/.var`, or a directory at, in or above `~/.local/share/flatnix/overrides` or Flatpak's user directory. Nor is it a directory every user can write (`/tmp`, `/var/tmp`: other programs keep sockets there, and a socket works across the network namespace), or a directory that directly holds one (`/var`). The check runs on the realpath, and on the directory the launcher opened once and binds by fd. A violation is exit 125 with a message naming the option to use. Nor is the root chosen through a symbolic link that is not owned by root and leads out of the directory that holds it (the working directory as `$PWD` names it, or `--project DIR`): exit 125. |
 | C2 | No session bus, system bus, a11y bus, Wayland, X11, PulseAudio, PipeWire, document portal, GPU device or host font or icon mount unless the profile grants it (`portals`, `permissions`). |
 | C3 | A private home is mounted only into the sandboxes of its own entry. `~/.var/cli` is hidden (an empty tmpfs) in every other flatnix sandbox, GUI or CLI, that can see the home directory, as `~/.var/app` is. |
 | C4 | Each `projectReadOnly` path, and each `protectHostExecuted` path that exists at launch, is read-only, or the first component on the way to it that is not a directory is. A missing `projectReadOnly` path is an empty read-only directory, so the tool cannot create it; a missing `protectHostExecuted` path gets no mount. The directories above it are mount points, so they cannot be renamed or replaced. Bind sources are opened below the project root without following a link; a symbolic link on the way is exit 125 (for both options). Only listed paths are covered (§4.3). The `readOnly` paths of a read-write `binds` entry get the same treatment below the bind's source, which is opened once and bound by fd (§5.5). |
@@ -1020,7 +1020,7 @@ is the sandbox's home (the private home). `dest` defaults to `src` (with
   above it (`/run`, `/run/user`), which would show every host socket there
   and flatnix's own state, and `/nix`;
 * at or above `$HOME`, or in `~/.var` (the data of the sandboxes);
-* in `$XDG_DATA_HOME/flatnix/overrides`. A bind of a parent of it (such
+* in `~/.local/share/flatnix/overrides`. A bind of a parent of it (such
   as `~/.local/share`) is allowed, but the directory is masked at the
   bind's destination, and for a read-write bind the directories between
   are pinned so that the tool cannot rename them (roadmap-v2.md §5).

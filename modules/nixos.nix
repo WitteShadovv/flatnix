@@ -363,12 +363,37 @@ let
   appIndex = import ./app-index.nix { inherit lib pkgs; };
   appIndexFile = appIndex.index {
     apps = config.environment.systemPackages;
+    label = "environment.systemPackages";
     users = lib.zipAttrsWith (_: lib.concatLists) (
       lib.mapAttrsToList (n: u: {
         ${u.name} = u.packages ++ (hmUsers.${n}.home.packages or [ ]);
       }) config.users.users
     );
   };
+  # Explicit app ID clashes per user (users.users.<n>.packages with Home
+  # Manager's home.packages, one list as in the app index). Only those with
+  # a package of users.users.<n>.packages: the Home Manager module warns
+  # about its own list.
+  appIdUserClashes = lib.concatLists (
+    lib.mapAttrsToList (
+      n: u:
+      let
+        own = map (p: builtins.unsafeDiscardStringContext (p.unwrapped or p).name) (
+          lib.filter lib.isDerivation u.packages
+        );
+      in
+      map
+        (
+          c:
+          glue.appIdClashMessage "the packages of user ${u.name} (users.users.${n}.packages, home-manager.users.${n}.home.packages)" c
+        )
+        (
+          lib.filter (c: lib.any (h: builtins.elem h.name own) c.packages) (
+            glue.explicitAppIdClashes (u.packages ++ (hmUsers.${n}.home.packages or [ ]))
+          )
+        )
+    ) config.users.users
+  );
   # Their reports, appended to system.build.flatnixReport (one section per
   # user that loads the flatnix Home Manager module).
   hmReports = lib.mapAttrsToList (n: u: {
@@ -686,16 +711,27 @@ in
     # and the report of this configuration (system.build.flatnixReport,
     # text only) that `flatnix report` prints.
     (mkIf (cfg.enable || hmEnabled) {
-      environment.etc = {
-        "flatnix/wrap.nix" = lib.mkIf imperativeRunOn { source = glue.imperativeRunFile; };
-        "flatnix/apps.json".source = appIndexFile;
-        "flatnix/report.txt".source = "${config.system.build.flatnixReport}/report.txt";
-        "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
+      environment = {
+        etc = {
+          "flatnix/wrap.nix" = lib.mkIf imperativeRunOn { source = glue.imperativeRunFile; };
+          "flatnix/apps.json".source = appIndexFile;
+          "flatnix/report.txt".source = "${config.system.build.flatnixReport}/report.txt";
+          "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
+        };
+        systemPackages = [
+          migratePackage
+          commandPackage
+        ];
       };
-      environment.systemPackages = [
-        migratePackage
-        commandPackage
-      ];
+      # One package per app ID (docs/architecture.md 6.15): the index's
+      # warnings about two packages of one list with one app ID (flatnix
+      # 0.4 fails the build instead), on every switch and dry activation.
+      system.activationScripts.flatnixAppIds = {
+        supportsDryActivation = true;
+        text = ''
+          cat ${appIndexFile.warnings} >&2 || true
+        '';
+      };
     })
 
     # docs/security-tradeoffs.md 2.2: X11 over TCP opened by host options.
@@ -844,6 +880,12 @@ in
 
       warnings =
         glue.updateWarnings "/etc/flatnix/permissions.json"
+        # One package per app ID (docs/architecture.md 6.15): the IDs set
+        # explicitly; the app index warns about the resolved ones.
+        ++ map (glue.appIdClashMessage "environment.systemPackages") (
+          glue.explicitAppIdClashes config.environment.systemPackages
+        )
+        ++ appIdUserClashes
         ++ lib.optional (!(config.xdg.portal.enable or false)) ''
           security.flatnix: `xdg.portal.enable` is false. Sandboxed apps reach
           files, URIs, screenshots, etc. only through xdg-desktop-portal; under

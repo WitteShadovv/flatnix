@@ -22,27 +22,55 @@ let
     in
     map toString (if outs == [ ] then [ p ] else outs);
   pathsOf = ps: lib.unique (lib.concatMap outputsOf (lib.filter lib.isDerivation ps));
+  # output path -> { name; pname; } (the package an error message names;
+  # pname is the `apps.<name>` key, lib.getName)
+  namesOf =
+    ps:
+    lib.listToAttrs (
+      lib.concatMap (
+        p:
+        map (o: {
+          name = builtins.unsafeDiscardStringContext o;
+          value = {
+            inherit (p) name;
+            pname = lib.getName p;
+          };
+        }) (outputsOf p)
+      ) (lib.filter lib.isDerivation ps)
+    );
 in
 {
   # The app index of `apps` (every user) and `users` (name -> packages).
+  # One app ID belongs to one package per section (docs/architecture.md
+  # 6.15): an app ID that the own profiles of two packages claim is null,
+  # and the `warnings` output holds a warning for it (empty without one;
+  # flatnix 0.4 fails the build instead). `label` names the `apps` list in
+  # that message.
   index =
     {
       apps,
       users ? { },
+      label ? "the installed packages",
     }:
     pkgs.runCommand "flatnix-apps-index.json"
       {
         __structuredAttrs = true;
         allowSubstitutes = false;
         preferLocalBuild = true;
+        outputs = [
+          "out"
+          "warnings"
+        ];
         flatnix = {
           inherit storeDir;
           apps = pathsOf apps;
+          appsLabel = label;
           users = lib.filterAttrs (_: v: v != [ ]) (lib.mapAttrs (_: pathsOf) users);
+          packages = namesOf (apps ++ lib.concatLists (builtins.attrValues users));
         };
       }
       ''
-        ${pkgs.python3}/bin/python3 -I ${./app-index.py} "$NIX_ATTRS_JSON_FILE" "$out"
+        ${pkgs.python3}/bin/python3 -I ${./app-index.py} "$NIX_ATTRS_JSON_FILE" "$out" "$warnings"
       '';
 
   # flatnix-migrate reading `indexes` (absolute paths, in order).

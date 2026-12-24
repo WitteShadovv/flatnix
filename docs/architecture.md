@@ -752,7 +752,28 @@ else is classified as any other (rule 5), and the report says why.
    group whose entry or program starts the same file). A Home Manager
    entry for `gnome-calculator` is `org.gnome.Calculator` from Flathub,
    whatever the entry is called. No app-ID alias file is written (the
-   target package ships one; two would collide in `buildEnv`).
+   target package ships one; two would collide in `buildEnv`). For the
+   same reason the entry's profile and closure are
+   `share/flatnix/<appId>@<desktop ID>.profile.json` and `.closure`
+   (the desktop ID without `.desktop`; characters other than
+   `[A-Za-z0-9._-]` become `_` and a short hash of the ID is appended),
+   not `<appId>.profile.json`: the app itself and every other entry for
+   it ship their own, and Home Manager installs its entries with `hiPrio`,
+   so an entry's file of the same name would silently replace the app's.
+   The permission manifest (§7, `flatnix-permissions-diff`) reads these
+   profiles like any other: the same sandbox counts once, a different one
+   (an entry that starts another build of the app) is listed apart under
+   `<appId> (<package>)`. The app index (§6.15) and `flatnix info
+   <appId>` take the app's own profile first. For an app without one
+   they take the launcher entries' profiles only if all of them hold the
+   same sandbox (the same profile apart from the entry's default command,
+   desktop files and closure path, and the same closure): then the first,
+   whose default command is its entry's (`flatpak run <appId>` without
+   `--command` runs that entry's command, and `flatnix info` warns of it).
+   Otherwise the app index records the app ID as ambiguous and `flatnix
+   info` refuses, as for two packages: a package cannot win the lookup with
+   a file name that sorts first. A profile that names another app ID is
+   refused.
 4. Glue that the configuration wrote: the configuration wrote the entry,
    and the target is a store path without an app identity that holds one
    file or nothing but `bin/`, `sbin/`, `libexec/` (`writeShellScript`,
@@ -2095,7 +2116,7 @@ H  flatpak_run_add_environment_args port, same internal order:                  
      $HOME handling (see below); persist (--bind-fd); ~/.var/app hide + bind; xdg-user-dirs data;
      xdg-data/xdg-config/xdg-cache <sub> grants also at ~/.var/app/<id>/{data,config,cache}/<sub>, as Flatpak [≈]:
        [+] the source's realpath must stay in its XDG base directory (or the store), outside and not
-       above the runtime directory, and not in a path the exports hide ($XDG_DATA_HOME/flatnix/overrides,
+       above the runtime directory, and not in a path the exports hide (~/.local/share/flatnix/overrides,
        Flatpak's user directory); a hidden path below the source gets a --tmpfs at the mirrored path
      host theming (§6.13) [+]: --tmpfs ~/.var/app/<id>/config/<gtk-3.0|gtk-4.0|qt dir>, one bind of each
        resolved entry (--ro-bind of a store path, --ro-bind-fd of anything else), --remount-ro (or one
@@ -3300,6 +3321,33 @@ flatnix-migrate), built from the installed packages'
 shim inside the `home.packages` `apply` (no self-reference) and puts
 `/etc/flatnix/apps.json` second.
 
+One app ID belongs to one installed package per list, as in a Flatpak
+installation: `apps` and each `users.<name>` section of the NixOS index,
+and standalone Home Manager's `home.packages`. When the own profiles
+(`<appId>.profile.json`) of two packages of one list name one app ID, the
+index records the app ID as `null` (readers refuse it) and warns, naming
+the packages (by derivation name and
+`lib.getName`, the `apps.<name>` key) and an `apps.<name>.appId` line for
+each package but one: the ID with the package name appended, less a
+leading copy of the ID's last component (`firefox-esr` next to
+`org.mozilla.firefox`: `org.mozilla.firefox.esr`). Packages with one
+package name get the advice to install one under another `pname` instead.
+The warnings are in the index derivation's `warnings` output, which the
+NixOS activation script (`flatnixAppIds`, on every switch and dry
+activation) and standalone Home Manager's activation print. flatnix 0.4
+fails the build instead. IDs that the configuration sets
+(`apps.<name>.appId`, a `wrapPackage` `appId`) are checked at evaluation
+too (`modules/wrap.nix` `explicitAppIdClashes`, a warning in both modules
+with the same text): local-only launcher
+packages and `userLaunchers`, which take another app's identity, are not
+counted there, nor IDs whose `apps.<appId>.enable` is false. Launcher
+entries' profiles (`<appId>@<desktop ID>`, §5.1.2) never conflict with
+the app's own profile; packages left unsandboxed ship no profile; CLI
+sandbox profiles are skipped. The system's and a user's list may each
+hold one package of an app ID (a system and a per-user installation in
+Flatpak's terms). The report's `CHECK: one app ID for several packages`
+spans all lists and lists the IDs without a Flathub match.
+
 Security: the shim runs with the caller's rights and only chooses between
 flatnix-run with a store profile and the real flatpak. An app that can
 write `~/.config/autostart` can already run any host command there.
@@ -3418,15 +3466,19 @@ are refused: what they see depends on the project directory.
 The app is named either by `--profile <profile.json>` or by app ID. An app
 ID is looked up as `flatnix/<appId>.profile.json` in `$XDG_DATA_DIRS`
 (absolute entries) and `/run/current-system/sw/share`; the first hit must
-resolve into the Nix store. `$XDG_DATA_HOME` is not searched (every app
+resolve into the Nix store. Without one, the launcher entries' profiles
+for the app (`flatnix/<appId>@<desktop ID>.profile.json`, §5.1.2) are
+taken from the first directory that has any, only if they all hold the
+same sandbox (§5.1.2, rule 3), with a warning. `$XDG_DATA_HOME` is not searched (every app
 with `xdg-data` can write there). The NixOS module adds `/share/flatnix`
 to `environment.pathsToLink`, so the profiles of wrappers in
 `environment.systemPackages` and `users.users.<name>.packages` (also Home
 Manager's `useUserPackages`) are linked into the system and per-user
 profiles; standalone Home Manager links all of `share` anyway. Those
 profiles are built with `ignoreCollisions`: if two installed packages carry
-the same app ID, the lookup sees one of them, so pass `--profile` (the
-wrapper's `exec` line names it) for such an app.
+the same app ID, the lookup sees one of them (§6.15 warns about two in one
+list), so pass `--profile` (the wrapper's `exec` line names it) for such an
+app.
 
 ## 7. Parity table: what is exact and what is different
 

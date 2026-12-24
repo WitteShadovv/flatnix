@@ -108,7 +108,7 @@ app, set the line the report gives
 | `documentPortal` | `true` | The document portal mount and file forwarding. |
 | `a11yBus` | `true` | Proxy the accessibility bus. |
 | `hostClosureFallback` | `"nix-store"` | What the launcher does with a host store path that is missing from `host.json`: `nix-store` runs `nix-store -qR` once and caches the result, `none` binds the path alone. |
-| `runtimeOverrides` | `false` | Experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `$XDG_DATA_HOME/flatnix/overrides` at launch. |
+| `runtimeOverrides` | `false` | Experimental: read `flatpak override`-style files from `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides` at launch. |
 | `notifyBlocked` | `false` | A desktop notification when the session bus proxy refuses an app a D-Bus name, with the Nix line that would grant it. Per app: `apps.<name>.notifyBlocked`. See [Notifications for refused D-Bus names](#notifications-for-refused-d-bus-names). |
 | `dconf.enable` | `false` | The host's dconf defaults and locks for each app's own settings path (and the `paths` of its `[X-DConf]` entry) at `/etc/glib-2.0/settings`, and on an app's first start a copy of the user's values under its `migrate-path`, as Flatpak does. See [trade-off 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path). |
 
@@ -396,6 +396,39 @@ is the app. `acknowledgedBroadGrants` does not confirm an ID. If you do
 not want the broad grants anyway, leave the ID unconfirmed and add the
 directories the app needs with `apps.<name>.permissions`. See
 [security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it).
+
+### One package per app ID
+
+As in a Flatpak installation, one app ID belongs to one installed package.
+The app ID names the app's data directory (`~/.var/app/<appId>`), its
+portal permissions, its desktop file and its sandbox profile. Two packages
+with one ID in `environment.systemPackages`, in one user's packages
+(`users.users.<name>.packages` and that user's Home Manager
+`home.packages`), or in a standalone Home Manager's `home.packages` get a
+warning, at evaluation for an ID set with `apps.<name>.appId`, on
+activation for an ID flatnix found itself, that names both packages and
+the line to add. flatnix 0.4 makes this an error. The system's list and a user's list may each hold the
+app, as Flatpak allows a system and a per-user installation. Launcher
+entries that start an installed app under its identity, packages left
+unsandboxed and CLI sandboxes do not count.
+
+Give a second build its own ID:
+
+```nix
+security.flatnix.apps.example-editor-nightly = {
+  appId = "org.example.Editor.nightly";
+  # not a Flathub ID: the strict profile, plus what the app needs
+  permissions = [ "--share=network" "--filesystem=xdg-documents" ];
+};
+```
+
+It then keeps its data in `~/.var/app/org.example.Editor.nightly`. When
+both packages have one package name (`lib.getName`), such as nixpkgs'
+`firefox` and `firefox-esr`, `apps.<name>` cannot tell them apart; install
+one under a name of its own, `(pkgs.firefox-esr // { pname = "firefox-esr"; })`,
+and use that name. See
+[Two packages with one app ID](troubleshooting.md#two-packages-with-one-app-id)
+and [security-tradeoffs.md 4.19](security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id).
 
 ### Narrowing broad grants
 

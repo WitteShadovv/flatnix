@@ -4393,6 +4393,50 @@ let
         touch $out
       '';
 
+    # Two launcher entries that the configuration wrote (Home Manager's
+    # xdg.desktopEntries) start the same app with different arguments, next
+    # to the app itself: one buildEnv (home.path has no ignoreCollisions)
+    # holds all three, and each entry runs its own arguments. Home Manager
+    # installs its entries with hiPrio, so a file of an entry that has the
+    # name of one of the app's own would silently replace it.
+    buildenv-launchers-same-app =
+      let
+        calc = "${pkgs.gnome-calculator}/bin/gnome-calculator";
+        adv = lib.hiPrio (launcher "calc-advanced" "${calc} --mode=advanced");
+        basic = lib.hiPrio (launcher "calc-basic" "${calc} --mode=basic");
+        wf = fl.mkWrapFn {
+          userLaunchers.paths = map toString [
+            adv
+            basic
+          ];
+        };
+        env = pkgs.buildEnv {
+          name = "flatnix-test-env-launchers";
+          paths = map wf [
+            adv
+            basic
+            pkgs.gnome-calculator
+          ];
+        };
+      in
+      pkgs.runCommand "flatnix-lib-buildenv-launchers" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        set -x
+        # the app's own profile keeps its app ID as file name (app index,
+        # flatnix info); each launcher entry's is its own
+        jq -e '.command.binaries | has("gnome-calculator")' ${env}/share/flatnix/org.gnome.Calculator.profile.json
+        for m in advanced basic; do
+          d=${env}/share/applications/calc-$m.desktop
+          grep -q -- "-- ${calc} --mode=$m" $d
+          prof=$(sed -n 's/^Exec=.* --profile \([^ ]*\) .*/\1/p' $d)
+          [ "$(basename "$prof")" = org.gnome.Calculator@calc-$m.profile.json ]
+          test -f ${env}/share/flatnix/org.gnome.Calculator@calc-$m.profile.json
+          test -f ${env}/share/flatnix/org.gnome.Calculator@calc-$m.closure
+          jq -e --arg c "''${prof%.profile.json}.closure" '.appId == "org.gnome.Calculator" and .storeClosure == $c' "$prof"
+        done
+        set +x
+        touch $out
+      '';
+
     passthrough-system-component =
       check "passthrough-system-component" (w fakeSystemComponent) fakeSystemComponent
         { decision = "passthrough"; };
