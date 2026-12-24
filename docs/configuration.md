@@ -927,10 +927,11 @@ How it works:
 - Port 53 on the two resolver addresses stays open in both modes. Their
   other ports are refused.
 - `no-lan` also refuses the ranges above. It takes the host's own networks
-  from the kernel's address list at launch. With IPv6, devices at home usually have public addresses in the
-  router's `/64`, which no fixed range covers. Prefixes shorter than `/8`
-  (IPv4) or `/32` (IPv6) are left out. A network the host joins later, such
-  as a VPN, is not covered until the app restarts.
+  from the kernel's address list at launch. With IPv6, devices at home
+  usually have public addresses in the router's `/64`, which no fixed range
+  covers. Prefixes shorter than `/8` (IPv4) or `/32` (IPv6) are left out. A
+  network the host joins later, such as a VPN, is not covered until the app
+  restarts.
 - Both modes refuse an address twice in the namespace. Routing rules usually
   give an ordinary socket `EACCES` (`Permission denied`) at once. They don't
   stop an IPv4 socket that names its interface, nor all multicast and
