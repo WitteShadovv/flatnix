@@ -14,3 +14,6 @@
 # needs FLATNIX_TEST_BWRAP and FLATNIX_TEST_PASTA, which `just unit` does not
 # set; vm-network runs apps in pasta's namespace end to end
 run::netns::tests::attach_connects_a_bwrap_sandbox
+
+# needs the kernel's dummy network driver, which some runner images leave out
+?run::netns::tests::filter_stops_sockets_bound_to_the_interface
