@@ -60,16 +60,58 @@ fn parse_lines(s: &str) -> Vec<String> {
     s.lines()
         .map(|l| l.trim())
         .filter(|l| !l.is_empty())
-        .filter(|l| util::is_store_root(l) || farm_dir_ok(l))
+        .filter(|l| util::is_store_root(l) || Farm::ALL.iter().any(|f| f.dir_ok(l)))
         .map(|l| l.to_string())
         .collect()
 }
 
-/// `/nix/store/<root>/share/icons` (the only non-root path a farm yields).
-fn farm_dir_ok(p: &str) -> bool {
-    match util::store_root(p) {
-        Some(r) => p.len() > r.len() && &p[r.len()..] == "/share/icons",
-        None => false,
+/// What a symlink farm is resolved to: the `share/icons` (an icon farm) or
+/// [+] `share/fonts` (a profile's font directory) directories of the store
+/// packages its links point at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Farm {
+    Icons,
+    Fonts,
+}
+
+impl Farm {
+    const ALL: [Farm; 2] = [Farm::Icons, Farm::Fonts];
+
+    /// The directory of a package that the farm's links lead into.
+    fn sub(self) -> &'static str {
+        match self {
+            Farm::Icons => "/share/icons",
+            Farm::Fonts => "/share/fonts",
+        }
+    }
+
+    /// The cache directory below `HostClosures::cache_dir`.
+    fn cache(self) -> &'static str {
+        match self {
+            Farm::Icons => "farms",
+            Farm::Fonts => "font-farms",
+        }
+    }
+
+    /// `/nix/store/<root>/share/<icons|fonts>` (the only non-root path a
+    /// farm yields).
+    fn dir_ok(self, p: &str) -> bool {
+        match util::store_root(p) {
+            Some(r) => p.len() > r.len() && &p[r.len()..] == self.sub(),
+            None => false,
+        }
+    }
+
+    /// `/nix/store/<hash>-<name>/share/<icons|fonts>` prefix of a resolved
+    /// path.
+    fn dir_of(self, real: &str) -> Option<String> {
+        let root = util::store_root(real)?;
+        let d = format!("{}{}", root, self.sub());
+        if util::has_path_prefix(real, &d) {
+            Some(d)
+        } else {
+            None
+        }
     }
 }
 
@@ -191,23 +233,42 @@ impl<'a> HostClosures<'a> {
     /// mounted at /run/host/... by its own bind), and neither is the rest of
     /// any icon package, so only icons become visible (I5).
     pub fn farm_dirs(&self, farm: &str) -> Vec<String> {
+        self.farm_dirs_of(farm, Farm::Icons)
+    }
+
+    /// [+] A profile's font farm: the `share/fonts` directories of the
+    /// packages its links point at, and the links in wrapper packages on
+    /// the way (`wrapper_links`), to be recreated with `--symlink`. Not
+    /// cached: the walk is a few hundred `lstat`s.
+    pub fn font_farm(&self, farm: &str) -> (Vec<String>, Vec<(String, String)>) {
+        let Some(real) = util::realpath(farm).filter(|r| util::store_root(r).is_some()) else {
+            return (vec![], vec![]);
+        };
+        let (mut dirs, mut links) = (BTreeSet::new(), BTreeSet::new());
+        walk(&real, 0, Farm::Fonts, &real, &mut dirs, &mut links);
+        (dirs.into_iter().collect(), links.into_iter().collect())
+    }
+
+    /// `farm_dirs` for any kind of farm: the `kind` directories of the
+    /// packages the farm's symlinks point at, cached per kind.
+    pub fn farm_dirs_of(&self, farm: &str, kind: Farm) -> Vec<String> {
         let Some(real) = util::realpath(farm) else {
             return vec![];
         };
         if util::store_root(&real).is_none() {
-            crate::debug(&format!("icon farm {} is not in the store; not walked", farm));
+            crate::debug(&format!("farm {} is not in the store; not walked", farm));
             return vec![];
         }
         let key: String = real.trim_start_matches('/').replace('/', "_");
-        let cache = format!("{}/farms/{}", self.cache_dir, key);
+        let cache = format!("{}/{}/{}", self.cache_dir, kind.cache(), key);
         if let Some(s) = read_nofollow(&cache) {
             let v = parse_lines(&s);
-            if v.iter().all(|p| farm_dir_ok(p)) {
+            if v.iter().all(|p| kind.dir_ok(p)) {
                 return v;
             }
         }
         let mut dirs = BTreeSet::new();
-        walk(&real, 0, &mut dirs);
+        walk(&real, 0, kind, &real, &mut dirs, &mut BTreeSet::new());
         let v: Vec<String> = dirs.into_iter().collect();
         if !self.dry {
             write_cache_atomic(&cache, &(v.join("\n") + "\n"));
@@ -216,18 +277,86 @@ impl<'a> HostClosures<'a> {
     }
 }
 
-/// `/nix/store/<hash>-<name>/share/icons` prefix of a resolved path.
-fn icons_dir_of(real: &str) -> Option<String> {
-    let root = util::store_root(real)?;
-    let d = format!("{}/share/icons", root);
-    if util::has_path_prefix(real, &d) {
-        Some(d)
-    } else {
-        None
+/// [+] Resolve `path` component by component, as the kernel does, and
+/// record every symlink met on the way as `(link, target)` (at most 40).
+/// Returns the resolved path, or None (missing, a loop, not UTF-8).
+fn resolve_links(path: &str, out: &mut Vec<(String, String)>, budget: &mut u32) -> Option<String> {
+    let mut cur = String::from("/");
+    for c in path.split('/') {
+        match c {
+            "" | "." => continue,
+            ".." => {
+                cur = util::dirname(&cur);
+                continue;
+            }
+            _ => {}
+        }
+        let next = if cur == "/" {
+            format!("/{}", c)
+        } else {
+            format!("{}/{}", cur, c)
+        };
+        let st = util::lstat(&next)?;
+        if util::is_type(&st, libc::S_IFLNK) {
+            if *budget == 0 {
+                return None;
+            }
+            *budget -= 1;
+            let t = util::readlink(&next)?;
+            out.push((next.clone(), t.clone()));
+            let abs = if t.starts_with('/') {
+                t
+            } else {
+                format!("{}/{}", cur, t)
+            };
+            cur = resolve_links(&abs, out, budget)?;
+        } else {
+            cur = next;
+        }
     }
+    Some(cur)
 }
 
-fn walk(dir: &str, depth: u32, dirs: &mut BTreeSet<String>) {
+/// [+] The links of a font farm entry that must exist in the sandbox for it
+/// to resolve there: those in a wrapper package on the way (flatnix wraps
+/// Home Manager's packages, and a wrapper that changes nothing is a link to
+/// the original store path; a wrapper's `share`, `share/fonts` or entries
+/// below it may link on too), as `(link, target)`. Only a store root that
+/// is a link, and links at or below `<store root>/share/<kind>` or a store
+/// root's `share` itself,
+/// and none in the farm's own store path (the profile: mounted on its own,
+/// and its name stays out of the sandbox's /nix/store).
+fn wrapper_links(entry: &str, farm: &str, kind: Farm) -> Vec<(String, String)> {
+    let mut all = Vec::new();
+    let mut budget = 40;
+    let Some(real) = resolve_links(entry, &mut all, &mut budget) else {
+        return Vec::new();
+    };
+    if kind.dir_of(&real).is_none() {
+        return Vec::new();
+    }
+    all.into_iter()
+        .filter(|(l, _)| util::store_root(l) != util::store_root(farm))
+        .filter(|(l, _)| match util::store_root(l) {
+            Some(r) => {
+                kind.dir_of(l).is_some()
+                    || l.as_str() == format!("{}{}", r, kind.sub())
+                    || l.as_str() == format!("{}/share", r)
+                    || *l == r
+            }
+            None => false,
+        })
+        .collect()
+}
+
+fn walk(
+    dir: &str,
+    depth: u32,
+    kind: Farm,
+    farm: &str,
+    dirs: &mut BTreeSet<String>,
+    links: &mut BTreeSet<(String, String)>,
+) {
     if depth > 4 {
         return;
     }
@@ -239,21 +368,24 @@ fn walk(dir: &str, depth: u32, dirs: &mut BTreeSet<String>) {
         if ft.is_symlink() {
             // A symlinked directory belongs to one package, so it is not
             // descended into. A realpath has no symlinked component, so its
-            // `share/icons` prefix is a real directory of that package.
+            // `share/<kind>` prefix is a real directory of that package.
             let Some(real) = util::realpath(ps) else { continue };
-            match icons_dir_of(&real) {
+            match kind.dir_of(&real) {
                 Some(d) => {
                     // A link into another (nested) farm: its own links
                     // count too.
                     if util::is_dir(&real) {
-                        walk(&real, depth + 1, dirs);
+                        walk(&real, depth + 1, kind, farm, dirs, links);
                     }
                     dirs.insert(d);
+                    if kind == Farm::Fonts {
+                        links.extend(wrapper_links(ps, farm, kind));
+                    }
                 }
-                None => crate::debug(&format!("icon farm entry {} not under a store share/icons", ps)),
+                None => crate::debug(&format!("farm entry {} not under a store {}", ps, kind.sub())),
             }
         } else if ft.is_dir() {
-            walk(ps, depth + 1, dirs);
+            walk(ps, depth + 1, kind, farm, dirs, links);
         }
     }
 }
@@ -322,20 +454,80 @@ mod tests {
     #[test]
     fn farm_dirs_only_icons() {
         let r = format!("/nix/store/{}-adwaita-icon-theme-48", H);
+        let i = Farm::Icons;
         assert_eq!(
-            icons_dir_of(&format!("{}/share/icons/Adwaita/index.theme", r)),
+            i.dir_of(&format!("{}/share/icons/Adwaita/index.theme", r)),
             Some(format!("{}/share/icons", r))
         );
         assert_eq!(
-            icons_dir_of(&format!("{}/share/icons", r)),
+            i.dir_of(&format!("{}/share/icons", r)),
             Some(format!("{}/share/icons", r))
         );
-        assert_eq!(icons_dir_of(&format!("{}/bin/sudo", r)), None);
-        assert_eq!(icons_dir_of(&format!("{}/share/iconsx/a", r)), None);
-        assert_eq!(icons_dir_of("/home/u/.cache/x"), None);
-        assert!(farm_dir_ok(&format!("{}/share/icons", r)));
-        assert!(!farm_dir_ok(&r));
-        assert!(!farm_dir_ok(&format!("{}/etc", r)));
+        assert_eq!(i.dir_of(&format!("{}/bin/sudo", r)), None);
+        assert_eq!(i.dir_of(&format!("{}/share/iconsx/a", r)), None);
+        assert_eq!(i.dir_of(&format!("{}/share/fonts/a.ttf", r)), None);
+        assert_eq!(i.dir_of("/home/u/.cache/x"), None);
+        assert!(i.dir_ok(&format!("{}/share/icons", r)));
+        assert!(!i.dir_ok(&r));
+        assert!(!i.dir_ok(&format!("{}/etc", r)));
+        assert!(!i.dir_ok(&format!("{}/share/fonts", r)));
+    }
+
+    /// [+] Every link on the way is recorded, nested ones (a link in a
+    /// link's target) too, with the resolved path.
+    #[test]
+    fn resolve_links_records_every_hop() {
+        let d = std::env::temp_dir().join(format!("flatnix-hops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for sub in ["farm", "wrap", "orig/share/fonts/opentype"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        let d = d.canonicalize().unwrap().to_str().unwrap().to_string();
+        let ln = |t: &str, l: &str| std::os::unix::fs::symlink(t, l).unwrap();
+        // the wrapper's whole share is a link into the original
+        ln("../orig/share", &format!("{}/wrap/share", d));
+        ln(
+            &format!("{}/wrap/share/fonts/opentype", d),
+            &format!("{}/farm/opentype", d),
+        );
+        let mut out = Vec::new();
+        let r = resolve_links(&format!("{}/farm/opentype/x", d), &mut out, &mut 40);
+        assert_eq!(r, None, "x is missing");
+        out.clear();
+        let r = resolve_links(&format!("{}/farm/opentype", d), &mut out, &mut 40);
+        assert_eq!(r.as_deref(), Some(format!("{}/orig/share/fonts/opentype", d).as_str()));
+        assert_eq!(
+            out,
+            vec![
+                (
+                    format!("{}/farm/opentype", d),
+                    format!("{}/wrap/share/fonts/opentype", d)
+                ),
+                (format!("{}/wrap/share", d), "../orig/share".to_string()),
+            ]
+        );
+        // a loop ends
+        ln("loop", &format!("{}/loop", d));
+        assert_eq!(resolve_links(&format!("{}/loop", d), &mut Vec::new(), &mut 40), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// [+] A profile's font farm yields only the `share/fonts` directories of
+    /// the font packages, never a package's other files or an icon dir.
+    #[test]
+    fn farm_dirs_only_fonts() {
+        let r = format!("/nix/store/{}-dejavu-fonts-2.37", H);
+        let f = Farm::Fonts;
+        assert_eq!(
+            f.dir_of(&format!("{}/share/fonts/truetype/DejaVuSans.ttf", r)),
+            Some(format!("{}/share/fonts", r))
+        );
+        assert_eq!(f.dir_of(&format!("{}/share/icons/x", r)), None);
+        assert_eq!(f.dir_of(&format!("{}/bin/sudo", r)), None);
+        assert_eq!(f.dir_of("/usr/share/fonts/a.ttf"), None);
+        assert!(f.dir_ok(&format!("{}/share/fonts", r)));
+        assert!(!f.dir_ok(&format!("{}/share/icons", r)));
+        assert!(!f.dir_ok(&r));
     }
 
     #[test]

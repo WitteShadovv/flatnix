@@ -221,10 +221,19 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     if !s.clear_env {
         bw.env = env::filter_host_env(&env::host_env(), &profile.options.extra_env_passthrough, false);
     }
-    if let Some(la) = std::env::var("LOCALE_ARCHIVE").ok().filter(|_| !s.clear_env) {
-        match env::sandbox_locale_archive(&la, util::realpath) {
-            Some(r) => bw.set_env("LOCALE_ARCHIVE", &r),
-            None => bw.unset_env("LOCALE_ARCHIVE"),
+    // [+] The store roots to bind come from flatnix-spawn's own
+    // environment, never from the caller's `s.env` applied below: those
+    // would let the app choose a store root for its sub-sandbox.
+    let mut locale_roots: BTreeSet<String> = BTreeSet::new();
+    for k in env::LOCALE_ARCHIVE_VARS {
+        if let Some(la) = std::env::var(k).ok().filter(|_| !s.clear_env) {
+            match env::sandbox_locale_archive(&la, util::realpath) {
+                Some(r) => {
+                    locale_roots.extend(util::store_root(&r));
+                    bw.set_env(k, &r);
+                }
+                None => bw.unset_env(k),
+            }
         }
     }
     bw.set_env("PATH", &profile.command.path.join(":"));
@@ -290,14 +299,12 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             binds.extend(hc.closure_of(&root));
         }
     }
-    if let Some(la) = bw.env.get("LOCALE_ARCHIVE").cloned() {
-        if let Some(root) = util::store_root(&la) {
-            binds.insert(root);
-        }
-    }
+    let host_fonts = host_fonts(&h, &hc, &mut binds);
+    binds.extend(locale_roots);
     for p in &binds {
         add_store_bind(&mut bw, p, &binds);
     }
+    add_font_links(&mut bw, &host_fonts.links, &binds);
     let fhs_mode = profile.fhs.rootfs.is_some();
     add_root(&mut bw, &profile.fhs, &closure, s.caller_proc_root)?;
 
@@ -545,6 +552,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         false,
         &profile.options.wayland_security_context,
         false,
+        &mut None,
     )
     .map_err(Error::setup)?;
     let hd = sockets::HostDirs {
@@ -583,7 +591,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
 
     // ---- late sockets, fonts, GPU ----
     sockets::add_socket_args_late(&mut bw, shares, &h.real_rt);
-    add_font_args(&mut bw, &h);
+    add_font_args(&mut bw, &h, &host_fonts);
     for (host_path, real) in &gpu {
         bw.add(&["--symlink", real, host_path]);
     }
