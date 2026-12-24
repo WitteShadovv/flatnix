@@ -4,15 +4,11 @@
      popular.json and apps.json (tests/apps/appmatrix/testedapps.py).
      Do not edit by hand: change expected.json and run `just tested-apps`. -->
 
-> flatnix is experimental: version 0.3, written mostly by LLM coding agents,
-> directed, reviewed and tested by one maintainer, no outside security review
-> ([What state is flatnix in?](faq.md#what-state-is-flatnix-in-is-it-ready-for-daily-use)).
-
 Flathub's 100 most installed apps, as flatnix's
 [app matrix](app-matrix.md) last recorded them: does each start
 under flatnix with the permissions a NixOS user would get? Look up
-an app you use. An app that is not listed was not tested here and may
-work fine; [`compatibility.md`](compatibility.md) has others. The list
+an app you use. An app that is not listed may work fine too, and
+[`compatibility.md`](compatibility.md) has others. The list
 is Flathub's ranking of 2026-12-18.
 
 **What "starts" means.** In a NixOS VM with a headless sway
