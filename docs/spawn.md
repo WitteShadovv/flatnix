@@ -1661,7 +1661,7 @@ refuses the check's Spawn call at the proxy (§5.1); the app matrix showed
 that dialog on Steam's first start, and the evaluation warning about
 multi-arch FHS environments with access `none` (§5.1) names Steam then.
 The report marks Steam (`CHECK: Spawn access all but Spawn is off`; with
-Spawn on, the `all` `CHECK` of §5.1), and the first bullet of §2.4's
+Spawn on, the `all` `NOTE` of §5.1), and the first bullet of §2.4's
 warning covers it. The fix is
 `security.flatnix.spawn.interceptFlatpakPortal = true`.
 
@@ -2078,7 +2078,7 @@ file and unit (not flatpak's portal), unless the test enables
 | `vm-spawn` | mode A, the default (§10.2) |
 | `vm-spawn-intercept` | mode B (`interceptFlatpakPortal`) |
 | `eval-spawn-modes` | every row of §2.2's table, including the give-way row (no error, nothing wired, `spawn.available = false`, exactly one warning with every part of §2.4's text), the explicit `spawn.enable = true` error (`mkDefault true` included), `interceptFlatpakPortal` without `services.flatpak.enable` (warning, mode A), `realFlatpak` where it is not used (warning), and the `spawn.defaultAccess` warning (exactly one for `"all"`, none for `"none"` or `"sandbox"`; the report gets the level) |
-| `spawn-report` | the report of the give-way row: the Spawn line and one `CHECK` for the app with `apps.<name>.spawn = "sandbox"`. With Spawn on and `spawn.defaultAccess = "sandbox"`: the default access on the Spawn line, and exactly one `all` `CHECK` and one `allowUserNamespaces` `CHECK`, both on the app that sets them (§5.1) |
+| `spawn-report` | the report of the give-way row: the Spawn line and one `CHECK` for the app with `apps.<name>.spawn = "sandbox"`. With Spawn on and `spawn.defaultAccess = "sandbox"`: the default access on the Spawn line, and exactly one `all` `NOTE` and one `allowUserNamespaces` `CHECK`, both on the app that sets them (§5.1) |
 | `eval-home-manager-stub` | the two activation steps (warn, then remove the link; with an explicit `spawn.enable = true`: fail), the ignored settings and the `spawn.defaultAccess = "all"` warning |
 | `lib-tests` (`test_report_spawn_access`, `test_report_spawn_header`) | the report lines of §5.1: the `all` `NOTE` only from `apps.<name>.spawn`, the `allowUserNamespaces` `CHECK`, none for zypak, passthrough groups or Spawn off, and the default access on the Spawn line |
 | `spawn-host-portal-check` | the check step against a foreign service file and flatnix's own (path named verbatim, `&` included) |

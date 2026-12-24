@@ -249,8 +249,13 @@ The NixOS and Home Manager modules choose which packages are wrapped and
 refuse configurations that would weaken every sandbox.
 
 Invariants: a setuid `bwrap` is refused (I4); an `extraBinds` entry
-that exposes the whole host, the whole home, the runtime directory or a
-secret in it is refused at evaluation;
+that names the whole host, the whole home (`~/`), the runtime directory or
+one of a fixed list of its entries (instance data, the raw bus,
+accessibility and Wayland sockets, other apps' data) is refused at
+evaluation, which compares the text of the path; the launcher repeats the
+check on the resolved path at start. Other sockets in the runtime
+directory are not on the list: the report marks a bind of one with a
+`NOTE`;
 Spawn is wired only to a `flatpak-portal` without known escapes; a
 package is unwrapped only for a reason recorded in the report.
 

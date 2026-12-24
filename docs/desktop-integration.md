@@ -40,19 +40,19 @@ Spawn and follows the app's Spawn access
 
 Apps that add their own menu entries (browsers' "install as app",
 launchers for games or shortcuts) report that the portal refused, and need
-the option. The report marks an app that opts in with a `CHECK`. Leave the
+the option. The report marks an app that opts in with a `NOTE`. Leave the
 option off, and set it only for an app whose launchers you want.
 
 The launchers start the app only through the `flatpak` shim (below). While
 the shim is off, the build warns and names every app with the option, and
-the app's `CHECK` line says that the shim is off. Its launchers then reach
+the app's report line becomes a `CHECK` that says so. Its launchers then reach
 the real `flatpak`: they do not start, or they start an installed Flatpak
 of the same ID with that Flatpak's permissions
 ([security-tradeoffs.md §3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in)).
 Turn the shim on, or remove the option, to clear the warning. With
 standalone Home Manager and the default `flatpakShim.enable = null`, the
 activation warning about a host `flatpak` names these apps; the build does
-not warn and the `CHECK` line stays unchanged there, because the host
+not warn and the report line stays a `NOTE` there, because the host
 `flatpak` is found only at run time.
 
 Without the option, a session-bus `talk` or `own` grant that covers the

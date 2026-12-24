@@ -649,7 +649,8 @@ running app, but the diagnostics are still collected. The status is
     socket that is not the inode of the real `/run/user/1000/bus`, and an
     `xdg-dbus-proxy` runs in the app's cgroup;
   - X6 the Wayland socket inside the sandbox is a security-context socket
-    of flatnix, not sway's own socket;
+    of flatnix, not sway's own socket. An app that uses only X11 has no
+    such check;
   - X5 and X6 read `DBUS_SESSION_BUS_ADDRESS` and `WAYLAND_DISPLAY` from
     `/proc/<pid>/environ`. Chromium and Electron write their process
     title over that area, so for them the sockets at the standard paths

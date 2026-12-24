@@ -343,8 +343,8 @@ zypak and FHS mode add.
       "declaredIdsNotOwned": [],       // the package's other IDs that the profile does not let it own
                                        // (report CHECK with the --own-name grant, architecture.md 5.2)
       // "trayNameNotGranted": "<name>", the tray name a Chromium 150-152 host asks for and the profile
-                                       // refuses (report CHECK, troubleshooting.md); present only when
-                                       // the CHECK applies, absent otherwise
+                                       // refuses (report NOTE, troubleshooting.md); present only when
+                                       // the NOTE applies, absent otherwise
       "dependencyServices": [],        // session D-Bus services of directly linked packages that the profile
                                        // hides: [{ name, package }] (report CHECK, troubleshooting.md); needs
                                        // the reference graph, so the classification without one lists none
@@ -372,7 +372,7 @@ zypak and FHS mode add.
                                        // name is recorded as ""; null: not set
       "multiarch": null,               // multiarch seccomp filter on: {"from": [layers that granted it]}, e.g.
                                        // ["flathub:com.valvesoftware.Steam", "nix-fhs:multiarch"]; no socket-family
-                                       // filtering (report CHECK, docs/security-tradeoffs.md 1.3); null: off
+                                       // filtering (report NOTE, or CHECK with a nix- layer; docs/security-tradeoffs.md 1.3); null: off
       "userHomeGrants": [],            // writable home grants the configuration added: [{ grant, option }]
       "runtimeDirGrants": [],          // runtime-directory grants the configuration added, host and host-root
                                        // included: [{ grant, option }]. `option` names where the grant came
@@ -380,7 +380,7 @@ zypak and FHS mode add.
                                        // modules), "overrides.<key>.<sub>" or "flatnix.lib.wrapPackage argument
                                        // <sub>" (library callers), "apps.<key>.<sub>" without an origin
       "overrideDirGrants": [],         // read-write grants and extraBinds that reach ~/.local/share/flatnix/overrides
-                                       // (report CHECK with runtimeOverrides on, security-tradeoffs.md 4.7)
+                                       // (report NOTE with runtimeOverrides on, security-tradeoffs.md 4.7)
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
       "hostTheming": true,             // options.hostTheming of the profile (null for passthrough groups)
       "layers": ["flathub:org.gnome.TextEditor"],  // match.layers of the profile
@@ -420,7 +420,7 @@ zypak and FHS mode add.
                                        //  "program": "xterm-412/bin/.xterm-wrapped", "symbol": "XtOpenApplication", "setting": null}
         },
         "userGranted": false,          // the rewritten or denied X11 came from apps.<name>.permissions
-        "network": false,              // shared=network unconditionally; with landlock = off the report marks it (CHECK)
+        "network": false,              // shared=network unconditionally; with landlock = off the report marks it (NOTE)
         "withNetwork": false,          // X11 kept together with shared=network (signal scope only)
         "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
         "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable
@@ -862,8 +862,8 @@ Top-level keys of `report.json`:
 | `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the Spawn and database lines, then a `NOTE` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
 | `packages` | one entry per candidate package, with its decision, reason and groups. A package whose build fails has `decision: "error"`, the error as `reason` and no groups, except when `broadGrantsCheck` stops it: then it keeps its groups and `classified` holds the decision without the check (`"wrapped"`), and it stays in the lists below | one block per package, in the sections above |
 | `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `CHECK: not meaningfully sandboxed` (from the group's `hostGrants`, which also has those from other layers), writable whole-home grants `NOTE: write access to your home`, the others `NOTE`; the list is repeated at the end |
-| `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |
-| `runtimeDirGrants` | `[{ package, pname, appId, grants }]`: runtime-directory grants the configuration added | a `CHECK` section at the end |
+| `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a section at the end, with a `NOTE` |
+| `runtimeDirGrants` | `[{ package, pname, appId, grants }]`: runtime-directory grants the configuration added | a section at the end, with a `NOTE` |
 | `sharedAppIds` | `{ <appId>: [ package, ... ] }`: app IDs that sandboxed groups of more than one package use without a Flathub match | section `CHECK: one app ID for several packages` |
 | `unsandboxedComponents` | `[{ package, owner, evidence, desktopFiles? }]`: what stays unsandboxed because of a package-level signal (only with `desktopComponents = "unsandboxed"`); `desktopFiles` for a component started by launcher entries of another package | section `CHECK: Unsandboxed: desktop components` |
 | `sandboxedComponents` | `[{ package, owner, pname, evidence }]`: detected desktop components that are sandboxed (`desktopComponents = "sandboxed"`, the default); `pname` is the name for `exclude` that exempts one. `flatnix doctor` reads it | section `CHECK: Sandboxed: desktop components`, one line per component ending in `exempt: exclude = [ "<pname>" ]` |

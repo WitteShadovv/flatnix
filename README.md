@@ -249,7 +249,7 @@ see [`docs/configuration.md`](docs/configuration.md).
 | seccomp | none | Flatpak's filters | nixpak: not found; nix-bwrapper: ported from Flatpak's; jail.nix: your own filter | optional | yes |
 | D-Bus filtering | none | per bus name (Flatpak's rules) | per name and per method | per name (`--dbus-user=filter`) | per bus name |
 | Network | the host's | the host's, or none; opt-in per app, a private one through `pasta` | nixpak: on, `pasta` optional; nix-bwrapper: own namespace (its desktop preset shares the host's); jail.nix: none by default | the host's by default; `--net=none`, bridges or macvlan | the host's, or none |
-| X11 | the host's X server | the host's X server; withheld on Wayland unless the build finds the app needs it | nixpak: the host's; nix-bwrapper: an `xwayland-satellite` per sandbox; jail.nix: either | Xephyr, Xpra, Xvfb or untrusted Xorg | the host's X server; withheld on Wayland for `fallback-x11` apps |
+| X11 | the host's X server | the host's X server; withheld on Wayland unless the build finds the app needs it | nixpak: the host's; nix-bwrapper: an `xwayland-satellite` per sandbox; jail.nix: either | the host's X server; `--x11` runs the app in a Xephyr window | the host's X server; withheld on Wayland for `fallback-x11` apps |
 | Portal identity | none | Flatpak's `/.flatpak-info` and instance directory | a generated `/.flatpak-info` (nixpak, nix-bwrapper); not found (jail.nix) | not found | native |
 | Maturity | — | 0.3, experimental, mostly written by LLM agents, one maintainer, no outside review | nixpak since 2022, nix-bwrapper 2024, jail.nix 2025 | since 2014 | years of field use, outside security research |
 

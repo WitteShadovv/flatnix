@@ -1300,8 +1300,8 @@ follows.
 - **Default.** Not installed; a separate package or `tools.viewer`.
 - **Security trade-offs.** As long as it only prints Nix, it changes
   nothing. Writing override files makes it a way to widen sandboxes
-  without a rebuild; it then has to refuse host-escape grants, as the
-  override loader does
+  without a rebuild; it then has to refuse host-escape grants
+  itself, because the override loader applies them
   ([4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)),
   and run outside every sandbox. The override directory is already masked
   inside sandboxes. The entry belongs in section 4.

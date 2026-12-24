@@ -794,7 +794,7 @@ in
           full X11 access (it can read the screen and the keyboard and inject
           input) when it can also read ~/.Xauthority or $XAUTHORITY (home or
           host access). The report marks these apps
-          `CHECK: X11 withheld, but network + home access`.
+          `NOTE: X11 withheld, but network + home access`.
           The launcher warns at start when it finds a listener on TCP ports
           6000-6063.${lib.optionalString sshForwardsX11 ''
 

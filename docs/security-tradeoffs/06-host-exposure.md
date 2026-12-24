@@ -118,14 +118,14 @@ the fields of each entry.
   sandbox. Flathub's own narrow grants of such locations are applied too.
 - **Why.** Your configuration is trusted.
 - **Risk.** A way out of the sandbox, under Flatpak as under flatnix.
-- **Default.** Applied. The report marks with a `CHECK` every writable home
+- **Default.** Applied. The report marks with a `NOTE` every writable home
   grant and every runtime-directory grant that your
   `apps.<name>.permissions` or `extraBinds` add (`userHomeGrants` and
   `runtimeDirGrants` in `report.json`). Absolute paths under `/home`,
   `/root` and `/var/home`, and `/var` itself, count as home grants,
   whoever's home they are in; `/homework` does not. `host` and `host-root` count as runtime-directory grants in
   any mode, because they carry the runtime directory under
-  `/run/host/root` (6.2); their row shows the `NOTE: not meaningfully
+  `/run/host/root` (6.2); their row shows the `CHECK: not meaningfully
   sandboxed` of 6.2 in place of the home and runtime-directory lines.
   `extraBinds` refuses the sources `/`, `/run` and `/run/user`: they hold
   the runtime directory with the bookkeeping directories that `host`

@@ -1247,7 +1247,8 @@ reason.
 
   The reason starts with `host-escape grant`. The manifest lists the
   dropped grants as `escapeGrantsDropped` and the tray names kept as
-  `escapeTrayNamesKept`, and the report marks the group `CHECK`. Re-granting one with `apps.<name>.permissions` restores
+  `escapeTrayNamesKept`; the report marks the first with a `CHECK` and the
+  second with a `NOTE`. Re-granting one with `apps.<name>.permissions` restores
   Flatpak's behaviour for that app.
 
   *Trade-off.* What: these grants are dropped although the real Flathub
@@ -1936,12 +1937,13 @@ package's script.
   returns `EAFNOSUPPORT`. While the grant is in effect after the user's
   overrides the manifest has `fhs.multiarchFilter = true` and the report
   says `CHECK`; `apps.<name>.permissions = [ "--disallow=multiarch" ]`
-  removes it (32-bit programs then die of SIGSYS). The `CHECK` is not
+  removes it (32-bit programs then die of SIGSYS). The report line is not
   limited to FHS mode: whenever the filter is on after every layer, the
   group's `multiarch.from` lists the layers that granted it
   (`flathub:<id>`, `nix-overrides:<id>`, `nix-fhs:multiarch`,
   `apps.<name>.permissions`; a `--disallow=multiarch` drops the layers
-  before it) and the report names them in one `CHECK` per group
+  before it) and the report names them in one line per group, a `CHECK`
+  when a `nix-` layer granted it and a `NOTE` otherwise
   (security-tradeoffs.md 1.3). A Flathub entry's grant was written for
   Flathub's build; the nixpkgs build that receives it may be 64-bit
   only. The profile's `fhs`
@@ -2571,7 +2573,7 @@ interface (or without an interface) matches no rule: the proxy answers
 under `org.freedesktop.portal.*` later gets the portal interfaces only.
 The broadcast rule is Flatpak's. With `options.dynamicLauncher` the rules
 are Flatpak's (`org.freedesktop.portal.*=*`). The report marks every app
-that opts in with a `CHECK`.
+that opts in with a `NOTE`, or a `CHECK` while the `flatpak` shim is off.
 
 xdg-dbus-proxy lets every call through to a name the app may `talk` to
 (or `own`), and checks a call to a unique name against the rules of every

@@ -336,7 +336,8 @@ app gets X11.
 **The policy breaks apps that need X11 although they declare Wayland**
 (what `wayland` plus `x11` without `fallback-x11` means in Flatpak)
 whenever the detection cannot prove it. The report marks every rewritten
-app with a `CHECK`, and `apps.<name>.x11 = "flatpak"` gives it its X11
+app (with a `CHECK` when it found no Wayland code or did not search, or
+when you granted the X11; else with a `NOTE`), and `apps.<name>.x11 = "flatpak"` gives it its X11
 back; see [Apps that need X11](apps.md#apps-that-need-x11). Removing X11
 is effective against apps that share the network only where Landlock is
 in effect ([Landlock IPC scoping](#landlock-ipc-scoping)).
@@ -383,7 +384,7 @@ Without Landlock (an older kernel, Landlock not in `lsm=`, or
 server's abstract socket, as under Flatpak. X servers that accept local
 clients without a cookie (wlroots' Xwayland) then give it full X11 access.
 The launcher prints a warning on every such launch when `DISPLAY` names a
-local display, and the report has a `CHECK` for every app with the
+local display, and the report has a `NOTE` for every app with the
 network and `landlock = "off"`.
 
 What happens without Landlock depends on the X11 policy:

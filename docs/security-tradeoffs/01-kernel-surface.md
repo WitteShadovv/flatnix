@@ -272,12 +272,14 @@ the fields of each entry.
   with the network refuses to start without Landlock: `auto` acts as
   `require` (exit 126).
 
-  The report marks every app and every CLI sandbox that shares the
-  network and has `landlock = "off"` with a `CHECK`. A conditional grant
+  The report marks every app that shares the network and has
+  `landlock = "off"` with a `NOTE` (the same as under Flatpak), and every
+  such CLI sandbox on the host's network namespace with a `CHECK`. A
+  conditional grant
   (`--share-if=network:<condition>`) counts when its condition can hold
   at a launch. For an app whose X11 the policy
-  withheld, that `CHECK` names the X server's abstract socket. An app
-  without the network gets no `CHECK`: it has its own network namespace,
+  withheld, that `NOTE` names the X server's abstract socket. An app
+  without the network gets neither: it has its own network namespace,
   so the host's abstract sockets are out of its reach with or without
   Landlock.
 
@@ -313,7 +315,7 @@ the fields of each entry.
   Standalone Home Manager cannot see the kernel. There the launcher's
   warning at each launch is the signal on a 6.12 or later kernel; on an
   older kernel only `FLATNIX_DEBUG=1` shows that Landlock is not in use,
-  and the report's per-app `CHECK` lines for `landlock = "off"` remain.
+  and the report's per-app `NOTE` lines for `landlock = "off"` remain.
 - **Who is affected.** Hosts with kernels older than 6.12 or without
   Landlock enabled; 2593 Flathub apps share the network. On a 6.12 or
   later host without Landlock, every launch warns until Landlock is
@@ -335,7 +337,7 @@ the fields of each entry.
   accepts the risk above. Otherwise set `apps.<name>.landlock = "off"`
   only for an app that needs the abstract sockets of the host or of its
   own other instances. If it shares the network, the report then lists it
-  with a `CHECK`. A CLI sandbox with `network`, such as a coding agent
+  with a `NOTE`. A CLI sandbox with `network`, such as a coding agent
   that runs commands from what it reads, is where a reachable X server
   matters most: on a host whose kernel has Landlock, set
   `cli.<name>.landlock = "require"` for it, so that it never runs without
@@ -349,7 +351,7 @@ the fields of each entry.
   not. The dry run
   (`flatnix-run --profile <profile> --print-bwrap-args=json -- true`)
   shows the plan as `"landlock": {"abi": N, "scoped": [...]}`, or `null`
-  without it. `system.build.flatnixReport` lists the `CHECK` lines above.
+  without it. `system.build.flatnixReport` lists the lines above.
 - **Recommended.** Linux 6.12 or later with Landlock enabled (on NixOS the
   default `security.lsm` includes it) and `landlock = "auto"`. Use
   `"require"` on hosts where you want a guarantee, and
@@ -428,10 +430,12 @@ the fields of each entry.
   flatnix-only `NETLINK_NETFILTER` and x_tables rules for the app's own
   network namespace; the io_uring rules stay.
 - **Default.** The filter is on when a layer above grants it and no later
-  layer removes it. Whenever it is on, the report says `CHECK` once for the
-  app and names the layers that granted it, for example `granted by:
+  layer removes it. Whenever it is on, the report has one line for the
+  app that names the layers that granted it, for example `granted by:
   flathub:org.libretro.RetroArch` or `granted by:
-  flathub:com.valvesoftware.Steam, nix-fhs:multiarch`. The manifest
+  flathub:com.valvesoftware.Steam, nix-fhs:multiarch`. It is a `NOTE` when
+  only Flathub or your configuration granted it, and a `CHECK` when
+  flatnix's own data did (a `nix-` layer). The manifest
   records the same list as the group's `multiarch.from`.
 
   When no layer grants the filter outright, the build looks for
@@ -494,7 +498,7 @@ the fields of each entry.
   run, because the grant also turns off socket-family filtering and
   allows `modify_ldt`.
 - **Recommended.** `apps.<name>.permissions = [ "--disallow=multiarch" ]`
-  for every package that runs no 32-bit code, FHS or not. The `CHECK`
+  for every package that runs no 32-bit code, FHS or not. The line
   then disappears. `apps.<name>.permissions = [ "--allow=multiarch" ]`
   only for a flagged package whose 32-bit programs you use.
 - **Evidence.** [buildFHSEnv packages](../apps.md#buildfhsenv-packages);
@@ -511,7 +515,7 @@ the fields of each entry.
   `vm-fhs-env`, which runs a 32-bit program and, with
   `--disallow=multiarch`, sees it exit with status 159 while the 64-bit
   `ldconfig` still builds the cache; the lib checks `multiarch-report` (a
-  package matched to a Flathub entry with `multiarch` gets the `CHECK`
+  package matched to a Flathub entry with `multiarch` gets the `NOTE`
   with `flathub:<id>`, `--disallow=multiarch` removes it, single-arch
   packages get none), `compat32-report` (the `CHECK` names a dynamically
   linked 32-bit program, names the condition of `--allow-if=multiarch`,

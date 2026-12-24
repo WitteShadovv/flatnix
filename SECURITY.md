@@ -42,8 +42,14 @@ in [flatnix and Flatpak](docs/flatpak-comparison.md#threat-model).
   compositor, your Nix configuration, and every other process running as
   your user.
 - **Goal:** an app gets about the confinement it would have as the Flathub
-  Flatpak of the same app, never more. Flathub grants that run code on the
-  host are not applied unless you grant them yourself.
+  Flatpak of the same app. Where flatnix gives more by default (read-only
+  host theming, [6.1](docs/security-tradeoffs/06-host-exposure.md), and the
+  fonts in your Nix profiles, 6.10), the security trade-offs list it. A
+  finite list of Flathub grants that run code on the host is never applied
+  unless you grant them yourself. Broad grants such as `home` and `host`,
+  which also allow it, are applied as in Flatpak when the app ID is
+  confirmed
+  ([4.2 and 4.3](docs/security-tradeoffs/04-identity-permissions-and-data.md)).
 
 ## In scope
 

@@ -73,7 +73,7 @@ time.
 | D-Bus filtering | `xdg-dbus-proxy`, Flatpak's rules | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy`, per name and per method | `xdg-dbus-proxy` (`--dbus-user=filter`) | `xdg-dbus-proxy` |
 | Portal identity | Flatpak's full `/.flatpak-info` and instance directory; Wayland security context where the compositor offers it (not GNOME) | a generated `/.flatpak-info`; no Wayland security context | a minimal `/.flatpak-info`; no Wayland security context | not found | not found | native |
 | `/nix/store` | only the app's closure | the whole store by default; closure only as an option | the whole store | only the closure | the host filesystem, narrowed by the profile | none, except through `filesystems=host` |
-| X11 | the host's X server; hidden from apps that also speak Wayland, for apps with network access only on Linux 6.12+ with Landlock | the host's X server | a separate `xwayland-satellite` per sandbox | the host's X server, or `xwayland-satellite` inside the jail | Xephyr, Xpra, Xvfb or Xorg's untrusted mode | the host's X server; withheld on Wayland only for `fallback-x11` |
+| X11 | the host's X server; hidden from apps that also speak Wayland, for apps with network access only on Linux 6.12+ with Landlock | the host's X server | a separate `xwayland-satellite` per sandbox | the host's X server, or `xwayland-satellite` inside the jail | the host's X server; `--x11` runs the app in a Xephyr window | the host's X server; withheld on Wayland only for `fallback-x11` |
 | Network | the host's network namespace, or none; opt-in per app, a private namespace through `pasta` | on by default; `pasta` for a separate network stack | own namespace by default; the desktop preset shares the host's | none by default | `--net=none` or bridged/macvlan interfaces | the host's network namespace, or none |
 | setuid | no setuid helper; refuses a setuid bwrap; nothing inside gains privileges | unprivileged bwrap | unprivileged bwrap | unprivileged bwrap | firejail itself is setuid root | no setuid inside the sandbox |
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; use the wrapped package yourself | none; use the wrapped package yourself | none | `wrappedBinaries` | `services.flatpak` |
@@ -144,7 +144,7 @@ grants what you configure.
 | An app tries to | plain nixpkgs | flatnix | nixpak, nix-bwrapper, jail.nix | `programs.firejail` | Flatpak |
 |---|---|---|---|---|---|
 | read `~/.ssh` or other files in your home | can | only with a `home` or `host` grant (32 of the 80 of the 100 most installed apps that could be measured); see below for agent sockets | only what you bind | not checked | only with a `home` or `host` grant |
-| read other apps' input and windows through X11 | can, on an X server | an app with X11 can; hidden from more apps than under Flatpak, for apps with network access only with Landlock; an X server on TCP stays reachable | nixpak: the host's X server if you bind it; nix-bwrapper and jail.nix's `xwayland` combinator: a separate X server per sandbox | can, unless you use `--x11=xephyr`, `xpra`, `xvfb` or `xorg` | an app with `--socket=x11` can |
+| read other apps' input and windows through X11 | can, on an X server | an app with X11 can; hidden from more apps than under Flatpak, for apps with network access only with Landlock; an X server on TCP stays reachable | nixpak: the host's X server if you bind it; nix-bwrapper and jail.nix's `xwayland` combinator: a separate X server per sandbox | can, unless you use `--x11` (Xephyr) together with a network namespace (`--net=…`) | an app with `--socket=x11` can |
 | call D-Bus services | every name, unfiltered | filtered by bus name with Flatpak's rules; host-escape names from Flathub are not applied | filtered by name and method, as you configure | with `--dbus-user=filter` | filtered by bus name |
 | exploit a kernel bug | can | shared kernel; Flatpak's seccomp filter; io_uring allowed by default | shared kernel; nix-bwrapper has a seccomp filter, nixpak none was found, jail.nix none by default | shared kernel; `--seccomp` filter; firejail itself is setuid root | shared kernel; seccomp filter |
 | send your data over the network | can | about 85 % of the popular apps measured have the host's network, as under Flatpak ([`confinement.md`](confinement.md#summary)); a private namespace without loopback or LAN is opt-in | as you configure; nixpak: on by default | not checked for the default; `--net=none` turns it off | apps with `--share=network` can |
@@ -394,8 +394,10 @@ read the input of every other X11 app on that server.
   ([unsafe-x11.nix][jn-x11]).
 - **nixpak**: `sockets.x11` binds the host's X11 sockets
   ([bubblewrap.nix][np-bwrap]).
-- **firejail**: `--x11=xephyr`, `xpra`, `xvfb` or `xorg`
-  ([firejail(1)][fj-man]).
+- **firejail**: `--x11` starts a Xephyr server for the sandbox. It needs a
+  network namespace to close the host's abstract X socket. `--x11=xorg` and
+  `--x11=xvfb` need a build option that nixpkgs does not set
+  ([firejail(1)][fj-man], [RELNOTES][fj-relnotes]).
 - **Flatpak**: the host's X server for `--socket=x11`, and for
   `--socket=fallback-x11` the socket is mounted only without a Wayland
   session; network access still reaches abstract sockets such as the X

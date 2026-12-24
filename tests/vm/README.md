@@ -1102,7 +1102,7 @@ their path sockets.
 `x11 = "deny"` with the network: `denynet` gets both scopes and `EPERM` for
 `@/tmp/.X11-unix/X5`; `denyoff` (`landlock = "off"`) reaches it, its
 launcher warns that the X server's abstract socket stays reachable and the
-report has `CHECK: X11 withheld, but landlock = off` (also for the default
+report has `NOTE: X11 withheld, but landlock = off` (also for the default
 policy's `off` app; no warning without a local `DISPLAY`).
 
 TCP X displays (a documented limit): a second Xwayland `:6 -listen tcp` with
@@ -1110,7 +1110,7 @@ the same cookie file; `denynet` and `denyhome` (`x11 = "deny"`, network,
 `--filesystem=home`) get `EPERM` for `@/tmp/.X11-unix/X6` but reach
 `127.0.0.1:6006`; `denyhome` reads the cookie and `xdpyinfo -display
 127.0.0.1:6` works, `denynet` is refused by the X server; only `denyhome`
-has `CHECK: X11 withheld, but network + home access` in the report.
+has `NOTE: X11 withheld, but network + home access` in the report.
 The launcher warns at start: no warning while nothing listens on ports
 6000-6063 (`:5` has `-nolisten tcp`); with `:6` up, `denynet` and
 `denyhome` get "an X server listens on TCP … :6006 (display :6)" and

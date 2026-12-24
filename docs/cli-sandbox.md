@@ -75,8 +75,8 @@ comes from the options you set.
 > calls such tools on every `cd`. Whatever the tool writes there runs
 > outside the sandbox. By default flatnix makes the well-known files
 > read-only at the project root ([`protectHostExecuted`](#files-your-host-runs-by-itself-protecthostexecuted)),
-> but no list covers files the tool adds, nor repositories below the
-> project root ([What the tool can still do](#what-the-tool-can-still-do)).
+> but no list covers files the tool adds, nor repositories more than one
+> level below the project root ([What the tool can still do](#what-the-tool-can-still-do)).
 
 ### Choosing the project directory
 
@@ -397,8 +397,8 @@ limited to one project.
 The project is writable, and programs on the host run some project files
 by themselves. By default the well-known ones at the project root are
 read-only (`protectHostExecuted`, §5.4). This is the one built-in list and
-the one exception to §2. Files the tool adds, and repositories below the
-project root, are not covered (§4.3).
+the one exception to §2. Files the tool adds, and repositories more than
+one level below the project root, are not covered (§4.3).
 
 Out of scope: sandboxing every terminal program by default, network
 filtering by destination (§10), and macOS.
@@ -1596,8 +1596,10 @@ Priority only decides inside one profile. On NixOS the per-user profiles
 Home Manager's `useUserPackages`), `~/.nix-profile` and
 `~/.local/state/nix/profile` come before `/run/current-system/sw` on
 `PATH`. So an unwrapped copy of the tool there, or in `~/.local/bin`, runs
-instead of the sandbox wrapper, without a warning: flatnix cannot see
-every place a user installs programs.
+instead of the sandbox wrapper. The NixOS module warns about the copies it
+can see in the configuration, and `flatnix check` lists those that come
+first on your `PATH`. flatnix cannot see every place a user installs
+programs.
 
 - **Who is affected:** a user who installs the tool both as a NixOS
   `security.flatnix.cli` entry and in a per-user profile (for example a

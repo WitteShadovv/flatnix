@@ -65,8 +65,10 @@ command-line sandboxes' own model in [cli-sandbox.md
   4.1](security-tradeoffs/04-identity-permissions-and-data.md#41-the-flathub-database-trust-model),
   [4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
 - **Goal:** an app gets about the confinement it would have as the
-  Flathub Flatpak of the same app, and never more access than that
-  unless the user grants it. A package must not get
+  Flathub Flatpak of the same app. Where flatnix gives more by default
+  (read-only host theming,
+  [6.1](security-tradeoffs/06-host-exposure.md), and the fonts in the
+  user's Nix profiles, 6.10), the security trade-offs list it. A package must not get
   code run outside the sandbox through the files it ships, and must not
   pick its own identity or permissions beyond the rules in
   [What a package can claim](flatpak-comparison.md#what-a-package-can-claim).

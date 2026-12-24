@@ -1280,8 +1280,8 @@ for a relaunch gets exit status 125, with an error that names
 `spawn = "all"`.
 
 Grant Spawn per app. The report marks every app with
-`apps.<name>.spawn = "all"` with a `CHECK`, and every app that combines
-Spawn with `allowUserNamespaces` with another, because its requests that
+`apps.<name>.spawn = "all"` with a `NOTE`, and every app that combines
+Spawn with `allowUserNamespaces` with a `CHECK`, because its requests that
 join the app's pid namespace are refused. `spawn.defaultAccess = "all"`
 gives an evaluation warning, and the report's Spawn line names any
 default access other than `none`
@@ -1388,7 +1388,7 @@ repository:
 # configuration.nix
 let
   flatnix = fetchTarball {
-    url = "https://github.com/WitteShadovv/flatnix/archive/v0.1.0.tar.gz";
+    url = "https://github.com/WitteShadovv/flatnix/archive/v0.3.2.tar.gz"; # use the latest release
     # sha256 = "...";  # pin it: Nix prints the hash on the first build
   };
 in

@@ -272,7 +272,7 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   or serve X over TCP; if it does, set `warnHostX11Exposure = false` and
   rely on the launch-time warning. If an app prints the launch-time
   warning, stop the listener (see Recommended) or narrow that app's home
-  access or network. The report's `CHECK` lists the apps that would get
+  access or network. The report's `NOTE` lists the apps that would get
   full X11 if a listener appeared.
 - **Recommended.** Do not let the X server listen on TCP (the default of
   current Xorg and Xwayland), and do not forward X11 over ssh on a host
@@ -544,6 +544,6 @@ display, or that did not get X11 through `fallback-x11`, do not scan.
   (with the option set, an FHS app that declares Wayland and X11 gets
   `x11 = "flatpak"` in its profile, reaches X11 on a Wayland session and
   on one without Wayland, and its report line carries the `X11 kept
-  (fhs.x11 = declared)` CHECK; an FHS app with
+  (fhs.x11 = declared)` NOTE; an FHS app with
   `apps.<name>.x11 = "wayland-preferred"` and a non-FHS app of the same
   shape still lose X11 on a Wayland session).
