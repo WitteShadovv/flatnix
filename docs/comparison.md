@@ -17,7 +17,7 @@ The comparison with Flatpak alone, feature by feature, is in
 ## Status of flatnix
 
 flatnix is experimental. Its first release, 0.1.0, came out in December
-2026, and 0.2 and 0.3 followed within days. It has had no outside security
+2026, and 0.2 to 0.4 followed within days. It has had no outside security
 review ([releasing.md](releasing.md#11-version-numbers)). It was
 written mostly by LLM coding agents, directed, reviewed and tested by one maintainer. Until 1.0 a minor release may change options and defaults.
 Weigh that against the years of use behind Flatpak and firejail, and the
@@ -79,7 +79,7 @@ time.
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; use the wrapped package yourself | none; use the wrapped package yourself | none | `wrappedBinaries` | `services.flatpak` |
 | CLI and TUI tools | opt-in, `security.flatnix.cli.<name>` | yes | yes (devshell preset) | yes | yes | Flatpak apps only |
 | Licence | GPL-3.0-or-later | EUPL-1.2 | GPL-3.0 | GPL-3.0 | GPL-2.0 | LGPL-2.1-or-later (nix-flatpak: Apache-2.0) |
-| Maturity | 0.3, experimental, one maintainer, mostly written by LLM agents, first release 2026-12, no outside security review | since 2022 | since 2024, semantic-version releases | since 2025 | first release 2014 | years of field use |
+| Maturity | 0.4, experimental, one maintainer, mostly written by LLM agents, first release 2026-12, no outside security review | since 2022 | since 2024, semantic-version releases | since 2025 | first release 2014 | years of field use |
 
 Each row is explained below, with sources.
 
@@ -97,7 +97,7 @@ Read this before you choose flatnix.
   years of use, a CVE process and 35 CVEs handled in its NEWS, most of
   them reported by outside researchers
   ([Maturity](flatpak-comparison.md#summary) in the Flatpak comparison); firejail has been released
-  since 2014 and nixpak developed since 2022. flatnix is at 0.3, was
+  since 2014 and nixpak developed since 2022. flatnix is at 0.4, was
   written mostly by LLM coding agents, directed, reviewed and tested by one maintainer, and has had no
   outside review ([Status of flatnix](#status-of-flatnix)).
 - **Nothing to break (plain nixpkgs).** An unsandboxed app has no
@@ -468,8 +468,8 @@ read the input of every other X11 app on that server.
 
 ### Maintainers, licence, maturity
 
-- **flatnix**: version 0.3, experimental, first release
-  0.1.0 in December 2026 with 0.2 and 0.3 within days, no outside
+- **flatnix**: version 0.4, experimental, first release
+  0.1.0 in December 2026 with 0.2 to 0.4 within days, no outside
   security review, written mostly by LLM coding agents, directed, reviewed and tested by one maintainer ([Status of flatnix](#status-of-flatnix)).
   The VM tests run on x86_64 only; aarch64 is built but has not been run
   on hardware ([Platforms and NixOS releases](compatibility.md#platforms-and-nixos-releases); [Summary](flatpak-comparison.md#summary) in the Flatpak comparison).
@@ -510,7 +510,7 @@ rows are the same.
 | NixOS `programs.*` modules | packages those modules add to `environment.systemPackages` are wrapped | none; a flake-parts module that builds wrapped programs | `programs.sbox` installs the command | every NixOS module works inside the guest |
 | CLI and TUI tools | opt-in, `security.flatnix.cli.<name>` | yes, its main use | yes, its main use | yes, inside the guest |
 | Licence | GPL-3.0-or-later | GPL-3.0 | MIT (stated in the README) | MIT |
-| Maturity | 0.3, experimental, one maintainer, mostly written by LLM agents, first release 2026-12, no outside security review | since 2025, no releases | since 2026, no releases, NixOS VM tests | since 2021, last tagged release 0.5.0 in 2024 |
+| Maturity | 0.4, experimental, one maintainer, mostly written by LLM agents, first release 2026-12, no outside security review | since 2025, no releases | since 2026, no releases, NixOS VM tests | since 2021, last tagged release 0.5.0 in 2024 |
 
 ### sandnix
 

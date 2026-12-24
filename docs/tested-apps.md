@@ -4,7 +4,7 @@
      popular.json and apps.json (tests/apps/appmatrix/testedapps.py).
      Do not edit by hand: change expected.json and run `just tested-apps`. -->
 
-> flatnix is experimental: version 0.3, written mostly by LLM coding agents,
+> flatnix is experimental: version 0.4, written mostly by LLM coding agents,
 > directed, reviewed and tested by one maintainer, no outside security review
 > ([What state is flatnix in?](faq.md#what-state-is-flatnix-in-is-it-ready-for-daily-use)).
 

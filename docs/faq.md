@@ -49,9 +49,9 @@ explanation.
 
 ## What state is flatnix in? Is it ready for daily use?
 
-It is at version 0.3, experimental, and has had no
+It is at version 0.4, experimental, and has had no
 outside security review. The first release, 0.1.0, was in December 2026,
-and 0.1 to 0.3 came within a few days of each other ([README](../README.md#status-and-limits)). Its code,
+and 0.1 to 0.4 came within a few days of each other ([README](../README.md#status-and-limits)). Its code,
 tests and documentation were written mostly by LLM coding agents, directed, reviewed and tested by one maintainer. Read
 it as you would any young security tool with a single maintainer: the tests
 and the trade-off pages say what is checked, and nothing more is claimed
