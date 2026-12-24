@@ -297,8 +297,8 @@ in
               check("does not support security_context_manager_v1" in err, f"userns + auto: not the Unavailable path:\n{err[-3000:]}")
               check("Using ordinary Wayland socket, without security context" in err, f"userns + auto: no raw socket:\n{err[-3000:]}")
               check(err.count(USERNS_WARNING) == 1, f"userns + auto: {err.count(USERNS_WARNING)} warnings:\n{err[-3000:]}")
-              check(f"flatnix-run[{APP}]: warning: {USERNS_WARNING}; a compromised app can hide or forge its app ID" in err, f"userns + auto: wrong warning:\n{err[-3000:]}")
-              check('set wayland.securityContext = "require" to refuse' in err, f"userns + auto: no advice:\n{err[-3000:]}")
+              check(f"flatnix-run[{APP}]: warning: {USERNS_WARNING}. A compromised app can hide or forge its app ID" in err, f"userns + auto: wrong warning:\n{err[-3000:]}")
+              check('Set wayland.securityContext = "require" to refuse' in err, f"userns + auto: no advice:\n{err[-3000:]}")
               # next to, not instead of, the privileged-globals warning
               check(warned_globals(err) == exposed, f"userns + auto: privileged-globals warning changed:\n{err[-3000:]}")
               got = wl_globals(out)

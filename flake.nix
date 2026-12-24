@@ -100,7 +100,7 @@
               echo "/dev/kvm is missing or not writable (no virtualisation, or you are not in" >&2
               echo "the kvm group): the VM runs emulated, which takes minutes to boot." >&2
             fi
-            echo "Booting. A QEMU window opens; the session logs in by itself." >&2
+            echo "Booting. A QEMU window opens and the session logs in by itself." >&2
             echo "Stop the VM: sudo poweroff in it (password demo), or close its window." >&2
             cd "$dir"
             # The VM's disk, and its /tmp/xchg share, go to $dir. SHARED_DIR

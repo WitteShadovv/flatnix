@@ -2384,7 +2384,7 @@ in
       flatpakPortalPackage = mkOption (
         {
           type = types.package;
-          description = "Provides `libexec/flatpak-portal` for flatnix's own portal unit (`flatnix-flatpak-portal.service`; not used with `interceptFlatpakPortal` on NixOS).";
+          description = "Provides `libexec/flatpak-portal` for flatnix's own portal unit (`flatnix-flatpak-portal.service`). Not used with `interceptFlatpakPortal` on NixOS.";
         }
         // dflt [ "spawn" "flatpakPortalPackage" ] pkgs.flatpak "pkgs.flatpak"
       );

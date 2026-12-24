@@ -4,7 +4,7 @@
 #   wrap                               builder of the wrapper derivation ($NIX_ATTRS_JSON_FILE)
 #   wrap-cli                           builder of a cli sandbox wrapper (docs/cli-sandbox.md 6.4)
 #   classify --attrs <attrs.json>      classification JSON on stdout, nothing written
-#   parse-finish-args [--] <arg>...    one context layer as JSON; exit 2 on invalid args
+#   parse-finish-args [--] <arg>...    one context layer as JSON, exit 2 on invalid args
 #   check-profile [--schema S] <profile.json>...   semantic (+ JSON Schema if available) validation
 #   report                             builder of the report derivation ($NIX_ATTRS_JSON_FILE)
 #   cli-report                         builder of the cli report section (docs/cli-sandbox.md 6.1)

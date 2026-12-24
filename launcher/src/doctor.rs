@@ -509,7 +509,7 @@ pub fn lsm_item(h: &dyn Host) -> Item {
             _ => "AppArmor active".into(),
         });
     }
-    let mut detail = parts.join("; ");
+    let mut detail = parts.join(". ");
     if let Some(l) = &list {
         detail.push_str(&format!(" (LSMs: {})", l));
     }

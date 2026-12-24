@@ -44,7 +44,7 @@ of an installed app (gnome-text-editor). `flatnix list` shows them.
 ";
 
 const HELP_EXTRA: &str = "
-  list     the flatnix apps installed for you (from the app indexes);
+  list     the flatnix apps installed for you (from the app indexes). Its
            columns: name,application,version,branch,arch,runtime,ref,installation,profile
   info     an app's summary. --show-permissions prints the permissions a
            launch applies (as `flatpak info --show-permissions`), and

@@ -675,7 +675,7 @@ pub fn reports(dirs: &[String], store_dir: &str, json: bool, warn: &mut dyn FnMu
             continue;
         }
         let Some(real) = util::realpath(&p).filter(|r| shim::in_store_dir(store_dir, r) && util::is_regular(r)) else {
-            warn(format!("{} is not a file in {}; skipped", p, store_dir));
+            warn(format!("{} is not a file in {}. Skipped", p, store_dir));
             continue;
         };
         match std::fs::read_to_string(&real) {

@@ -910,7 +910,7 @@ in
         {
           assertion = !(sysctlIsZero "user.max_user_namespaces");
           message = ''
-            security.flatnix: `boot.kernel.sysctl."user.max_user_namespaces"` is 0;
+            security.flatnix: `boot.kernel.sysctl."user.max_user_namespaces"` is 0, so
             bubblewrap cannot create its user namespace.
           '';
         }
@@ -960,7 +960,7 @@ in
         ++ lib.optional (foreignSystemPackagesDecls != [ ]) ''
           security.flatnix: `environment.systemPackages` is also re-declared in
           ${lib.concatMapStringsSep ", " toString foreignSystemPackagesDecls}.
-          flatnix hooks this option with `apply`; a second `apply` makes evaluation
+          flatnix hooks this option with `apply`. A second `apply` makes evaluation
           fail with "is already declared". If that module wraps or replaces
           packages, check that both transformations compose as intended.
         ''
@@ -1017,11 +1017,12 @@ in
         ++ lib.optional (excludedApps != [ ]) ''
           security.flatnix: these installed packages are left UNSANDBOXED by the
           built-in exclude list (editors/IDEs, FHS game launchers, system
-          administration tools; Flathub ships most such apps sandboxed):
+          administration tools):
             ${lib.concatStringsSep ", " excludedApps}
-          Editors and launchers can be sandboxed by adding them to
-          `security.flatnix.extraPackagesToWrap` (administration tools usually
-          need the system bus or devices and do not work sandboxed). Add them to
+          Flathub ships most such apps sandboxed. Editors and launchers can be
+          sandboxed by adding them to `security.flatnix.extraPackagesToWrap`
+          (administration tools usually need the system bus or devices and do
+          not work sandboxed). Add them to
           `security.flatnix.exclude` to acknowledge and silence this warning.
         ''
         ++ lib.optional (selfOptOuts != [ ]) ''
@@ -1129,7 +1130,7 @@ in
           one. It boots without Landlock: sandboxes with landlock = "auto" lose
           the abstract-socket and signal scopes, so apps with the network reach
           the host's abstract unix sockets (X server, other sandboxes, legacy
-          D-Bus or IBus); sandboxes with landlock = "require", and apps with
+          D-Bus or IBus). Sandboxes with landlock = "require", and apps with
           x11 = "deny" and the network, refuse to start. Add "landlock" to
           `security.lsm`, or to your own lsm= when it comes last
           (docs/security-tradeoffs.md 1.2).

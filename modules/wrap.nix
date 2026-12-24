@@ -1071,8 +1071,8 @@ in
   '';
   unmatchedExcludesAdvice = report: ''
     An entry still applies to a package of that name that the configuration
-    passes to `security.flatnix.wrapPackage` outside the package lists;
-    evaluation cannot always see that. If that is not the case, use the
+    passes to `security.flatnix.wrapPackage` outside the package lists.
+    Evaluation cannot always see that. If that is not the case, use the
     package name shown in `${report}`.
   '';
 
@@ -1369,7 +1369,7 @@ in
         if progs != [ ] then
           lib.concatMapStringsSep "\n" (
             pr:
-            "${pr.option}.enable installs a build of ${c.pname} of its own. Keep that one and remove ${c.pname} from ${where}; to install another build of it, set ${pr.option}.package to that build instead of listing it."
+            "${pr.option}.enable installs a build of ${c.pname} of its own. Keep that one and remove ${c.pname} from ${where}. To install another build of it, set ${pr.option}.package to that build instead of listing it."
           ) progs
         else
           "Keep one of them. Packages with one package name (${c.pname}) share security.flatnix.apps.${nixAttr c.pname}. To keep more than one, install the others under a package name of their own, e.g. (<package> // { pname = \"${c.pname}-<variant>\"; }), and set security.flatnix.apps.\"${c.pname}-<variant>\".appId to an app ID of its own.";
@@ -1751,8 +1751,8 @@ in
       where the app reads it${
         if fixes != [ ] then ", for example\n  ${lib.concatStringsSep "\n  " fixes}\n" else " "
       }(for a file in the home, a grant of its directory is not enough: Home
-      Manager's links lead into the store, which the sandbox does not show;
-      the file's directory must exist in ~/.var/app/<appId>/config).
+      Manager's links lead into the store, which the sandbox does not show.
+      The file's directory must exist in ~/.var/app/<appId>/config).
       This does not suit files the app writes itself, such as a browser
       profile. See "A sandboxed app ignores my configuration" in
       docs/troubleshooting.md, and docs/security-tradeoffs.md 4.20. Set `security.flatnix.warnIgnoredConfig = false` to silence this.

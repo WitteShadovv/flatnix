@@ -176,7 +176,7 @@ pub const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// no place to suggest it (docs/cli-sandbox.md 5.9 has it with its warning).
 pub fn refusal(name: &str, why: &str) -> String {
     format!(
-        "allowNixDaemon: {}; refusing to start cli.{} without its untrusted Nix daemon proxy: \
+        "allowNixDaemon: {}. Refusing to start cli.{} without its untrusted Nix daemon proxy: \
          check that the host's nix-daemon is running (systemctl status nix-daemon.socket), that \
          bubblewrap can create user and network namespaces here, and see FLATNIX_DEBUG=1 for the \
          proxy's command line and errors (docs/cli-sandbox.md 5.9)",

@@ -423,7 +423,7 @@ mod tests {
         assert_eq!(
             m,
             "X11 is not granted (x11 = deny), but an X server listens on TCP 0.0.0.0:6006, [::]:6006 \
-             (display :6); this app shares the host network and can reach it, and with home access it \
+             (display :6), this app shares the host network and can reach it, and with home access it \
              can read the X authority cookie (docs/security-tradeoffs.md 2.2)"
         );
         let weak = Exposure {

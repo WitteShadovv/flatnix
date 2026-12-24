@@ -547,7 +547,7 @@ mod tests {
         assert!(e.msg.contains("not a file in the Nix store"), "{}", e.msg);
         let e = find_profile("org.example.Other", &dirs, &|_| true).unwrap_err();
         assert!(
-            e.msg.starts_with("no flatnix app org.example.Other is installed;"),
+            e.msg.starts_with("no flatnix app org.example.Other is installed."),
             "{}",
             e.msg
         );

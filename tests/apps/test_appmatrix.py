@@ -3515,10 +3515,10 @@ class ConfinementTest(unittest.TestCase):
             "viewer-1.0: wrapped",
             "    NOTE: narrowed: the old CHECK: text",
             "    CHECK: X11 app: can read input",
-            "    (CHECK: system component; x)",
+            "    (CHECK: system component. x)",
         ]
         checks, notes = confinement.marks(lines)
-        self.assertEqual(checks, ["CHECK: X11 app: can read input", "(CHECK: system component; x)"])
+        self.assertEqual(checks, ["CHECK: X11 app: can read input", "(CHECK: system component. x)"])
         self.assertEqual(notes, ["NOTE: narrowed: the old CHECK: text"])
 
     def test_fs_kind_absolute_home(self):

@@ -704,11 +704,12 @@ in
             ++ lib.optional (excludedApps != [ ]) ''
               security.flatnix: these packages in `home.packages` are left UNSANDBOXED
               by the built-in exclude list (editors/IDEs, FHS game launchers, system
-              administration tools; Flathub ships most such apps sandboxed):
+              administration tools):
                 ${lib.concatStringsSep ", " excludedApps}
-              Editors and launchers can be sandboxed by adding them to
-              `security.flatnix.extraPackagesToWrap` (administration tools usually
-              need the system bus or devices and do not work sandboxed). Add them to
+              Flathub ships most such apps sandboxed. Editors and launchers can be
+              sandboxed by adding them to `security.flatnix.extraPackagesToWrap`
+              (administration tools usually need the system bus or devices and do
+              not work sandboxed). Add them to
               `security.flatnix.exclude` to acknowledge and silence this warning.
             ''
             ++ lib.optional (selfOptOuts != [ ]) ''

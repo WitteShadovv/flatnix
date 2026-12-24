@@ -204,7 +204,7 @@ in
 
       security.flatnix.spawn.interceptFlatpakPortal = true;
         The system's flatpak-portal starts flatnix-spawn (a drop-in on
-        flatpak-portal.service). flatnix apps get Spawn; Spawn calls of real
+        flatpak-portal.service). flatnix apps get Spawn. Spawn calls of real
         Flatpak apps are passed to the real flatpak with argv, environment
         and fds unchanged.
 
@@ -322,11 +322,11 @@ in
             echo "same bus name, and which of the two the session bus would start is not" >&2
             echo "defined. Choose one:" >&2
             echo "  - remove that package (or its D-Bus service) from the system or user" >&2
-            echo "    packages;" >&2
-            echo "  - set services.flatpak.enable = true; plus" >&2
+            echo "    packages" >&2
+            echo "  - set services.flatpak.enable = true; and" >&2
             echo "    security.flatnix.spawn.interceptFlatpakPortal = true; (the system's" >&2
-            echo "    flatpak-portal then serves flatnix apps through flatnix-spawn);" >&2
-            echo "  - set security.flatnix.spawn.enable = false; (no Spawn for flatnix apps)." >&2
+            echo "    flatpak-portal then serves flatnix apps through flatnix-spawn)" >&2
+            echo "  - set security.flatnix.spawn.enable = false; (no Spawn for flatnix apps)" >&2
             echo "See \"Wiring (modules)\" in docs/spawn.md." >&2
             exit 1
           fi

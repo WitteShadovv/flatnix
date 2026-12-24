@@ -105,7 +105,7 @@ in
       mkdir -p ~/.config/sway
       sed s/Mod4/Mod1/ /etc/sway/config > ~/.config/sway/config
       WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 sway
-      echo "sway stopped; type sway to start it again"
+      echo "sway stopped. Type sway to start it again."
     fi
   '';
   environment.etc."sway/config.d/flatnix-demo.conf".text = ''

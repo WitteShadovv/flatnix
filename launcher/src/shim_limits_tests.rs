@@ -140,7 +140,7 @@ fn index_refusals() {
         (
             None,
             vec![format!(
-                "app index {}: unsupported schemaVersion 2; ignored",
+                "app index {}: unsupported schemaVersion 2. Ignored",
                 v2.display()
             )]
         )

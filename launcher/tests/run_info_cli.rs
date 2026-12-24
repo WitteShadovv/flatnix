@@ -295,7 +295,7 @@ fn flatpak_override_grants_warning_is_capped() {
     let (out, err) = (stdout(&o), stderr(&o));
     let warn: Vec<&str> = err.lines().filter(|l| l.contains(" grant ")).collect();
     assert_eq!(warn.len(), 1, "{}", err);
-    assert!(warn[0].contains("filesystem /srv/d09 and 2 more;"), "{}", warn[0]);
+    assert!(warn[0].contains("filesystem /srv/d09 and 2 more."), "{}", warn[0]);
     assert!(!warn[0].contains("/srv/d10"), "{}", warn[0]);
     let ignored = out
         .split_once(IGNORED_HEADING)

@@ -847,7 +847,7 @@ fn lsm_apparmor() {
     assert_eq!(i.status, Status::Pass);
     assert_eq!(
         i.detail,
-        "SELinux not active; AppArmor active (LSMs: lockdown,capability,landlock,yama,apparmor)"
+        "SELinux not active. AppArmor active (LSMs: lockdown,capability,landlock,yama,apparmor)"
     );
     let f = f.file("/proc/self/attr/apparmor/current", "/usr/bin/foo (enforce)\n");
     assert!(lsm_item(&f)
@@ -858,7 +858,7 @@ fn lsm_apparmor() {
     let i = lsm_item(&f);
     assert_eq!((i.status, i.detail.as_str()), (Status::Pass, "SELinux not found"));
     let f = Fake::default().file("/sys/module/apparmor/parameters/enabled", "Y\n");
-    assert_eq!(lsm_item(&f).detail, "SELinux not found; AppArmor active");
+    assert_eq!(lsm_item(&f).detail, "SELinux not found. AppArmor active");
 }
 
 #[test]

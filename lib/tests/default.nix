@@ -2424,8 +2424,8 @@ let
           inherit (fakeFhsSpec) rootfs init;
           multiArch = fhsMulti;
           dropped = [
-            "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
-            "extraBwrapArgs --ro-bind /srv /srv: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
+            "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: not applied: a package does not pick its own sandbox grants. Use apps.<name>.extraBinds or permissions"
+            "extraBwrapArgs --ro-bind /srv /srv: not applied: a package does not pick its own sandbox grants. Use apps.<name>.extraBinds or permissions"
             "extraPreBwrapCmds: not run (host commands outside the sandbox)"
           ];
         };
@@ -2495,8 +2495,8 @@ let
         layers = [ "strict" ];
         context = strictCtx;
         fhs.dropped = [
-          "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
-          "extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
+          "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: not applied: a package does not pick its own sandbox grants. Use apps.<name>.extraBinds or permissions"
+          "extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: not applied: a package does not pick its own sandbox grants. Use apps.<name>.extraBinds or permissions"
         ];
         fhsCheck = true;
         fhsMultiarchFilter = false;
@@ -6027,8 +6027,8 @@ let
       pkgs.runCommand "flatnix-lib-report-components-sandboxed" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt ${ex}/report.txt
         grep -q "^=== CHECK: Sandboxed: desktop components ===$" ${entries r}
-        grep -q '^    fake-panel-1.0  *Wayland layer-shell+window-management .*; exempt: exclude = \[ "fake-panel" \]$' ${entries r}
-        grep -q '^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications; exempt: exclude = \[ "fake-notifier" \]$' ${entries r}
+        grep -q '^    fake-panel-1.0  *Wayland layer-shell+window-management .*, exempt: exclude = \[ "fake-panel" \]$' ${entries r}
+        grep -q '^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications, exempt: exclude = \[ "fake-notifier" \]$' ${entries r}
         grep -q 'CHECK: desktop component fake-panel-1.0 is SANDBOXED (desktopComponents = sandboxed): .*\. If it is your panel or launcher and you trust it, exclude = \[ "fake-panel" \] runs it unsandboxed' ${entries r}
         (! grep -q "Unsandboxed: desktop components" ${entries r})
         jq -e '.unsandboxedComponents == [] and [.sandboxedComponents[] | [.owner, .pname]] == [["fake-panel-1.0","fake-panel"],["fake-notifier-1.0","fake-notifier"]]' ${r}/report.json

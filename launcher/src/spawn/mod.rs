@@ -183,7 +183,7 @@ fn pid_mode(req: &request::Request) -> PidMode {
 pub fn admit(req: &request::Request, rec: &record::Record) -> Result<()> {
     if !policy::access_allows(rec.spawn, req) {
         let hint = if req.is_relaunch() {
-            "; relaunches (Spawn without SANDBOX, e.g. pressure-vessel) need security.flatnix.apps.<name>.spawn = \"all\""
+            ". Relaunches (Spawn without SANDBOX, e.g. pressure-vessel) need security.flatnix.apps.<name>.spawn = \"all\""
         } else {
             " (security.flatnix.apps.<name>.spawn)"
         };
@@ -731,7 +731,7 @@ mod tests {
         );
         let m = err(admit(&req(RELAUNCH), &rec(Kind::App, Access::Sandbox)));
         assert!(
-            m.starts_with("org.example.App: spawn access Sandbox does not allow this request; relaunches"),
+            m.starts_with("org.example.App: spawn access Sandbox does not allow this request. Relaunches"),
             "{}",
             m
         );

@@ -305,7 +305,7 @@ pub fn report(app_id: &str, rec: &Recorder) -> String {
                 match withheld(n) {
                     Some(why) => held.push(format!("  {} ({}, refused {}): {}", n, arg, times(s.count), why)),
                     None if matches!(r, Refusal::Own(_)) && !own_subtree(app_id, n) => lines.push(format!(
-                        "    \"{}={}\"  # {} refused {}; CHECK: not under {}, owning it lets the app answer \
+                        "    \"{}={}\"  # {} refused {}. CHECK: not under {}, owning it lets the app answer \
                          as that service to every program that calls it",
                         arg,
                         n,
@@ -333,8 +333,9 @@ pub fn report(app_id: &str, rec: &Recorder) -> String {
     if !lines.is_empty() {
         let _ = writeln!(
             out,
-            "Permission lines that would have allowed it (apps.<name>.permissions, keyed by the package \
-             name or the app ID; read each one before you add it, the app chose what it asked for):"
+            "Permission lines that would have allowed it. Read each one before you add it, because the \
+             app chose what it asked for. The key can be the package name or the app ID \
+             (apps.<name>.permissions):"
         );
         let _ = writeln!(out, "  security.flatnix.apps.\"{}\".permissions = [", app_id);
         for l in &lines {
