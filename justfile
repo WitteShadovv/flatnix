@@ -401,9 +401,10 @@ bench *args:
 media:
     scripts/media
 
-# The README's demo in docs/media (demo.gif, demo.png, demo.txt) from the
-# vm-demo VM test (needs KVM). Starts no app on the host. FLATNIX_VM_LOCK=<file>
-# runs the VM test under flock.
+# The README's demo in docs/media (demo.mp4, demo.webp, demo.png, demo.txt):
+# screenshots from the vm-demo VM test (needs KVM), rendered by
+# scripts/media-demo-render. Starts no app on the host. FLATNIX_VM_LOCK=<file>
+# runs the VM test under flock; see scripts/media-demo for the other variables.
 demo:
     scripts/media-demo
 

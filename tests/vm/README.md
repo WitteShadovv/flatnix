@@ -1631,19 +1631,19 @@ it. `just bench`, `just test vm-bench` or `just ci-vm vm-bench` do.
 
 File: `demo.nix`.
 
-The README's demo ([`docs/media/README.md`](../../docs/media/README.md)):
-a foot terminal in the headless sway session runs a fixed script of real
-commands (a test file read on the host and inside two sandboxes, the
-report's lines for one app), then GNOME Calculator opens next to
-`flatnix info org.gnome.Calculator --show-permissions`. grim captures the screen and ffmpeg makes `demo.gif`; the
-test writes it, a still of the reads and the report (`demo.png`) and the terminal's
-transcript (`demo.txt`) to its output. Its checks make sure the demo
-shows what its captions say: the host read prints the file, the read
-inside GNOME Calculator's sandbox fails, the read inside GNOME Text
-Editor's (which Flathub grants `host`) prints it, the report marks Text
-Editor "not meaningfully sandboxed", Calculator's window opens, `flatnix
-info` prints its permissions, and the launcher printed no notice of its
-own (both apps are started once before the recording).
+The screenshots behind the README's demo ([`docs/media/README.md`](../../docs/media/README.md),
+which has the storyboard): a foot terminal in the headless sway session
+runs a fixed script of real commands in five scenes (a test file read on
+the host, by GNOME Text Editor as nixpkgs ships it, and inside GNOME
+Calculator's and GNOME Text Editor's sandboxes; Calculator's window and a
+calculation in it; its permissions; the report's lines for Text Editor;
+one line of Nix, a switch to a specialisation built with it, and the read
+again). It records where on the terminal's grid each command and its
+output start and takes a grim screenshot and sway's window tree before
+and after each command; the test copies them out (`demo.tar`), and
+`scripts/media-demo-render` turns them into the video. Its checks make
+sure that each caption holds (listed in docs/media/README.md), and that
+the launcher printed no notice of its own.
 
 It is an on-demand test (`ondemand` in `ci-groups.json`): no CI group runs
 it. `just demo` (`scripts/media-demo`) runs it under a fresh derivation

@@ -1,0 +1,845 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Render the README's demo from the vm-demo test's screenshots.
+
+Input: the capture of tests/vm/demo.nix (screenshots `s<n>-cmd.png`,
+`s<n>-out.png`, ..., sway's window tree next to each, the commands, their
+output and `marks`, where the terminal said each command and output starts
+on its grid). Output, in --out: demo.mp4 (the video), demo.webp (the
+README's animation), demo.png (the poster), demo.txt (the transcript), and
+with --contact a contact sheet of every shot.
+
+The storyboard is STORY below; docs/media/README.md describes it. Every
+frame is a screenshot of the VM. The renderer adds only:
+  * a caption band above the screen, and title cards between scenes;
+  * red marks (rounded rectangles, arrows, labels) whose positions come
+    from the terminal's grid (rows and columns of known text, the cell size
+    the terminal reported) or from sway's window tree, never from fixed
+    pixel guesses;
+  * the typing of each command, replayed by uncovering the screenshot's
+    command line from left to right (the screenshot is taken once the
+    command is printed, before it runs).
+"""
+
+import argparse
+import json
+import math
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+SCREEN_W, SCREEN_H = 1280, 800
+BAND_H = 112
+W, H = SCREEN_W, SCREEN_H + BAND_H
+FPS = 25
+
+INK = (241, 245, 244)
+MUTED = (170, 184, 190)
+ACCENT = (60, 207, 190)
+BAND_BG = (16, 24, 30)
+CARD_BG = (14, 22, 28)
+RED = (255, 69, 58)
+MAX_ZOOM = 1.6
+TYPE_MAX = 60  # longer commands are not typed
+DIM = 150  # how much the screen outside the marks is darkened (0-255)
+
+# terminal padding, as foot is started (tests/vm/demo.nix: -o pad=24x20)
+PAD_X, PAD_Y = 24, 20
+PROMPT = 2  # "$ " before each command
+
+
+# --- storyboard ------------------------------------------------------------
+
+
+@dataclass
+class Mark:
+    """A red mark. `step` + `match`: the first output line of the step that
+    contains `match` (the box covers `match`, or the whole line with
+    whole=True; `lines` boxes that many lines from there). `cmd`: a regular
+    expression for a part of the step's command line. `app`: the window of that app_id."""
+
+    label: str
+    step: int = 0
+    match: str = ""
+    whole: bool = False
+    lines: int = 1
+    cmd: str = ""
+    app: str = ""
+    side: str = "right"
+
+
+@dataclass
+class Shot:
+    """What the screen shows for a while, with a caption. `step`: type the
+    command of that step, then show its output (`hold` s); `snap`: a named
+    screenshot instead. Marks appear after `lead` s."""
+
+    caption: str
+    step: int = 0
+    snap: str = ""
+    type: bool = True
+    hold: float = 5.0
+    lead: float = 1.0
+    marks: list[Mark] = field(default_factory=list)
+
+
+@dataclass
+class Scene:
+    title: str
+    subtitle: str
+    shots: list[Shot]
+
+
+CALC = "org.gnome.Calculator"
+POSTER = "s4-calc"
+EDITOR = "org.gnome.TextEditor"
+
+STORY = [
+    Scene(
+        "The problem",
+        "Apps installed from nixpkgs run as you: they can read every file you can.",
+        [
+            Shot(
+                "~/.ssh/id_ed25519 stands in for your SSH key (here a test file). "
+                "Your terminal, which flatnix leaves unsandboxed, can read it.",
+                step=1,
+                hold=3.0,
+                lead=0.5,
+                marks=[Mark("your key", step=1, match="not a real key", whole=True)],
+            ),
+            Shot(
+                "Now GNOME Text Editor, as nixpkgs ships it, without flatnix:",
+                step=2,
+                hold=1.6,
+                lead=0.4,
+                marks=[
+                    Mark(
+                        "the package from nixpkgs, not flatnix's wrapper",
+                        step=2,
+                        cmd=r"/nix/store/[^/]+",
+                        side="below",
+                    )
+                ],
+            ),
+            Shot(
+                "It runs unsandboxed and sees your files as you do: it opens the key "
+                "like any other file.",
+                snap="s2-win",
+                hold=4.0,
+                lead=0.5,
+                marks=[Mark("no sandbox: your files are open to it", app=EDITOR, side="below")],
+            ),
+        ],
+    ),
+    Scene(
+        "With flatnix",
+        "Apps you install from nixpkgs get a sandbox built from their Flathub permissions.",
+        [
+            Shot(
+                "Start a shell with GNOME Calculator's sandbox (flatnix's own `flatpak` command) "
+                "and read the same file: it isn't there.",
+                step=3,
+                hold=4.2,
+                lead=0.5,
+                marks=[
+                    Mark(
+                        "a shell with Calculator's sandbox",
+                        step=3,
+                        cmd=r"flatpak run .*org\.gnome\.Calculator",
+                        side="below",
+                    ),
+                    Mark("not there", step=3, match="No such file or directory"),
+                ],
+            ),
+            Shot(
+                "And the app itself still works:",
+                step=4,
+                hold=0.6,
+                lead=9,
+            ),
+            Shot(
+                "Calculator opens in its sandbox…",
+                snap="s4-win",
+                hold=1.2,
+                lead=9,
+            ),
+            Shot(
+                "Calculator opens in its sandbox, and 12×7= typed into it gives 84.",
+                snap="s4-calc",
+                hold=3.5,
+                lead=0.5,
+                marks=[Mark("sandboxed, and working", app=CALC, side="below")],
+            ),
+        ],
+    ),
+    Scene(
+        "Why it can't see the file",
+        "Its Flathub permissions decide what is in its sandbox.",
+        [
+            Shot(
+                "Calculator's permissions, as flatnix applies them: network, a window, the GPU. "
+                "No filesystems= line: Flathub grants it none of your folders.",
+                step=5,
+                hold=5.0,
+                lead=0.5,
+                marks=[
+                    Mark(
+                        "all it gets: IPC, network, a window, the GPU",
+                        step=5,
+                        match="[Context]",
+                        lines=4,
+                    )
+                ],
+            ),
+            Shot(
+                "Ask flatnix about one folder: ~/.ssh is hidden from Calculator.",
+                step=6,
+                hold=3.0,
+                lead=0.5,
+                marks=[Mark("hidden", step=6, match="hidden")],
+            ),
+        ],
+    ),
+    Scene(
+        "Honest limits",
+        "A sandbox is only as tight as the app's Flathub permissions.",
+        [
+            Shot(
+                "GNOME Text Editor's Flathub permissions grant it the whole host, "
+                "so in its sandbox the same read works.",
+                step=7,
+                hold=3.8,
+                lead=0.5,
+                marks=[Mark("it can read your key", step=7, match="not a real key", whole=True)],
+            ),
+            Shot(
+                "flatnix doesn't hide this: its report flags the app, and says what to change.",
+                step=8,
+                hold=5.0,
+                lead=0.5,
+                marks=[
+                    Mark(
+                        "flagged", step=8, match="CHECK: not meaningfully sandboxed", side="under"
+                    ),
+                    Mark("the fix", step=8, match="--nofilesystem=host", side="under"),
+                ],
+            ),
+        ],
+    ),
+    Scene(
+        "Fix it",
+        "Narrow that one app with one line of Nix.",
+        [
+            Shot(
+                "Take Text Editor's host grant away: one line in your NixOS configuration. "
+                "(It then gets none of your folders; add the ones it needs, as the report says.)",
+                step=9,
+                hold=3.5,
+                lead=0.5,
+                marks=[Mark("one line", step=9, match="security.flatnix", whole=True)],
+            ),
+            Shot(
+                "Apply it: on your machine, nixos-rebuild switch (this VM switches to a system "
+                "built in advance). flatnix lists the change as narrowed.",
+                step=10,
+                hold=4.5,
+                lead=0.5,
+                marks=[Mark("host grant removed", step=10, match="+ filesystems=!host", lines=2)],
+            ),
+            Shot(
+                "The same read inside Text Editor's sandbox now fails.",
+                step=11,
+                hold=3.5,
+                lead=0.5,
+                marks=[Mark("not there any more", step=11, match="No such file or directory")],
+            ),
+        ],
+    ),
+]
+
+INTRO = (
+    "",
+    "flatnix",
+    "Flathub's permissions as a sandbox for the apps you install from nixpkgs. "
+    "A tour in five scenes, recorded in a NixOS VM.",
+)
+OUTRO_TITLE = "Try it"
+OUTRO_LINES = [
+    "In a VM, without touching your system:",
+    "",
+    "$ nix flake init -t github:WitteShadovv/flatnix",
+    "$ nix build .#nixosConfigurations.flatnix-demo.config.system.build.vm",
+    "$ ./result/bin/run-flatnix-demo-vm",
+    "",
+    "On your system: security.flatnix.enable = true; then flatnix report",
+    "Docs: github.com/WitteShadovv/flatnix",
+]
+FOOTNOTE = (
+    "Real commands and output, recorded by the vm-demo test, which checks each result shown. "
+    "Captions, marks, zoom and typing added by scripts/media-demo-render."
+)
+
+
+# --- capture ----------------------------------------------------------------
+
+
+class Capture:
+    def __init__(self, d: Path):
+        self.d = d
+        self.cmd: dict[int, str] = {}
+        self.out: dict[int, str] = {}
+        self.cmd_row: dict[int, int] = {}
+        self.end_row: dict[int, int] = {}
+        for line in (d / "marks").read_text().splitlines():
+            f = line.split()
+            if f[0] == "cell":
+                self.cell_h, self.cell_w = int(f[1]), int(f[2])
+            elif f[0] == "grid":
+                self.rows, self.cols = int(f[1]), int(f[2])
+            elif f[0] == "cmd":
+                self.cmd_row[int(f[1])] = int(f[2])
+            elif f[0] == "end":
+                self.end_row[int(f[1])] = int(f[2])
+        x0, _, x1, _ = self.window("s1-cmd", "foot")
+        if (x1 - x0 - 2 * PAD_X) // self.cell_w != self.cols:
+            raise SystemExit(
+                f"the terminal reported {self.cols} columns, its window has room for more or fewer"
+            )
+        for n in self.cmd_row:
+            self.cmd[n] = (d / f"cmd.{n}").read_text().rstrip("\n")
+            self.out[n] = (d / f"step.{n}").read_text()
+
+    def image(self, name: str) -> Image.Image:
+        return Image.open(self.d / f"{name}.png").convert("RGB")
+
+    def tree(self, name: str) -> dict:
+        return json.loads((self.d / f"{name}.json").read_text())
+
+    def window(self, name: str, app_id: str) -> tuple[int, int, int, int]:
+        def walk(n):
+            yield n
+            for k in ("nodes", "floating_nodes"):
+                for c in n.get(k, []):
+                    yield from walk(c)
+
+        for n in walk(self.tree(name)):
+            if n.get("app_id") == app_id:
+                r = n["rect"]
+                return r["x"], r["y"], r["x"] + r["width"], r["y"] + r["height"]
+        raise SystemExit(f"{name}: no window of {app_id}")
+
+    def has_window(self, name: str, app_id: str) -> bool:
+        try:
+            self.window(name, app_id)
+        except SystemExit:
+            return False
+        return True
+
+    def origin(self, name: str) -> tuple[int, int]:
+        x0, y0, _, _ = self.window(name, "foot")
+        return x0 + PAD_X, y0 + PAD_Y
+
+    def span_rows(self, length: int) -> int:
+        return max(1, math.ceil(length / self.cols))
+
+    def lines(self, n: int) -> list[tuple[int, str]]:
+        """(1-based terminal row, text) of each output line of step n."""
+        row = self.cmd_row[n] + self.span_rows(PROMPT + len(self.cmd[n]))
+        res = []
+        text = self.out[n]
+        lines = text.split("\n")[:-1] if text.endswith("\n") else text.split("\n")
+        for line in lines if text else []:
+            # an app started with `&` writes on after the terminal showed
+            # the output: keep what the terminal had shown
+            if self.cmd[n].endswith("&") and row >= self.end_row[n]:
+                break
+            res.append((row, line))
+            row += self.span_rows(len(line))
+        if row != self.end_row[n]:
+            raise SystemExit(
+                f"step {n}: the output should end on row {row}, "
+                f"the terminal says {self.end_row[n]} "
+                "(wide characters, tabs or a scrolled screen?)"
+            )
+        return res
+
+    def cell_box(
+        self, snap: str, row: int, col0: int, col1: int, rows: int = 1
+    ) -> tuple[int, int, int, int]:
+        """Pixel box of cells [col0, col1) of `rows` rows from `row`
+        (1-based rows, 0-based cols)."""
+        ox, oy = self.origin(snap)
+        return (
+            ox + col0 * self.cell_w,
+            oy + (row - 1) * self.cell_h,
+            ox + col1 * self.cell_w,
+            oy + (row - 1 + rows) * self.cell_h,
+        )
+
+
+# --- drawing ----------------------------------------------------------------
+
+
+class Fonts:
+    def __init__(self, d: Path):
+        inter = next(d.rglob("InterVariable.ttf"))
+        self.mono_path = next(d.rglob("DejaVuSansMono.ttf"))
+        self.inter_path = inter
+        self.cache: dict[tuple, ImageFont.FreeTypeFont] = {}
+
+    def inter(self, size: int, weight: int = 400) -> ImageFont.FreeTypeFont:
+        k = ("inter", size, weight)
+        if k not in self.cache:
+            f = ImageFont.truetype(str(self.inter_path), size)
+            axes = f.get_variation_axes()
+            f.set_variation_by_axes(
+                [
+                    weight if a.get("name", b"") in (b"Weight", "Weight") else a["default"]
+                    for a in axes
+                ]
+            )
+            self.cache[k] = f
+        return self.cache[k]
+
+    def mono(self, size: int) -> ImageFont.FreeTypeFont:
+        k = ("mono", size)
+        if k not in self.cache:
+            self.cache[k] = ImageFont.truetype(str(self.mono_path), size)
+        return self.cache[k]
+
+
+def wrap(draw: ImageDraw.ImageDraw, text: str, font, width: int) -> list[str]:
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        t = f"{cur} {w}".strip()
+        if draw.textlength(t, font=font) <= width or not cur:
+            cur = t
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def band(fonts: Fonts, scene_no: int, scene: Scene, caption: str) -> Image.Image:
+    im = Image.new("RGB", (W, BAND_H), BAND_BG)
+    d = ImageDraw.Draw(im)
+    tag = f"{scene_no}/{len(STORY)}  {scene.title.upper()}"
+    d.text((32, 14), tag, font=fonts.inter(17, 700), fill=ACCENT)
+    f = fonts.inter(25, 500)
+    lines = wrap(d, caption, f, W - 64)
+    if len(lines) > 2:
+        f = fonts.inter(22, 500)
+        lines = wrap(d, caption, f, W - 64)
+    y = 44 if len(lines) > 1 else 54
+    for line in lines[:2]:
+        d.text((32, y), line, font=f, fill=INK)
+        y += 31
+    d.line([(0, BAND_H - 1), (W, BAND_H - 1)], fill=(40, 52, 60), width=1)
+    return im
+
+
+def compose(
+    fonts: Fonts,
+    scene_no: int,
+    scene: Scene,
+    caption: str,
+    screen: Image.Image,
+    view: tuple[int, int, int, int] = (0, 0, SCREEN_W, SCREEN_H),
+) -> Image.Image:
+    """The caption band over the part `view` of the screen, scaled to the
+    screen's size (the zoom of the scene)."""
+    im = Image.new("RGB", (W, H), BAND_BG)
+    im.paste(band(fonts, scene_no, scene, caption), (0, 0))
+    if view != (0, 0, SCREEN_W, SCREEN_H):
+        screen = screen.crop(view).resize((SCREEN_W, SCREEN_H), Image.LANCZOS)
+    im.paste(screen, (0, BAND_H))
+    return im
+
+
+def mark_boxes(cap: Capture, snap: str, shot: Shot, m: Mark) -> tuple[int, int, int, int]:
+    if m.app:
+        x0, y0, x1, y1 = cap.window(snap, m.app)
+        return x0 - 6, y0 - 6, x1 + 6, y1 + 6
+    if m.cmd:
+        n = m.step or shot.step
+        hit = re.search(m.cmd, cap.cmd[n])
+        if hit is None:
+            raise SystemExit(f"step {n}: the command does not match {m.cmd!r}")
+        b = cap.cell_box(snap, cap.cmd_row[n], PROMPT + hit.start(), PROMPT + hit.end())
+    else:
+        rows = cap.lines(m.step)
+        idx = next((i for i, (_, t) in enumerate(rows) if m.match in t), None)
+        if idx is None:
+            raise SystemExit(f"step {m.step}: no output line contains {m.match!r}")
+        row, text = rows[idx]
+        if m.whole or m.lines > 1:
+            chosen = rows[idx : idx + m.lines]
+            c0 = min(len(t) - len(t.lstrip()) for _, t in chosen)
+            c1 = max(min(len(t.rstrip()), cap.cols) for _, t in chosen)
+            nrows = chosen[-1][0] - row + cap.span_rows(len(chosen[-1][1]))
+            b = cap.cell_box(snap, row, c0, c1, nrows)
+        else:
+            i = text.index(m.match)
+            b = cap.cell_box(snap, row, i, i + len(m.match))
+    return b[0] - 8, b[1] - 4, b[2] + 8, b[3] + 4
+
+
+LABEL_FONT = (21, 650)
+LABEL_H = 36
+
+
+def label_layout(cap: Capture, snap: str, shot: Shot, m: Mark, width: int, used: list) -> tuple:
+    """Where the label of mark m goes: (label box, arrow start, arrow end).
+    `used`: label boxes placed so far in the shot, which it must not cover."""
+    x0, y0, x1, y1 = mark_boxes(cap, snap, shot, m)
+    pw, ph = width + 28, LABEL_H
+    if m.side == "right" and x1 + 70 + pw < SCREEN_W:
+        lx, ly = x1 + 60, (y0 + y1) // 2 - ph // 2
+        start, end = (lx, ly + ph // 2), (x1 + 4, (y0 + y1) // 2)
+    elif m.side == "under":
+        # below the step's last line of output, where the screen is empty
+        n = m.step or shot.step
+        last = cap.cell_box(snap, cap.end_row[n], 0, 1)[1]
+        lx, ly = max(8, min(x0 + 20, SCREEN_W - pw - 8)), max(y1 + 44, last + 30)
+        for u in used:
+            if lx < u[2] + 16 and lx + pw > u[0] - 16 and abs(ly - u[1]) < ph:
+                lx = u[2] + 24
+        start, end = (lx + 30, ly), (min(max(lx + 30, x0 + 12), x1 - 12), y1 + 4)
+    elif m.side == "above" or (m.side == "below" and y1 + 70 + ph > SCREEN_H):
+        lx, ly = max(8, min(x0, SCREEN_W - pw - 8)), y0 - 50 - ph
+        start, end = (lx + 30, ly + ph), (lx + 30, y0 - 4)
+    else:
+        lx, ly = max(8, min(x0 + 20, SCREEN_W - pw - 8)), y1 + 44
+        start, end = (lx + 30, ly), (lx + 30, y1 + 4)
+    return (lx, ly, lx + pw, ly + ph), start, end
+
+
+def layout(fonts: Fonts, cap: Capture, snap: str, shot: Shot) -> list[tuple]:
+    """(mark, box, label box, arrow start, arrow end) of each mark of the shot."""
+    font = fonts.inter(*LABEL_FONT)
+    d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    used, res = [], []
+    for m in shot.marks:
+        lb, start, end = label_layout(
+            cap, snap, shot, m, int(d.textlength(m.label, font=font)), used
+        )
+        used.append(lb)
+        res.append((m, mark_boxes(cap, snap, shot, m), lb, start, end))
+    return res
+
+
+def draw_marks(
+    fonts: Fonts, cap: Capture, snap: str, shot: Shot, screen: Image.Image, alpha: float
+) -> Image.Image:
+    if not shot.marks or alpha <= 0:
+        return screen
+    marks = layout(fonts, cap, snap, shot)
+    # dim everything but the marked boxes, so that the eye goes to them
+    dim = Image.new("L", screen.size, int(DIM * alpha))
+    dd = ImageDraw.Draw(dim)
+    for _, b, _, _, _ in marks:
+        dd.rounded_rectangle(b, radius=10, fill=0)
+    shade = Image.new("RGBA", screen.size, (0, 0, 0, 0))
+    shade.putalpha(dim)
+    over = Image.new("RGBA", screen.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(over)
+    a = int(255 * alpha)
+    font = fonts.inter(*LABEL_FONT)
+    for m, (x0, y0, x1, y1), (lx, ly, lx1, ly1), start, end in marks:
+        d.rounded_rectangle((x0, y0, x1, y1), radius=10, outline=RED + (a,), width=4)
+        d.line([start, end], fill=RED + (a,), width=4)
+        # arrow head at `end`
+        ang = math.atan2(end[1] - start[1], end[0] - start[0])
+        for sg in (-1, 1):
+            d.line(
+                [
+                    end,
+                    (
+                        end[0] - 14 * math.cos(ang + sg * 0.5),
+                        end[1] - 14 * math.sin(ang + sg * 0.5),
+                    ),
+                ],
+                fill=RED + (a,),
+                width=4,
+            )
+        d.rounded_rectangle((lx, ly, lx1, ly1), radius=LABEL_H // 2, fill=RED + (a,))
+        d.text((lx + 14, (ly + ly1) // 2), m.label, font=font, fill=(255, 255, 255, a), anchor="lm")
+    out = screen.convert("RGBA")
+    out.alpha_composite(shade)
+    out.alpha_composite(over)
+    return out.convert("RGB")
+
+
+def scene_view(fonts: Fonts, cap: Capture, scene: Scene) -> tuple[int, int, int, int]:
+    """The part of the screen the scene shows, the same for all its shots:
+    everything its commands print, its windows and its marks, with a
+    margin, at the screen's aspect ratio. Zooms in at most MAX_ZOOM."""
+    boxes = []
+    for shot in scene.shots:
+        snap = shot.snap or f"s{shot.step}-out"
+        if shot.step:
+            n = shot.step
+            width = max([PROMPT + len(cap.cmd[n])] + [len(t.rstrip()) for _, t in cap.lines(n)])
+            boxes.append(cap.cell_box(snap, 1, 0, min(width, cap.cols), cap.end_row[n]))
+        tree_apps = [a for a in (CALC, EDITOR) if cap.has_window(snap, a)]
+        boxes += [cap.window(snap, a) for a in tree_apps]
+        for _, b, lb, _, _ in layout(fonts, cap, snap, shot):
+            boxes += [b, lb]
+    x0 = max(0, min(b[0] for b in boxes) - 24)
+    y0 = max(0, min(b[1] for b in boxes) - 20)
+    x1 = min(SCREEN_W, max(b[2] for b in boxes) + 24)
+    y1 = min(SCREEN_H, max(b[3] for b in boxes) + 24)
+    w = max(x1 - x0, (y1 - y0) * SCREEN_W / SCREEN_H, SCREEN_W / MAX_ZOOM)
+    h = w * SCREEN_H / SCREEN_W
+    # anchored at the top left of the content, inside the screen
+    x0 = min(x0, SCREEN_W - w)
+    y0 = min(y0, SCREEN_H - h)
+    return int(x0), int(y0), int(x0 + w), int(y0 + h)
+
+
+def typed(cap: Capture, n: int, k: int) -> Image.Image:
+    """Screenshot s<n>-cmd with only the first k characters of the command
+    uncovered, and a cursor after them."""
+    snap = f"s{n}-cmd"
+    im = cap.image(snap)
+    cmd = cap.cmd[n]
+    row = cap.cmd_row[n]
+    d = ImageDraw.Draw(im)
+    # the background: the screenshot's colour right of the last column
+    ox, oy = cap.origin(snap)
+    bg = im.getpixel(
+        (min(SCREEN_W - 2, ox + cap.cols * cap.cell_w + 2), oy + (row - 1) * cap.cell_h + 2)
+    )
+    total = PROMPT + len(cmd) + 1  # and the terminal's own cursor
+    for c in range(PROMPT + k, total):
+        r, col = row + c // cap.cols, c % cap.cols
+        d.rectangle(cap.cell_box(snap, r, col, col + 1), fill=bg)
+    c = PROMPT + k
+    r, col = row + c // cap.cols, c % cap.cols
+    x0, y0, x1, y1 = cap.cell_box(snap, r, col, col + 1)
+    d.rectangle((x0, y0, x1 - 1, y1 - 1), fill=(220, 220, 220))
+    return im
+
+
+def card(
+    fonts: Fonts,
+    kicker: str,
+    title: str,
+    sub: str,
+    lines: list[str] | None = None,
+    foot: str = "",
+) -> Image.Image:
+    im = Image.new("RGB", (W, H), CARD_BG)
+    d = ImageDraw.Draw(im)
+    x = 140
+    width = W - x - 36 - 100
+    tf = fonts.inter(60, 750)
+    tlines = wrap(d, title, tf, width)
+    y = (300 if not lines else 120) - 36 * (len(tlines) - 1)
+    bar = 34 + 72 * len(tlines)
+    d.rounded_rectangle((x, y - 6, x + 6, y + bar), radius=3, fill=ACCENT)
+    x += 36
+    d.text((x, y), kicker, font=fonts.inter(22, 700), fill=ACCENT)
+    yy = y + 34
+    for line in tlines:
+        d.text((x, yy), line, font=tf, fill=INK)
+        yy += 72
+    yy += 12
+    for line in wrap(d, sub, fonts.inter(28, 450), width):
+        d.text((x, yy), line, font=fonts.inter(28, 450), fill=MUTED)
+        yy += 40
+    if lines:
+        yy += 20
+        for line in lines:
+            f = fonts.mono(24) if line.startswith("$") else fonts.inter(26, 500)
+            d.text((x, yy), line, font=f, fill=INK if line.startswith("$") else MUTED)
+            yy += 40
+    if foot:
+        ff = fonts.inter(22, 450)
+        flines = wrap(d, foot, ff, W - 2 * 140)
+        fy = H - 40 - 30 * len(flines)
+        for line in flines:
+            d.text((140, fy), line, font=ff, fill=MUTED)
+            fy += 30
+    return im
+
+
+# --- timeline ---------------------------------------------------------------
+
+
+class Timeline:
+    def __init__(self):
+        self.frames: list[tuple[Image.Image, float]] = []
+        self.shots: list[tuple[str, Image.Image]] = []
+
+    def add(self, im: Image.Image, dur: float):
+        if dur > 0:
+            self.frames.append((im, dur))
+
+    def fade(self, a: Image.Image, b: Image.Image, dur: float = 0.4, steps: int = 6):
+        for i in range(1, steps):
+            self.add(Image.blend(a, b, i / steps), dur / steps)
+
+    @property
+    def length(self) -> float:
+        return sum(d for _, d in self.frames)
+
+
+def build(cap: Capture, fonts: Fonts) -> tuple[Timeline, Image.Image]:
+    tl = Timeline()
+    poster = None
+    intro = card(fonts, INTRO[0], INTRO[1], INTRO[2])
+    tl.add(intro, 2.5)
+    last = intro
+    for si, scene in enumerate(STORY, 1):
+        c = card(fonts, f"{si} / {len(STORY)}", scene.title, scene.subtitle)
+        tl.fade(last, c)
+        tl.add(c, 1.9)
+        last = c
+        first = True
+        view = scene_view(fonts, cap, scene)
+        for shot in scene.shots:
+            if shot.step and shot.type:
+                n = shot.step
+                cmd = cap.cmd[n]
+                frames = [compose(fonts, si, scene, shot.caption, typed(cap, n, 0), view)]
+                if first:
+                    tl.fade(last, frames[0])
+                    first = False
+                tl.add(frames[0], 0.15)
+                # short commands are typed; long ones appear at once
+                dur = min(max(len(cmd) * 0.02, 0.4), 0.9) if len(cmd) <= TYPE_MAX else 0.0
+                steps = max(1, round(dur * 20))
+                for i in range(1, steps + 1):
+                    k = round(len(cmd) * i / steps)
+                    tl.add(
+                        compose(fonts, si, scene, shot.caption, typed(cap, n, k), view), dur / steps
+                    )
+                tl.add(compose(fonts, si, scene, shot.caption, cap.image(f"s{n}-cmd"), view), 0.25)
+                snap = f"s{n}-out"
+            else:
+                snap = shot.snap
+            screen = cap.image(snap)
+            plain = compose(fonts, si, scene, shot.caption, screen, view)
+            if first:
+                tl.fade(last, plain)
+                first = False
+            lead = min(shot.lead, shot.hold)
+            tl.add(plain, lead)
+            if shot.marks:
+                for i in (1, 2, 3):
+                    tl.add(
+                        compose(
+                            fonts,
+                            si,
+                            scene,
+                            shot.caption,
+                            draw_marks(fonts, cap, snap, shot, screen, i / 3),
+                            view,
+                        ),
+                        0.08,
+                    )
+            final = compose(
+                fonts,
+                si,
+                scene,
+                shot.caption,
+                draw_marks(fonts, cap, snap, shot, screen, 1.0),
+                view,
+            )
+            tl.add(final, shot.hold - lead)
+            tl.shots.append((f"{si}. {scene.title}: {shot.caption}", final))
+            if snap == POSTER:
+                poster = final
+            last = final
+    outro = card(fonts, "Next", OUTRO_TITLE, "", OUTRO_LINES, FOOTNOTE)
+    tl.fade(last, outro)
+    tl.add(outro, 7.0)
+    return tl, poster or tl.shots[0][1]
+
+
+# --- output -----------------------------------------------------------------
+
+
+def write_video(tl: Timeline, path: Path, tmp: Path):
+    lst = []
+    for i, (im, dur) in enumerate(tl.frames):
+        f = tmp / f"f{i:05d}.png"
+        im.save(f, compress_level=1)
+        lst += [f"file '{f}'", f"duration {dur:.3f}"]
+    lst.append(f"file '{tmp / f'f{len(tl.frames) - 1:05d}.png'}'")
+    (tmp / "frames.txt").write_text("\n".join(lst) + "\n")
+    subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
+            "-i", str(tmp / "frames.txt"),
+            "-vf", f"fps={FPS},format=yuv420p", "-c:v", "libx264", "-preset", "slow", "-crf", "24",
+            "-tune", "stillimage", "-movflags", "+faststart", str(path),
+        ],
+        check=True,
+    )  # fmt: skip
+
+
+def write_webp(tl: Timeline, path: Path):
+    ims = [im for im, _ in tl.frames]
+    durs = [max(20, round(d * 1000)) for _, d in tl.frames]
+    ims[0].save(
+        path,
+        save_all=True,
+        append_images=ims[1:],
+        duration=durs,
+        loop=0,
+        quality=70,
+        method=6,
+        minimize_size=True,
+    )
+
+
+def contact(shots: list[tuple[str, Image.Image]], fonts: Fonts, path: Path):
+    cols, tw = 3, 640
+    th = int(H * tw / W)
+    rows = math.ceil(len(shots) / cols)
+    sheet = Image.new("RGB", (cols * tw + (cols + 1) * 16, rows * (th + 70) + 16), (240, 240, 240))
+    d = ImageDraw.Draw(sheet)
+    for i, (label, im) in enumerate(shots):
+        x, y = 16 + (i % cols) * (tw + 16), 16 + (i // cols) * (th + 70)
+        sheet.paste(im.resize((tw, th), Image.LANCZOS), (x, y))
+        for j, line in enumerate(wrap(d, label, fonts.inter(15, 500), tw)[:3]):
+            d.text((x, y + th + 4 + j * 19), line, font=fonts.inter(15, 500), fill=(20, 20, 20))
+    sheet.save(path, optimize=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--capture", type=Path, required=True)
+    ap.add_argument("--fonts", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--contact", type=Path)
+    a = ap.parse_args()
+    cap = Capture(a.capture)
+    fonts = Fonts(a.fonts)
+    tl, poster = build(cap, fonts)
+    with tempfile.TemporaryDirectory() as t:
+        write_video(tl, a.out / "demo.mp4", Path(t))
+    write_webp(tl, a.out / "demo.webp")
+    poster.save(a.out / "demo.png", optimize=True)
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", (a.capture / "transcript").read_text())
+    (a.out / "demo.txt").write_text(
+        "\n".join(line.rstrip() for line in text.strip("\n").split("\n")) + "\n"
+    )
+    if a.contact:
+        contact(tl.shots, fonts, a.contact)
+    print(f"{len(tl.frames)} frames, {tl.length:.1f} s")
+    if shutil.which("ffprobe"):
+        pass
+
+
+if __name__ == "__main__":
+    main()

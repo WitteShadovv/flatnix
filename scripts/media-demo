@@ -2,30 +2,68 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # The README's demo in docs/media (`just demo`; docs/media/README.md):
-# demo.gif, demo.png and demo.txt from the vm-demo NixOS VM test
-# (tests/vm/demo.nix), run under a fresh derivation name so that each call
-# records anew. Everything runs in the VM: nothing starts on the host's
-# graphical session, and the host's home directory is not read. Needs KVM.
+# 1. records the screenshots: the vm-demo NixOS VM test (tests/vm/demo.nix),
+#    run under a fresh derivation name so that each call records anew.
+#    Everything runs in the VM: nothing starts on the host's graphical
+#    session, and the host's home directory is not read. Needs KVM.
+# 2. renders them (scripts/media-demo-render, with Python, Pillow, ffmpeg
+#    and the Inter font from this flake's pinned nixpkgs) into demo.mp4,
+#    demo.webp, demo.png and demo.txt.
+#
+# FLATNIX_DEMO_CAPTURE=<dir> skips step 1 and renders the screenshots in
+# <dir> (a capture.tar, or what it unpacks to), e.g. to change the
+# storyboard; FLATNIX_DEMO_KEEP=<dir> keeps the screenshots of step 1 there
+# (as capture.tar). FLATNIX_DEMO_CONTACT=<file> also writes a contact sheet
+# (the last frame of each shot) there.
 # FLATNIX_VM_LOCK=<file> runs the VM under flock (the build before it does
 # not hold the lock); MAX_JOBS (default 2) is nix's --max-jobs.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-system=$(nix eval --impure --raw --expr builtins.currentSystem)
-flake=path:$(nix flake archive --json "git+file://$PWD" | jq -r .path)
-stamp=$(date +%Y%m%d%H%M%S)
-expr="(builtins.getFlake \"$flake\").checks.$system.vm-demo.extend {
-  modules = [ ({ lib, ... }: { name = lib.mkForce \"flatnix-demo-$stamp\"; }) ]; }"
-jobs=${MAX_JOBS:-2}
+repo=$PWD
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
-nix build --no-link --impure --max-jobs "$jobs" --expr "($expr).driver"
-run=()
-[ -z "${FLATNIX_VM_LOCK:-}" ] || run=(flock "$FLATNIX_VM_LOCK")
-out=$("${run[@]}" nix build -L --no-link --print-out-paths --impure --max-jobs "$jobs" --expr "$expr")
-for f in demo.gif demo.png; do
-    install -m 0644 "$out/$f" "docs/media/$f"
-done
-# the transcript without the terminal's colour and screen-clearing codes
-# and the blank lines at its end
-printf '%s\n' "$(sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/[[:blank:]]+$//' "$out/demo.txt")" > docs/media/demo.txt
+capture=${FLATNIX_DEMO_CAPTURE:-}
+if [ -z "$capture" ]; then
+    system=$(nix eval --impure --raw --expr builtins.currentSystem)
+    # GC roots in $tmp: the VM test may wait long for FLATNIX_VM_LOCK, and a
+    # garbage collection meanwhile must not take the source or the VM away
+    src=$(nix flake archive --json "git+file://$PWD" | jq -r .path)
+    nix-store --add-root "$tmp/source" -r "$src" > /dev/null
+    flake=path:$src
+    stamp=$(date +%Y%m%d%H%M%S)
+    expr="(builtins.getFlake \"$flake\").checks.$system.vm-demo.extend {
+      modules = [ ({ lib, ... }: { name = lib.mkForce \"flatnix-demo-$stamp\"; }) ]; }"
+    jobs=${MAX_JOBS:-2}
+
+    nix build --out-link "$tmp/driver" --impure --max-jobs "$jobs" --expr "($expr).driver"
+    run=()
+    [ -z "${FLATNIX_VM_LOCK:-}" ] || run=(flock "$FLATNIX_VM_LOCK")
+    out=$("${run[@]}" nix build -L --out-link "$tmp/result" --print-out-paths --impure --max-jobs "$jobs" --expr "$expr")
+    capture=$out/demo.tar
+    if [ -n "${FLATNIX_DEMO_KEEP:-}" ]; then
+        mkdir -p "$FLATNIX_DEMO_KEEP"
+        cp "$capture" "$FLATNIX_DEMO_KEEP/capture.tar"
+    fi
+fi
+if [ -f "$capture" ]; then
+    mkdir "$tmp/capture"
+    tar -xf "$capture" -C "$tmp/capture"
+    capture=$tmp/capture
+elif [ -f "$capture/capture.tar" ]; then
+    mkdir "$tmp/capture"
+    tar -xf "$capture/capture.tar" -C "$tmp/capture"
+    capture=$tmp/capture
+fi
+
+env=$(nix build --no-link --print-out-paths --impure --expr "
+  let pkgs = (builtins.getFlake \"git+file://$repo\").inputs.nixpkgs.legacyPackages.\${builtins.currentSystem}; in
+  pkgs.buildEnv {
+    name = \"flatnix-media-demo-env\";
+    paths = [ (pkgs.python3.withPackages (p: [ p.pillow ])) pkgs.ffmpeg-headless pkgs.inter pkgs.dejavu_fonts ];
+  }")
+args=(--capture "$capture" --fonts "$env/share/fonts" --out docs/media)
+[ -z "${FLATNIX_DEMO_CONTACT:-}" ] || args+=(--contact "$FLATNIX_DEMO_CONTACT")
+PATH=$env/bin:$PATH python3 -I scripts/media-demo-render "${args[@]}"
 ls -l docs/media/demo.* >&2

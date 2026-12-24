@@ -57,6 +57,14 @@ precedence = "closest"
 SPDX-FileCopyrightText = "flatnix contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
+# The one line of Nix that the README's demo shows (tests/vm/demo.nix):
+# without a header, so that `cat` in the demo prints only that line.
+[[annotations]]
+path = "tests/vm/demo-fix.nix"
+precedence = "closest"
+SPDX-FileCopyrightText = "flatnix contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
 # CONTRIBUTING.md quotes an SPDX header in its text: not its own licence tag.
 [[annotations]]
 path = "CONTRIBUTING.md"
