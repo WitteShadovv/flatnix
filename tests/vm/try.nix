@@ -83,9 +83,11 @@ in
     for k in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PATH"):
         assert k in env, f"the welcome terminal has no {k}: {sorted(env)}"
     machine.succeed(
-        "install -o demo -m 0600 /dev/null /tmp/term.env && cat > /tmp/term.env <<'EOF'\n"
+        # root's file, readable by demo (/tmp's protected_regular keeps
+        # root from writing a file of demo's there)
+        "cat > /run/term.env <<'EOF'\n"
         + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
-        + "EOF"
+        + "EOF\nchmod 0644 /run/term.env"
     )
     # sleep-ok: foot draws the text it was given (no event for that)
     machine.sleep(3)
@@ -100,7 +102,7 @@ in
             # as the terminal's shell runs it: bash, in ~, with its environment;
             # output to a file, so that a background app does not hold the pipe
             status, _ = machine.execute(
-                f"su -s /bin/sh demo -c '. /tmp/term.env; cd; exec bash {script}' "
+                f"su -s /bin/sh demo -c '. /run/term.env; cd; exec bash {script}' "
                 f"> /tmp/step{i}.out 2>&1 < /dev/null"
             )
             out = machine.succeed(f"cat /tmp/step{i}.out")
@@ -117,7 +119,7 @@ in
 
         for app in ("org.gnome.Calculator", "org.gnome.TextEditor"):
             machine.wait_until_succeeds(
-                f"su -s /bin/sh demo -c '. /tmp/term.env; swaymsg -t get_tree' | grep -q '\"app_id\": \"{app}\"'",
+                f"su -s /bin/sh demo -c '. /run/term.env; swaymsg -t get_tree' | grep -q '\"app_id\": \"{app}\"'",
                 timeout=180,
             )
         # sleep-ok: the apps draw their windows (no event for that)
