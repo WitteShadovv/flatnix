@@ -87,6 +87,11 @@ in
     welcomeTerminal
   ];
 
+  # No NixOS manual: its launcher (nixos-help) would be a third sandboxed
+  # app in the report. NixOS's test framework leaves it out too, so the
+  # vm-try test sees the report this VM shows.
+  documentation.nixos.enable = false;
+
   users.users.demo.extraGroups = [ "wheel" ];
   users.motd = welcome;
 

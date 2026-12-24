@@ -23,10 +23,9 @@ flatnix info org.gnome.Calculator --show-permissions
 #   shared=ipc;network;
 #   sockets=fallback-x11;wayland;
 #   devices=dri;
-# what flatnix did with each package: the two apps, and the NixOS
-# manual's launcher (nixos-help) on the strict profile
+# what flatnix did with each package, and what needs a look
 flatnix report | less
-#   Summary: sandboxed 3 ...
+#   Summary: sandboxed 2 ...
 #   CHECK: not meaningfully sandboxed: host reaches the raw session bus ...
 gnome-calculator &           # the sandboxed apps themselves
 gnome-text-editor &
