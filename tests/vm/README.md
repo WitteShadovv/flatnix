@@ -1147,8 +1147,16 @@ host listener (TCP on `127.0.0.1` and an abstract socket).
 - `nolo` and `nolan`: a listener on all addresses of `machine` is not
   reached through `machine`'s own addresses (`EACCES` from a rule, or
   `ECONNREFUSED` for the address pasta copied into the namespace); the
-  app cannot delete the `no-lan` rule for `10/8` or add a rule of its own
-  (`EPERM` for both).
+  app cannot delete the `no-lan` rule for `10/8`, add a rule of its own
+  or delete the packet filter's tables (`EPERM` for each); ports 80 and
+  853 of the two resolver addresses give `EACCES`.
+- `nolo` and `nolan`, with the namespace's `rp_filter` 0 and 2: TCP and UDP
+  sockets that use `SO_BINDTODEVICE`, `IP_PKTINFO`, `IP_UNICAST_IF` or a
+  bound source address (`netcheck.py bound`) reach the internet address and
+  DNS, and under `nolo` the LAN. To the host's addresses, and under `nolan`
+  to the LAN, multicast and broadcast, each attempt fails, and packet
+  sniffers on both machines (`netcheck.py sniff`), each attempt with a
+  port of its own, see none of them.
 - `nolan` (`network = "no-lan"`): as `nolo`, and the LAN address,
   `lan.test`, `169.254.1.1`, `10.0.2.2`, `fd12::1` and `fec0::1` give
   `EACCES`, as does port 80 on the two resolver addresses (the DNS
@@ -1160,6 +1168,9 @@ host listener (TCP on `127.0.0.1` and an abstract socket).
   `--map-host-loopback none` and `none` for `--tcp-ports`, `--udp-ports`,
   `--tcp-ns` and `--udp-ns`; their profiles carry `tools.pasta`.
 - No `pasta` process is left once the apps have exited.
+- Last, with nf_tables unloaded and module loading off, `nolo` and `nolan`
+  exit 126 with `adding the packet filter failed` and the app does not
+  run; `net` starts.
 
 ### `vm-host-services`
 

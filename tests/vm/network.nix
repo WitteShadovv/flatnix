@@ -26,7 +26,15 @@
 #   * nolo and nolan: a listener on all addresses of the host is not
 #     reached through the host's addresses (pasta would deliver it over the
 #     host's loopback, past its firewall); the app cannot delete or add
-#     routing rules (EPERM);
+#     routing rules, nor delete the packet filter (EPERM);
+#   * nolo and nolan, with rp_filter 0 and 2: sockets that name their
+#     interface (SO_BINDTODEVICE, IP_PKTINFO, IP_UNICAST_IF) or a source
+#     address get no further than others: nothing sent to a refused
+#     destination (nolan: the LAN, multicast and broadcast; both: the host's
+#     addresses) is seen on the host or on `server`, whose packets a sniffer
+#     records; DNS, the internet and the app's own addresses still work;
+#   * a kernel without nf_tables: both modes refuse to start (126), the
+#     app without the option starts;
 #   * nolan (network = "no-lan", landlock auto): as nolo, and the LAN
 #     address and IPv6 unique-local and site-local ones give
 #     EACCES, as does a neighbour on the host's own public subnet and
@@ -294,7 +302,77 @@ in
           for n in ("nolo", "nolan"):
               with subtest(f"{n}: the app cannot change its routing rules"):
                   r = inside(n, "rules")
-                  check(r["delete"] == "EPERM" and r["add"] == "EPERM", f"{n}: rules: {r}")
+                  check(all(r[k] == "EPERM" for k in ("delete", "add", "filter", "filter6")), f"{n}: rules: {r}")
+
+          with subtest("sniffers on both machines"):
+              SNIFFED = "/tmp/vmtest-sniffed"
+              for m in (machine, server):  # noqa: F821
+                  m.succeed(f"touch {SNIFFED}")
+                  m.execute(f"{PY} -I {NETCHECK} sniff {SNIFFED} >/tmp/sniff.out 2>&1 &")
+                  m.wait_until_succeeds("grep -q sniffing /tmp/sniff.out", timeout=60)
+              ports = iter(range(20000, 30000))
+
+              def seen(m: Any, port: int) -> list[str]:
+                  return [ln for ln in m.succeed(f"cat {SNIFFED}").splitlines() if ln.endswith(f" {port}")]
+
+              def arrived(m: Any, port: int) -> bool:
+                  return bool(wait_for(lambda: seen(m, port)))
+
+              def settled(n: str) -> None:
+                  """Until a packet sent now has arrived: those before it have too."""
+                  port = next(ports)
+                  inside(n, "bound", INET, str(port))
+                  for m in (machine, server):  # noqa: F821
+                      check(arrived(m, port), f"{n}: no packet to {INET}:{port} seen")
+
+              # the sniffer sees what reaches the host over its loopback
+              port = next(ports)
+              host("tcp", MACHINE, str(port))
+              check(arrived(machine, port), "the host's sniffer misses its loopback")  # noqa: F821
+
+          # (2001:db8:1::, the subnet-router anycast address, is the host's
+          # while it forwards IPv6)
+          sh("sysctl -w net.ipv6.conf.all.forwarding=1")
+          HOST_ADDRS = (MACHINE, "198.51.100.1", "127.0.0.1", MACHINE6, "2001:db8:1::")
+          LAN_ADDRS = (LAN, NEIGH, NEIGH6, "224.0.0.251", "239.255.255.250", "255.255.255.255")
+          for rp in (0, 2):
+              # a new network namespace takes both from the host's
+              sh(f"sysctl -w net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter={rp}")
+              with subtest(f"rp_filter {rp}: bound sockets reach what the mode allows"):
+                  for n in ("nolo", "nolan"):
+                      r = inside(n, "bound", INET, str(PORT))
+                      check(r["rp_filter"] == rp, f"{n}: rp_filter {r['rp_filter']}, not {rp}")
+                      check(set(r["results"].values()) == {"OK"}, f"{n}: internet: {r}")
+                      r = inside(n, "bound", "169.254.0.53", "53")["results"]
+                      check(set(r.values()) == {"OK"}, f"{n}: DNS: {r}")
+                      r = inside(n, "self")["results"]
+                      check(set(r.values()) == {"OK"}, f"{n}: its own addresses: {r}")
+                  # the control for the refusals below: the same attempts
+                  # arrive where the LAN is allowed
+                  for h in (LAN, NEIGH):
+                      port = next(ports)
+                      r = inside("nolo", "bound", h, str(port))["results"]
+                      check(all(v == "OK" for k, v in r.items() if k.startswith("udp")), f"nolo: {h}: {r}")
+                      check(arrived(server, port), f"nolo: nothing arrived at {h}")  # noqa: F821
+
+              for n, dests in (("nolo", HOST_ADDRS), ("nolan", HOST_ADDRS + LAN_ADDRS)):
+                  with subtest(f"{n}, rp_filter {rp}: bound sockets are refused as others are"):
+                      used: dict[int, str] = {}
+                      for h in dests:
+                          port = next(ports)
+                          used[port] = h
+                          for way, res in inside(n, "bound", h, str(port))["results"].items():
+                              if h == "127.0.0.1" and way in ("tcp source", "udp source"):
+                                  continue  # stays on the namespace's own loopback
+                              # a TCP connect the filter drops times out
+                              want = ["EACCES", "EPERM"]
+                              if way.startswith("tcp"):
+                                  want += ["ETIMEDOUT", "ENETUNREACH"]
+                              check(res in want, f"{n}: {way} to {h}: {res}")
+                      settled(n)
+                      for port, h in used.items():
+                          for m in (machine, server):  # noqa: F821
+                              check(not seen(m, port), f"{n}: {h}: arrived on {m.name}: {seen(m, port)}")
 
           with subtest("nolan: no LAN"):
               # NEIGH, NEIGH6: the host's own public networks (from its
@@ -303,9 +381,12 @@ in
                   r = inside("nolan", "tcp", h, str(PORT))["result"]
                   check(r == "EACCES", f"nolan: {h}: {r}")
               # the DNS exemption is port 53 only
+              # (pasta would pass port 853 on to the host's resolver too)
               for h in ("169.254.0.53", "fd00:f1a7::53"):
-                  r = inside("nolan", "tcp", h, "80")["result"]
-                  check(r == "EACCES", f"nolan: {h} port 80: {r}")
+                  for n in ("nolo", "nolan"):
+                      for p in ("80", "853"):
+                          r = inside(n, "tcp", h, p)["result"]
+                          check(r == "EACCES", f"{n}: {h} port {p}: {r}")
 
           with subtest("nolo: no inbound port forwarding"):
               machine.execute(as_alice(f"{app('nolo')} netcheck listen 47900 20 >/tmp/net-listen.out 2>&1 &"))  # noqa: F821
@@ -326,5 +407,32 @@ in
           with subtest("no pasta outlives its sandbox"):
               left = wait_gone(pastas, timeout=60)
               check(not left, f"pasta still runs: {left}")
+
+          with subtest("a kernel without nf_tables: no start"):
+              # last: this takes the host's firewall down
+              sh("systemctl stop firewall.service")
+              sh("${pkgs.nftables}/bin/nft flush ruleset")
+              # nothing loads it again
+              sh("sysctl -w kernel.modprobe=/nonexistent")
+
+              def unload() -> bool:
+                  """Remove nf_tables and what uses it (namespaces of ended
+                  apps may hold it for a moment)."""
+                  mods = {f[0]: f[3].strip(",").split(",") for f in (ln.split() for ln in sh("cat /proc/modules").splitlines())}
+                  if "nf_tables" not in mods:
+                      return True
+                  for user in mods["nf_tables"]:
+                      if user != "-":
+                          machine.execute(f"rmmod {user}")  # noqa: F821
+                  machine.execute("rmmod nf_tables")  # noqa: F821
+                  return False
+
+              check(bool(wait_for(unload, timeout=60)), f"nf_tables still loaded: {sh('lsmod')}")
+              for n in ("nolo", "nolan"):
+                  status, out = machine.execute(as_alice(f"{app(n)} netcheck self 2>/tmp/net-nonft.err"))  # noqa: F821
+                  err = sh("cat /tmp/net-nonft.err")
+                  check(status == 126 and not out.strip(), f"{n}: exit {status}: {out}\n{err}")
+                  check("adding the packet filter failed" in err and "nf_tables" in err, f"{n}: {err}")
+              check(inside("net", "tcp", LAN, str(PORT))["result"] == "OK", "net: does not start without nf_tables")
     '';
 }
