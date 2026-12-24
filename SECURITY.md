@@ -27,8 +27,10 @@ on `main`.
 
 ## Supported versions
 
-Only the latest commit of `main` is supported. There are no maintained
-release branches.
+Security fixes go to the latest commit of `main` and to the newest release
+line, currently 0.3 (`release-0.3.x`). Older lines get no fixes: update to
+the newest version. When a new minor version is released, support moves to
+its line.
 
 ## Threat model
 

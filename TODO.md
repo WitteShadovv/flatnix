@@ -85,9 +85,6 @@ are ordered by the highest priority they contain.
 
 ## Project and security process
 
-- [ ] **Releases and support window**: tag v0.1.0, keep a changelog per
-  release, and define which versions get security fixes
-  ([`CHANGELOG.md`](CHANGELOG.md), [`SECURITY.md`](SECURITY.md)). (P1, S)
 - [ ] **Governance**: a second maintainer, a code of conduct and a public
   advisory history ([`CONTRIBUTING.md`](CONTRIBUTING.md)). (P1, M)
 - [ ] **User documentation**: man pages (`flatnix-run(1)`, options from
