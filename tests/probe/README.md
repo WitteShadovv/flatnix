@@ -12,7 +12,7 @@ bind-mount the binary alone into Flatpak, plain `bwrap` or flatnix.
 | `package.nix` | `pkgsStatic.callPackage ./package.nix {}`. The install check refuses to build a dynamically linked binary |
 | `build.sh` | builds the probe without a root flake and prints the binary path |
 | `lib.sh` | shared helpers: build and stage the probe, start the host TCP and abstract-socket listener, mask the desktop for baselines |
-| `controlled-env.sh` | runs a command in a throwaway session (private `HOME`, runtime directory, session bus, headless weston; `env -i`) |
+| `controlled-env.sh` | runs a command in a throwaway session (private `HOME`, runtime directory, session bus, headless weston, `env -i`) |
 | `run-host.sh` | (a) runs the probe on the host |
 | `run-bwrap.sh` | (b) runs it under `bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all` |
 | `run-flatpak.sh` | (c) runs it inside a real Flatpak sandbox of an installed app |
@@ -44,33 +44,32 @@ bind-mount the binary alone into Flatpak, plain `bwrap` or flatnix.
 - `syscalls`: 44 probes, described [below](#syscall-probes).
 - `flatpak_info`: the raw contents of `/.flatpak-info`.
 - `env`: all environment variables.
-- `network`: whether AF_INET and AF_INET6 sockets can be created; the
-  interfaces in this network namespace (from `/proc/net/dev`); a loopback
-  self-test; whether the host listener is reachable (`PROBE_HOST_TCP`,
-  `PROBE_HOST_ABSTRACT`, which show whether the host network namespace is
-  shared); outbound TCP to `PROBE_EXTERNAL` (default `1.1.1.1:443`; `off`
-  disables it).
+- `network`: whether AF_INET and AF_INET6 sockets can be created, the
+  interfaces in this network namespace (from `/proc/net/dev`) and a loopback
+  self-test. Also whether the host listener is reachable (`PROBE_HOST_TCP`,
+  `PROBE_HOST_ABSTRACT`), which shows whether the host network namespace is
+  shared. Last, outbound TCP to `PROBE_EXTERNAL` (default `1.1.1.1:443`,
+  `off` disables it).
 - `sockets`: `connect()` attempts to Wayland, X11 (path and abstract),
   pulse, PipeWire, the session and system bus, nix-daemon, systemd private
   sockets, docker and podman, gpg-agent, ssh-agent and at-spi. Also a scan
   of every socket under `$XDG_RUNTIME_DIR` (depth 2) and `/tmp` (depth 1).
   Symlinks to sockets are followed, because Flatpak and flatnix link `bus`
-  and `wayland-0` into the runtime directory from `/run/flatpak`; symlinks
+  and `wayland-0` into the runtime directory from `/run/flatpak`. Symlinks
   to directories are not.
 - `dbus`: see [D-Bus checks](#d-bus-checks).
 - `filesystem.paths`: for about 90 host paths (`/`, `$HOME`, `~/.ssh`,
-  `/etc`, `/run/user/$UID`, `/tmp`, `/dev/*`, `/sys`, `/proc`,
-  `/nix/store`, `/run/opengl-driver` and others) the probe records exists,
-  type, mode, owner, `dev` (major:minor), readable, writable, executable,
-  the symlink target, and the sorted top-level listing (count only above
-  200 entries). Add paths with `--paths a:b` or `PROBE_EXTRA_PATHS`;
-  `$HOME`, `$UID` and `$XDG_RUNTIME_DIR` are expanded.
+  `/etc`, `/run/user/$UID`, `/tmp`, `/dev/*`, `/sys`, `/proc`, `/nix/store`,
+  `/run/opengl-driver` and others) the probe records exists, type, mode,
+  owner, `dev` (major:minor), readable, writable, executable, the symlink
+  target, and the sorted top-level listing (count only above 200 entries).
+  Add paths with `--paths a:b` or `PROBE_EXTRA_PATHS`. `$HOME`, `$UID` and
+  `$XDG_RUNTIME_DIR` are expanded.
 - `filesystem.homes`: the home-relative paths (`$HOME/.ssh`, `~/Documents`
   and others) are probed under up to three homes: the sandbox's `$HOME`,
-  `PROBE_HOST_HOME` (the real home; `lib.sh` sets it and every run script
-  passes it in), and the home that `/etc/passwd` lists for the probe's
-  uid. A launcher that changes `$HOME` therefore cannot hide the real
-  `~/.ssh`.
+  `PROBE_HOST_HOME` (the real home, which `lib.sh` sets and every run script
+  passes in), and the home that `/etc/passwd` lists for the probe's uid. A
+  launcher that changes `$HOME` therefore cannot hide the real `~/.ssh`.
 - `filesystem.mounts`: the parsed `/proc/self/mountinfo` (mountpoint, root,
   dev, fstype, source, ro).
 
@@ -84,7 +83,7 @@ is one of:
 | Verdict | Meaning |
 |---|---|
 | `allowed` | success, or an errno the unfiltered kernel gives |
-| `ambiguous` | the unfiltered kernel and Flatpak's filter give the same errno (pivot_root, acct and syslog when unprivileged; AF_BLUETOOTH, AF_CAN and AF_TIPC without the module) |
+| `ambiguous` | the unfiltered kernel and Flatpak's filter give the same errno (pivot_root, acct and syslog when unprivileged, and AF_BLUETOOTH, AF_CAN and AF_TIPC without the module) |
 | `blocked` | SIGSYS, Flatpak's errno, or any other errno an unfiltered kernel would not give |
 | `unknown` | the child died of another signal (such as SIGSEGV), or the probe failed |
 
@@ -101,12 +100,15 @@ Examples:
   filtered gives EPERM, and no keystroke is ever injected.
 - `mount(NULL, ...)` gives EFAULT unfiltered and EPERM filtered.
 - `clone3(NULL, 0)` gives EINVAL unfiltered and ENOSYS filtered.
-- The other probes: `unshare` and `clone(CLONE_NEWUSER)`; `open_tree`,
-  `move_mount`, `fsopen` and `mount_setattr`; the AF_* socket families
-  (netlink, bluetooth, can, packet, vsock, alg, key, tipc, inet, inet6,
-  unix); ptrace, personality, perf_event_open; keyctl, add_key and
-  request_key; umount2, pivot_root, chroot, setns, modify_ldt, syslog,
-  userfaultfd, the NUMA calls, acct, uselib, io_uring and bpf.
+- The other probes are:
+  - `unshare` and `clone(CLONE_NEWUSER)`
+  - `open_tree`, `move_mount`, `fsopen` and `mount_setattr`
+  - the AF_* socket families (netlink, bluetooth, can, packet, vsock, alg,
+    key, tipc, inet, inet6, unix)
+  - ptrace, personality and perf_event_open
+  - keyctl, add_key and request_key
+  - umount2, pivot_root, chroot, setns, modify_ldt, syslog, userfaultfd, the
+    NUMA calls, acct, uselib, io_uring and bpf
 
 ### D-Bus checks
 
@@ -141,7 +143,7 @@ direction is fixed:
 |---|---|
 | namespace unshared | unshared |
 | seccomp mode, NoNewPrivs, filter count | higher |
-| capability sets; visible names, paths or sockets | fewer members (extra members are more permissive) |
+| capability sets, visible names, paths or sockets | fewer members (extra members are more permissive) |
 | syscall verdict | `blocked`, then `ambiguous` or `unknown`, then `allowed` |
 | reachable, exists, readable, writable | false |
 
@@ -187,12 +189,12 @@ as tight as A.
 
 ### Comparing with the references
 
-`scrub.py` sets `meta.scrubbed`. `compare.py` runs every report that is
-not scrubbed yet through the same scrubber (this machine's user, home and
-hostname; the app IDs of both reports as subjects) and collapses numbered
-placeholders (`<ambient-N>`, `<store-N>`, `<uuid-N>` and others) in both.
-A fresh run can then be compared with a committed reference. For example,
-a fresh `run-flatnix.sh` of the Calculator wrapper against
+`scrub.py` sets `meta.scrubbed`. `compare.py` runs every report that is not
+scrubbed yet through the same scrubber (with this machine's user, home and
+hostname, and the app IDs of both reports as subjects) and collapses
+numbered placeholders (`<ambient-N>`, `<store-N>`, `<uuid-N>` and others) in
+both. A fresh run can then be compared with a committed reference. For
+example, a fresh `run-flatnix.sh` of the Calculator wrapper against
 `reference/flatnix-org.gnome.Calculator.json` gives 0 MORE, 1 LESS (an
 ambient file in the app's `/var/tmp` left by the earlier Flatpak run), 0
 NEUTRAL.
@@ -256,18 +258,17 @@ Never capture references in your desktop session. Unsandboxed probes list
 tree, which describe everything you have running. `make-references.sh`
 therefore re-executes itself inside `controlled-env.sh`, which provides:
 
-- `env -i` with a fresh `HOME` (with canary files in `~/.ssh`,
-  `~/Documents` and others), `XDG_RUNTIME_DIR` (0700), XDG directories and
-  `TMPDIR` in one work directory, deleted afterwards; `DISPLAY` and
-  `XAUTHORITY` unset; `PATH` limited to the harness tools;
-- a private `dbus-daemon` with no activatable services, so nothing on the
-  real session bus is seen or started and no portal can show UI;
-- a private headless weston as `$WAYLAND_DISPLAY`;
-- listening stand-ins for `pulse/native`, `pipewire-0`,
-  `gnupg/S.gpg-agent` and a canary socket in the private runtime
-  directory;
-- `PROBE_HOST_HOME` set to the real home, so that the probe checks whether
-  a sandbox exposes it (stat and access only; names are never kept);
+- `env -i` with a fresh `HOME` (with canary files in `~/.ssh`, `~/Documents`
+  and others), `XDG_RUNTIME_DIR` (0700), XDG directories and `TMPDIR` in one
+  work directory, deleted afterwards. `DISPLAY` and `XAUTHORITY` are unset,
+  and `PATH` is limited to the harness tools.
+- A private `dbus-daemon` with no activatable services, so nothing on the
+  real session bus is seen or started and no portal can show UI.
+- A private headless weston as `$WAYLAND_DISPLAY`.
+- Listening stand-ins for `pulse/native`, `pipewire-0`, `gnupg/S.gpg-agent`
+  and a canary socket in the private runtime directory.
+- `PROBE_HOST_HOME` set to the real home, so that the probe checks whether a
+  sandbox exposes it (stat and access only, names are never kept).
 - `PROBE_EXTERNAL=off` (no outbound connection) unless set.
 
 `run-host.sh` and `run-bwrap.sh` swap the real `/tmp` and `/run/user/$UID`
@@ -289,20 +290,20 @@ FLATPAK_USER_DIR=/var/tmp/x/flatpak ./make-references.sh \
 ```
 
 `APP@RUNTIME` adds `--runtime=RUNTIME` to `flatpak run`. Permissions come
-from the app's metadata (and overrides; a throwaway `FLATPAK_USER_DIR` has
-none), not from the runtime, so one small runtime serves every app.
+from the app's metadata and overrides, not from the runtime, so one small
+runtime serves every app. A throwaway `FLATPAK_USER_DIR` has no overrides.
 
 ### How new the references are
 
 `reference/launcher-src.sha256` holds a hash of `launcher/src` as it was
-when the flatnix captures were taken, and the flatnix version (`VERSION`)
-of that tree; `make-references.sh` writes it after a run with
-`--flatnix`. `launcher_stamp.py --check` fails, naming the command above,
-when `launcher/src` changed since: the committed `flatnix-*.json` (and so
-the flake check `probe-compare`) then describe an older launcher. CI runs
-it as a warning (`--check --warn`, lint job) until the references are
-taken again, since every launcher change would otherwise fail CI until
-someone with a Flatpak installation re-runs the capture.
+when the flatnix captures were taken, and the flatnix version (`VERSION`) of
+that tree. `make-references.sh` writes it after a run with `--flatnix`.
+`launcher_stamp.py --check` fails, naming the command above, when
+`launcher/src` changed since: the committed `flatnix-*.json` (and so the
+flake check `probe-compare`) then describe an older launcher. CI runs it as
+a warning (`--check --warn`, lint job) until the references are taken again,
+since every launcher change would otherwise fail CI until someone with a
+Flatpak installation re-runs the capture.
 
 Age does fail. Captures taken before the previous release line (0.3.x
 captures once `VERSION` is 0.5.0, any 0.x once it is 1.0.0), or a stamp
@@ -330,10 +331,10 @@ socket, a visible home file, a device or another bus name.
 
 ### Privacy gate
 
-After scrubbing, `make-references.sh` searches the output for the user
-name, home path and hostname, plus every word in `$REFERENCE_FORBID`
-(comma separated; put the names of software you run there; it is not
-written anywhere). Any hit deletes the new files and fails the run.
+After scrubbing, `make-references.sh` searches the output for the user name,
+home path and hostname, plus every word in `$REFERENCE_FORBID` (comma
+separated). Put the names of software you run there. It is not written
+anywhere. Any hit deletes the new files and fails the run.
 
 ### What scrub.py keeps
 
