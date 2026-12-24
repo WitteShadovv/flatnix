@@ -165,7 +165,7 @@ existing host file or directory that the sandbox will not see gets one
 line on stderr. The path may be absolute or relative to the working
 directory:
 
-`flatnix-run[<appId>]: <path> is not visible in the sandbox; open it via
+`flatnix-run[<appId>]: <path> is not visible in the sandbox. Open it via
 the desktop entry or file chooser, or grant apps.<name>.permissions = [
 "--filesystem=<dir>:ro" ]`
 
@@ -948,7 +948,7 @@ Other markings in `report.txt`:
   `spawnPerApp` (whether the access comes from `apps.<name>.spawn`). While
   Spawn is off, every group whose `apps.<name>.spawn` is `sandbox` or `all`
   is marked
-  `CHECK: Spawn access <access> but Spawn is <status>; its Spawn calls fail`.
+  `CHECK: Spawn access <access> but Spawn is <status>. Its Spawn calls fail`.
   Access from `spawn.defaultAccess` alone is not marked, because the Spawn
   line covers every app.
 - **DynamicLauncher.** Groups with `apps.<name>.dynamicLauncher` are marked

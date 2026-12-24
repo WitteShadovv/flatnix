@@ -375,7 +375,7 @@ There are two exceptions:
 - An app that is granted a local X11 display and the network gets only the
   signal scope. libxcb does not fall back from a refused abstract X socket
   to the path one. The report says
-  `NOTE: X11 + network: abstract-socket scoping off (Landlock scopes signals only; Flatpak scopes neither)`.
+  `NOTE: X11 + network: abstract-socket scoping off (Landlock scopes signals only, Flatpak scopes neither)`.
 - Two instances of one network app cannot reach each other's abstract
   sockets, because each launch is its own Landlock domain. Path sockets
   work, and apps normally use those for single-instance handling.

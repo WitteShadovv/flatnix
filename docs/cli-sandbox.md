@@ -1368,7 +1368,7 @@ string and its trust word. If the daemon says "trusted", each launch
 prints:
 
 ```
-allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent access through the daemon
+allowNixDaemon: you are a trusted Nix user. This tool has root-equivalent access through the daemon
 ```
 
 A daemon that does not answer only gets a `FLATNIX_DEBUG` line. The

@@ -98,7 +98,7 @@ Flathub, nix-overrides, FHS and Chromium/Electron layers and before yours.
 The report says:
 
 ```text
-NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.<name>.permissions
+NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0). Grant it again in apps.<name>.permissions
 ```
 
 Flathub's Firefox and LibreWolf do not grant the socket today. Some other
@@ -163,7 +163,7 @@ When an app with `allowUserNamespaces` falls back to the raw socket under
 `"auto"`, the launcher prints this to stderr or the journal:
 
 ```
-flatnix-run[<app ID>]: warning: allowUserNamespaces: the compositor has no Wayland security context; a compromised app can hide or forge its app ID towards compositors that identify clients by /.flatpak-info; set wayland.securityContext = "require" to refuse
+flatnix-run[<app ID>]: warning: allowUserNamespaces: the compositor has no Wayland security context. A compromised app can hide or forge its app ID towards compositors that identify clients by /.flatpak-info. Set wayland.securityContext = "require" to refuse
 ```
 
 The app still starts. Many compositors without the protocol do not read
@@ -437,8 +437,8 @@ a build error, and you have to choose one. An app with the option and Spawn
 access (`apps.<name>.spawn` or `spawn.defaultAccess` set to `sandbox` or
 `all`) builds, because its other Spawn requests work. The report marks it
 with `CHECK: Spawn with allowUserNamespaces: requests that join the app's
-pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are refused;
-requests with a new pid namespace still work`. Steam needs `SHARE_PIDS`, so
+pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are refused.
+Requests with a new pid namespace still work`. Steam needs `SHARE_PIDS`, so
 do not set the option for Steam.
 
 ### Report lines for Gecko apps
@@ -447,14 +447,14 @@ The report puts each of these flags on its own line below the app's line.
 For a Gecko app without the option:
 
 ```text
-NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix; its chroot and user/network/IPC namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set (docs/apps.md: Firefox-based browsers)
+NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix. Its chroot and user/network/IPC namespaces are unavailable (as on Flathub) unless apps.<name>.allowUserNamespaces is set (docs/apps.md: Firefox-based browsers)
 ```
 
 With the option, for Flathub's Firefox:
 
 ```text
 NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot and user/network/IPC namespaces
-CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers; with chroot it can also hide or forge its /.flatpak-info towards services that identify a directly connected client by it (PipeWire and its PulseAudio server, Wayland compositors without the security context), reached through: pulseaudio wayland (only without the security context) (docs/apps.md: Firefox-based browsers)
+CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface. Set only for apps that build their own sandbox, e.g. Gecko-based browsers. With chroot it can also hide or forge its /.flatpak-info towards services that identify a directly connected client by it (PipeWire and its PulseAudio server, Wayland compositors without the security context), reached through: pulseaudio wayland (only without the security context) (docs/apps.md: Firefox-based browsers)
 ```
 
 How to read the `CHECK`:
@@ -843,7 +843,7 @@ Nix store. A prebuilt program that expects `/lib/ld-linux.so.2` can't start
 outside FHS mode at all, with or without the filter.
 
 If the build finds some and the profile has no multiarch grant, the report
-says `CHECK: <path> is a 32-bit program; without multiarch seccomp kills it
+says `CHECK: <path> is a 32-bit program: without multiarch seccomp kills it
 (Bad system call)` for each of them, up to eight. If the grant only holds
 under a condition (`--allow-if=multiarch:<condition>`), the `CHECK` says
 `multiarch is granted only if <condition>` instead. flatnix never adds the
@@ -967,7 +967,7 @@ can. At start it warns when the app has the network, is not granted X11,
 and something listens on TCP ports 6000 to 6063:
 
 ```
-flatnix-run: warning: X11 is not granted (x11 = deny), but an X server listens on TCP 0.0.0.0:6006, [::]:6006 (display :6); this app shares the host network and can reach it, and with home access it can read the X authority cookie (docs/security-tradeoffs.md 2.2)
+flatnix-run: warning: X11 is not granted (x11 = deny), but an X server listens on TCP 0.0.0.0:6006, [::]:6006 (display :6), this app shares the host network and can reach it, and with home access it can read the X authority cookie (docs/security-tradeoffs.md 2.2)
 ```
 
 If display n has no local socket and `$DISPLAY` does not name it, the

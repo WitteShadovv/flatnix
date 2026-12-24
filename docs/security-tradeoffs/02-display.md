@@ -384,8 +384,8 @@ that did not get X11 through `fallback-x11`, do not scan.
 
   ```
   flatnix-run[<app ID>]: warning: allowUserNamespaces: the compositor has
-  no Wayland security context; a compromised app can hide or forge its app
-  ID towards compositors that identify clients by /.flatpak-info; set
+  no Wayland security context. A compromised app can hide or forge its app
+  ID towards compositors that identify clients by /.flatpak-info. Set
   wayland.securityContext = "require" to refuse
   ```
 
@@ -400,7 +400,7 @@ that did not get X11 through `fallback-x11`, do not scan.
   ```
   flatnix-run[<app ID>]: warning: Wayland security context failed (<reason>):
   <app ID> gets no Wayland socket, and a fallback-x11 grant gives it no X11
-  either; check that the compositor works and that $XDG_RUNTIME_DIR is
+  either. Check that the compositor works and that $XDG_RUNTIME_DIR is
   writable and not full, or set wayland.securityContext = "off" to use the
   raw socket (see docs/security-tradeoffs.md 2.3)
   ```

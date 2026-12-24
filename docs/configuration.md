@@ -389,8 +389,8 @@ permissions without the broad ones. Those are `home`, `host`, `host-os`,
 `--device=dri`. The report then says, for example:
 
 ```text
-CHECK: app ID org.example.Editor not confirmed (desktop-id match; signals: id, homepage; 3
-  needed): broad grants withheld: --filesystem=home; if this package is org.example.Editor,
+CHECK: app ID org.example.Editor not confirmed (desktop-id match, signals: id, homepage, but 3
+  needed): broad grants withheld: --filesystem=home. If this package is org.example.Editor,
   confirm it with security.flatnix.apps.example-editor.appId = "org.example.Editor";
   (docs/security-tradeoffs.md 4.11)
 ```
@@ -561,7 +561,7 @@ The report marks each narrowed grant. It also marks each broad grant that
 stays and says why:
 
 ```text
-NOTE: narrowed: host -> xdg-documents xdg-download, FileChooser portal (strictness = narrowed; evidence: ...)
+NOTE: narrowed: host -> xdg-documents xdg-download, FileChooser portal (strictness = narrowed, evidence: ...)
 NOTE: not narrowed: xdg-config (no rule in lib/data/narrowing.json)
 ```
 

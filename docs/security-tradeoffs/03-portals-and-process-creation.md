@@ -212,7 +212,7 @@ fields of each entry.
   Wider access shows up like this:
   - The report marks each app whose `apps.<name>.spawn` is `all` with `NOTE:
     Spawn access all (apps.<name>.spawn): the app can relaunch itself with a
-    /usr and /app of its choosing; a sub-process that confined itself can start
+    /usr and /app of its choosing. A sub-process that confined itself can start
     an unconfined copy`.
   - `spawn.defaultAccess = "all"` gives an evaluation warning that names the
     level and says that it applies to every app without its own
@@ -223,7 +223,7 @@ fields of each entry.
   - An app with Spawn access (`sandbox` or `all`) and `allowUserNamespaces`
     (1.1) is marked with `CHECK: Spawn with allowUserNamespaces: requests that
     join the app's pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g.
-    pressure-vessel) are refused; requests with a new pid namespace still
+    pressure-vessel) are refused. Requests with a new pid namespace still
     work`. The launcher refuses these requests at run time (exit 125).
     `flatpak-spawn --sandbox` and relaunches without `SHARE_PIDS` keep working,
     so the build does not fail. Only zypak, which always needs `EXPOSE_PIDS`,

@@ -104,8 +104,8 @@ fields of each entry.
   `wayland.securityContext = "auto"` on a compositor without
   `wp_security_context_v1` prints this to stderr or the journal:
   `flatnix-run[<app ID>]: warning: allowUserNamespaces: the compositor has no
-  Wayland security context; a compromised app can hide or forge its app ID
-  towards compositors that identify clients by /.flatpak-info; set
+  Wayland security context. A compromised app can hide or forge its app ID
+  towards compositors that identify clients by /.flatpak-info. Set
   wayland.securityContext = "require" to refuse`. The app still starts. Under
   `"off"` there is no warning, because no app gets the security context then. A
   Spawn sub-sandbox of the app prints nothing. It has no user namespaces of its
@@ -430,7 +430,7 @@ fields of each entry.
     without the filter.
 
   For each one found, up to eight, the report says `CHECK: <path> is a 32-bit
-  program; without multiarch seccomp kills it (Bad system call)`, and the
+  program: without multiarch seccomp kills it (Bad system call)`, and the
   manifest lists them in `compatPrograms`. The search never grants the filter
   and never removes it.
 

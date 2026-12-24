@@ -29,7 +29,7 @@ which checks the downloaded data itself goes through.
 line like this at the top, below the Spawn line:
 
 ```
-Flathub database: generated 2026-12-14T23:18:11Z (4199 apps); 5 days older than 2026-12-19 (the date
+Flathub database: generated 2026-12-14T23:18:11Z (4199 apps). 5 days older than 2026-12-19 (the date
   of the nixpkgs you build with)
 ```
 
@@ -454,15 +454,15 @@ An explicit `apps.<name>.appId` is always used as it is.
 
 ```
     org.example.New                          method=desktop-id  source=flathub provenance=unknown
-        NOTE: Flathub renamed org.example.Old to org.example.New (end-of-life rebase: <message>);
+        NOTE: Flathub renamed org.example.Old to org.example.New (end-of-life rebase: <message>),
           data in ~/.var/app/org.example.Old moves to ~/.var/app/org.example.New at the first launch
     org.example.Old                          method=metainfo    source=flathub provenance=unknown
-        NOTE: Flathub moved org.example.Old to org.example.New (end-of-life rebase); this package
+        NOTE: Flathub moved org.example.Old to org.example.New (end-of-life rebase). This package
           still uses org.example.Old, so it keeps org.example.Old, that entry's permissions and
           ~/.var/app/org.example.Old
-        NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated
+        NOTE: end-of-life on Flathub: <message>. Its Flathub permissions are no longer updated
     org.example.Gone                         method=metainfo    source=flathub provenance=unknown
-        NOTE: end-of-life on Flathub: <message>; its Flathub permissions are no longer updated
+        NOTE: end-of-life on Flathub: <message>. Its Flathub permissions are no longer updated
 ```
 
 `report.json` has the same data in each group's `eol`

@@ -340,7 +340,7 @@ The report (`system.build.flatnixReport`, `home.flatnixReport`) has a
 `Spawn (apps starting sandboxed helper processes): <status>` line below its
 summary line. It marks every app whose `apps.<name>.spawn` asks for Spawn
 (`sandbox` or `all`, for example Steam's `all`) with
-`CHECK: Spawn access <access> but Spawn is off (...); its Spawn calls fail`.
+`CHECK: Spawn access <access> but Spawn is off (...). Its Spawn calls fail`.
 `spawn.defaultAccess` applies to every app without its own setting. Access
 that comes only from it is covered by the Spawn line. While Spawn is on,
 the report marks Spawn access instead (§5.1).
@@ -380,7 +380,7 @@ and Flatpak is left untouched. What this affects:
     (chromiumSandbox "disabled", ELECTRON_DISABLE_SANDBOX=1): only the
     flatnix sandbox isolates their renderers. zypak needs Spawn. The
     flatnix report marks each such app.
-  - Apps that do not use Spawn are unaffected; real Flatpak apps are
+  - Apps that do not use Spawn are unaffected. Real Flatpak apps are
     untouched.
 To turn Spawn for flatnix apps on, set
   security.flatnix.spawn.interceptFlatpakPortal = true;
@@ -715,8 +715,8 @@ the report (`system.build.flatnixReport`, `home.flatnixReport`) shows:
 | where | when | text |
 |---|---|---|
 | the Spawn line | `spawn.defaultAccess` is not `none` | `Spawn (apps starting sandboxed helper processes): <status>, default access <level> (every app without apps.<name>.spawn)` |
-| the app's line | `apps.<name>.spawn = "all"` | `NOTE: Spawn access all (apps.<name>.spawn): the app can relaunch itself with a /usr and /app of its choosing; a sub-process that confined itself can start an unconfined copy` |
-| the app's line | access `sandbox` or `all` (from either option) and `allowUserNamespaces` | `CHECK: Spawn with allowUserNamespaces: requests that join the app's pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are refused; requests with a new pid namespace still work` |
+| the app's line | `apps.<name>.spawn = "all"` | `NOTE: Spawn access all (apps.<name>.spawn): the app can relaunch itself with a /usr and /app of its choosing. A sub-process that confined itself can start an unconfined copy` |
+| the app's line | access `sandbox` or `all` (from either option) and `allowUserNamespaces` | `CHECK: Spawn with allowUserNamespaces: requests that join the app's pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are refused. Requests with a new pid namespace still work` |
 
 * Access `all` that comes only from `spawn.defaultAccess` is not marked on
   each app. The Spawn line and an evaluation warning name it once.

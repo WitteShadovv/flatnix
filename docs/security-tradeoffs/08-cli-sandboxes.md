@@ -196,7 +196,7 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     can't read.
   - When the sandbox uses the host's socket directly, the launcher asks the
     daemon at each launch whether you are trusted. If so, it prints
-    `allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent
+    `allowNixDaemon: you are a trusted Nix user. This tool has root-equivalent
     access through the daemon`. This covers Home Manager and hosts other than
     NixOS, whose daemon settings the module can't see.
   - The report marks the entry `CHECK`.

@@ -534,7 +534,7 @@ fields of each entry.
   launch of the apps it covers.
 - **Default.** As described, without a switch. When the files ask for more than
   the launch gets, the launch prints one warning, `Flatpak overrides for
-  <appId> grant <list>; flatnix applies only restrictions from these files,
+  <appId> grant <list>. flatnix applies only restrictions from these files,
   which an app that can write them may have changed: to grant on purpose, use
   apps.<name>.permissions`. The list works like this:
   - It names each permission, filesystem, persistent directory, bus name, USB
@@ -971,11 +971,11 @@ fields of each entry.
   package name (`apps.<pname>`), which only that package matches.
 - **Default.** Two signals adopt, three confirm. There is no global switch. The
   report marks each unconfirmed app that lost a grant with `CHECK: app ID <id>
-  not confirmed (<method> match; signals: <list>; 3 needed): broad grants
-  withheld: <grants>; if this package is <id>, confirm it with
+  not confirmed (<method> match, signals: <list>, but 3 needed): broad grants
+  withheld: <grants>. If this package is <id>, confirm it with
   apps.<name>.appId = "<id>";`. When `--device=all` was withheld it adds
   `--device=all became --device=dri (the GPU only): game controllers and other
-  input devices may stop working until the app ID is confirmed;`. For a
+  input devices may stop working until the app ID is confirmed.`. For a
   `flatnix.lib` call it names the function's argument, for example `the
   flatnix.lib.wrapPackage argument appId = "<id>";`. The manifest has
   `identitySignals`, `identityConfirmed` and `identityWithheld`.

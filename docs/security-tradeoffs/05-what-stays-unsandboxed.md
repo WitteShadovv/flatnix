@@ -377,7 +377,7 @@ fields of each entry.
     `services.dbus.packages` and `systemd.packages` count while
     `wrapServicePackages` and `wrapSystemdPackages` are on. The report covers
     system and user packages and marks the row `CHECK: opts itself out of
-    sandboxing (passthru.flatnixSkip); list it in exclude to acknowledge`.
+    sandboxing (passthru.flatnixSkip). List it in exclude to acknowledge`.
   - Both modules warn in the same way about every package in those lists that
     carries `flatnixWrapped` and that these settings did not make.
   - The report marks a package passed through as a wrapper `CHECK: passed

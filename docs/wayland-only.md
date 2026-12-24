@@ -224,7 +224,7 @@ of §2.6 where it ran. `action` is one of:
 
 `cli.py` prints:
 
-* `NOTE: X11 app: can read input of other X11 apps; consider a
+* `NOTE: X11 app: can read input of other X11 apps (as under Flatpak). Consider a
   Wayland-capable alternative or x11 = "deny"` under `wayland-preferred`
   with `action = kept-x11-only`.
 * `CHECK: X11 denied and no Wayland socket: the app will not start` under
@@ -256,7 +256,7 @@ of §2.6 where it ran. `action` is one of:
   cookie (§8.8). The launcher warns at start when it finds a listener on
   TCP ports 6000 to 6063.
 * `NOTE: X11 + network: abstract-socket scoping off (Landlock scopes
-  signals only; Flatpak scopes neither)` from §3.3.
+  signals only, Flatpak scopes neither)` from §3.3.
 
 Anything that is the same as under Flatpak is a `NOTE`. Anything that may
 leave the app without a window is a `CHECK`. `X11 denied`,
@@ -333,7 +333,7 @@ report says why:
 * `x11 -> fallback-x11 … (Wayland client support: <file>)` when Wayland
   window code was found.
 * `X11 removed (wayland-preferred): no Wayland window code found, but no
-  X11-only evidence either; if the app shows no window, set
+  X11-only evidence either. If the app shows no window, set
   apps.<name>.x11 = "flatpak"` otherwise. When a bound cut the search
   short, the line says "the search was incomplete, so X11-only evidence
   does not count" instead.
