@@ -1044,7 +1044,9 @@ result again, with the same settings. The module's settings (Firefox
 policies, for example) reach the app, and the result is still sandboxed.
 The package's own functions that make a variant of it, such as
 `withAddons` (Home Manager's `programs.anki`) or `withPackages`, also
-return a wrapper. Some of these modules also put the package into the
+return a wrapper. A variant with another name (`anki-with-addons`) keeps
+the settings of the original's name (`apps.anki`), and evaluation knows
+it as this configuration's own wrapper. Some of these modules also put the package into the
 package lists, where it is already wrapped:
 
 ```nix

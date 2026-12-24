@@ -149,7 +149,9 @@ let
   # Diagnostics (warnings only, see wrap.nix). Only this module's own `apps`
   # keys are checked; the NixOS module checks its keys against every user.
   candidates = glue.unwrapped config.home.packages;
-  unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) candidates;
+  unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (
+    candidates ++ glue.variantOrigins false config.home.packages
+  );
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude candidates;
   excludedApps = glue.builtinExcludedApps candidates;
   selfOptOuts = glue.selfOptOuts candidates;
@@ -241,16 +243,44 @@ let
           value = { };
         }
       ];
-  # the fields of `apps.<key>` that a Home Manager definition sets (all of
-  # them when the entry is wrapped in mkIf, mkMerge or the like)
+  # The fields of `apps.<key>` that a Home Manager definition sets. Inside
+  # mkIf (a true condition), mkMerge, mkOverride (mkForce, mkDefault) and
+  # mkOrder; a field whose value is a false mkIf is not set. (An attribute
+  # set is the entry's config: the submodule takes no `config` or
+  # `imports` there.) Any other form (a function, an unknown `_type`)
+  # counts as setting every field: the check cannot see what it sets.
+  allFields = builtins.attrNames appDefaults;
+  isSet =
+    v:
+    if !(builtins.isAttrs v && v ? _type) then
+      true
+    else if v._type == "if" then
+      v.condition && isSet v.content
+    else if v._type == "merge" then
+      lib.any isSet v.contents
+    else if v._type == "override" || v._type == "order" then
+      isSet v.content
+    else
+      true;
+  fieldsOf =
+    e:
+    if !(builtins.isAttrs e) then
+      allFields
+    else if e ? _type then
+      if e._type == "if" then
+        lib.optionals e.condition (fieldsOf e.content)
+      else if e._type == "merge" then
+        lib.concatMap fieldsOf e.contents
+      else if e._type == "override" || e._type == "order" then
+        fieldsOf e.content
+      else
+        allFields
+    else
+      builtins.attrNames (lib.filterAttrs (_: isSet) e);
   hmSetFields =
     key:
     lib.concatMap (
-      d:
-      let
-        e = d.${key} or { };
-      in
-      if e ? _type then builtins.attrNames appDefaults else builtins.attrNames e
+      d: lib.optionals (d ? ${key}) (fieldsOf d.${key})
     ) options.security.flatnix.apps.definitions;
   droppedOf =
     key:

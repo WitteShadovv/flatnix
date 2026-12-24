@@ -150,15 +150,17 @@ let
 
   # ------------------------------------------------------------- shadowing
   shadowWarning = "replace the NixOS entry\nof the same key as a whole";
-  shadowedOf =
-    hmApps:
+  calculatorEntry = {
+    appId = "org.gnome.Calculator";
+    permissions = [ "--nofilesystem=home" ];
+    environment.GTK_THEME = "Adwaita";
+  };
+  shadowedOf = shadowedWith calculatorEntry;
+  shadowedWith =
+    nixosEntry: hmApps:
     lib.filter (lib.hasInfix shadowWarning)
       (nixosWith {
-        security.flatnix.apps.gnome-calculator = {
-          appId = "org.gnome.Calculator";
-          permissions = [ "--nofilesystem=home" ];
-          environment.GTK_THEME = "Adwaita";
-        };
+        security.flatnix.apps.gnome-calculator = nixosEntry;
         home-manager.users.alice = {
           home.packages = [ pkgs.gnome-calculator ];
           security.flatnix.apps = hmApps;
@@ -174,6 +176,48 @@ let
       }
     ];
   };
+  # the cases of an entry wrapped in mkIf, mkMerge or mkForce that fail,
+  # with their warnings
+  wrappedEntryFailures =
+    let
+      bind = {
+        extraBinds = [ ];
+      };
+      lost =
+        hmEntry: shadowedWith (calculatorEntry // { network = "no-lan"; }) { gnome-calculator = hmEntry; };
+      # the warning's line for the key (its header names `network = "no-lan"`
+      # as an example)
+      reports =
+        w: f:
+        lib.any (l: lib.hasInfix ''apps."gnome-calculator": '' l && lib.hasInfix f l) (
+          lib.concatMap (lib.splitString "\n") w
+        );
+      both =
+        w:
+        builtins.length w == 1
+        && reports w ''network = "no-lan"''
+        && reports w ''appId = "org.gnome.Calculator"''
+        && reports w ''permissions "--nofilesystem=home"'';
+      # set inside the wrapper: not lost
+      setInside = w: !(reports w "network =") && !(reports w "appId") && reports w "--nofilesystem=home";
+      cases = {
+        mkIf = both (lost (lib.mkIf true bind));
+        mkForce = both (lost (lib.mkForce bind));
+        mkMerge = both (lost (lib.mkMerge [ (lib.mkIf true bind) ]));
+        "a false mkIf field" = both (lost (bind // { network = lib.mkIf false "no-loopback"; }));
+        "set inside mkMerge" = setInside (
+          lost (
+            lib.mkMerge [
+              (lib.mkIf true { network = "no-loopback"; })
+              { appId = lib.mkForce "org.gnome.Calculator2"; }
+            ]
+          )
+        );
+      };
+    in
+    map (n: "${n} (mkIf warning: ${toString (lost (lib.mkIf true bind))})") (
+      lib.attrNames (lib.filterAttrs (_: ok: !ok) cases)
+    );
 in
 {
   eval-ignored-config =
@@ -245,5 +289,10 @@ in
     assert lib.assertMsg (
       shadowedOf { swayimg.environment.FOO = "bar"; } == [ ]
     ) "eval-home-manager-shadowed-apps: a key NixOS does not have warns";
+    # an entry inside mkIf, mkMerge or mkForce: the scalars it does not set
+    # are reported (they were not, when every field of such an entry
+    # counted as set)
+    assert lib.assertMsg (wrappedEntryFailures == [ ])
+      "eval-home-manager-shadowed-apps: a dropped scalar of an entry in mkIf, mkMerge or mkForce: ${lib.concatStringsSep "; " wrappedEntryFailures}";
     evalCheck "eval-home-manager-shadowed-apps" addsBind;
 }

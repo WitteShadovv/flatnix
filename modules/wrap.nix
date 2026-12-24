@@ -698,8 +698,10 @@ let
   unmatchedNames =
     keys: candidates:
     let
+      # strings among `candidates` are names (variantOrigins)
       names = lib.unique (
-        map lib.getName (lib.filter lib.isDerivation (candidates ++ extraPackagesToWrap))
+        lib.filter lib.isString candidates
+        ++ map lib.getName (lib.filter lib.isDerivation (candidates ++ extraPackagesToWrap))
       );
     in
     map (
@@ -915,6 +917,29 @@ in
   # `lib.getName` of `candidates` (originals). [ { key; hints = [names]; } ]
   unmatchedAppKeys =
     keys: candidates: unmatchedNames (lib.filter (k: !(lib.hasInfix "." k)) keys) candidates;
+
+  # The names whose `apps` entries the passthru variants among `ps` hold
+  # (anki-with-addons, a variant of a wrapper of anki: "anki"), for
+  # unmatchedAppKeys: such an entry has an effect. Only for variants these
+  # settings made (isOwnWrapper), unless `trusted` (the NixOS module's
+  # look at Home Manager's wrappers, whose settings it cannot recompute:
+  # a wrong claim there only hides a warning about an unused entry).
+  variantOrigins =
+    trusted: ps:
+    lib.unique (
+      lib.concatMap (
+        p:
+        let
+          of = (p.flatnixVariant or null).of or [ ];
+        in
+        lib.optionals (
+          lib.isDerivation p
+          && (p.flatnixWrapped or false)
+          && builtins.isList of
+          && (trusted || isOwnWrapper p)
+        ) (lib.filter builtins.isString of)
+      ) ps
+    );
 
   # The string entries of an `exclude` list that match no `lib.getName` of
   # `candidates` (originals), as unmatchedAppKeys.

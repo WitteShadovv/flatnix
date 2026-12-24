@@ -481,7 +481,12 @@ let
     lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
   );
 
-  unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (candidates ++ hmCandidates);
+  unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (
+    candidates
+    ++ hmCandidates
+    ++ glue.variantOrigins false hookedPackages
+    ++ glue.variantOrigins true hmCandidates
+  );
   # NixOS `exclude` entries also apply to every Home Manager user.
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude (candidates ++ hmCandidates);
   excludedApps = glue.builtinExcludedApps candidates;

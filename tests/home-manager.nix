@@ -34,7 +34,9 @@
 #                                 entry drops, are warned about.
 #   eval-home-manager-wrappers    a wrapper as programs.<x>.package (HM's
 #                                 firefox and vesktop, NixOS's firefox) gives
-#                                 the same result as the plain package, and a
+#                                 the same result as the plain package, a
+#                                 passthru variant of one (HM's anki) is a
+#                                 known wrapper with the original's entry, and a
 #                                 wrapper of the NixOS module in home.packages
 #                                 (and of the HM module in the system
 #                                 packages) is a known wrapper, not a foreign
@@ -553,20 +555,34 @@ in
                     w = if wrapped then config.security.flatnix.wrapPackage else lib.id;
                   in
                   {
-                    programs.firefox = {
-                      enable = true;
-                      package = w pkgs.firefox;
-                      policies.DisableAppUpdate = true;
-                    };
-                    programs.vesktop = {
-                      enable = true;
-                      package = w pkgs.vesktop;
-                      vencord.useSystem = true;
+                    programs = {
+                      firefox = {
+                        enable = true;
+                        package = w pkgs.firefox;
+                        policies.DisableAppUpdate = true;
+                      };
+                      vesktop = {
+                        enable = true;
+                        package = w pkgs.vesktop;
+                        vencord.useSystem = true;
+                      };
+                      # a passthru variant with another name: programs.anki
+                      # installs `package.withAddons [...]`
+                      # (anki-with-addons), which keeps apps.anki
+                      # (overnight review M2)
+                      anki = {
+                        enable = true;
+                        package = w pkgs.anki;
+                        addons = [ pkgs.ankiAddons.passfail2 ];
+                      };
                     };
                     home.packages = lib.optional wrapped (osConfig.security.flatnix.wrapPackage pkgs.imv);
-                    # an app ID entry of the user's own: every wrapper the
-                    # user's settings make differs from the system's
-                    security.flatnix.apps."org.flatnix.eval.Other".permissions = [ "--share=network" ];
+                    security.flatnix.apps = {
+                      anki.permissions = [ "--nofilesystem=home" ];
+                      # an app ID entry of the user's own: every wrapper the
+                      # user's settings make differs from the system's
+                      "org.flatnix.eval.Other".permissions = [ "--share=network" ];
+                    };
                   };
               }
             )
@@ -603,6 +619,26 @@ in
         isWrapped (inHome hmA "vesktop") && (inHome hmA "vesktop").drvPath == (inHome hmB "vesktop").drvPath
       )
       "eval-home-manager-wrappers: HM programs.vesktop with a wrapper gives another home.packages element";
+    # HM programs.anki: the variant of the wrapper is this module's own
+    # (not wrapped again; no claimedWrappers or unmatched apps.anki
+    # warning, checked with the other warnings below), and its narrowing
+    # stays
+    assert lib.assertMsg
+      (
+        let
+          v = inHome hmA "anki-with-addons";
+          entry = lib.findFirst (e: e.pname == "anki-with-addons") null hmA.home.flatnixReport.flatnix.report;
+        in
+        isWrapped v
+        && (v.flatnixVariant.of or null) == [ "anki" ]
+        && !(v.unwrapped.flatnixWrapped or false)
+        && v.unwrapped.drvPath == (inHome hmB "anki-with-addons").unwrapped.drvPath
+        && builtins.elem "--nofilesystem=home" (v.flatnixSpec.overrides.anki-with-addons.permissions or [ ])
+        # the report lists the original, wrapped (not a claimed wrapper)
+        && entry != null
+        && (entry.evalReason or null) == null
+      )
+      "eval-home-manager-wrappers: HM programs.anki with a wrapper: the anki-with-addons variant is not a known wrapper with apps.anki";
     # NixOS programs.firefox
     assert lib.assertMsg (
       (a.programs.firefox.finalPackage.flatnixWrapped or false)

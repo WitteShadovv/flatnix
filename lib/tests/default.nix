@@ -1895,8 +1895,38 @@ let
           greetingOf = g: g + "!";
           withTwo = x: y: pkgs.writeShellScriptBin "hello" "echo ${x}${y}";
           withFunctor = lib.setFunctionArgs (g: pkgs.writeShellScriptBin "hello" "echo ${g}") { };
+          # variants with another name
+          withTwoNamed = x: y: pkgs.writeShellScriptBin "hello-two" "echo ${x}${y}";
+          withFunctorNamed = lib.setFunctionArgs (
+            g: pkgs.writeShellScriptBin "hello-functor" "echo ${g}"
+          ) { };
+          # a variant that has a variant function of its own
+          withChain =
+            g:
+            (pkgs.writeShellScriptBin "hello-chain" "echo ${g}").overrideAttrs (prev: {
+              passthru = (prev.passthru or { }) // {
+                withMore = m: pkgs.writeShellScriptBin "hello-more" "echo ${g}${m}";
+              };
+            });
         };
       });
+      # settings with an entry for withVariant's name, and its variants
+      variantCfg = {
+        overrides.hello.permissions = [ "--unshare=network" ];
+      };
+      wv = fl.mkWrapFn variantCfg withVariant;
+      variantsOf = w: [
+        (w.withGreeting "hi")
+        (w.withTwoNamed "a" "b")
+        (w.withFunctorNamed "a")
+      ];
+      # a variant is known only as the wrapper these settings make of it
+      knownVariant =
+        cfg: v:
+        fl.genuineWrapper cfg v
+        && !(claims cfg v)
+        && same (fl.mkWrapFn cfg v) v
+        && (builtins.head (entries cfg [ v ])).evalReason == "already-wrapped";
       withThrowing = pkgs.hello.overrideAttrs (prev: {
         passthru = (prev.passthru or { }) // {
           deprecated = throw "deprecated";
@@ -2054,6 +2084,83 @@ let
           builtins.elem "--unshare=network" (
             r.flatnixSpec.overrides.${lib.getName r.unwrapped}.permissions or [ ]
           );
+        # (overnight review M2) the variant is this configuration's own
+        # wrapper: not a claimed one, not wrapped again
+        "a passthru variant with another name is a known wrapper" = lib.all (
+          v: v.flatnixVariant.of == [ "hello" ] && knownVariant variantCfg v
+        ) (variantsOf wv);
+        "an override of a variant is a known variant" =
+          let
+            o = (wv.withGreeting "hi").overrideAttrs { FLATNIX_TEST = "1"; };
+          in
+          o.flatnixVariant.of == [ "hello" ] && knownVariant variantCfg o;
+        "a variant of a variant keeps both entries and is known" =
+          let
+            cfg = variantCfg // {
+              overrides = variantCfg.overrides // {
+                hello-chain.permissions = [ "--nosocket=x11" ];
+              };
+            };
+            chain = (fl.mkWrapFn cfg withVariant).withChain "a";
+            more = chain.withMore "b";
+            perms = more.flatnixSpec.overrides.hello-more.permissions or [ ];
+          in
+          chain.flatnixVariant.of == [ "hello" ]
+          &&
+            more.flatnixVariant.of == [
+              "hello"
+              "hello-chain"
+            ]
+          && builtins.elem "--unshare=network" perms
+          && builtins.elem "--nosocket=x11" perms
+          && knownVariant cfg chain
+          && knownVariant cfg more;
+        "a variant is not known to settings without its entry" =
+          let
+            v = wv.withGreeting "hi";
+          in
+          !(fl.genuineWrapper { } v)
+          && !(fl.genuineWrapper { overrides.hello.permissions = [ "--nosocket=x11" ]; } v)
+          && claims { } v;
+        "a plain wrapper's variant claim is null" = wte.flatnixVariant == null && wv.flatnixVariant == null;
+        "a package that claims to be a variant is not known" =
+          let
+            v = wv.withGreeting "hi";
+            claim = of: force: {
+              flatnixVariant = {
+                inherit of force;
+              };
+            };
+            # other settings' wrapper of the same package, claiming the entry
+            foreignVariant =
+              fl.wrapPackage {
+                package = v.unwrapped;
+                permissions = [ "--share=network" ];
+              }
+              // claim [ "hello" ] false;
+            # the real variant with its claim changed
+            otherForce = v // claim [ "hello" ] true;
+            unknownName = v // claim [ "nonexistent" ] false;
+            tooDeep = v // claim (lib.genList (_: "hello") 9) false;
+            notAList = v // claim "hello" false;
+            # a package (not a wrapper) with the variant's unwrapped
+            bare =
+              v.unwrapped
+              // {
+                flatnixWrapped = true;
+                inherit (v) unwrapped;
+              }
+              // claim [ "hello" ] false;
+          in
+          lib.all (p: !(fl.genuineWrapper variantCfg p) && claims variantCfg p) [
+            foreignVariant
+            otherForce
+            unknownName
+            tooDeep
+            notAList
+            bare
+          ]
+          && wrappedAgain' variantCfg foreignVariant;
         "a package naming a skipped package as its unwrapped is not known" =
           let
             inner = pkgs.hello.overrideAttrs { passthru.flatnixSkip = true; };
