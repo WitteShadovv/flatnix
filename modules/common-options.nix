@@ -1422,10 +1422,10 @@ in
             else
               "`home.packages`"
           } in a bubblewrap sandbox built like Flatpak's. Packages are
-          wrapped, not rebuilt. The built-in excludes (`exclude`) and
-          desktop components (`desktopComponents`) stay unsandboxed by
-          default, and so does anything installed or started outside these
-          lists.
+          wrapped, not rebuilt. The built-in excludes (`useBuiltinExcludes`)
+          and system components stay unsandboxed by default, and so does
+          anything installed or started outside these lists. Desktop
+          components are sandboxed unless `desktopComponents` says otherwise.
         '';
       }
       // dflt [ "enable" ] false null
