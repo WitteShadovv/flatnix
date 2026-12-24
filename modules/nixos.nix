@@ -390,6 +390,9 @@ let
         own = map (p: builtins.unsafeDiscardStringContext (p.unwrapped or p).name) (
           lib.filter lib.isDerivation u.packages
         );
+        ownPaths = map (p: builtins.unsafeDiscardStringContext (toString (p.unwrapped or p))) (
+          lib.filter lib.isDerivation u.packages
+        );
       in
       map
         (c: {
@@ -401,6 +404,26 @@ let
             glue.explicitAppIdClashes (u.packages ++ (hmUsers.${n}.home.packages or [ ]))
           )
         )
+      # two builds of one app (glue.sameNameClashes), named with the user's
+      # Home Manager `programs.<name>` options that install one
+      ++
+        map
+          (c: {
+            assertion = false;
+            message =
+              glue.sameNameClashMessage
+                "the packages of user ${u.name} (users.users.${n}.packages, home-manager.users.${n}.home.packages)"
+                (glue.programsFor {
+                  config = hmUsers.${n} or { };
+                  prefix = "home-manager.users.${n}.";
+                })
+                c;
+          })
+          (
+            lib.filter (c: lib.any (h: builtins.elem h.path ownPaths) c.packages) (
+              glue.sameNameClashes (u.packages ++ (hmUsers.${n}.home.packages or [ ]))
+            )
+          )
     ) config.users.users
   );
   # Their reports, appended to system.build.flatnixReport (one section per
@@ -902,6 +925,14 @@ in
         assertion = false;
         message = glue.appIdClashMessage "environment.systemPackages" c;
       }) (glue.explicitAppIdClashes config.environment.systemPackages)
+      # two builds of one app, the usual case a `programs.<name>.enable`
+      # next to the package in the list
+      ++ map (c: {
+        assertion = false;
+        message = glue.sameNameClashMessage "environment.systemPackages" (glue.programsFor {
+          inherit config;
+        }) c;
+      }) (glue.sameNameClashes config.environment.systemPackages)
       ++ appIdUserClashes;
 
       warnings =

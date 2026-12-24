@@ -28,6 +28,9 @@
 #                                 (tests/activation-commands.py); the
 #                                 scanner refuses the bare `systemctl` the
 #                                 shim check once used.
+#   eval-app-id-programs          tests/eval/app-id-programs.nix: a
+#                                 `programs.<name>` option's build next to
+#                                 the plain package fails the evaluation.
 #   eval-ignored-config,          tests/eval/ignored-config.nix: config
 #   eval-home-manager-shadowed-apps  files a sandboxed app does not read,
 #                                 and NixOS `apps` settings a Home Manager
@@ -677,6 +680,15 @@ in
     '';
 }
 // import ./eval/home-manager.nix {
+  inherit
+    pkgs
+    self
+    nixpkgs
+    home-manager
+    evalCheck
+    ;
+}
+// import ./eval/app-id-programs.nix {
   inherit
     pkgs
     self

@@ -10,16 +10,25 @@
   without saying why. They now fail: the evaluation for an ID set with
   `apps.<name>.appId`, the build of the app index for an ID that flatnix
   found itself. The message names
-  the packages and the `apps.<name>.appId` line that separates them.
+  the packages and the `apps.<name>.appId` line that separates them. Two
+  different builds of one app's package name, the usual sign of one app
+  installed twice, fail the evaluation, before anything is built; the
+  message names each build's store path and the `programs.<name>` option
+  that installs one of them.
   Launcher entries that start an installed app under its identity,
   packages left unsandboxed and CLI sandboxes do not count, and the
   system's and a user's list may each hold the app
   ([docs/troubleshooting.md](docs/troubleshooting.md#two-packages-with-one-app-id),
   [docs/security-tradeoffs/04-identity-permissions-and-data.md 4.19](docs/security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id)).
-  **Upgrading:** if the build stops with `the app ID <id> belongs to more
-  than one installed package`, keep one of the packages (an app listed
-  twice, for example by `programs.firefox.enable` and again in
-  `environment.systemPackages`, used to build), or add the line
+  **Upgrading:** the case most configurations hit is
+  `programs.firefox.enable = true` together with `pkgs.firefox` in
+  `environment.systemPackages` (the same for `programs.steam` and any other
+  `programs.<name>` option that installs a build of its own next to the
+  plain package): the evaluation stops with `environment.systemPackages has
+  more than one build of firefox`. Remove `pkgs.firefox` from the list, or
+  set `programs.firefox.package` instead of listing another build. If the
+  build stops with `the app ID <id> belongs to more
+  than one installed package`, keep one of the packages, or add the line
   the message prints for the other, for example
   `security.flatnix.apps.example-editor-nightly.appId = "org.example.Editor.nightly";`.
   That package then starts with an empty `~/.var/app/<new ID>` and, with
