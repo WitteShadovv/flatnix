@@ -192,8 +192,18 @@ def cell(text: str) -> str:
 
 def notes(e: dict[str, Any]) -> str:
     v = e["verdict"]
+    flaky = e.get("flaky")
+    if flaky:
+        # known to fail now and then in the test VM, with and without flatnix
+        known = cell(
+            f"fails now and then, with and without flatnix: {flaky['why']} "
+            f"([details]({doc_link(flaky['link'])}))"
+        )
+        if v == "pass":
+            return known
     if v == "warn":
-        return "; ".join(f"[{WARNINGS[w][0]}](#{w})" for w in e.get("warnings") or [])
+        warned = "; ".join(f"[{WARNINGS[w][0]}](#{w})" for w in e.get("warnings") or [])
+        return f"{warned}; {known}" if flaky else warned
     why = e.get("why") or ""
     parts = []
     if v == "fail" and e.get("category") == "environment":

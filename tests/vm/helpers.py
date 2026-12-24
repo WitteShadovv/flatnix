@@ -342,14 +342,23 @@ def no_match(cmd: str, pattern: str, fixed: bool = False) -> str:
     return f'out=$({cmd}) && ! grep {flags} -e {shlex.quote(pattern)} <<<"$out"'
 
 
-def unit_stopped(unit: str) -> str:
+def unit_stopped(unit: str, transient: bool = False) -> str:
     """Shell condition (to run as the user, through as_alice): the user unit
     `unit` is inactive or failed. A negated `systemctl --user is-active U`
     is also true when systemctl cannot reach the manager, and is-active
-    exits non-zero for a stopped unit, so the state it prints decides."""
+    exits non-zero for a stopped unit, so the state it prints decides.
+    is-active also says "inactive" for a unit that does not exist (a
+    misspelled name), so the unit must be loaded as well. A transient unit
+    (systemd-run) that exited cleanly is unloaded at once: `transient=True`
+    takes LoadState=not-found too, and the caller must have seen the unit
+    run."""
+    q = shlex.quote(unit)
+    loads = "loaded" + (" not-found" if transient else "")
     return (
-        f"s=$(systemctl --user is-active {shlex.quote(unit)}) || :; "
-        'test "$s" = inactive || test "$s" = failed'
+        f"s=$(systemctl --user is-active {q}) || :; "
+        f"l=$(systemctl --user show -P LoadState {q}) || :; "
+        '{ test "$s" = inactive || test "$s" = failed; } && '
+        f'case " {loads} " in *" $l "*) test -n "$l" ;; *) false ;; esac'
     )
 
 
