@@ -39,6 +39,11 @@
     },
     {
       "base": "home",
+      "why": "Nix's user profiles, whose bin directories are on PATH (~/.nix-profile and the profile links in ~/.local/state/nix/profiles it points at), the channels nix-env and nix-shell evaluate (~/.nix-defexpr) and nixpkgs' older user configuration and overlays (~/.nixpkgs)",
+      "paths": [".nix-profile", ".local/state/nix", ".nix-defexpr", ".nixpkgs"]
+    },
+    {
+      "base": "home",
       "why": "browser and mail client profiles: extensions, native-messaging manifests, user.js",
       "paths": [".mozilla", ".librewolf", ".waterfox", ".floorp", ".thunderbird"]
     },
@@ -96,6 +101,11 @@
       "base": "xdg-config",
       "why": "git's and fish's configuration, which run commands",
       "paths": ["git", "fish"]
+    },
+    {
+      "base": "xdg-config",
+      "why": "Nix's configuration (nix.conf's plugin-files, which every nix command loads, and registry.json, which says what flake references such as nixpkgs# resolve to), nixpkgs' user configuration and overlays, which host nix-shell, nix-env and nix builds of <nixpkgs> evaluate, and Home Manager's configuration, which home-manager switch activates",
+      "paths": ["nix", "nixpkgs", "home-manager"]
     },
     {
       "base": "xdg-config",
