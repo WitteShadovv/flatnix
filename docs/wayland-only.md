@@ -110,9 +110,9 @@ flathub|strict|empty → nix-overrides → nix-electron/chromium → module:apps
   → policy:x11=<mode>
 ```
 
-Three outputs are written from this final context, so they always agree:
-the profile (`permissions.context.sockets`), `/.flatpak-info [Context]`
-(which the launcher writes from the profile) and the report.
+The profile (`permissions.context.sockets`), `/.flatpak-info [Context]` and
+the report are all written from this final context, so they always agree.
+The launcher writes `/.flatpak-info` from the profile.
 
 The transformation works on the context's socket table with Flatpak
 semantics:
@@ -309,10 +309,9 @@ The app keeps its X11 if and only if one of these holds:
 * **X11-only client.** All three of:
   1. *No Wayland window code* is found in what it runs (the search below).
   2. That search was *complete*. No bound of it left anything out.
-  3. There is *X11-only evidence*. One of these *imports an X11 connection
-     call*: a program it runs, an ELF file of the package of such a
-     program, or a library directly in the `DT_NEEDED` list of such a
-     program.
+  3. There is *X11-only evidence*: a program it runs *imports an X11
+     connection call*. The import may also be in an ELF file of that
+     program's package or in a library directly in its `DT_NEEDED` list.
 
 Then the manifest's action is `kept-x11-client`. The profile's
 `options.x11` is `flatpak`, so the launcher's own policy pass and its
@@ -365,8 +364,8 @@ direction.
 `ExecScanner.wayland_window` in `component.py` searches these files. It is
 bounded like the desktop-component scan of architecture.md §5.1.1.
 
-1. **Programs.** The group's bins, the Exec targets of its desktop and
-   autostart entries, and the store programs their wrapper scripts and
+1. **Programs.** The group's bins and the Exec targets of its desktop and
+   autostart entries. Also the store programs that their wrapper scripts and
    binary wrappers *run*, up to four hops.
    * In a script, that is a store path in command position
      (`exec /nix/store/...`, the meaning of `Hit.exec`,
@@ -413,9 +412,9 @@ The first file with the marker ends the search. The manifest's
 
 **Programs in FHS mode** (architecture.md §5.10). The launcher is the
 package's bubblewrap script, which never runs in the sandbox. The search
-uses the program its runScript runs instead: the program word of each
-`exec` line of the launcher's own `/init` (`fhs.init_programs`), resolved
-as inside the FHS root.
+uses the program its runScript runs instead. That is the program word of
+each `exec` line of the launcher's own `/init` (`fhs.init_programs`),
+resolved as inside the FHS root.
 
 * An absolute path is followed through the root's links. An absolute link
   outside the store starts again at the root, and `..` stays in it.
@@ -435,16 +434,15 @@ These searches start from the same programs (security-tradeoffs.md 7.4):
 * the privileged-Wayland-client signal of the desktop-component detection
   (architecture.md §5.1.1)
 
-**Libraries in FHS mode.** A program finds most of its libraries through
-the FHS root's `ld.so.cache` instead of a `RUNPATH`. A vendor build links
-GTK 3 or Qt from `targetPkgs`, which the root holds under `/usr/lib`. A
-name the `RUNPATH` does not resolve is looked up in the directories of the
-root's `ld.so.conf`, in its order, following the root's links as above.
-These are `/lib`, `/usr/lib` and their 64-bit, triplet and 32-bit
-variants. A `DT_NEEDED` name that resolves in neither place cuts the
-search short. The search is then incomplete, and X11 is not kept on
-X11-client evidence. A `dlopen()` name may be optional and does not cut
-it.
+**Libraries in FHS mode.** A program finds most of its libraries through the
+FHS root's `ld.so.cache` instead of a `RUNPATH`. A vendor build links GTK 3
+or Qt from `targetPkgs`, which the root holds under `/usr/lib`. A name the
+`RUNPATH` does not resolve is looked up in the directories of the root's
+`ld.so.conf`, in its order. These are `/lib`, `/usr/lib` and their 64-bit,
+triplet and 32-bit variants. The root's links are followed as above. A
+`DT_NEEDED` name that resolves in neither place cuts the search short. The
+search is then incomplete, and X11 is not kept on X11-client evidence. A
+`dlopen()` name may be optional and does not cut it.
 
 #### X11-only evidence
 
@@ -483,12 +481,13 @@ The files that may carry the evidence are, in this order:
    program under `opt/`.
 
 This is broader than the code the app runs. Any ELF file of such a package
-counts, also one of another program in it (nedit's evidence is its `nc`)
-or of a runtime an exec target belongs to (a JRE). A script's conditional
-command (`then /nix/store/…/bin/xmessage`) is an exec target too. The
-package's author decides all of these files, so this is no weaker than
-trusting the package's declared X11 (see [Security](#security)). What a
-wrapper only names (item 4 of the search) is never evidence.
+counts, also one of another program in it. nedit's evidence is its `nc`, for
+example. So does any ELF file of a runtime an exec target belongs to, such
+as a JRE. A script's conditional command (`then /nix/store/…/bin/xmessage`)
+is an exec target too. The package's author decides all of these files, so
+this is no weaker than trusting the package's declared X11 (see
+[Security](#security)). What a wrapper only names (item 4 of the search) is
+never evidence.
 
 This search runs only after a complete Wayland search found nothing, and
 it covers a subset of what that search read. So its own bounds (the 8000
@@ -551,10 +550,10 @@ in the FHS root (item 1). A wrapper of that program counts as it does
 outside FHS mode. The launcher's own `/etc/profile` sets no backend
 variable.
 
-The search does not see programs that select the backend in their own code
-(`gdk_set_allowed_backends()`, `SDL_SetHint()`), from a file they read or
-through `bwrap --setenv` inside a buildFHSEnv. The Qt case of the next
-section is the exception. Such apps lose X11 and need
+The search does not see a backend that a program selects in its own code
+(`gdk_set_allowed_backends()`, `SDL_SetHint()`). The Qt case of the next
+section is the exception. It also misses one read from a file or set through
+`bwrap --setenv` inside a buildFHSEnv. Such apps lose X11 and need
 `apps.<name>.x11 = "flatpak"`.
 
 #### X11 forced in a program's own code
@@ -569,28 +568,28 @@ search. They count it as forced X11 when all of these hold:
 1. It is an ELF file with a program interpreter (`PT_INTERP`) and not a
    binary wrapper. A wrapper's `makeCWrapper` command is read as in the
    previous section.
-2. Its `.rodata` holds the C string `QT_QPA_PLATFORM=xcb`, or the C string
-   `QT_QPA_PLATFORM` with the C string `xcb` starting at most 64 bytes
-   before or after it. Options after a colon (`xcb:nomitshm`) are allowed.
-   A list (`xcb;wayland`), another platform or `xcb` inside a longer
-   string (`libxcb.so.1`, `xcb_connect`) do not count.
+2. Its `.rodata` holds the C string `QT_QPA_PLATFORM=xcb`. Or it holds the C
+   strings `QT_QPA_PLATFORM` and `xcb`, with `xcb` starting at most 64 bytes
+   before or after the other. Options after a colon (`xcb:nomitshm`) are
+   allowed. A list (`xcb;wayland`), another platform or `xcb` inside a
+   longer string (`libxcb.so.1`, `xcb_connect`) do not count.
 3. It does not carry QtGui's own platform selection. QtGui reads the same
    variable and keeps its default platform name `xcb` next to it, so a Qt
    library would always match. Rule 1 excludes libraries. A program with
    Qt linked in statically is recognised by the C string
    `QT_QPA_PLATFORM_PLUGIN_PATH`, which QtGui reads in the same place.
-4. Qt's xcb platform plugin (`platforms/libqxcb.so`) is in the program's
-   package (its own files, eight levels down) or under `lib/` of the
-   package of a library in its `DT_NEEDED` list (qtbase). Without the
+4. Qt's xcb platform plugin (`platforms/libqxcb.so`) is there. It is in the
+   program's package (its own files, eight levels down) or under `lib/` of
+   the package of a library in its `DT_NEEDED` list (qtbase). Without the
    plugin Qt cannot use X11.
 
 A program larger than 256 MiB (the per-file bound below) is not read and
 gives no evidence.
 
-The manifest records it like a wrapper's setting, with `"inCode": true`.
-The build cannot see whether the program sets the variable only under a
-condition, so it counts as unconditional, like an assignment in a branch
-of a wrapper script. Other toolkits' selection in code
+The manifest records it like a wrapper's setting, with `"inCode": true`. The
+build cannot see whether the program sets the variable only under a
+condition. It counts as unconditional, like an assignment in a branch of a
+wrapper script. Other toolkits' selection in code
 (`gdk_set_allowed_backends()`, `SDL_SetHint()`) is not detected. It is a
 function call with an argument, which leaves no variable and value to pair
 up.
@@ -731,12 +730,12 @@ needs `apps.<name>.x11 = "flatpak"`:
 * Apps whose X11 code is loaded in ways the search cannot see
   (avalonia-ilspy, Steam).
 
-Code that an app downloads at run time is not in the store when the
-wrapper is built, so the search cannot see it. Examples are a game
-launcher that fetches LWJGL and GLFW for each game version, a client that
+Code that an app downloads at run time is not in the store when the wrapper
+is built, so the search cannot see it. One example is a game launcher that
+fetches LWJGL and GLFW for each game version. Others are a client that
 updates itself and plugins installed from inside the app. Such an app is
-judged by what its package ships. That is often a JRE or a GUI toolkit
-with Wayland code, so it loses X11. If the downloaded part needs X11, set
+judged by what its package ships. That is often a JRE or a GUI toolkit with
+Wayland code, so it loses X11. If the downloaded part needs X11, set
 `apps.<name>.x11 = "flatpak"`.
 
 A complete search is no proof that the app has no Wayland code. A toolkit
@@ -1057,11 +1056,11 @@ cookie, with `DISPLAY` set and test apps built with `replacePermissions`:
 3. `apps.<name>.x11 = "flatpak"` keeps `x11`.
 4. A `deny` variant: case 2 has no `DISPLAY`, and the report has the "will
    not start" `CHECK`.
-5. A launch without a Wayland display (`WAYLAND_DISPLAY` names no socket,
-   or is unset while sway's socket is not `wayland-0`): case 1 gets X11
-   (fallback), and the launcher warns that sway's socket is live. There is
-   no warning when `WAYLAND_DISPLAY` is set or for `x11 = "flatpak"`,
-   where the app declares `x11` and nothing is scanned. With
+5. A launch without a Wayland display: case 1 gets X11 (fallback), and the
+   launcher warns that sway's socket is live. `WAYLAND_DISPLAY` names no
+   socket here, or is unset while sway's socket is not `wayland-0`. There is
+   no warning when `WAYLAND_DISPLAY` is set or for `x11 = "flatpak"`, where
+   the app declares `x11` and nothing is scanned. With
    `XDG_SESSION_TYPE=x11` it is only in the debug log. The unit test
    `assess_table` of `run::fallback_x11` covers `x11 = "flatpak"` with X11
    through `fallback-x11`, which also logs at debug level only.
@@ -1174,12 +1173,12 @@ of the 2992 `wayland` + `fallback-x11` apps are unchanged.
 ### 8.5 Apps that declare Wayland but need X11
 
 Flathub's `wayland` + `x11` without `fallback-x11` means "X11 even on
-Wayland", and `wayland-preferred` rewrites exactly that. A VM run of real
-nixpkgs apps with matching Flathub IDs found that GTK 3 and 4, Qt 5 and 6,
-Electron, Chromium and Wine's Wayland driver work. Java AWT/Swing apps
-exit (`HeadlessException`) or run headless without a window. An SDL app
-that selects SDL's x11 driver fails to initialise. Two Flathub apps also
-force an X11-only backend in their own `environment` (`GDK_BACKEND=x11`,
+Wayland", and `wayland-preferred` rewrites exactly that. We ran real nixpkgs
+apps with matching Flathub IDs in a VM. GTK 3 and 4, Qt 5 and 6, Electron,
+Chromium and Wine's Wayland driver work. Java AWT/Swing apps exit
+(`HeadlessException`) or run headless without a window. An SDL app that
+selects SDL's x11 driver fails to initialise. Two Flathub apps also force an
+X11-only backend in their own `environment` (`GDK_BACKEND=x11`,
 `ELECTRON_OZONE_PLATFORM_HINT=x11`).
 
 The closure does not show the toolkit, because JVM and SDL closures
@@ -1270,11 +1269,11 @@ under every `x11` mode, and starts the app anyway.
   because tools such as `git` start many times.
 
 `vm-landlock` checks that TCP is reachable and that the cookie decides. It
-also checks the warning: an X server for `denynet` and `denyhome`, and the
-softer wording for bare listeners on `127.0.0.1:6040` and `[::1]:6041`
-(the latter only in `/proc/net/tcp6`). There is no warning before a
-listener exists, after it stops, for apps granted X11 or without the
-network.
+also checks the warning. That names an X server for `denynet` and
+`denyhome`. For bare listeners on `127.0.0.1:6040` and `[::1]:6041` it has
+the softer wording. The second one is only in `/proc/net/tcp6`. There is no
+warning before a listener exists, after it stops, for apps granted X11 or
+without the network.
 
 **Evaluation warning.** The NixOS module warns when a host option opens
 such a listener (`warnHostX11Exposure`, checked by `eval-host-x11-tcp`):
@@ -1292,9 +1291,9 @@ after the user's arguments. So `-listen tcp` without `enableTCP` or
 
 Both `x11_policy_conflict` implementations parse the socket list with
 Flatpak's `from_strv` semantics. A bare name followed by `if:` is a
-conditional grant only. If names were matched as strings, a hand-written
-profile with `fallback-x11`, `if:fallback-x11:<cond>`, `wayland` and `x11`
-would pass, because the bare name looks like an unconditional
+conditional grant only. Take a hand-written profile with `fallback-x11`,
+`if:fallback-x11:<cond>`, `wayland` and `x11`. Matching names as strings
+would accept it, because the bare name looks like an unconditional
 `fallback-x11`. The launcher's `apply_x11_policy` would still rewrite it.
 
 ### 8.10 Landlock and bwrap's set-up

@@ -49,9 +49,9 @@ What goes into the sandbox is different:
   go through a curated alias table. See [App identity](#app-identity).
 - The permissions were written for Flathub's build of the app. flatnix
   applies them to the nixpkgs build, which is a different binary.
-- Some programs run unsandboxed by default. These are desktop components,
-  the built-in excludes such as terminals, editors and file managers, and
-  anything installed or started outside the package lists. See
+- Some programs run unsandboxed by default. These are system components such
+  as portal backends, the built-in excludes such as terminals and editors,
+  and anything installed or started outside the package lists. See
   [What stays unsandboxed](#what-stays-unsandboxed).
 
 [Stricter than Flatpak](#stricter-than-flatpak) lists where flatnix
@@ -149,8 +149,7 @@ does a writable grant of the whole `~/.config` or `~/.local`. The report
 adds a `NOTE` to each. `host` reaches the raw session bus even when it is
 read-only, and the report marks it `CHECK`.
 
-Broad grants pass through by default. You have three ways to deal with
-them:
+Broad grants pass through by default. These opt-in settings deal with them:
 
 - `security.flatnix.warnBroadGrants = true` lists them.
 - `security.flatnix.broadGrantsCheck = "error"` makes each one a build
@@ -605,13 +604,12 @@ Some packages hold nothing but a desktop entry, for example from
 classifies them by the program they start. It never trusts what a launcher
 package declares about itself.
 
-- **An app's own commands.** If every command of the entry (the main
-  `Exec` and every action) is also a command of one of an app's own
-  entries, it gets that app's identity and permissions. For example, an
+- **An app's own commands.** The entry gets an app's identity and
+  permissions when each of its commands is also a command in that app's own
+  entries. This covers the main `Exec` and every action. For example, an
   entry that starts `gnome-calculator` as its own entry does runs as
   `org.gnome.Calculator` from Flathub. The same entry for an excluded
-  program such as a terminal is as unsandboxed as that program's own
-  entry.
+  program such as a terminal is as unsandboxed as that program's own entry.
 - **Entries your configuration wrote.** These are trusted like the
   configuration itself. They come from Home Manager's `xdg.desktopEntries`
   or a package you list in `security.flatnix.userLaunchers`. A Home
@@ -855,7 +853,7 @@ Abbreviations in the Evidence column:
 | portal permission store | XDP keyed by the app ID from `/.flatpak-info` | HAVE (host portal) | The `Documents.Lookup` and `Add` checks prove the identity. No test covers the camera, location and screencast portals. | `XDP:shared/xdp-app-info-flatpak.c:664-701`, `tests/vm/helpers.py:1027-1035` |
 | host-escape grants from Flathub | applied | BETTER (named grants only) | Stripped and reported as `CHECK` (arch §5.3): `org.freedesktop.Flatpak`, `systemd1`, raw buses, container and VM sockets, and desktop-shell and compositor services (gnome-shell, Mutter remote desktop, KWin, Plasma shell, Cinnamon, Muffin remote desktop, KLauncher, KRunner). Also writable locations whose contents host programs run or load: autostart, units, D-Bus activation files, shell, extension and Flatpak directories, `~/.ssh`, `~/.gnupg`, `~/.gitconfig`, the configuration of editors, terminals and file managers that flatnix leaves unsandboxed, other apps' data directories in `~/.var/app` and the command-line sandboxes' homes in `~/.var/cli`. A stripped wildcard keeps the tray names below it. `org.kde.*` keeps `org.kde.StatusNotifierWatcher` and `org.kde.StatusNotifierItem-2-1` to `-2-4` ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)). The denylist covers known mechanisms and is not complete. Read-write `home` and `host` and the whole `xdg-config` (`~/.config`) or `xdg-data` (`~/.local/share`) allow the same escape by writing autostart entries, user units or shell rc files. They are kept and only reported as broad grants. In the vendored database, 599 apps have `home` read-write and 375 have `host`. | `mkp/context.py:953-1052`, [What a package can claim](#what-a-package-can-claim) |
 | unknown apps | not applicable (they run unsandboxed on the host) | BETTER | `defaultPolicy = "strict"`. | `opts:634-648`, `vm-strict` |
-| app identity | bound to a GPG-signed remote | PARTIAL (compensating control) | A Flathub match needs two of the package's signals (IDs, program names, package name, homepage). Its broad grants need three or your `appId`. All four are the package's own claims. A package-only ID is never in a reserved bus-name namespace (`org.freedesktop` and others) or above a Flathub ID. It is refused at launch while a Flatpak with that ID is installed, another program owns a bus name below it, or the bus would start a host program for one (arch §5.2). | `run/mod.rs:459-473`, `vm-strict` ("an app ID of an installed Flatpak is refused"), `FP:common/flatpak-dir.c:4667-4690` |
+| app identity | bound to a GPG-signed remote | PARTIAL (compensating control) | A Flathub match needs two of the package's signals (IDs, program names, package name, homepage). Its broad grants need three or your `appId`. All four are the package's own claims. A package-only ID is never in a reserved bus-name namespace (`org.freedesktop` and others) or above a Flathub ID. It is refused at launch while a Flatpak with that ID is installed or another program owns a bus name below it. The same goes when the bus would start a host program for such a name (arch §5.2). | `run/mod.rs:459-473`, `vm-strict` ("an app ID of an installed Flatpak is refused"), `FP:common/flatpak-dir.c:4667-4690` |
 | effective-permission view | `flatpak info --show-permissions`, `--file-access` | HAVE | `flatnix-run --show-permissions` and `--file-access <path>` (by app ID or `--profile`) use Flatpak's output format and apply runtime and Flatpak overrides with the launch's own code. `flatnix info <appId>` and the shim's `flatpak info` show the same. At build time there is `flatnixReport`. | `run/info.rs`, `inspect.rs`, `launcher/tests/run_info_cli.rs`, `shim_cli.rs`, arch §6.16 |
 | document portal file-access check | XDP asks `flatpak info --file-access` | PARTIAL | It asks the installed Flatpak of the same ID. Without one, the shim answers from the profile. It never grants more than the profile mounts. | [The document portal asks the installed Flatpak](#the-document-portal-asks-the-installed-flatpak) |
 | USB (`--usb`, `--nousb`, USB portal) | `[USB Devices]`, `check_usb_portal` | HAVE | Parsed and written to `.flatpak-info`. The portal enumerates by these lists. In `vm-host-services`, `AcquireDevices` hands a granted app a read-only fd on an emulated device once a stand-in backend approves the consent step. It hands out nothing when the step is refused or the device is outside the lists. No test uses a desktop's own consent dialog. | `ctx/mod.rs:1153-1159`, `run/portal.rs:43-55` |
@@ -865,7 +863,7 @@ Abbreviations in the Evidence column:
 | Feature | Flatpak | flatnix | Detail | Evidence |
 |---|---|---|---|---|
 | desktop-file export (Exec rewrite, `@@` file forwarding, `X-Flatpak`) | `export_desktop_file()` | HAVE | Original file names are kept. A hidden `<appId>.desktop` alias is added for the portal. | `mkp/wrap.py:1678-1684,1715-1806`, `vm-basic` |
-| desktop-entry key allowlist | `allowed_desktop_entry_keys`, `Type` Application or Service | HAVE (slightly stricter) | Flatpak's key lists for `[Desktop Entry]`, `[Desktop Action *]` and D-Bus services. Other types and groups are removed. The D-Bus file name must be `<Name>.service`. flatnix also allows localised variants only for display keys, removes files GKeyFile would refuse and turns autostart conditions into `Hidden=true`. Flatpak's allowlist is new in 1.18.4 and is its fix for [CVE-2026-97027](https://github.com/flatpak/flatpak/security/advisories/GHSA-v64f-hrwr-j4vh). | arch §5.4.1, `mkp/exports.py`, check `export-sanitisation`, `FP:common/flatpak-dir.c:313-483,8684-8985` |
+| desktop-entry key allowlist | `allowed_desktop_entry_keys`, `Type` Application or Service | HAVE (slightly stricter) | Flatpak's key lists for `[Desktop Entry]`, `[Desktop Action *]` and D-Bus services. Other types and groups are removed. The D-Bus file name must be `<Name>.service`. flatnix is stricter in three ways. It allows localised variants only for display keys, removes files GKeyFile would refuse and turns autostart conditions into `Hidden=true`. Flatpak's allowlist is new in 1.18.4 and is its fix for [CVE-2026-97027](https://github.com/flatpak/flatpak/security/advisories/GHSA-v64f-hrwr-j4vh). | arch §5.4.1, `mkp/exports.py`, check `export-sanitisation`, `FP:common/flatpak-dir.c:313-483,8684-8985` |
 | export name filter (app-ID prefix) | yes | PARTIAL | Desktop IDs are kept so that favourites keep working. Icons, MIME packages and metainfo are mirrored without a name filter. Every shipped Exec still runs sandboxed. | arch §5.4, `wrap.py:140-151` |
 | MIME package sanitisation | `rewrite_mime_xml` drops `<magic>` and forces glob weight 5 | HAVE (slightly stricter) | Also drops `<root-XML>`, `<treemagic>`, `<magic-deleteall/>`, `<glob-deleteall/>`, foreign elements and DTDs. The generated database is not exported. | arch §5.4.1, `mkp/exports.py`, `FP:common/flatpak-dir.c:8560-8615` |
 | search providers, KRunner plugins | `DefaultDisabled=true` forced for GNOME Shell search providers. KRunner D-Bus plugins filtered by name prefix and a key allowlist | HAVE (slightly stricter) | Search providers must also name one of the app's desktop IDs and a bus name it may own. KRunner plugins may also be named after an owned name. They lose `Exec` and must point at a bus name the app may own. | arch §5.4.1, `mkp/exports.py`, `FP:common/flatpak-dir.c:8500-8550,9098-9104`, `FP:common/flatpak-context.c:4380-4387` |
@@ -873,7 +871,7 @@ Abbreviations in the Evidence column:
 | D-Bus session services | `<appId>`, `<appId>.*` | HAVE (slightly wider) | Also names the context may own. Exec goes through the launcher. | `wrap.py:1627-1656`, `vm-sandbox` |
 | systemd user units, package autostart | not exported | NOT APPLICABLE (made safe) | Units and autostart entries are rewritten through the launcher. `.wants` links are dropped. | arch §5.4, `vm-basic` |
 | shell, plugin and extension code | not exported | HAVE | Swept and listed. | arch §5.4, `vm-basic` |
-| exported directories | a fixed set (`flatpak_export_dir`) | HAVE | In `etc/` and `share/` an allowlist: Flatpak's set, the launch points flatnix rewrites, systemd user units, `share/pixmaps` and `share/man`. Not exported are thumbnailers, toolkit settings, default-handler lists, portal preferences, GSettings schemas, translations, help and anything else. | arch §5.4, [trade-off 6.8](security-tradeoffs/06-host-exposure.md#68-what-a-sandboxed-app-exports-to-the-host-an-allowlist), check `export-allowlist` |
+| exported directories | a fixed set (`flatpak_export_dir`) | HAVE | In `etc/` and `share/` an allowlist: Flatpak's set, the launch points flatnix rewrites, systemd user units, `share/pixmaps` and `share/man`. Everything else is left out, such as thumbnailers, toolkit settings, default-handler lists, portal preferences, GSettings schemas, translations and help. | arch §5.4, [trade-off 6.8](security-tradeoffs/06-host-exposure.md#68-what-a-sandboxed-app-exports-to-the-host-an-allowlist), check `export-allowlist` |
 | `flatpak run <appId>`, `--command` | yes | HAVE | Wrapped `bin/*` scripts and the `flatpak` shim. In the shim, `--command` must be in the app's closure and `--file-forwarding` is refused. The app ID must be the launching portal entry's (arch §6.15). Next to a system Flatpak only with `flatpakShim.enable = true`. | `shim.rs`, arch §6.15, `vm-background` |
 | run options `--cwd`, `--die-with-parent`, `--parent-*`, `--instance-id-fd`, `--app-path`, `--usr-path`, fd binds | yes | MISSING | The environment allowlist acts like a permanent `--clear-env`. Spawn requests have their own `usr-fd`, `app-fd` and instance ID fd ([spawn.md](spawn.md)). | `flatnix-run.rs:38-95`, `FP:app/flatpak-builtins-run.c:160-186` |
 | bus toggles (`--no-a11y-bus`, `--no-documents-portal`, `--log-*-bus`) | per run | PARTIAL | Global options `a11yBus` and `documentPortal`, and `FLATNIX_LOG_DBUS`. | `opts:774-788` |
@@ -966,7 +964,7 @@ unsandboxed. Those are in the last rows and in the [Summary](#summary).
 | exported desktop and service files | key allowlist, name prefix, MIME rewrite, `DefaultDisabled` search providers | Flatpak's key allowlists, MIME rewrite and search-provider rules. No name-prefix filter for icons, MIME and metainfo. Other launch points exported key-filtered, with only the actions that start the app. Units, scripts and plugins neutralised | Flatpak stronger on name filtering, otherwise at parity or stricter |
 | sub-sandboxes (Spawn, zypak) | every app | per-app access (default `none`). Off next to a system Flatpak unless intercepted | identical where Spawn is available, flatnix stricter per app |
 | game launchers, FHS environments | Flathub builds are ordinary sandboxed apps. Steam games use Spawn sub-sandboxes | Steam sandboxed in FHS mode with Spawn relaunches. Other FHS game launchers excluded and unsandboxed | Flatpak stronger for launchers other than Steam |
-| what is sandboxed | everything installed as a Flatpak | declared packages only, minus the built-in excludes and excluded desktop components. Imperative Nix installs and store-path launches bypass it | Flatpak stronger |
+| what is sandboxed | everything installed as a Flatpak | declared packages only, minus system components, the built-in excludes and the desktop components you exclude. Imperative Nix installs and store-path launches bypass it | Flatpak stronger |
 | parental controls | yes | no | Flatpak stronger |
 | update visibility | permission prompt | reviewed database pull request upstream. Changes listed on activation and by `flatnix-permissions-diff`, no prompt | Flatpak stronger for users |
 | maturity and review | long history, external reports, CVE process | 0.3, first release December 2026, no outside review | Flatpak stronger |

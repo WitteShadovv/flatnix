@@ -167,10 +167,9 @@ launcher contains a port of it and must not reinterpret them.
 
   Names are keys of `/.flatpak-info`'s `[Environment]` group. The builder,
   the schema and the launcher refuse a name that a key file cannot hold as
-  written. That is an empty name, one with `=`, `[`, `]` or a control
-  character, one that starts with `#` or a space, or one that ends with a
-  space. Flatpak would set the variable and leave it out of
-  `/.flatpak-info`.
+  written. Such a name is empty, contains `=`, `[`, `]` or a control
+  character, starts with `#` or a space, or ends with a space. Flatpak would
+  set the variable and leave it out of `/.flatpak-info`.
 - `policies`, `usb` and `dconf` have no effect on bwrap. They are written
   to `/.flatpak-info` for portals and GLib, so policy subsystems, policy
   keys and dconf keys follow the same key-file rules.

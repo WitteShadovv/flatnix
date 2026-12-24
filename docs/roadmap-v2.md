@@ -31,7 +31,7 @@ Flatpak.
 | 3a | `flatpak-spawn --host` (session helper) | `flatpak-spawn` is on the sandbox `PATH`. The permission must be granted per app | a VM test with the permission |
 | 3b | portal Spawn (sub-sandboxes, relaunches, zypak, Steam's pressure-vessel) | implemented ([spawn.md](spawn.md) §12, §13) | |
 | 4 | `flatpak ps`, `kill`, `enter` | `ps` and `kill` tested with the real `flatpak` and natively in the shim | an `enter` test |
-| 5 | per-user overrides (`flatpak override`, Flatseal) | prototype behind `security.flatnix.runtimeOverrides`, default `false` | `host.json` switch, the shim's `override` subcommand, Flatpak-directory compatibility |
+| 5 | per-user overrides (`flatpak override`, Flatseal) | opt-in with `security.flatnix.runtimeOverrides`, default `false` | `host.json` switch, the shim's `override` subcommand, Flatpak-directory compatibility |
 
 ## 0. The `flatpak run` shim
 
@@ -84,9 +84,9 @@ in `PATH`. The code is in `launcher/src/shim.rs`,
    - `--no-a11y-bus`, `--a11y-bus` and `--no-documents-portal` are accepted
      only when the profile already says the same.
    - Every other option that flatnix cannot honour for a flatnix app
-     (`--sandbox`, `--devel`, `--filesystem=...`, fd options) exits with
-     125. Dropping `--sandbox` or `--nofilesystem=` silently would widen
-     the sandbox.
+     (`--sandbox`, `--devel`, `--filesystem=...`, fd options) makes the shim
+     exit with status 125. Dropping `--sandbox` or `--nofilesystem=`
+     silently would widen the sandbox.
 4. **Profile index.** The shim maps an app ID to a profile through an index
    in the store that the modules generate, so it needs no Nix evaluation.
    NixOS writes `/etc/flatnix/apps.json`. `apps` comes from the system
@@ -137,8 +137,8 @@ in `PATH`. The code is in `launcher/src/shim.rs`,
   The signals are GLib's `GIO_LAUNCHED_DESKTOP_FILE` (also inherited) or an
   `@autostart.service` unit. The requested app ID must then match the
   entry's `X-Flatpak` or `X-XDP-Autostart`. Without such a signal, a line of
-  the portals' form runs only if it is the line of an entry the portals
-  wrote for the requested app (architecture.md §6.15).
+  the portals' form runs only if the portals wrote it in an entry for the
+  requested app (architecture.md §6.15).
 
 ## 1. Background portal and autostart
 
@@ -393,12 +393,13 @@ app, user. The files use Flatpak's key-file format, so Flatpak's
 documentation and any key-file editor work.
 
 - **Trust and fail-closed rules.** An override file must be a regular file
-  (no symlink: `O_NOFOLLOW` after `lstat`), owned by the user or root, not
-  group- or world-writable, and at most 64 KiB. The directory must be owned
-  by the user or root and not writable by group or others. Each file is
-  checked again after it is opened (no symbolic link, no FIFO). The app ID
-  is validated before it is used in a path. Any error aborts the launch,
-  because a restriction like `!network` must never be ignored silently.
+  of at most 64 KiB. Symlinks are refused (`O_NOFOLLOW` after `lstat`). It
+  must be owned by the user or root and not be group- or world-writable. The
+  directory must be owned by the user or root and not writable by group or
+  others. Each file is checked again after it is opened (no symbolic link,
+  no FIFO). The app ID is validated before it is used in a path. Any error
+  aborts the launch, because a restriction like `!network` must never be
+  ignored silently.
 - **The sandbox must not reach the directory.** Without protection, an app
   with `filesystems=home` could write `global` or its own overrides. It
   could then grant itself, or every flatnix app, more on the next start.
@@ -668,8 +669,8 @@ falls inside a broad grant.
 
 - bwrap loads filters with `--seccomp` and `--add-seccomp-fd`, which do not
   set `SECCOMP_FILTER_FLAG_NEW_LISTENER`. So a small helper inside the
-  sandbox has to install the filter just before it executes the app and
-  pass the listener over a socket to the supervisor. The alternative is a
+  sandbox has to install the filter just before it executes the app. It
+  passes the listener to the supervisor over a socket. The alternative is a
   new bwrap option.
 - A recorded path is relative to the calling process's directory file
   descriptor or working directory, in the sandbox's mount namespace. The
@@ -918,9 +919,10 @@ signals. The defaults stay as they are.
   ([2.4](security-tradeoffs/02-display.md#24-x11-for-fhs-apps-fhsx11)).
   Under `wayland-preferred` an FHS-mode app then keeps the X11 it declares.
   Non-FHS apps, per-app `x11` and a global `deny` are unchanged. It is a
-  separate option because a new default would widen every FHS app, not only
-  games. X11 gives an app the input and windows of every X11 client. With
-  the network it also turns Landlock's abstract-socket scope off
+  separate option because a new default would widen every FHS app, including
+  those that are not games. X11 gives an app the input and windows of every
+  X11 client. With the network it also turns Landlock's abstract-socket
+  scope off
   ([2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)).
 - **Notice for a refused Spawn call (not built).** It would name
   `spawn = "all"` at the first start. Under the default `spawn = "none"`
@@ -1056,10 +1058,11 @@ Flatseal cannot list flatnix apps, and its grants are ignored
 ([Interoperating with Flatpak tooling](#interoperating-with-flatpak-tooling)).
 
 - `flatnix permissions <appId>` lists an app's effective permissions as
-  finish-args, each with the layer it comes from. Layers are the Flathub
-  entry, the strict or empty base, curated overrides, generated layers such
-  as the X11 policy, `apps.<name>` entries and an override file read at
-  launch. It also lists the grants an override file takes away at launch.
+  finish-args, each with the layer it comes from. The layers are the Flathub
+  entry or the strict or empty base, curated overrides, generated layers
+  such as the X11 policy and `apps.<name>` entries. An override file read at
+  launch is one too. It also lists the grants an override file takes away at
+  launch.
 - `--nix` prints the `apps.<name>.permissions` list with the current
   entries. The finish-arg that revokes each other grant is commented out.
 - It only prints and changes nothing.
@@ -1200,10 +1203,10 @@ No one outside the project has reviewed the launcher, the builder and the
 module guards (listed in `TODO.md`).
 
 [security-audit-scope.md](security-audit-scope.md) has what an auditor
-needs: the threat model, the scope and what is out of it, the entry points
-of untrusted input, how to build and run the tests, the test and fuzzing
-coverage and the known weaknesses. It also says how findings and the report
-are handled.
+needs. It covers the threat model, the scope, the entry points of untrusted
+input and the known weaknesses. It also says how to build and run the tests,
+what they and the fuzzing cover, and how findings and the report are
+handled.
 
 What remains:
 

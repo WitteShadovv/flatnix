@@ -773,7 +773,7 @@ A wrapped multi-arch FHS package installed without
 
 | option | type | default | meaning |
 |---|---|---|---|
-| `appId` | nullOr str | `null` | force the app ID (only meaningful when `<name>` is a pname) |
+| `appId` | nullOr str | `null` | force the app ID (only useful when `<name>` is a pname) |
 | `enable` | bool | `true` | `false` = do not wrap the package (pname key) or the app (app ID key: passthrough at build time) |
 | `permissions` | listOf str | `[ ]` | finish-args (§5.3), applied in order after the Flathub database layer |
 | `replacePermissions` | bool | `false` | start from an empty context instead of the Flathub entry or the strict profile |
