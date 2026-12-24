@@ -606,6 +606,7 @@ class DbLayer(unittest.TestCase):
             "xdg-config/home-manager",
             "~/.nix-profile",
             "~/.nix-defexpr",
+            "~/.nix-channels",
             "~/.nixpkgs",
             "~/.local/state/nix",
             "~/.local/state/nix/profiles",
