@@ -650,9 +650,10 @@ let
 
             A missing path is left alone: the tool can create it (list it in
             `projectReadOnly` to mask it). Paths are relative to the project
-            root: repositories below it are not protected (the launcher
-            prints a notice when it sees some). A symbolic link on the way
-            refuses the launch. Set a shorter list to drop entries, or `[ ]`
+            root. The directories directly below it get the same protection
+            (at most 32; with more, none does and the launcher prints a
+            notice). Deeper repositories are not protected. A symbolic link on
+            the way refuses the launch. Set a shorter list to drop entries, or `[ ]`
             to turn the protection off (the report then flags the entry).
             This is not a boundary: "Residual host escape: code you run
             later" in docs/cli-sandbox.md lists what no list of paths covers.
@@ -1072,7 +1073,8 @@ let
             `org.freedesktop.background.Monitor`, or a wildcard over them)
             is lowered to `see` with a warning, and an app ID that covers
             one does not start (see "D-Bus proxy" in docs/architecture.md).
-            The report marks an app that opts in with a `CHECK`. The launchers start the app
+            The report marks an app that opts in with a `NOTE` (a `CHECK`
+            while the shim is off). The launchers start the app
             only through the `flatpak` shim (`flatpakShim`): while it does
             not serve flatnix apps, a warning names every app with this
             option, because its launchers then do not start, or start an
@@ -1442,10 +1444,10 @@ in
             else
               "`home.packages`"
           } in a bubblewrap sandbox built like Flatpak's. Packages are
-          wrapped, not rebuilt. The built-in excludes (`exclude`) and
-          desktop components (`desktopComponents`) stay unsandboxed by
-          default, and so does anything installed or started outside these
-          lists.
+          wrapped, not rebuilt. The built-in excludes (`exclude`) stay
+          unsandboxed by default, and so does anything installed or started
+          outside these lists. Desktop components are sandboxed unless
+          `desktopComponents` says otherwise.
         '';
       }
       // dflt [ "enable" ] false null
@@ -1924,7 +1926,7 @@ in
           It never runs the package's own bubblewrap script and does not
           apply that script's options; each one is a report `CHECK`.
           Multi-arch roots get the `multiarch` seccomp filter, which, as in
-          Flatpak, does not filter socket families (report `CHECK`; remove it
+          Flatpak, does not filter socket families (the report marks it; remove it
           with `apps.<name>.permissions = [ "--disallow=multiarch" ]`).
 
           The package's `unshare*`, `privateTmp`, `dieWithParent` and
@@ -2065,7 +2067,7 @@ in
           anyway (a Python or Java app the build cannot see through, a
           toolkit whose Wayland backend is present but unused) then has no
           window on a Wayland session. The report marks every rewritten app
-          `CHECK`, and `apps.<name>.x11 = "flatpak"` keeps its X11. Apps
+          (`CHECK` when it may show no window), and `apps.<name>.x11 = "flatpak"` keeps its X11. Apps
           without Wayland keep X11 (the report flags them). The policy never
           adds Wayland (grant it with `apps.<name>.permissions`). For an app
           that shares the network, withholding X11 needs Landlock (see
@@ -2110,7 +2112,7 @@ in
           cause (not in `lsm=`, not built in, or blocked by seccomp); on
           older kernels it logs at debug level only. `off` is silent at
           launch; the report marks every app that shares the network and has
-          `off` with a CHECK. `require` refuses to start on an older or
+          `off` with a NOTE. `require` refuses to start on an older or
           rescue kernel too, including the old kernel that keeps running
           after a switch until the reboot. On NixOS, evaluation warns when
           the configured kernel is 6.12 or later and the last `lsm=` in
@@ -2135,7 +2137,7 @@ in
     documentPortal = mkOption (
       {
         type = types.bool;
-        description = "Expose the document portal (`$XDG_RUNTIME_DIR/doc/by-app/<appId>`) and forward files given on the command line.";
+        description = "Expose the document portal (`$XDG_RUNTIME_DIR/doc/by-app/<appId>`) and forward files opened through the app's desktop entry.";
       }
       // dflt [ "documentPortal" ] true null
     );

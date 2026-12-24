@@ -26,7 +26,7 @@ is in [`TODO.md`](../TODO.md), and the feature comparison with Flatpak in
 | 3a | `flatpak-spawn --host` (session helper) | `flatpak-spawn` is on the sandbox `PATH`; the permission must be granted per app | a VM test with the permission |
 | 3b | portal Spawn (sub-sandboxes, relaunches, zypak, Steam's pressure-vessel) | implemented ([spawn.md](spawn.md) §12, §13) | |
 | 4 | `flatpak ps`, `kill`, `enter` | `ps` and `kill` tested with the real `flatpak` and natively in the shim | an `enter` test |
-| 5 | per-user overrides (`flatpak override`, Flatseal) | prototype behind `security.flatnix.runtimeOverrides`, default `false` | `host.json` switch, the shim's `override` subcommand, Flatpak-directory compatibility |
+| 5 | per-user overrides (`flatpak override`, Flatseal) | prototype behind `security.flatnix.runtimeOverrides`, default `false` | `host.json` switch, the shim's `override` subcommand, applying the grants in Flatpak's own override files |
 
 ## 0. The `flatpak run` shim
 
@@ -66,13 +66,13 @@ describes it from the user's side.
    is the app ID of an installed flatnix app, becomes
    `exec flatnix-run --profile <P> -- [<command>] args...`.
 2. **Pass-through.** `run` of any other app ID, and every other subcommand
-   (`install`, `list`, `override` and so on), goes to the real `flatpak`
+   (`install`, `override` and so on), goes to the real `flatpak`
    with its argv unchanged. The real `flatpak` is `realFlatpak` in the
    shim's store configuration. If that is null, the shim searches `PATH`,
    then the usual system directories, for a `flatpak` that is not a
-   flatnix shim. If there is none, it answers
-   `ps` and `kill` itself (section 4) and exits with 127 for everything
-   else.
+   flatnix shim. `info` of a flatnix app is answered by the shim. If there
+   is no real `flatpak`, the shim also answers `list`, `ps` and `kill`
+   itself (section 4) and exits with 127 for everything else.
 3. **Options.** Parsing follows `flatpak_builtin_run`: the first argument
    that does not start with `-` is the ref, and a separate `--command X`
    makes `X` the ref, as in Flatpak. `--branch`, `--installation`, `--user`
@@ -488,7 +488,11 @@ not exist yet.
 
 ### Interoperating with Flatpak tooling
 
-None of this is implemented. The options studied:
+Restrictions in Flatpak's own override files (`flatpak override`,
+Flatseal) already apply to the same app ID; grants in them never do
+([trade-off 4.6](security-tradeoffs/04-identity-permissions-and-data.md#46-flatpak-override-files-restrictions-only-fail-closed)).
+Not implemented: writing overrides through the shim, and applying the
+grants in Flatpak's files. The options studied:
 
 - `flatpak override --user org.gnome.TextEditor --nofilesystem=home`
   writes `~/.local/share/flatpak/overrides/<appId>`. Two ways to honour
@@ -535,13 +539,14 @@ of grants that reach into the directory, and VM coverage:
   host.
 
 Not implemented: the `host.json` switch, the shim's `override`
-subcommand, and Flatpak-directory compatibility.
+subcommand, and applying the grants in Flatpak's own override files.
 
 ## 6. Further ideas (batch 2)
 
-This section collects design notes for features that are not implemented,
-and (6.17) the follow-ups of the first batch. 6.18 is the design of
-audio isolation, of which the opt-in playback-only level is built.
+This section collects design notes for further features, and (6.17) the
+follow-ups of the first batch. Many are built since: each subsection says
+what exists and what remains. 6.18 is the design of audio isolation, of
+which the opt-in playback-only level is built.
 None changes a default as proposed: each is opt-in, or only adds
 information to the report or a separate command. Options that would
 change a default later are listed as decisions. The established defaults stay as
@@ -1300,8 +1305,8 @@ follows.
 - **Default.** Not installed; a separate package or `tools.viewer`.
 - **Security trade-offs.** As long as it only prints Nix, it changes
   nothing. Writing override files makes it a way to widen sandboxes
-  without a rebuild; it then has to refuse host-escape grants, as the
-  override loader does
+  without a rebuild; it then has to refuse host-escape grants
+  itself, because the override loader applies them
   ([4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)),
   and run outside every sandbox. The override directory is already masked
   inside sandboxes. The entry belongs in section 4.
@@ -1363,7 +1368,7 @@ follows.
   acknowledgement); a workflow that builds two real NixOS test
   configurations through the action (the fixture's "configuration" is a
   manifest file, and the `permission-changes` check covers building real
-  manifests); a release tag for the action.
+  manifests).
 
 ### 6.13 aarch64 VM tests
 
@@ -1474,8 +1479,8 @@ follows.
   `db/gvariant.py` already had mutation tests against GLib
   (`db/tests/test_units.py`). The targets found four bugs, each fixed
   with a regression test ([`launcher/fuzz/README.md`](../launcher/fuzz/README.md)).
-  Remaining: targets for the proxy log parser of 6.2 and the GVDB reader
-  of 6.6, which are not merged yet.
+  The proxy log parser of 6.2 (`audit_log`) and the GVDB reader of 6.6
+  (`gvdb`) have targets too.
 
 ### 6.16 An outside security audit
 
@@ -1509,9 +1514,8 @@ follows.
   collects the threat model, the scope and what is out of it, the entry
   points of untrusted input, how to build and run the tests, the test and
   fuzzing coverage, the known weaknesses, and how findings and the report
-  are handled. Remaining: a tagged release to audit (until then a
-  recorded commit of `main`), funding, the choice of auditor, and the
-  audit itself.
+  are handled. Remaining: choosing the release to audit, funding,
+  the choice of auditor, and the audit itself.
 
 ### 6.17 Follow-ups of the first batch
 
@@ -1677,8 +1681,8 @@ the others are not.
 
 ## Open questions
 
-1. Should the flatnix override files also read Flatpak's user directory by
-   default (`flatpak-compat`)? The suggestion is no.
+1. Should flatnix also apply the grants in Flatpak's user override
+   directory by default (`flatpak-compat`)? Restrictions already apply. The suggestion is no.
 2. Is a flatnix GUI for overrides wanted, or is the command line
    (`flatpak override` through the shim) enough?
 3. Does `flatpak override` work for an app ID that is not installed? The

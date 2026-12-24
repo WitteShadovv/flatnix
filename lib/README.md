@@ -11,7 +11,7 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 
 | Attribute | What it is |
 |---|---|
-| `wrapPackage { package, appId?, permissions?, replacePermissions?, extraBinds?, environment?, envPassthrough?, spawn?, chromiumSandbox?, hostTheming?, x11?, landlock?, dynamicLauncher?, allowUserNamespaces?, strictness?, policy?, desktopComponents?, force?, userLauncher?, overrides?, options?, hostClosures?, tools?, chromiumSandboxDefaults?, fhs? }` | the wrapper derivation, without the evaluation-time identity rules |
+| `wrapPackage { package, appId?, permissions?, replacePermissions?, extraBinds?, environment?, envPassthrough?, spawn?, chromiumSandbox?, hostTheming?, x11?, landlock?, ioUring?, dynamicLauncher?, allowUserNamespaces?, acknowledgedBroadGrants?, strictness?, ephemeral?, limits?, network?, audio?, notifyBlocked?, policy?, desktopComponents?, force?, userLauncher?, overrides?, options?, hostClosures?, tools?, chromiumSandboxDefaults?, fhs?, broadGrantsCheck?, permissionOrigins? }` | the wrapper derivation, without the evaluation-time identity rules |
 | `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip` unless in `extraPackagesToWrap`, a wrapper made with this `cfg` or listed in `cfg.knownWrappers`, Home Manager's environment: the exact name `home-manager-path`, or with `cfg.homeManagerPaths` a store path in that list; excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function |
 | `mkProfile args` | profiles only: `$out/<appId>.profile.json`, `<appId>.closure` and `manifest.json`, at the top of `$out` |
 | `resolveAppId { package, appId?, overrides?, policy? }` | the classification as JSON: decision, groups, app IDs, match methods |
@@ -43,7 +43,7 @@ only python3.
 | `narrowing.py` | `strictness = "narrowed"`: the grant rules of `data/narrowing.json` and their validation (docs/security-tradeoffs.md 4.14) |
 | `fhs.py` | FHS mode: which program each launcher of a `buildFHSEnv` package runs (architecture.md 5.10, 6.14) |
 | `wrapcli.py` | the builder of a CLI sandbox wrapper (docs/cli-sandbox.md 6.4) |
-| `cli.py` | the subcommands `wrap`, `wrap-cli`, `classify`, `parse-finish-args`, `check-profile`, `report` and `fhs-launchers` |
+| `cli.py` | the subcommands `wrap`, `wrap-cli`, `classify`, `parse-finish-args`, `check-profile`, `report`, `cli-report` and `fhs-launchers` |
 
 ## Data
 

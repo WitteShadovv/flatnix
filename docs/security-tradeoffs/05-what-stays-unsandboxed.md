@@ -457,7 +457,7 @@ the fields of each entry.
   or homepage that matches a Flathub app would otherwise give it that
   app's grants, such as `home`, which allows writing shell start-up files
   or autostart entries and so running code on the host. The host-escape
-  filter of 4.3 covers only bus names. Installed apps keep the matching
+  filter of 4.3 keeps whole base directories such as `home`. Installed apps keep the matching
   because your configuration chose the package.
 - **Risk.** What `flatnix run` does not cover:
   - evaluation. Evaluating the flake runs its Nix code in the evaluator

@@ -53,8 +53,8 @@ slightly. "EOL" means the entry has an `eol` key.
 |---|---:|---:|---:|---:|---|
 | `wayland` + `fallback-x11` | 2000 | | | 146 | none (already no X11 on a Wayland session) |
 | `wayland` + `x11` + `fallback-x11` | 992 | | | 30 | none: `fallback-x11` overrides `x11` (flatpak-metadata(5); `Context::compute_allowed`) |
-| `wayland` + `x11` | 234 | 130 | 188 | 38 | affected: `x11` becomes `fallback-x11`, so no X11 on a Wayland session, report `CHECK`; kept only for an X11-only client without Wayland window code (§2.6) |
-| `x11` only | 907 | 710 | 584 | 110 | keeps X11, report `CHECK` (§2.3) |
+| `wayland` + `x11` | 234 | 130 | 188 | 38 | affected: `x11` becomes `fallback-x11`, so no X11 on a Wayland session, report `NOTE` or `CHECK` (§2.5); kept only for an X11-only client without Wayland window code (§2.6) |
+| `x11` only | 907 | 710 | 584 | 110 | keeps X11, report `NOTE` (§2.3) |
 | `fallback-x11` + `x11`, no `wayland` | 2 | | | | `CHECK`: no display on a Wayland session, as with Flatpak |
 | `wayland` only | 5 | | | | none |
 | no display socket | 57 | | | | none |
@@ -83,7 +83,8 @@ security.flatnix.apps.<name>.x11 = null;      # null = use the global value
   is an app whose programs are X11-only clients: no Wayland window code in
   a complete search, and an X11 connection call imported (§2.6). Such an
   app keeps its X11 as declared. Apps without `wayland` keep their X11
-  grant. All get a report `CHECK`.
+  grant. All get a report line: a `NOTE`, or a `CHECK` when the app may
+  show no window (§2.5).
 * `deny`: no X11 socket and no `DISPLAY` for any app. Apps without
   `wayland` get a `CHECK` that they will not start. An X server that
   listens on TCP stays reachable for network apps (§8.8).
@@ -117,8 +118,8 @@ semantics:
 | Mode | App has `wayland` (unconditionally or `--socket-if`, §8.6) | Action |
 |---|---|---|
 | `flatpak` | – | none |
-| `wayland-preferred` | yes | an unconditional `x11` is removed and `fallback-x11` is added. A conditional `x11` (only possible from user permissions, 0 in the Flathub database) is removed. Not for an X11-only client without Wayland window code (§2.6): then none, `CHECK` |
-| `wayland-preferred` | no | none; `CHECK` |
+| `wayland-preferred` | yes | an unconditional `x11` is removed and `fallback-x11` is added. A conditional `x11` (only possible from user permissions, 0 in the Flathub database) is removed. Not for an X11-only client without Wayland window code (§2.6): then none, `NOTE` |
+| `wayland-preferred` | no | none; `NOTE` |
 | `deny` | – | `x11` and `fallback-x11` are removed; `CHECK` when no `wayland` remains |
 
 #### Rewrite to `fallback-x11`, do not drop
@@ -320,7 +321,7 @@ line names the program and says `sets QT_QPA_PLATFORM=xcb in its own
 code`.
 
 Otherwise the action is `fallback` (X11 becomes `fallback-x11`) and the
-report's `CHECK` says why:
+report line says why (a `NOTE` or a `CHECK`, §2.5):
 
 * `x11 -> fallback-x11 … (Wayland client support: <file>)` when Wayland
   window code was found;
@@ -1013,7 +1014,7 @@ cookie, `DISPLAY` set), with test apps built with `replacePermissions`:
    `wayland;fallback-x11`; inside, `DISPLAY` is unset and `/tmp/.X11-unix`
    is empty;
 2. x11-only: X11 works (`xdpyinfo` through the bound socket) and the
-   report has the X11 `CHECK`;
+   report has the X11 `NOTE`;
 3. `apps.<name>.x11 = "flatpak"` keeps `x11`;
 4. a `deny` variant: case 2 has no `DISPLAY`, and the report has the
    "will not start" `CHECK`;
@@ -1065,7 +1066,7 @@ cookie, `DISPLAY` set), with test apps built with `replacePermissions`:
    path sockets;
 7. `x11 = "deny"` with the network: the app cannot reach the X server's
    abstract socket; with `landlock = "off"` it can, and its launcher warns
-   and the report has a `CHECK`;
+   and the report has a `NOTE`;
 8. TCP X displays: §8.8.
 
 **VM `vm-landlock-unavailable`** boots the 6.12 or later test kernel with
@@ -1146,7 +1147,8 @@ libwayland too, and a list of runtimes would be per-tool knowledge, which
 that read them are few and stable. So:
 
 * the default stays `wayland-preferred`;
-* every rewritten app gets a report `CHECK`;
+* every rewritten app gets a report line: a `NOTE` when the build found
+  Wayland window code, else (and when you granted the `x11`) a `CHECK`;
 * the X11 client detection (§2.6) keeps X11 only when what the app runs is
   an X11-only client (an X11 connection call imported, no Wayland window
   code in a complete search: X11-only programs, Java on an X11-only JRE),
@@ -1189,7 +1191,7 @@ clients without a cookie (§4). So:
 * The default `wayland-preferred` is unaffected; it warns. Under any
   policy but `flatpak`, a launch that withholds X11 from a network app
   while `DISPLAY` names a local display and no abstract-socket scope
-  applies prints a warning, and the report has a `CHECK` for
+  applies prints a warning, and the report has a `NOTE` for
   `landlock = "off"`.
 
 ### 8.8 TCP X displays
@@ -1205,7 +1207,7 @@ Landlock's TCP rules (ABI 4) are an allow-list of ports, so excluding the
 X11 range would mean listing every other port. flatnix does not do that.
 Instead the threat model (§4), the option text and
 [security-tradeoffs.md](security-tradeoffs.md) §2.2 describe the gap, the
-manifest has `x11.tcpWithHome`, and the report has a `CHECK` for apps that
+manifest has `x11.tcpWithHome`, and the report has a `NOTE` for apps that
 withhold X11 with the network and `home` or `host` access. Current Xorg and
 Xwayland do not listen on TCP by default.
 

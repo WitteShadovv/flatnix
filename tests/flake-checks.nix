@@ -3298,7 +3298,7 @@ in
   # 2.4): one top-level line, and a CHECK on each app whose profile asks
   # for Spawn (swayimg: apps.swayimg.spawn = "sandbox"), none on the others.
   # With Spawn on (security-tradeoffs.md 3.3, docs/spawn.md 5.1): the
-  # default access on the top line, the `all` CHECK only on the app that
+  # default access on the top line, the `all` NOTE only on the app that
   # sets it (swayimg), and the allowUserNamespaces CHECK on it as well.
   spawn-report =
     let

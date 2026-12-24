@@ -393,6 +393,7 @@ depend on which app it is.
 | Status 127 | A program the app runs was not found: the shell's "command not found", or a missing loader | Add the program's package to the app's dependencies; in FHS mode, to the root's `targetPkgs` |
 | Status 126 | A program the app runs could not be executed | Check that it is executable and built for this machine |
 | Another non-zero status, no X11 display in the sandbox, and the X11 policy (`wayland-preferred`) turned the app's X11 grant into `fallback-x11` | If the app printed "cannot open display", it needs X11 | `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)) |
+| Another non-zero status, no display in the sandbox, and the compositor's Wayland security context failed | The app got no Wayland socket | Check the compositor and `$XDG_RUNTIME_DIR`. `wayland.securityContext = "off"` binds the raw socket instead, which gives the app more access to the compositor |
 | Another non-zero status, neither Wayland nor X11 in the sandbox, and none in the launch environment | The launch environment had no display | Start the app from a graphical session (`WAYLAND_DISPLAY` or `DISPLAY` set) |
 | Another non-zero status, neither Wayland nor X11 in the sandbox, but a display in the launch environment | If it is a graphical app, its grants gave it no display in this session | Check its socket grants in the report |
 | Status 1, nothing above matched, SELinux enforcing and the launcher in a confined domain (or one it cannot read) | The policy refused bwrap a step of building the sandbox | `sudo ausearch -m avc -c bwrap` or `sudo selinux-why` ([SELinux and AppArmor](#selinux-and-apparmor)) |
@@ -447,10 +448,10 @@ sudo ausearch -m avc -c bwrap -ts recent   # the denials of bwrap
 sudo selinux-why                           # nixos-selinux: label, boolean or policy
 ```
 
-[nixos-selinux](https://github.com/WitteShadovv/nixos-selinux#confining-your-own-login)
-documents a confined login on NixOS; its
-[When something is denied](https://github.com/WitteShadovv/nixos-selinux#when-something-is-denied)
-section explains how to read and report a denial. In permissive mode
+The documentation of
+[nixos-selinux](https://github.com/WitteShadovv/nixos-selinux) covers a
+confined login on NixOS ("Confining your own login") and how to read and
+report a denial ("When something is denied"). In permissive mode
 nothing is refused, so apps start, and the denials are only logged.
 
 AppArmor's restriction of unprivileged user namespaces is the
@@ -1165,10 +1166,11 @@ installed only through desktop entries that start it (Home Manager's
 `xdg.desktopEntries`) has a profile per entry,
 `flatnix/<appId>@<entry>.profile.json`; the commands then take the first,
 with a warning, if all hold the same sandbox, and otherwise ask for
-`--profile`. The NixOS module links
+`--profile` (an option of `flatnix-run`). The NixOS module links
 `share/flatnix` into the system and per-user profiles for this.
-`--profile "$P"` names a profile directly, which you need when two
-installed packages carry the same app ID. Both commands only read files.
+`flatnix-run --show-permissions --profile "$P"` names a profile directly,
+which you need when two installed packages carry the same app ID;
+`flatnix info` has no `--profile`. Both commands only read files.
 
 `flatnix info <appId> --show-permissions` and `--file-access <path>`, and
 the `flatpak` shim's `flatpak info --show-permissions` and

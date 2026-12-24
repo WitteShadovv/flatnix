@@ -75,8 +75,8 @@ comes from the options you set.
 > calls such tools on every `cd`. Whatever the tool writes there runs
 > outside the sandbox. By default flatnix makes the well-known files
 > read-only at the project root ([`protectHostExecuted`](#files-your-host-runs-by-itself-protecthostexecuted)),
-> but no list covers files the tool adds, nor repositories below the
-> project root ([What the tool can still do](#what-the-tool-can-still-do)).
+> but no list covers files the tool adds, nor repositories more than one
+> level below the project root ([What the tool can still do](#what-the-tool-can-still-do)).
 
 ### Choosing the project directory
 
@@ -397,8 +397,8 @@ limited to one project.
 The project is writable, and programs on the host run some project files
 by themselves. By default the well-known ones at the project root are
 read-only (`protectHostExecuted`, §5.4). This is the one built-in list and
-the one exception to §2. Files the tool adds, and repositories below the
-project root, are not covered (§4.3).
+the one exception to §2. Files the tool adds, and repositories more than
+one level below the project root, are not covered (§4.3).
 
 Out of scope: sandboxing every terminal program by default, network
 filtering by destination (§10), and macOS.
@@ -437,7 +437,7 @@ set. The CLI sandbox meets this rule as follows.
   has one built-in default list (`lib/cli-host-executed.nix`):
   project-relative paths that widespread host programs run or obey
   without being asked (`.git/config`, `.git/config.worktree`,
-  `.git/hooks`, `.envrc`, `.direnv`). It is allowed because these files are
+  `.git/hooks`, `.git/commondir`, `.envrc`, `.direnv`). It is allowed because these files are
   conventions of security-critical programs on the host, which the sandbox
   exists to protect, not configuration of the sandboxed tool. The list is
   data in one Nix file. The launcher and the builder only see a list of
@@ -557,8 +557,8 @@ The tool needs these to work, so the sandbox does not protect them:
   host's loopback (databases, dev servers, local model servers) and
   abstract Unix sockets of the host (for example an X11 server's abstract
   socket). Landlock scoping (§5.12) closes the abstract sockets where the
-  kernel offers it. A separate network mode (§10) would close the
-  loopback. An X server that listens on TCP (`ssh -X` forwarding on
+  kernel offers it. `networkMode` (§5.7) gives the tool a private network
+  namespace instead. An X server that listens on TCP (`ssh -X` forwarding on
   `localhost:6010`) stays reachable; the launcher warns about it once per
   login session
   ([security-tradeoffs.md 2.2](security-tradeoffs/02-display.md#22-x11-over-tcp)).
@@ -1163,8 +1163,7 @@ security.flatnix.cli.agent = { package = pkgs.my-agent; network = true; networkM
 What breaks: logins through a browser callback on `127.0.0.1` (§3.1:
 use a device code, or keep the default for the login), and
 anything the tool should reach on the host or the LAN (a local model
-server, a local registry). Spawn sub-sandboxes of the tool get no
-network. `networkMode` without `network = true` is an evaluation error.
+server, a local registry). `networkMode` without `network = true` is an evaluation error.
 For a coding agent that needs only its vendor's API and package
 registries, `"no-lan"` is recommended.
 
@@ -1545,7 +1544,7 @@ module, declared in `modules/common-options.nix`. It is independent of
 | `shell` | package | `pkgs.bashInteractive` | `$SHELL` inside and `flatnix-shell`'s default command (`meta.mainProgram`, else `bin/<pname>`) |
 | `projectDir` | `"cwd"` or an absolute path (string) | `"cwd"` | §5.3 |
 | `projectRootMarkers` | listOf str (file names) | `[ ]` | names that mark a project root (§5.3) |
-| `protectHostExecuted` | listOf str | `.git/config` `.git/config.worktree` `.git/hooks` `.envrc` `.direnv` | paths relative to the project root that host programs run by themselves, read-only when they exist (§5.4); the one built-in list (§2); `[ ]` turns it off |
+| `protectHostExecuted` | listOf str | `.git/config` `.git/config.worktree` `.git/hooks` `.git/commondir` `.envrc` `.direnv` | paths relative to the project root that host programs run by themselves, read-only when they exist (§5.4); the one built-in list (§2); `[ ]` turns it off |
 | `projectReadOnly` | listOf str | `[ ]` | further project-relative paths made read-only, masked when missing (§5.4) |
 | `homePerProject` | bool | `false` | §5.2 |
 | `network` | bool | `false` | §5.7 |
@@ -1596,8 +1595,10 @@ Priority only decides inside one profile. On NixOS the per-user profiles
 Home Manager's `useUserPackages`), `~/.nix-profile` and
 `~/.local/state/nix/profile` come before `/run/current-system/sw` on
 `PATH`. So an unwrapped copy of the tool there, or in `~/.local/bin`, runs
-instead of the sandbox wrapper, without a warning: flatnix cannot see
-every place a user installs programs.
+instead of the sandbox wrapper. The NixOS module warns about the copies it
+can see in the configuration, and `flatnix check` lists those that come
+first on your `PATH`. flatnix cannot see every place a user installs
+programs.
 
 - **Who is affected:** a user who installs the tool both as a NixOS
   `security.flatnix.cli` entry and in a per-user profile (for example a
@@ -1675,7 +1676,7 @@ file.
                "rootMarkers": [],             // file names, set by the user
                "readOnly": [],                // masked when missing
                "readOnlyIfPresent": [ ".git/config", ".git/config.worktree", ".git/hooks",
-                                      ".envrc", ".direnv" ] },  // protectHostExecuted
+                                      ".git/commondir", ".envrc", ".direnv" ] },  // protectHostExecuted
   "sessionBus": false,                        // computed at build time: portals or a sessionBus policy
   "nixStore": "closure",                      // closure | all
   "nixDaemon": false,

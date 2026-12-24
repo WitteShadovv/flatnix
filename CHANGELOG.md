@@ -7,6 +7,274 @@ git history has the details.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
+**Upgrading from 0.3: one breaking change.** One app installed as two
+packages now stops the evaluation or the build; 0.3.2 warned about it.
+The common case is `programs.firefox.enable = true;` together with
+`pkgs.firefox` in `environment.systemPackages` (the same for
+`programs.steam` and any other `programs.<name>` option that installs a
+build of its own): the evaluation stops with `environment.systemPackages
+has more than one build of firefox`. Remove `pkgs.firefox` from the list,
+or set `programs.firefox.package` instead of listing another build. A
+build that stops with `the app ID <id> belongs to more than one installed
+package` is fixed by keeping one of the packages, or by giving the second
+its own ID with the `security.flatnix.apps.<name>.appId = "...";` line
+that the message prints. The first entry under "Changed" has the details.
+
+### Added
+
+- `examples/`: commented configurations to copy from, most with the
+  `flatnix info --show-permissions` or report output they gave: the NixOS module with a
+  few apps, narrowing one app's Flathub grant (and what that breaks), Home
+  Manager with `xdg.desktopEntries`, a flake with flatnix as an input, and a
+  CLI sandbox. The `examples` check evaluates them
+  ([examples/README.md](examples/README.md)).
+- A standalone Home Manager template:
+  `nix flake init -t github:WitteShadovv/flatnix#home-manager`
+  (checked by `template-home-manager`).
+- An evaluation warning for configuration files that Home Manager
+  (`programs.*`, `xdg.configFile`, `home.file`) or NixOS (`environment.etc`,
+  such as `programs.chromium.extraOpts`) writes for a sandboxed app where the
+  app does not read them (its configuration is under `~/.var/app/<appId>`
+  and its `/etc` is the sandbox's own). Files are matched by the app's names,
+  not by a list of programs; a read-only grant of the file silences it, and
+  `warnIgnoredConfig = false` turns it off
+  ([trade-off 4.20](docs/security-tradeoffs/04-identity-permissions-and-data.md#420-configuration-written-outside-the-sandbox-is-not-read)).
+- Inside NixOS, an evaluation warning when a Home Manager `apps.<key>` entry
+  replaces a NixOS entry and drops its settings, such as a
+  `--nofilesystem=home` narrowing; it names the key and each lost setting
+  ([trade-off 4.21](docs/security-tradeoffs/04-identity-permissions-and-data.md#421-home-manager-apps-entries-replace-nixos-ones)).
+- A logo and a social preview image, rendered reproducibly from SVG by
+  `docs/media/render.sh` ([docs/media/README.md](docs/media/README.md)).
+- `flatnix-permissions-diff` and the activation summary report an app
+  whose ID changed while its package stayed as one record, `app ID changed
+  from <old>`, instead of "removed" plus "new app". The record names both
+  `~/.var/app` directories and the two ways to keep the data: pin the old
+  ID with `apps.<name>.appId`, or copy it with the new
+  `flatnix-migrate --from-app-id <old ID> <app>`. The JSON output has
+  `idChanged`. This also covers the upgrade from 0.2 to 0.3. Since 0.3.0
+  a match by the alias table alone no longer confirms an app ID, so such
+  an app gets another ID and starts with an empty `~/.var/app/<new>`. Its
+  old data is still in `~/.var/app/<old>`. The 0.3.0 notes did not say
+  so ([docs/updates.md 3.3](docs/updates.md#33-when-an-apps-id-changes)).
+- `docs/tested-apps.md`: Flathub's 100 most installed apps with a plain
+  verdict each (starts, starts with warnings, known issue, not sandboxed by
+  default, fails without flatnix too, not tested) and what each warning
+  means. `scripts/app-matrix tested-apps` (`just tested-apps`) renders it
+  from `tests/apps/expected.json`; `just hygiene` fails when it is out of
+  date.
+- `docs/faq.md`: questions on the project's status, what the sandbox
+  protects against, Flathub's permissions on nixpkgs builds, broad grants,
+  the microphone, permission changes, and common problems.
+- `docs/comparison.md`: a plain-nixpkgs baseline, a threat model table, a
+  maintenance cost table, and "where the others are stronger" moved up.
+- `flatnix doctor` has a `Linux security modules` item: SELinux's mode, the
+  SELinux context it runs in, and AppArmor's state, read only from kernel
+  interfaces. It warns when SELinux is enforcing and the login is confined
+  (`staff_t`, `user_t`), where the policy may refuse steps of bwrap's
+  sandbox. A failed start with status 1 under such a login names SELinux and
+  `sudo ausearch -m avc -c bwrap` when nothing else matched
+  ([docs/troubleshooting.md](docs/troubleshooting.md#selinux-and-apparmor)).
+- `flatnix doctor` has a `runtime override files` item: it lists override
+  files left in `$XDG_DATA_HOME/flatnix/overrides` (or below a `$HOME` other
+  than the passwd home), which flatnix no longer reads, and names
+  `<passwd home>/.local/share/flatnix/overrides`, the directory it reads. A
+  launch said so only on stderr, which desktop launches do not show.
+- `nix run github:WitteShadovv/flatnix#demo-vm` boots a throwaway NixOS VM
+  (`packages.<system>.demo-vm`): the template's system, logged in by
+  itself into sway, with a terminal that lists what to try, GNOME
+  Calculator (no file access) and GNOME Text Editor (Flathub's whole-host
+  grant) sandboxed, and a fake key in `~/.ssh` to compare them with. The
+  disk is a temporary copy-on-write file, deleted when the VM stops
+  ([examples/demo-vm/configuration.nix](examples/demo-vm/configuration.nix)
+  says what it takes). README's "Try it in a VM" now starts with it.
+- The `vm-try` VM test boots that system and runs the README's commands
+  (examples/demo-vm/commands.txt, which the README shows verbatim),
+  checking the output the README shows, the launcher's first-start line
+  included.
+
+### Changed
+
+- **Breaking: one installed package per app ID, as in Flatpak.** Two
+  packages whose sandboxes get one app ID in one list
+  (`environment.systemPackages`, a user's `users.users.<name>.packages`
+  with that user's Home Manager `home.packages`, or a standalone Home
+  Manager's `home.packages`) used to share `~/.var/app/<appId>`, the
+  portal permissions and the desktop file. On NixOS one of their profiles
+  silently won the lookup by app ID in the system profile, and the app
+  index recorded the ID as ambiguous, so `flatpak run <appId>` refused
+  it; in Home Manager the profile failed to build on the colliding files
+  without saying why. They now fail: the evaluation for an ID set with
+  `apps.<name>.appId`, the build of the app index for an ID that flatnix
+  found itself. The message names
+  the packages and the `apps.<name>.appId` line that separates them. Two
+  different builds of one app's package name, the usual sign of one app
+  installed twice, fail the evaluation, before anything is built; the
+  message names each build's store path and the `programs.<name>` option
+  that installs one of them.
+  Launcher entries that start an installed app under its identity,
+  packages left unsandboxed and CLI sandboxes do not count, and the
+  system's and a user's list may each hold the app
+  ([docs/troubleshooting.md](docs/troubleshooting.md#two-packages-with-one-app-id),
+  [docs/security-tradeoffs/04-identity-permissions-and-data.md 4.19](docs/security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id)).
+  **Upgrading:** the case most configurations hit is
+  `programs.firefox.enable = true` together with `pkgs.firefox` in
+  `environment.systemPackages` (the same for `programs.steam` and any other
+  `programs.<name>` option that installs a build of its own next to the
+  plain package): the evaluation stops with `environment.systemPackages has
+  more than one build of firefox`. Remove `pkgs.firefox` from the list, or
+  set `programs.firefox.package` instead of listing another build. If the
+  build stops with `the app ID <id> belongs to more
+  than one installed package`, keep one of the packages, or add the line
+  the message prints for the other, for example
+  `security.flatnix.apps.example-editor-nightly.appId = "org.example.Editor.nightly";`.
+  That package then starts with an empty `~/.var/app/<new ID>` and, with
+  an ID that is not on Flathub, the strict profile: grant what it needs
+  with `apps.<name>.permissions`, and copy what it needs from
+  `~/.var/app/<id>`. Two packages with one package name, such as nixpkgs'
+  `firefox` and `firefox-esr`, need one of them installed under a name of
+  its own first: `(pkgs.firefox-esr // { pname = "firefox-esr"; })`. There
+  is no setting that restores the old behaviour.
+- The README says up front that flatnix is experimental and
+  written mostly by LLM coding agents, directed, reviewed and tested by one maintainer, says who it is for and who should use something else,
+  starts with a demo recorded in a NixOS VM test (`vm-demo`, `just demo`;
+  [docs/media/README.md](docs/media/README.md)), has a "Try it in a VM"
+  path that works on any Linux with Nix and KVM, and summarises the app
+  matrix, the confinement figures and the costs. Its comparison table now
+  has plain nixpkgs, D-Bus filtering and network rows, and its limits name
+  the incomplete host-escape list, the app-identity trade-off and the
+  PulseAudio exposure.
+- The template's comment and the FAQ build the demo VM with `nix build`,
+  which works without `nixos-rebuild` on any Linux with Nix.
+- The README shows the flatnix logo, in a light and a dark version
+  ([docs/media/README.md](docs/media/README.md)).
+- The README says that flatnix is not affiliated with or endorsed by
+  Flathub, the Flatpak project or the NixOS Foundation.
+- The templates and `examples/flake` set `stateVersion` to 26.11, the
+  latest release CI tests, instead of 26.05, with a comment on what it
+  means. The README's first sentence is reworded, the Install section
+  shows how to use the binary cache on the first rebuild, the VM steps say
+  what to type without flakes in `nix.conf`, and the README links
+  nixos-selinux, the sister project. The home-directory figure is 32 of
+  the 80 measured apps everywhere, instead of "about 30 of the 100".
+- Tests that could pass without testing anything now prove their oracle.
+  `proxy-flatpak-oracle` runs nixpkgs' real `flatpak run` on synthetic apps
+  and holds `proxy-parity`'s port of Flatpak's D-Bus proxy rules to the
+  argv Flatpak gives. The probe's Flatpak captures fail `probe-compare`
+  once they are older than the previous release line.
+  `eval-previous-release` evaluates the previous release's flake template
+  against this flatnix; 0.4's one-package-per-app-ID change fails there
+  with its own message only.
+- The app matrix's `expected.json` can mark an app `flaky`, with its
+  evidence. A worse run of such an app is listed, and fails neither the
+  comparison with the file nor the one with the baseline. RetroArch is
+  marked, from the crash that `docs/app-matrix-results.md` records.
+- Test helpers: `unit_stopped` no longer takes a misspelled unit for a
+  stopped one. The Home Manager stub's `home.file` defaults `target` to
+  the attribute name, as Home Manager does. The PipeWire checks of
+  vm-userns and vm-sockets show that the host has `pipewire-0-manager`.
+- Launcher warnings (the raw Wayland socket, a grant not shared, and the
+  others) also go to the systemd journal when stderr is neither a
+  terminal nor the journal already, for apps started from a menu, a
+  portal or autostart: `journalctl -t flatnix-run`.
+
+### Fixed
+
+- Standalone Home Manager: the activation warning that the systemd user
+  manager's `PATH` has no `flatpak`, or a `flatpak` that is not flatnix's
+  shim, never showed with `stateVersion` 22.11 or later. Home Manager's
+  activation `PATH` has no `systemctl`, and the check looked it up there and
+  silently skipped itself. It now uses nixpkgs' `systemctl`. A new check,
+  `activation-commands`, fails on any command in flatnix's activation
+  snippets that the activation `PATH` of the pinned Home Manager or nixpkgs
+  does not have.
+- A CLI sandbox wrapper (`lib.wrapCli`) can be a module's `package`:
+  `override`, `overrideAttrs` and `overrideDerivation` override the
+  original package and wrap the result again with the same entry. A
+  module that calls `package.override` no longer fails to evaluate with
+  "attribute 'override' missing", and never gets the plain tool.
+  `lib.lowPrio` and `lib.setPrio` on such a wrapper keep the priority.
+- NixOS with Home Manager: a wrapper of a user's Home Manager module
+  (`config.home-manager.users.<name>.security.flatnix.wrapPackage`) in
+  `environment.systemPackages` is a known wrapper. It no longer gives the
+  warning about packages that say they are flatnix wrappers, and the
+  report lists it as already wrapped.
+- `flatpak run --command=<cmd> <appId>` (and any `flatnix-run` command line
+  naming a program other than the app's main one) whose command exits
+  non-zero right away no longer gets the launcher's start-failure advice,
+  such as "needs X11 … `apps.<name>.x11 = "flatpak"`". Like a cli tool's,
+  the chosen command's status is passed through without a launcher line;
+  crash signals (SIGSYS and the like) are still reported.
+- `vm-electron`: the x11-only Electron subtests no longer fail when sway
+  never makes a view of the app's X11 window (wlroots sometimes does not
+  pair a mapped X11 window with its Wayland surface, about 1 in 100 starts
+  on CI). They now wait for and assert the app's viewable window on
+  Xwayland, and log sway's view with the window manager's client lists.
+- A wrapper can be a module's `package`: `override`, `overrideAttrs`,
+  `overrideDerivation` and the package's own variant functions
+  (`withAddons`, `withPackages`, ...) override the original package and
+  wrap the result again, with the same settings. Home Manager's
+  `programs.firefox` with
+  `package = config.security.flatnix.wrapPackage pkgs.firefox` no longer
+  fails to evaluate with "attribute 'override' missing", and modules that
+  check for `override` first no longer drop their settings (Firefox
+  policies, Vesktop's system Vencord) for a wrapper.
+- Home Manager inside NixOS: a wrapper of the NixOS module
+  (`osConfig.security.flatnix.wrapPackage`) in `home.packages` is a known
+  wrapper. It no longer gives the warning about packages that say they
+  are flatnix wrappers, and the report lists it as already wrapped.
+- The warning about configuration files a sandboxed app does not read
+  names each file once (an app installed both by a `programs.<name>` option
+  and in a package list printed its files twice), and leaves out
+  placeholder files (`.keep`, `.gitkeep`, as in each Home Manager Firefox
+  profile) and native-messaging host manifests (`native-messaging-hosts`,
+  `NativeMessagingHosts`), such as those GNOME and Plasma write to
+  `/etc/chromium` on every desktop with Chromium. Neither is a setting a
+  grant would make the app use
+  ([troubleshooting](docs/troubleshooting.md#a-sandboxed-app-ignores-my-configuration)).
+- A passthru variant of a wrapper with another name, such as
+  `anki-with-addons` from Home Manager's `programs.anki` with
+  `package = config.security.flatnix.wrapPackage pkgs.anki`, is known as
+  the configuration's own wrapper. Evaluation no longer warns that it is a
+  flatnix wrapper the configuration did not make (a report `CHECK`), or
+  that `apps.anki` matches no package. The settings of `apps.anki` already
+  applied to the variant. A variant is known only when wrapping its
+  original with those settings gives the same derivation, so a package
+  cannot claim to be one.
+- The warning that a Home Manager `apps.<key>` entry drops NixOS settings
+  now also names lost scalars (`network = "no-lan"`, `appId`, ...) when
+  the Home Manager entry is wrapped in `mkIf`, `mkMerge` or `mkForce`.
+- Fonts: apps now see the fonts in your Nix profiles' `share/fonts`, where
+  standalone Home Manager installs them (`~/.nix-profile/share/fonts`), and,
+  on other distributions, the system fonts in `/usr/share/fonts` and
+  `/usr/local/share/fonts` and the system font cache, at Flatpak's
+  `/run/host/fonts` paths. Before, these fonts were missing, and an app on
+  another distribution with standalone Home Manager could show boxes or
+  blank text. The font package names of your profiles are now visible to
+  apps ([security-tradeoffs 6.10](docs/security-tradeoffs/06-host-exposure.md#610-host-fonts-system-fonts-and-your-nix-profiles-fonts)).
+- Locale: `LOCALE_ARCHIVE_2_27` and `LOCALE_ARCHIVE_2_11` reach the app
+  like `LOCALE_ARCHIVE`. Home Manager on other distributions sets only
+  `LOCALE_ARCHIVE_2_27`, so apps fell back to the C locale there.
+- Wayland: when the compositor offers a security context but setting it
+  up fails, the launcher now warns with the reason (it was a debug line),
+  and the failed-start notice names it instead of blaming the app's
+  grants. What the app gets is unchanged: no Wayland socket, as in
+  Flatpak.
+- `flatnix-permissions-diff`, the activation summary and the
+  `permissions-diff` GitHub Action now count these relaxed settings as
+  widened: `network`, `audio`, `dynamicLauncher`, `ephemeral`, `limits`,
+  the app's `dconf` paths, and for CLI sandboxes the project directory,
+  its root markers and one home per project. Before, they showed only as
+  changed, so `--exit-code` and `fail-on-widen` passed. A change that
+  flatnix cannot judge, such as an option it does not know, counts as
+  widened too ([docs/updates.md 2.2](docs/updates.md#22-on-activation-and-on-demand)).
+- `vm-app-matrix`: a fixture whose X11 window sway never shows because
+  wlroots did not pair it (about 1 in 100 starts) runs once more; its
+  second run has to give the expected verdict. In the app matrix, a
+  control run without flatnix that ends that way no longer counts as the
+  app's own failure (cause `unknown`, not `environment`).
+
 ## [0.3.3] - 2026-12-24
 
 ### Security

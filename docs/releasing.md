@@ -29,7 +29,7 @@ feature branch  ->  development  ->  main  ->  tag v<version>
 
 flatnix uses [Semantic Versioning](https://semver.org/):
 `<version>` is `<major>.<minor>.<patch>`, and its tag is `v<version>`.
-flatnix is at version 0.3: the project is young, has one maintainer and has
+flatnix is at version 0.4: the project is young, has one maintainer and has
 had no outside security review. The first release was `v0.1.0`.
 
 **The components have the project's version.** The launcher
@@ -112,6 +112,7 @@ their branch:
 
 | Release line | Branch | Receives |
 |---|---|---|
+| 0.4 | `release-0.4.x` | bug fixes, security fixes and database refreshes (section 3) |
 | 0.3 | `release-0.3.x` | bug fixes, security fixes and database refreshes (section 3) |
 | 0.2 | `release-0.2.x` | bug fixes, security fixes and database refreshes (section 3) |
 | 0.1 | `release-0.1.x` | bug fixes, security fixes and database refreshes (section 3) |
@@ -152,8 +153,8 @@ that pinned inputs keep resolving.
    `modules/common-options.nix` with a comment `since: unreleased, <next
    version>` next to the value (search for `since: unreleased`). Replace
    it with the version in the same way, and drop the value once its
-   window has passed. Today that is `"report-only"` of
-   `desktopComponents`.
+   window has passed. Today the only deprecated value is
+   `"report-only"` of `desktopComponents`, deprecated since 0.3.0.
 3. **Open the pull request** of steps 1 and 2 into `development`, and
    merge it once CI is green. `just hygiene` and the check
    `eval-versions` fail if a copy of the version was missed.

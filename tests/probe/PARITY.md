@@ -8,6 +8,11 @@ Flatpak side is the Flathub build with its own metadata.
 
 ## Result
 
+The flatnix captures were taken with the launcher recorded in
+`reference/launcher-src.sha256` (flatnix 0.3.0), and the launcher has
+changed since. Only the Calculator is compared again on every run, by
+`vm-sandbox`.
+
 For the four correctly matched apps of this run, at run time, no
 difference grants the app more access. F1 below, a minor information
 disclosure, is fixed.

@@ -49,6 +49,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-try`](#vm-try) | `try.nix` | the README's "Try it in a VM": `nix run .#demo-vm`'s system and the commands it lists |
 | [`vm-home-manager-nixos`](#vm-home-manager-nixos) | `home-manager.nix` | Home Manager as a NixOS module |
 | [`vm-home-manager-standalone`](#vm-home-manager-standalone) | `home-manager.nix` | standalone Home Manager, Spawn and the shim there |
+| `vm-audit` | `audit.nix` | audit mode (`FLATNIX_AUDIT=1`): the permission lines it prints, and that they let a second run pass |
 | [`vm-app-matrix`](#vm-app-matrix) | `../apps/vm.nix` | the app matrix's harness on fixture apps, one per verdict |
 
 [Not covered](#not-covered) lists what no VM test exercises.
@@ -214,11 +215,12 @@ is not the host's (the host control run lists and reaches all four); its
 The `filesystems=host` app sees only its own `~/.var/app` entry and an
 empty `~/.var/cli` (C3; writes there stay in the sandbox). The probe of the
 matched app is compared with the Flatpak capture of the same app
-(`tests/probe/compare.py --allow parity-allow.json`) and the report is
-logged and kept as the test's output. It does not fail the test: the
-reference was captured on a masked desktop host (home under `/tmp/<env>`,
-no portals, no document mount), so host differences show up as more
-permissive. The flake check `probe-compare` holds the checked-in flatnix
+(`tests/probe/compare.py --fail-on-more-permissive`) and the report is
+logged and kept as the test's output. Anything more permissive than
+Flatpak fails the test, unless `parity-allow.json` explains it, or
+`parity-allow-vm.json`: the reference was captured on a masked desktop
+host (home under `/tmp/<env>`, no portals, no document mount), so some
+differences come from the VM. The flake check `probe-compare` holds the checked-in flatnix
 captures, taken on that same host, to their Flatpak captures and fails on
 any more permissive difference that `tests/probe/PARITY.md` does not
 explain.
@@ -1103,7 +1105,7 @@ their path sockets.
 `x11 = "deny"` with the network: `denynet` gets both scopes and `EPERM` for
 `@/tmp/.X11-unix/X5`; `denyoff` (`landlock = "off"`) reaches it, its
 launcher warns that the X server's abstract socket stays reachable and the
-report has `CHECK: X11 withheld, but landlock = off` (also for the default
+report has `NOTE: X11 withheld, but landlock = off` (also for the default
 policy's `off` app; no warning without a local `DISPLAY`).
 
 TCP X displays (a documented limit): a second Xwayland `:6 -listen tcp` with
@@ -1111,7 +1113,7 @@ the same cookie file; `denynet` and `denyhome` (`x11 = "deny"`, network,
 `--filesystem=home`) get `EPERM` for `@/tmp/.X11-unix/X6` but reach
 `127.0.0.1:6006`; `denyhome` reads the cookie and `xdpyinfo -display
 127.0.0.1:6` works, `denynet` is refused by the X server; only `denyhome`
-has `CHECK: X11 withheld, but network + home access` in the report.
+has `NOTE: X11 withheld, but network + home access` in the report.
 The launcher warns at start: no warning while nothing listens on ports
 6000-6063 (`:5` has `-nolisten tcp`); with `:6` up, `denynet` and
 `denyhome` get "an X server listens on TCP … :6006 (display :6)" and
@@ -1927,7 +1929,8 @@ nix build -L --impure --expr '
 - `runuser` creates no logind session, so `flatnix-run` lands in the root's
   cgroup. The scope step either fails (non-fatal, per architecture.md
   §6.10) or is skipped. D-Bus-activated instances run inside a `.service`
-  and skip the scope by design.
+  and skip the scope by design. With `apps.<name>.limits` the scope is
+  always created, and a launch that cannot create it is refused.
 - `xdg-desktop-portal.service` is `Requisite=graphical-session.target`. The
   session module therefore has a `vmtest-session.target` that binds it, and
   the test starts that target after sway.
@@ -1993,12 +1996,13 @@ File: `tests/apps/vm.nix`.
 
 The self-test of the app matrix ([`docs/app-matrix.md`](../../docs/app-matrix.md)),
 which tests Flathub's most installed apps one after another in this VM.
-Nine fixture apps, wrapped with `security.flatnix.wrapPackage` and matched
+Twelve fixture apps, wrapped with `security.flatnix.wrapPackage` and matched
 to a Flathub entry by their metainfo, go through the matrix's own steps
 (`tests/apps/matrix.py`), and each must get the verdict it was built for:
-PASS on Wayland and through Xwayland, WARN for stderr signatures and for a
-D-Bus call the proxy hides, FAIL for a crash (also on its retry in a
-freshly booted VM), an exit before a window, no window, a blank window,
+PASS on Wayland and through Xwayland, and for a D-Bus call that Flatpak's
+proxy refuses too, WARN for stderr signatures and for a D-Bus call that
+only flatnix refuses, FAIL for a crash (also on its retry in a freshly
+booted VM), an exit before a window, no window of its own, a blank window,
 and an app that needs X11 its profile does not grant (the control run
 without flatnix passes, so the cause is `flatnix`). Every app's sandbox is
 checked from `/proc` on the way: `/.flatpak-info`, seccomp,
@@ -2028,8 +2032,8 @@ No VM test exercises:
   evaluates it);
 - Home Manager setups other than the tested ones (`useUserPackages =
   false`, `useGlobalPkgs = false` and `programs.gpg` are only evaluated);
-- systemd scope naming (`runuser` creates no logind session);
-- portals in CLI sandboxes (`portals = true`);
+- the app ID in the systemd scope's name (`vm-process` checks only the
+  `app-flatnix-` prefix and `.scope`);
 - aarch64 hardware (the VM tests run on x86_64 only);
 - Steam beyond its offline bootstrap: the client update, steamwebhelper,
   login, games, Proton and a real Steam Linux Runtime need the network.

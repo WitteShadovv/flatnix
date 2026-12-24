@@ -275,7 +275,7 @@ other job succeeded.
 |---|---|---|
 | `changes` | decides whether the pull request is documentation only; lists the VM test groups | - |
 | `lint` | `just lint`, `just unit`, `just flake-eval-all` | - |
-| `build-x86_64` | builds what the VM tests use from the flake (`prebuild` in [`tests/vm/ci-groups.json`](tests/vm/ci-groups.json)) and pushes it to Cachix | `changes` |
+| `build-x86_64` | builds what the VM tests use from the flake (`prebuild` in [`tests/vm/ci-groups.json`](tests/vm/ci-groups.json)) and, for reviewed code, pushes it to the public Cachix cache | `changes` |
 | `vm-tests` | the VM tests, one job per group | `build-x86_64` |
 | `checks-x86_64` | every other package and every check that is not a VM test | `build-x86_64` |
 | `build-aarch64` | every package and every check that is not a VM test (aarch64 runners have no KVM) | `changes` |
@@ -723,6 +723,6 @@ notices:
 - `launcher/src/context/tests.rs` and `lib/tests/test_mkprofile.py` port
   Flatpak's `flatpak_permissions_test_*` cases.
 
-The NixOS template in `templates/default/` is under the MIT No Attribution
-licence (MIT-0, see `LICENSES/MIT-0.txt`), so a configuration made from it
-can be used under any licence without keeping a notice.
+The flake templates in `templates/` and the configurations in `examples/`
+are under the MIT No Attribution licence (MIT-0, see `LICENSES/MIT-0.txt`), so a configuration made from
+them can be used under any licence without keeping a notice.

@@ -255,11 +255,11 @@ the fields of each entry.
   means the app needs `apps.<name>.spawn`. The evaluation warning about
   multi-arch FHS environments (above) names Steam before its first start.
   With the recommended configuration Steam's report
-  line has the `all` `CHECK`; that is expected. Apps that call
+  line has the `all` `NOTE`; that is expected. Apps that call
   `flatpak-spawn --sandbox` need `sandbox`.
 - **How to decide.** Grant per app the lowest level that works.
   `defaultAccess = "sandbox"` or `"all"` moves every app towards Flatpak's
-  behaviour. Read every `all` `CHECK` in the report as a list of the apps
+  behaviour. Read every `all` `NOTE` in the report as a list of the apps
   that can start an unconfined copy of themselves, and remove the ones that
   do not need it. Do not combine `allowUserNamespaces` with an app that
   needs `SHARE_PIDS` relaunches (Steam): those relaunches are refused.
@@ -285,7 +285,7 @@ the fields of each entry.
   pid-namespace refusal: `userns_apps_refuse_joined_sub_instances` in
   `launcher/src/run/sub.rs`.
   `test_report_spawn_access` and `test_report_spawn_header` in
-  `lib/tests/test_mkprofile.py` check the report lines: the `all` `CHECK`
+  `lib/tests/test_mkprofile.py` check the report lines: the `all` `NOTE`
   only for `apps.<name>.spawn`, none for zypak apps, for `sandbox`, for
   `none` or for passthrough groups, the `allowUserNamespaces` `CHECK` for
   `sandbox` and `all`, and nothing new while Spawn is off.

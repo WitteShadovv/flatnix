@@ -22,7 +22,7 @@ lines.
 
 Once `security.flatnix.enable = true` is set, the GUI apps in the
 declarative package lists run sandboxed, except the
-[built-in excludes and desktop components](flatpak-comparison.md#what-stays-unsandboxed).
+[built-in excludes](flatpak-comparison.md#what-stays-unsandboxed).
 Each sandboxed app keeps its settings and data in `~/.var/app/<appId>`.
 It therefore starts empty the first time: what it wrote to `~/.config/<x>` before is still there, but the app
 no longer sees it.
@@ -95,7 +95,7 @@ what is missing.
 | `bubblewrap.bind.dev` | none: the host's `/dev` is bound ([build-fhsenv-bubblewrap][nb-fhs]) | `--device=dri` (or `all`, `input`, `kvm`, `usb`), or `extraBinds` with `mode = "dev"` |
 | `bubblewrap.network = true` | `fhsenv.opts.unshareNet = false` | `--share=network` |
 | `bubblewrap.network = false` | `fhsenv.opts.unshareNet = true` | `--unshare=network` |
-| `pasta.*` | none | none: an app has the host's network or none |
+| `pasta.*` | none | `apps.<name>.network = "no-loopback"` or `"no-lan"`: a private network namespace through pasta; no port forwarding and no custom pasta options |
 | `bubblewrap.sockets.wayland`, `x11`, `pulse` | `sockets.wayland`, `x11`, `pulseaudio` | `--socket=wayland`, `--socket=x11`, `--socket=pulseaudio` |
 | `bubblewrap.sockets.pipewire` | `sockets.pipewire` | `--filesystem=xdg-run/pipewire-0` |
 | `flatpak.appId` | `app.id` | `apps.<name>.appId` |
@@ -110,7 +110,7 @@ Notes:
 - **Paths.** `extraBinds` takes absolute paths, `~/…` (your home) and
   `$XDG_RUNTIME_DIR/…`, expanded at launch. It refuses `/`, the whole home
   directory, `/run`, the runtime directory itself and the sandbox's own
-  sockets ([Permission syntax](configuration.md#permission-syntax)). nixpak's `sloth` values have no
+  sockets ([Extra binds](configuration.md#extra-binds)). nixpak's `sloth` values have no
   equivalent beyond these prefixes.
 - **X11.** nix-bwrapper's `sockets.x11` starts a separate
   `xwayland-satellite` for the app. flatnix's `--socket=x11` gives the
