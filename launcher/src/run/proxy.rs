@@ -1030,7 +1030,7 @@ pub fn start(
     sync_read: RawFd,
     log_out: Option<OwnedFd>,
 ) -> Result<Option<OwnedFd>> {
-    let fin = pw.finish(bwrap_path)?;
+    let fin = pw.finish(bwrap_path, None)?;
     // xdg-dbus-proxy arguments: --fd=W, then the bus args, in a memfd.
     let mut data = Vec::new();
     let mut pa = vec![format!("--fd={}", sync_write.as_raw_fd())];

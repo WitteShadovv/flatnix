@@ -91,7 +91,7 @@ is mutation-tested against GLib in `db/tests/test_units.py`.
 | `pulse_server` | `run::sockets::parse_pulse_server` (`PULSE_SERVER`) | the first unix socket or TCP server decides, after a `{machine}` prefix, as in Flatpak |
 | `qt_plugin` | `run::qttheme::parse_plugin_meta`, `linked_qtbase`, `qtbase_version` (a Qt plugin binary) | no panic, bounded CBOR; Qt 5 to 7, lower-case keys; every qtbase path found is in the binary and has a version |
 | `qt_conf` | `run::qttheme::ini_values`, `rewrite_conf_paths` (a Qt plugin's INI file) | short one-line values; lines kept; a directory moved onto itself changes nothing; moving back restores the text |
-| `permdiff` | `permdiff::diff`, `format`, `to_json`, `normalize_store_paths` (two permissions manifests as JSON) | a manifest has no changes against itself; the other way round swaps added and removed apps, and widened and narrowed ones |
+| `permdiff` | `permdiff::diff`, `format`, `to_json`, `normalize_store_paths` (two permissions manifests as JSON) | a manifest has no changes against itself; the other way round swaps added and removed apps, and widened and narrowed ones; a change of unknown direction widens both ways |
 
 `keyfile_glib`, `keyfile_write_glib`, `overrides_glib`, `gshell_glib`
 and `gvariant_glib` need the feature `glib` (libglib-2.0 through pkg-config), which `run.sh`

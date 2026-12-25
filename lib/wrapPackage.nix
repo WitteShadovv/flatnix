@@ -991,6 +991,7 @@ let
           hostClosures = null;
           fhs = null;
           broadGrantsCheck = null;
+          strictness = null;
         } settings
         // {
           policy = "strict";

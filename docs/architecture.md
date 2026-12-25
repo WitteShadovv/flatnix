@@ -329,6 +329,11 @@ The other directories define these interfaces:
 
 Properties:
 
+* **An output can be a link.** An overlay may replace a package by a link to
+  another one (`ln -s ${pkgs.firefox} $out`), or to a directory in one. wrap.py
+  `output_files` follows it, and the package is wrapped like the files it
+  leads to. If they are nowhere in the store, the build stops. A wrapped
+  package never falls back to a link to the original.
 * **No IFD.** Everything that depends on package contents (desktop files,
   metainfo, closure) runs inside the wrapper's builder. Eval-time decisions use
   only attributes: `name`, `pname`, `outputs`, `meta`, `passthru`,
@@ -1390,26 +1395,44 @@ symlink is replaced by the file).
   kept only if the named unit is rewritten in the same wrapper.
 * **systemd user units** (`lib/systemd/user`, `share/systemd/user`,
   `etc/xdg/systemd/user`) and their drop-ins (`<unit>.d/*.conf`): every
-  `Exec*=` line in any section is routed whole through the launcher (this
-  covers `sh -c "exec app"`, `env X=1 app` and inline host commands such as
-  `/bin/sh -c '<payload>'`, which now run in the app's sandbox). Only `kill`,
+  command of an `Exec*=` line in any section is routed whole through the
+  launcher. So `sh -c "exec app"` and `env X=1 app` run in the app's sandbox.
+  The launcher refuses a program outside the store, so
+  `/bin/sh -c '<payload>'` does not run at all. The command fails with exit
+  code 125. Only `kill`,
   `true` and `false` given as a bare name or from `/run/current-system/sw/bin`,
   `/bin`, `/usr/bin` stay unwrapped (`ExecReload=kill -HUP $MAINPID`); store
   paths never do, since a package chooses their names. Prefixes such as `-`
   and `@` are kept; `+` and `!` lines are wrapped too instead of failing
-  the build. A `|` (shell) line drops the unit. User units with `Type=dbus`
+  the build. A `|` (shell) line drops the unit. So does a command without a
+  program and a line with an unfinished quote. systemd runs several commands
+  from one line if a `;` stands between them as a word by itself. flatnix
+  splits the line the same way (wrap.py `unit_commands`) and gives each
+  command its own launcher. User units with `Type=dbus`
   whose `BusName` the app may not own are dropped, like the matching D-Bus
   service files. `<unit>.wants/`, `.requires/` and `.upholds/` links of a
   sandboxed group are removed: they would start the unit at login with no
   user action (Flatpak exports no units at all).
   Units are also checked as follows:
+  - **Links.** A unit, a drop-in or a whole unit directory can be a link. A
+    relative link leads to another file of the wrapper, an absolute one to the
+    original package. flatnix therefore writes a file at the link's own place,
+    with the same rules as for a plain unit (wrap.py `scan_unit_dir`). Only a
+    link to a unit next to it stays a link, since it is another name for that
+    unit. A unit linked from a package that no app claims counts as the
+    package's own.
+  - **Last check.** When the wrapper is finished, wrap.py `check_units` follows
+    every unit and drop-in in it as systemd would. It removes and lists what
+    does not start through the launcher.
   - **systemd's own line rules.** Units are read the way systemd's parser
     reads them (wrap.py `unit_lines`): a line ends at `\n`, `\r` or `\0`;
     comment lines are skipped even inside a continuation; a line continues
     only if its last backslash is not itself escaped (`X=a\\` does not
     continue). The unit is written back in that normalised form, so the
     file systemd reads is the one that was checked, and a line ending in
-    `\\` cannot hide the next `ExecStart=` from the rewrite.
+    `\\` cannot hide the next `ExecStart=` from the rewrite. A line that ends
+    in a backslash and whitespace gets a space back, so it does not start to
+    continue either.
   - **Directive allowlist.** A unit or drop-in of a sandboxed group keeps
     `[Unit]` and `[Install]` (relations between units) and, in `[Service]`,
     `[Socket]`, `[Timer]` and `[Path]`, only the directives of wrap.py
@@ -2923,8 +2946,10 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   `.flatnix`, `bus`, `systemd`, `at-spi`, `doc`, `app` and `wayland-*` of
   `$XDG_RUNTIME_DIR` (or the runtime directory itself or above it); at,
   under or above `/run/dbus`, `/run/systemd`, `/run/flatpak`, `/proc`,
-  `/nix/var` and `/tmp/.X11-unix`; and `~/.var/app`, `~/.var` and above
-  (`launcher/src/run/mod.rs`, `secret_bind_source`).
+  `/nix/var` and `/tmp/.X11-unix`; and `~/.var/app`, `~/.var` and above. If
+  `$HOME` is not your home directory in the user database, it refuses the
+  same paths below that one too (`launcher/src/run/mod.rs`,
+  `secret_bind_source`).
 * Read-only `extraBinds` (and cli `binds`) whose symlinks lead into the
   store (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc`
   directory is a real directory of links to `/etc/static/...`; in the
