@@ -207,7 +207,9 @@ impl Env {
             // SAFETY: plain syscall on our fd.
             unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
         }
-        let mut c = self.cmd("/bin/sh", &["-c", script]);
+        // not /bin/sh: nss_wrapper is preloaded into it, and a shell of another
+        // distribution may have an older glibc than that needs
+        let mut c = self.cmd(&which("bash"), &["--posix", "-c", script]);
         c.env("RUN", format!("{} --profile {}", BIN, self.p("profile.json")))
             .env("NS", PID_NS)
             .stdin(s.try_clone().unwrap())
