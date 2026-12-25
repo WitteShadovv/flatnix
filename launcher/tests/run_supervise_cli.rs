@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // flatnix-run as the supervisor of a started sandbox (architecture.md
-// 6.12), through real launches whose `tools.bwrap` is a shell script.
-// Everything runs against a throwaway HOME and XDG_RUNTIME_DIR, and every
-// launch has a session of its own, never the terminal of whoever runs the
-// tests.
+// 6.12), through real launches whose `tools.bwrap` is a shell script: who
+// has the terminal, and which locks are held while bwrap still mounts.
+// vm-process checks a part of it with the real bwrap. Everything runs
+// against a throwaway HOME and XDG_RUNTIME_DIR, and every launch has a
+// session of its own: on a new terminal (`on_tty`) or without one
+// (`launch`), never on the terminal of whoever runs the tests.
 //
 // Needs what run_refusals_cli.rs needs ($FLATNIX_TEST_SECCOMP_FILTERS and
 // $FLATNIX_TEST_NSS_WRAPPER).
 
 mod common;
 
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -23,6 +25,11 @@ use serde_json::{json, Value};
 const BIN: &str = env!("CARGO_BIN_EXE_flatnix-run");
 const EXAMPLE: &str = include_str!("../../docs/examples/org.gnome.TextEditor.profile.json");
 const APP: &str = "org.gnome.TextEditor";
+/// A PID namespace whose first process is in a process group from outside:
+/// getpgrp() is 0 there.
+const PID_NS: &str = "unshare --map-current-user --pid --fork --mount-proc --kill-child";
+/// Interactive bash runs `$(...)` like this.
+const BASH_SUBSTITUTION: &str = "trap '' TSTP TTIN TTOU;";
 
 /// An executable of the store, found through PATH.
 fn store_exe() -> (String, String) {
@@ -178,6 +185,49 @@ impl Env {
         }
         c
     }
+
+    /// `script` as the leader of a session on a new terminal. `$RUN` starts
+    /// the launcher, `$NS $RUN` in a PID namespace.
+    fn on_tty(&mut self, script: &str) -> (OwnedFd, libc::pid_t) {
+        let (mut m, mut s) = (-1, -1);
+        // SAFETY: valid out-parameters, no name, default settings.
+        let r = unsafe {
+            libc::openpty(
+                &mut m,
+                &mut s,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(r, 0);
+        // SAFETY: both were just opened and are owned here.
+        let (m, s) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
+        for f in [&m, &s] {
+            // SAFETY: plain syscall on our fd.
+            unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+        let mut c = self.cmd(&which("bash"), &["-c", script]);
+        c.env("RUN", format!("{} --profile {}", BIN, self.p("profile.json")))
+            .env("NS", PID_NS)
+            .stdin(s.try_clone().unwrap())
+            .stdout(s.try_clone().unwrap())
+            .stderr(s);
+        // SAFETY: async-signal-safe calls only.
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                if libc::ioctl(0, libc::TIOCSCTTY as _, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = c.spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        self.children.push(child);
+        (m, pid)
+    }
 }
 
 fn wait_until(what: &str, f: impl Fn() -> bool) {
@@ -192,6 +242,41 @@ fn exists(p: &str) -> bool {
     std::path::Path::new(p).exists()
 }
 
+/// Whether the file has this content.
+fn has(p: &str, content: &str) -> bool {
+    std::fs::read_to_string(p).is_ok_and(|s| s == content)
+}
+
+/// Types `text` on the terminal.
+fn type_in(m: &OwnedFd, text: &str) {
+    // SAFETY: valid buffer, our fd.
+    let n = unsafe { libc::write(m.as_raw_fd(), text.as_ptr().cast(), text.len()) };
+    assert_eq!(n, text.len() as isize);
+}
+
+/// Whether PID_NS works here.
+fn pid_namespace() -> bool {
+    let mut words = PID_NS.split(' ');
+    let ok = Command::new(words.next().unwrap())
+        .args(words)
+        .arg("true")
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        common::skip("no unprivileged PID namespace");
+    }
+    ok
+}
+
+/// The terminal's foreground process group, asked through its master end.
+fn foreground(m: &OwnedFd) -> libc::pid_t {
+    let mut p: libc::pid_t = 0;
+    // SAFETY: valid out-parameter, our fd.
+    assert_eq!(unsafe { libc::ioctl(m.as_raw_fd(), libc::TIOCGPGRP as _, &mut p) }, 0);
+    p
+}
+
 /// Whether another process holds a lock on `path`.
 fn locked(path: &str) -> bool {
     let f = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
@@ -201,6 +286,186 @@ fn locked(path: &str) -> bool {
     // SAFETY: valid fd and flock.
     assert_eq!(unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETLK, &mut l) }, 0);
     l.l_type != libc::F_UNLCK as i16
+}
+
+/// `app`: the sandbox has the terminal from the start.
+#[test]
+fn the_terminal_goes_to_the_sandbox() {
+    let Some(mut e) = Env::new("tty") else { return };
+    e.bwrap(&e.wait_go());
+    let (m, leader) = e.on_tty("$RUN; read z");
+    wait_until("the sandbox did not get the terminal", || {
+        exists(&e.p("started")) && foreground(&m) != leader
+    });
+    std::fs::write(e.p("go"), "").unwrap();
+    wait_until("the caller did not get the terminal back", || foreground(&m) == leader);
+    type_in(&m, "end\n");
+}
+
+/// `app | pager`: the pager has the terminal while the app runs.
+#[test]
+fn a_pager_keeps_the_terminal() {
+    let Some(mut e) = Env::new("pager") else { return };
+    e.bwrap(&e.wait_go());
+    // the reader asks for the terminal as a pager does
+    let script = format!("$RUN | {{ read x </dev/tty; echo \"$x\" >{}; cat; }}", e.p("read"));
+    let (m, leader) = e.on_tty(&script);
+    wait_until("bwrap did not start", || exists(&e.p("started")));
+    assert_eq!(foreground(&m), leader, "the sandbox took the pager's terminal");
+    type_in(&m, "key\n");
+    wait_until("the pager got no key", || has(&e.p("read"), "key\n"));
+}
+
+/// `x=$(app)`, a chooser that reads the terminal itself: it gets the
+/// terminal, and the caller has it back afterwards. In interactive bash the
+/// launcher starts with the terminal's stop signals ignored.
+#[test]
+fn a_chooser_in_a_substitution_gets_the_terminal() {
+    for (name, ignored) in [("chooser", ""), ("chooser-bash", BASH_SUBSTITUTION)] {
+        let Some(mut e) = Env::new(name) else { return };
+        e.bwrap("read x </dev/tty; echo \"$x\"");
+        let script = format!("{} x=$($RUN); echo \"$x\" >{}; read z", ignored, e.p("read"));
+        let (m, leader) = e.on_tty(&script);
+        wait_until("the app did not get the terminal", || foreground(&m) != leader);
+        type_in(&m, "key\n");
+        wait_until("the app got no key", || has(&e.p("read"), "key\n"));
+        assert_eq!(foreground(&m), leader, "the caller did not get the terminal back");
+        type_in(&m, "end\n");
+    }
+}
+
+/// `x=$(app | chooser)`: the chooser has the terminal while the app runs.
+#[test]
+fn a_chooser_after_the_app_keeps_the_terminal() {
+    for (name, ignored) in [("after", ""), ("after-bash", BASH_SUBSTITUTION)] {
+        let Some(mut e) = Env::new(name) else { return };
+        e.bwrap(&format!("echo item; {}", e.wait_go()));
+        let script = format!(
+            "{} x=$($RUN | {{ read y; read k </dev/tty; echo \"$y $k\" >{}; }}); read z",
+            ignored,
+            e.p("read")
+        );
+        let (m, _) = e.on_tty(&script);
+        type_in(&m, "key\n");
+        wait_until("the chooser got no key", || has(&e.p("read"), "item key\n"));
+        std::fs::write(e.p("go"), "").unwrap();
+        type_in(&m, "end\n");
+    }
+}
+
+/// `app1 | app2`, both sandboxed: each gets the terminal when it asks.
+#[test]
+fn two_sandboxed_apps_share_the_terminal() {
+    let Some(mut e) = Env::new("two") else { return };
+    // the first asks once the second runs, the second once the first is done
+    let wait = |f: &str| format!("while [ ! -e {} ]; do {} 0.02; done", e.p(f), which("sleep"));
+    e.bwrap(&format!(
+        "if [ -t 0 ]; then {}; read x </dev/tty; echo \"$x\"
+         else echo >{}; read y; {}; read x </dev/tty; echo \"$y $x\" >{}; fi",
+        wait("second"),
+        e.p("second"),
+        wait("go"),
+        e.p("read")
+    ));
+    let (m, leader) = e.on_tty("$RUN | $RUN; read z");
+    wait_until("the first app did not get the terminal", || foreground(&m) != leader);
+    type_in(&m, "one\n");
+    wait_until("the first app got no key", || foreground(&m) == leader);
+    std::fs::write(e.p("go"), "").unwrap();
+    wait_until("the second app did not get the terminal", || foreground(&m) != leader);
+    type_in(&m, "two\n");
+    wait_until("the second app got no key", || has(&e.p("read"), "one two\n"));
+    wait_until("the caller did not get the terminal back", || foreground(&m) == leader);
+    type_in(&m, "end\n");
+}
+
+/// `app | cat &` and then `fg`: the shell keeps the terminal until then, and
+/// the app gets it when it asks.
+#[test]
+fn a_background_pipeline_gets_the_terminal_after_fg() {
+    let Some(mut e) = Env::new("fg") else { return };
+    e.bwrap(&format!("{}; read x </dev/tty; echo \"$x\"", e.wait_go()));
+    let script = format!("set -m; $RUN | cat >{} & read a; fg; read z", e.p("read"));
+    let (m, leader) = e.on_tty(&script);
+    wait_until("bwrap did not start", || exists(&e.p("started")));
+    assert_eq!(foreground(&m), leader, "a background job took the terminal");
+    type_in(&m, "a\n");
+    wait_until("fg did not give the job the terminal", || foreground(&m) != leader);
+    std::fs::write(e.p("go"), "").unwrap();
+    type_in(&m, "key\n");
+    wait_until("the app got no key", || has(&e.p("read"), "key\n"));
+    wait_until("the shell did not get the terminal back", || foreground(&m) == leader);
+    type_in(&m, "end\n");
+}
+
+/// `app &` in a script without job control: the script keeps the terminal.
+#[test]
+fn a_script_keeps_the_terminal_next_to_an_app() {
+    let Some(mut e) = Env::new("script") else { return };
+    e.bwrap(&e.wait_go());
+    let script = format!(
+        "$RUN & while [ ! -e {} ]; do {} 0.02; done; read x; echo \"$x\" >{}; read z",
+        e.p("started"),
+        which("sleep"),
+        e.p("read")
+    );
+    let (m, _) = e.on_tty(&script);
+    type_in(&m, "key\n");
+    wait_until("the script got no key", || has(&e.p("read"), "key\n"));
+    type_in(&m, "end\n");
+}
+
+/// An app may catch SIGTTIN, clean up and then stop only itself. It has to be
+/// continued after that.
+#[test]
+fn an_app_that_stops_itself_is_continued() {
+    let Some(mut e) = Env::new("self-stop") else { return };
+    let app = format!(
+        "trap 'trap - TTIN; {} 0.005; kill -TTIN $$' TTIN
+        read x </dev/tty || read x </dev/tty
+        echo \"$x\"",
+        which("sleep")
+    );
+    std::fs::write(e.p("app"), app).unwrap();
+    e.bwrap(&format!("{} {}; {}", which("bash"), e.p("app"), e.wait_go()));
+    let (m, leader) = e.on_tty(&format!("$RUN | cat >{}; read z", e.p("read")));
+    wait_until("the app did not get the terminal", || foreground(&m) != leader);
+    type_in(&m, "key\n");
+    wait_until("the app got no key", || has(&e.p("read"), "key\n"));
+    std::fs::write(e.p("go"), "").unwrap();
+    type_in(&m, "end\n");
+}
+
+/// In a PID namespace the launcher cannot see its own process group. In the
+/// background it still leaves the terminal alone.
+#[test]
+fn a_background_app_in_a_pid_namespace_leaves_the_terminal() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("ns-bg") else { return };
+    e.bwrap(&e.wait_go());
+    let (m, leader) = e.on_tty("set -m; $NS $RUN & read z");
+    wait_until("bwrap did not start", || exists(&e.p("started")));
+    assert_eq!(foreground(&m), leader, "a background app took the terminal");
+    std::fs::write(e.p("go"), "").unwrap();
+    type_in(&m, "end\n");
+}
+
+/// In the foreground it gets the terminal, at once or when it asks.
+#[test]
+fn an_app_in_a_pid_namespace_gets_the_terminal() {
+    if !pid_namespace() {
+        return;
+    }
+    for (name, reader) in [("ns", ""), ("ns-pipe", "| cat")] {
+        let Some(mut e) = Env::new(name) else { return };
+        e.bwrap(&format!("read x </dev/tty; echo \"$x\" >{}", e.p("read")));
+        let (m, leader) = e.on_tty(&format!("$NS $RUN {}", reader));
+        wait_until("the app did not get the terminal", || foreground(&m) != leader);
+        type_in(&m, "key\n");
+        wait_until("the app got no key", || has(&e.p("read"), "key\n"));
+    }
 }
 
 /// While bwrap still mounts (it takes its own locks after that) another

@@ -2999,20 +2999,49 @@ breaks the usual process contract with its caller:
 flatnix-run therefore keeps the caller's process group and supervises `bwrap`
 (`launcher/src/run/supervise.rs`):
 
-1. **Process group.** The child execs `bwrap` in a new process group (the
-   CVE mitigation is kept: the launcher and its callers are outside it). If
-   the launcher was in its controlling terminal's foreground group, that
-   group becomes the foreground group (`tcsetpgrp`), so a TUI app reads and
-   receives ^C, ^\ and ^Z directly; the terminal is handed back when the
-   sandbox exits. `bwrap` runs without `--new-session`, so the app keeps its
-   controlling terminal.
+1. **Process group and terminal.** The child execs `bwrap` in a new process
+   group. The launcher and its callers are outside it, so the CVE mitigation is
+   kept. `bwrap` runs without `--new-session`, so the app keeps its controlling
+   terminal. Two rules say when the sandbox's group gets that terminal
+   (`tcsetpgrp`). Both apply only while the launcher's own group has it:
+
+   * At the start and after `fg`, if stdin is a terminal and stdout is not a
+     pipe. A TUI app then reads and receives ^C, ^\ and ^Z directly.
+   * When the app uses it. The kernel stops the sandbox with SIGTTIN or
+     SIGTTOU, and the launcher hands the terminal over and continues it.
+
+   The launcher takes the terminal back when the sandbox stops or exits. Until
+   the sandbox has it, ^C and ^Z reach the app through item 2. The cases:
+
+   | Command | Who has the terminal |
+   |---|---|
+   | `app` | the app, from the start |
+   | `app \| less`, `x=$(app \| fzf)` | the pager or chooser, until the app uses the terminal |
+   | `x=$(app)`, `seq 9 \| app` | the app, once it uses the terminal |
+   | `app1 \| app2`, both sandboxed | whichever app uses it first, until it exits |
+   | `app \| cat &` | the shell. After `fg` the app, once it uses the terminal |
+   | `app & read x` in a script | the script, until the app uses the terminal |
+
+   An app keeps the terminal until it exits. So in `app | less` the pager stays
+   stopped if the app asked for a password first. An app that handles SIGTTIN
+   or SIGTTOU itself and does not stop gets an error from the terminal in the
+   second rule. The password prompt of `openssl` is an example: it works in
+   `openssl ... >file`, not in `openssl ... | cat`.
+
+   In a PID namespace the launcher may not see its own process group
+   (`getpgrp()` is 0). The rules still hold, because the kernel tells whether
+   the group has the terminal: with SIGTTIN blocked, a read of 0 bytes fails
+   in the background. The launcher cannot give the terminal back to such a
+   group. A shell with job control takes it back itself.
 2. **Signals.** SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM,
    SIGWINCH and SIGTSTP sent to the launcher are forwarded to the sandbox's
-   process group, SIGCONT too (after handing the terminal back if the
-   launcher is in the foreground). A signal the caller left ignored stays
-   ignored and is inherited, as it would be across exec. SIGKILL cannot be
-   forwarded: like SIGKILL to `flatpak run`'s `bwrap`, it leaves the app
-   running.
+   process group. SIGCONT is too, after the first rule of item 1. A signal the
+   caller left ignored stays ignored and is inherited, as it would be across
+   exec. SIGTTIN and SIGTTOU are the exception: if the launcher keeps a
+   terminal it could hand over, the sandbox starts with their default action.
+   Interactive bash ignores both in `$(...)`, and the second rule needs them.
+   SIGKILL cannot be forwarded and leaves the app running, like SIGKILL to
+   `flatpak run`'s `bwrap`.
 3. **Outliving `bwrap`.** A signal kills the outer `bwrap`, but the app may
    handle it (or ignore ^C). The launcher is a child subreaper
    (`PR_SET_CHILD_SUBREAPER`), so the sandbox's pid 1 is reparented to it,
@@ -3023,17 +3052,18 @@ flatnix-run therefore keeps the caller's process group and supervises `bwrap`
    restored for `bwrap`. The caller's "the launcher exited" therefore always
    means "the sandbox exited" (except after SIGKILL). Sandbox processes that double-fork stay inside the pid
    namespace and die with its pid 1.
-4. **Job control.** When `bwrap` stops with a job-control signal (^Z or
-   SIGTSTP to the sandbox's group, SIGTTIN, SIGTTOU), the launcher takes the
-   terminal back and stops itself with SIGSTOP, so the shell sees a stopped
-   job; `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
+4. **Job control.** `bwrap` can stop with a job-control signal (^Z or SIGTSTP
+   to the sandbox's group, or SIGTTIN and SIGTTOU in a background job). The
+   launcher then takes the terminal back and stops itself with SIGSTOP, so the
+   shell sees a stopped job. `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
    sandbox's group is not mirrored, so a tool that later continues only
-   the sandbox does not leave the launcher stopped.
-5. **Exit status.** `bwrap`'s exit status (the app's code, or 128+N if the
-   app died of signal N). If `bwrap` itself was killed, the exit code of the
-   reparented sandbox pid 1, which is what `bwrap` would have reported; if
-   that is unavailable, the launcher dies of the same signal (no core
-   dump), so the caller sees the same wait status as with an exec.
+   the sandbox does not leave the launcher stopped. In `app | cat`, ^Z typed
+   while the app has the terminal does not reach `cat`. A second ^Z stops it.
+5. **Exit status.** This is `bwrap`'s exit status (the app's code, or 128+N if
+   the app died of signal N). If `bwrap` itself was killed, it is the exit code
+   of the reparented sandbox pid 1, which `bwrap` would have reported. If that
+   is unavailable, the launcher dies of the same signal without a core dump.
+   The caller then sees the same wait status as with an exec.
 6. **Landlock** (§6.9). The child's last steps before `execve(bwrap)` are
    `PR_SET_NO_NEW_PRIVS` and `landlock_restrict_self` with the ruleset the
    launcher created; a failure is reported over the same pipe and the
