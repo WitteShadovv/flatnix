@@ -3009,8 +3009,10 @@ flatnix-run therefore keeps the caller's process group and supervises `bwrap`
    terminal. Two rules say when the sandbox's group gets that terminal
    (`tcsetpgrp`). Both apply only while the launcher's own group has it:
 
-   * At the start and after `fg`, if stdin is a terminal and stdout is not a
-     pipe. A TUI app then reads and receives ^C, ^\ and ^Z directly.
+   * At the start and after `fg`, if stdin is a terminal or a file and stdout
+     is not a pipe. A TUI app then reads and receives ^C, ^\ and ^Z directly.
+     A file does not count if SIGINT is ignored. Shells start `app <file &` in
+     a script like that, and the script may read the terminal next to it.
    * When the app uses it. The kernel stops the sandbox with SIGTTIN or
      SIGTTOU, and the launcher hands the terminal over and continues it.
 
@@ -3019,18 +3021,21 @@ flatnix-run therefore keeps the caller's process group and supervises `bwrap`
 
    | Command | Who has the terminal |
    |---|---|
-   | `app` | the app, from the start |
+   | `app`, `app <in >out` | the app, from the start |
    | `app \| less`, `x=$(app \| fzf)` | the pager or chooser, until the app uses the terminal |
    | `x=$(app)`, `seq 9 \| app` | the app, once it uses the terminal |
    | `app1 \| app2`, both sandboxed | whichever app uses it first, until it exits |
    | `app \| cat &` | the shell. After `fg` the app, once it uses the terminal |
-   | `app & read x` in a script | the script, until the app uses the terminal |
+   | `app & read x`, `app <file & read x` in a script | the script, until the app uses the terminal |
 
    An app keeps the terminal until it exits. So in `app | less` the pager stays
-   stopped if the app asked for a password first. An app that handles SIGTTIN
-   or SIGTTOU itself and does not stop gets an error from the terminal in the
-   second rule. The password prompt of `openssl` is an example: it works in
-   `openssl ... >file`, not in `openssl ... | cat`.
+   stopped if the app asked for a password first.
+
+   The second rule needs an app that stops. One that handles SIGTTIN or
+   SIGTTOU itself and goes on gets an error from the terminal, for example at
+   the password prompt of `openssl`. Such a prompt works in `openssl ...` and
+   `openssl ... <in >out`. It fails in a pipe, in `$(...)` and with /dev/null
+   as stdin.
 
    In a PID namespace the launcher may not see its own process group
    (`getpgrp()` is 0). The rules still hold, because the kernel tells whether

@@ -85,9 +85,9 @@ const SELF_STOP: std::time::Duration = std::time::Duration::from_millis(100);
 /// The controlling terminal and who gets it (architecture.md 6.12):
 ///
 /// 1. While the launcher's process group has the terminal, the sandbox gets
-///    it at the start and on SIGCONT, if stdin is a terminal and stdout is
-///    not a pipe. Otherwise something else in that group may need it: a
-///    pager, a chooser or the script that started the app with `&`.
+///    it at the start and on SIGCONT, if stdin is a terminal or a file and
+///    stdout is not a pipe. Otherwise something else in that group may need
+///    it: a pager, a chooser or the script that started the app with `&`.
 /// 2. The sandbox also gets it when the app uses it. The kernel then stops
 ///    the sandbox with SIGTTIN or SIGTTOU, and the launcher continues it.
 ///
@@ -96,7 +96,7 @@ const SELF_STOP: std::time::Duration = std::time::Duration::from_millis(100);
 /// All of this needs SIGTTIN and SIGTTOU blocked.
 struct Tty {
     fd: Option<OwnedFd>,
-    /// Rule 1: stdin is a terminal and stdout is not a pipe.
+    /// Rule 1: what stdin and stdout are.
     at_once: bool,
 }
 
@@ -108,10 +108,15 @@ impl Tty {
             let fd = libc::open(c"/dev/tty".as_ptr(), flags);
             (fd >= 0).then(|| OwnedFd::from_raw_fd(fd))
         };
+        // A shell without job control starts `app <file &` with SIGINT
+        // ignored. The script may read the terminal next to it.
+        let file = file_type(0) == libc::S_IFREG && !sig_ignored(libc::SIGINT);
+        // Some shells use socket pairs as pipes.
+        let pipe = matches!(file_type(1), libc::S_IFIFO | libc::S_IFSOCK);
         Tty {
             fd,
             // SAFETY: isatty has no preconditions.
-            at_once: unsafe { libc::isatty(0) } == 1 && !stdout_is_pipe(),
+            at_once: (file || unsafe { libc::isatty(0) } == 1) && !pipe,
         }
     }
 
@@ -151,13 +156,17 @@ impl Tty {
     }
 }
 
-/// Whether stdout is a pipe. Some shells use socket pairs.
-fn stdout_is_pipe() -> bool {
+/// The type bits (S_IFMT) of an open file, 0 if it is closed.
+fn file_type(fd: RawFd) -> libc::mode_t {
     // SAFETY: zeroed stat is a valid out-parameter.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: valid out-parameter.
-    let ok = unsafe { libc::fstat(1, &mut st) } == 0;
-    ok && matches!(st.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFSOCK)
+    let ok = unsafe { libc::fstat(fd, &mut st) } == 0;
+    if ok {
+        st.st_mode & libc::S_IFMT
+    } else {
+        0
+    }
 }
 
 /// Remove a cleanup path: a file, or a directory with everything in it
