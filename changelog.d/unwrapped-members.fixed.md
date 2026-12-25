@@ -6,5 +6,7 @@
 - A package with unusual bytes in a file name or a launch file no longer stops
   the build or the report. Line breaks and control characters in such names are
   escaped in the report.
+- A package whose desktop entry names a store path that does not exist no
+  longer stops the build.
 - A KDE service menu of a sandboxed app no longer names the original program in
   `TryExec`.

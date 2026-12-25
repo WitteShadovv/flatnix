@@ -11682,6 +11682,26 @@ class SystemFiles(OnePackage):
             lines(("already-wrapped", ["lib/x", self.NMH + "h.json"])),
         )
 
+    def test_an_exec_outside_the_closure(self):
+        """A misspelt store path in an entry is not the owner of its app: the
+        closure of the app cannot start there."""
+        self.put(
+            "share/applications/org.example.App.desktop",
+            f"[Desktop Entry]\nType=Application\nName=App\nExec={self.pkg}0/bin/app\n",
+        )
+        spec = {
+            "package": {"name": "app-1.0", "outputs": {"out": self.pkg}},
+            "launcher": "/run/flatnix-run",
+            "db": {},
+            "data": {},
+            "force": True,
+        }
+        spec["package"]["outputsToInstall"] = ["out"]
+        p = W.Plan(spec, graph={self.pkg: []}).classify()
+        self.assertTrue(p.groups)
+        for g in p.groups:
+            self.assertEqual(p.closure(p.group_roots(g), set(), set()), [self.pkg])
+
     def test_units_of_no_member(self):
         """The package's own app is off, and another member's is not. A unit
         that belongs to neither starts through the launcher or goes, and so
