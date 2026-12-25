@@ -292,6 +292,7 @@ The per-app options:
 | `strictness` | `null` | This app's `strictness`: `"narrowed"` or `"flathub"`. `null` uses the global option ([Narrowing by rule](#narrowing-by-rule-strictness--narrowed)). |
 | `ephemeral` | `false` | Every instance starts with a fresh, empty `~/.var/app/<appId>` that is deleted at exit ([Ephemeral runs](#ephemeral-runs)). |
 | `limits` | `{ }` | Memory, CPU, I/O and task limits of the app's systemd scope ([Resource limits](#resource-limits)). |
+| `notifyBlocked` | `null` | A desktop notification for refused D-Bus names of this app ([Notifications for refused D-Bus names](#notifications-for-refused-d-bus-names)). `null` uses the global `notifyBlocked`. |
 | `network` | `null` | `"no-loopback"` gives the app a private network namespace through pasta, without the host's loopback. `"no-lan"` also takes away the LAN. `null` or `"host"` is the host's namespace ([Network control](#network-control)). |
 | `audio` | `null` | With `"playback-only"` the app plays sound through a separate, restricted PulseAudio server. It can't record, see microphones or control other streams, and gets no `/dev/snd`. Needs NixOS with PipeWire. `null` or `"full"` is the profile's sound access, as in Flatpak ([Audio: playback only](#audio-playback-only)). |
 
@@ -1428,7 +1429,8 @@ from a fetched copy of the repository:
 # configuration.nix
 let
   flatnix = fetchTarball {
-    url = "https://github.com/WitteShadovv/flatnix/archive/v0.1.0.tar.gz";
+    # use the latest release
+    url = "https://github.com/WitteShadovv/flatnix/archive/v0.3.5.tar.gz";
     # sha256 = "...";  # pin it: Nix prints the hash on the first build
   };
 in
@@ -1481,8 +1483,9 @@ system's `pkgs`. A store path is in the cache only if CI built it from
 the same nixpkgs revision. CI builds two (`.github/workflows/ci.yml`,
 `scripts/ci-build`):
 
-- **The flake's own `flake.lock`** (nixos-unstable), on every pull request,
-  push to `main` and daily run. flatnix's lock is updated about once a
+- **The flake's own `flake.lock`** (nixos-unstable), on every push to `main`
+  or `development`, daily run and manual run of these branches. Pull requests
+  do not push to the cache. flatnix's lock is updated about once a
   month (`.github/dependabot.yml`), so it is usually older than the
   nixos-unstable you update to. With `inputs.nixpkgs.follows = "nixpkgs"`,
   as in the quick start, flatnix uses your own lock's nixpkgs. On

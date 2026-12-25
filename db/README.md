@@ -561,7 +561,7 @@ Or read the JSON directly: `lib.importJSON ./db/flathub-permissions.json`.
   refresh, so diffs are noisy even when no permission changed.
 - The `--legacy-summary` path covers x86_64 only and has no `verified` or
   `floss` flags ([The legacy summary](#the-legacy-summary)).
-- `extraData` apps (162, such as Spotify, VS Code, Chrome, Slack and Zoom,
+- `extraData` apps (about 160, such as Spotify, VS Code, Chrome, Slack and Zoom,
   but not Discord or Steam) download proprietary payloads at install time.
   flatnix can still use their permission profile for the nixpkgs build of
   the same app.

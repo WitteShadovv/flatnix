@@ -1575,22 +1575,28 @@ own, single bwrap and never runs the package's script.
 
 A package is an FHS package if it has `passthru.fhsenv` and `passthru.args`
 (set by `build-fhsenv-bubblewrap/default.nix`), or `passthru.flatnixFhs`.
-`mkWrapFn` passes this into the wrapper spec:
+`mkWrapFn` passes this into the wrapper spec (`fhsInfo` in
+`lib/wrapPackage.nix`):
 
 ```nix
-fhs = {
+fhsEnv = {
+  disabled = false;
   rootfs = "${pkg.fhsenv}";                   # the FHS tree (usr, lib*, bin, sbin, etc, ...)
-  runScript = toString (pkg.args.runScript or "bash");
+  init = "<init script>";                     # §7.3
+  launchers = "<launcher scripts>";           # one per program, with its runScript
   multiArch = pkg.fhsenv.isMultiBuild or false;
-  privateTmp = pkg.args.privateTmp or false;
   extraBwrapArgs = pkg.args.extraBwrapArgs or [ ];       # never applied; reported (§7.4)
   extraPreBwrapCmds = pkg.args.extraPreBwrapCmds or "";  # never run; reported
+  triplet = "x86_64-linux-gnu";               # of the host platform
 };
 ```
 
-It also adds `rootfs` and `runScript` to `exportReferencesGraph`. The
-group's closure is that of `rootfs`, `runScript`, the init script (§7.3)
-and the usual tools. The package's own bwrap script and `bubblewrap` are
+When `fhs.x11` is not `"policy"`, the spec also has `x11`. With
+`fhs.enable = false` it is `{ disabled = true; }`.
+
+`mkWrapFn` also adds `rootfs`, `init` and `launchers` to
+`exportReferencesGraph`. The group's closure is that of these three and the
+usual tools. The package's own bwrap script and `bubblewrap` are
 not in it. The wrapper's `bin/<name>` runs
 `flatnix-run --profile P -- <init> "$@"`.
 
@@ -2131,10 +2137,10 @@ Where the code differs from, or narrows, the design above:
   activation recreates it. A later generation may drop the file while the
   link is absent, for example with `spawn.enable = false`. Home Manager's
   cleanup then prints "Path … does not link into a Home Manager
-  generation. Skipping delete." once. Nothing is left behind. A
-  `flatnix-flatpak-portal` that was already running when the host portal
-  appeared keeps the name until it exits on idle. Activation says so and
-  names `systemctl --user stop flatnix-flatpak-portal`.
+  generation. Skipping delete." once. Nothing is left behind. Activation also
+  stops a `flatnix-flatpak-portal` that was already running when the host
+  portal appeared. If that fails, it prints the command
+  `systemctl --user stop flatnix-flatpak-portal`.
 
 **A second portal from a package.** A NixOS system may install a package
 with its own `org.freedesktop.portal.Flatpak.service` (for example

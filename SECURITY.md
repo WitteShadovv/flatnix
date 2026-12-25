@@ -44,8 +44,13 @@ in [flatnix and Flatpak](docs/flatpak-comparison.md#threat-model).
   compositor, your Nix configuration, and every other process running as
   your user.
 - **Goal:** an app gets about the confinement it would have as the Flathub
-  Flatpak of the same app, never more. Flathub grants that run code on the
-  host are not applied unless you grant them yourself.
+  Flatpak of the same app. By default it also gets read-only access to your
+  [host themes](docs/security-tradeoffs/06-host-exposure.md#61-host-theming)
+  and to the [fonts of your Nix
+  profiles](docs/security-tradeoffs/06-host-exposure.md#610-host-fonts-system-fonts-and-your-nix-profiles-fonts).
+  A fixed list of Flathub grants that run code on the host is not applied
+  unless you grant them yourself. Broad grants such as `home` and `host` can
+  run code on the host too. flatnix applies them as Flatpak does.
 
 ## In scope
 
@@ -78,7 +83,8 @@ describe them.
 - Packages classified as system components, which stay unsandboxed by
   design (`docs/architecture.md` §5.1). They ship a session file, a portal
   backend, a system D-Bus service, a polkit action or a system unit that
-  starts their own programs. The report flags them.
+  starts their own programs. The report lists them and marks those with
+  desktop entries.
 - Chromium's and Electron's own renderer sandbox where it is switched off
   (`chromiumSandbox = "disabled"`, the Electron default without Spawn). The
   same goes for a browser that is left unwrapped (`"unsandboxed-app"`, the

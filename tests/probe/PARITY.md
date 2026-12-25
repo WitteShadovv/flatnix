@@ -6,6 +6,9 @@ Flatpak sandbox? The flatnix side is the nixpkgs build, wrapped by
 `wrapPackage`, with a profile generated from the Flathub database. The
 Flatpak side is the Flathub build with its own metadata.
 
+The flatnix captures are from flatnix 0.3.0, and the launcher has changed
+since. `vm-sandbox` compares the Calculator again on every run.
+
 ## Result
 
 For the four correctly matched apps of this run, at run time, no

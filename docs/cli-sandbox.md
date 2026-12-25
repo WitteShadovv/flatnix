@@ -78,8 +78,9 @@ comes from the options you set.
 > there runs outside the sandbox. By default flatnix makes the well-known
 > files read-only at the project root
 > ([`protectHostExecuted`](#files-your-host-runs-by-itself-protecthostexecuted)).
-> No list covers files the tool adds or repositories below the project
-> root. See [What the tool can still do](#what-the-tool-can-still-do).
+> Repositories directly below the root are covered too, up to 32 of them.
+> Files the tool adds and deeper repositories are not. See
+> [What the tool can still do](#what-the-tool-can-still-do).
 
 ### Choosing the project directory
 
@@ -419,8 +420,8 @@ of sandbox.
 The project is writable, and programs on the host run some project files
 by themselves. By default the well-known ones at the project root are
 read-only (`protectHostExecuted`, §5.4). This is the one built-in list and
-the one exception to §2. Files the tool adds and repositories below the
-project root are not covered (§4.3).
+the one exception to §2. The same files in directories directly below the root
+are covered too. Files the tool adds and deeper repositories are not (§4.3).
 
 Out of scope: sandboxing every terminal program by default, network
 filtering by destination (§10), and macOS.

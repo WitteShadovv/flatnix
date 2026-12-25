@@ -31,7 +31,7 @@ Flatpak.
 | 3a | `flatpak-spawn --host` (session helper) | `flatpak-spawn` is on the sandbox `PATH`. The permission must be granted per app | a VM test with the permission |
 | 3b | portal Spawn (sub-sandboxes, relaunches, zypak, Steam's pressure-vessel) | implemented ([spawn.md](spawn.md) §12, §13) | |
 | 4 | `flatpak ps`, `kill`, `enter` | `ps` and `kill` tested with the real `flatpak` and natively in the shim | an `enter` test |
-| 5 | per-user overrides (`flatpak override`, Flatseal) | opt-in with `security.flatnix.runtimeOverrides`, default `false` | `host.json` switch, the shim's `override` subcommand, Flatpak-directory compatibility |
+| 5 | per-user overrides (`flatpak override`, Flatseal) | opt-in with `security.flatnix.runtimeOverrides`, default `false` | `host.json` switch, the shim's `override` subcommand, the grants in Flatpak's own override files |
 
 ## 0. The `flatpak run` shim
 
@@ -69,12 +69,13 @@ in `PATH`. The code is in `launcher/src/shim.rs`,
    is the app ID of an installed flatnix app, becomes
    `exec flatnix-run --profile <P> -- [<command>] args...`.
 2. **Pass-through.** `run` of any other app ID and every other subcommand
-   (`install`, `list`, `override` and so on) go to the real `flatpak` with
+   (`install`, `override` and so on) go to the real `flatpak` with
    the argv unchanged. The real `flatpak` is `realFlatpak` in the shim's
    store configuration. If that is null, the shim searches `PATH`, then the
    usual system directories, for a `flatpak` that is not a flatnix shim. If
-   there is none, it answers `ps` and `kill` itself (section 4) and exits
-   with 127 for everything else.
+   there is none, it answers `list`, `ps` and `kill` itself (section 4) and
+   exits with 127 for everything else. The shim always answers `info` for a
+   flatnix app.
 3. **Options.** Parsing follows `flatpak_builtin_run`. The first argument
    that does not start with `-` is the ref, and a separate `--command X`
    makes `X` the ref, as in Flatpak.
@@ -489,7 +490,11 @@ yet.
 
 ### Interoperating with Flatpak tooling
 
-None of this is implemented.
+Restrictions in Flatpak's own override files already apply to the flatnix app
+with the same app ID
+([4.6](security-tradeoffs/04-identity-permissions-and-data.md#46-flatpak-override-files-restrictions-only-fail-closed)).
+Their grants never do. Applying the grants and writing overrides through the
+shim are not implemented.
 
 `flatpak override --user org.gnome.TextEditor --nofilesystem=home` writes
 `~/.local/share/flatpak/overrides/<appId>`. There are two ways to honour
@@ -535,7 +540,7 @@ VM tests:
   empty directory and cannot rename it. Its writes do not reach the host.
 
 Not implemented are the `host.json` switch, the shim's `override`
-subcommand and Flatpak-directory compatibility.
+subcommand and applying the grants in Flatpak's own override files.
 
 ## 6. Further ideas (batch 2)
 
@@ -1082,8 +1087,8 @@ What remains:
   GUI (size L). Toggling a permission would print the Nix line, for example
   `apps.gimp.permissions = [ "--nofilesystem=home" ];`.
 - Writing runtime override files. This would be a way to widen sandboxes
-  without a rebuild. It would have to refuse host-escape grants, as the
-  override loader does
+  without a rebuild. It would have to refuse host-escape grants itself,
+  because the override loader applies them
   ([4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)),
   and run outside every sandbox.
 - Sources for CLI sandboxes, whose builder does not record layers yet.
@@ -1130,7 +1135,6 @@ What remains:
 - A workflow that builds two real NixOS test configurations through the
   action. The fixture's "configuration" is a manifest file. The
   `permission-changes` check covers building real manifests.
-- A release tag for the action.
 
 ### 6.13 aarch64 VM tests
 
@@ -1216,7 +1220,7 @@ handled.
 
 What remains:
 
-- a tagged release to audit (until then a recorded commit of `main`)
+- the choice of the release to audit
 - funding, for example a grant from a programme that funds free-software
   security
 - the choice of auditor
@@ -1382,8 +1386,9 @@ profile builder unit tests and `eval-option-plumbing`.
 
 ## Open questions
 
-1. Should the flatnix override files also read Flatpak's user directory by
-   default (`flatpak-compat`)? The suggestion is no.
+1. Should flatnix also apply the grants in Flatpak's user override directory by
+   default (`flatpak-compat`)? Restrictions there already apply. The suggestion
+   is no.
 2. Is a flatnix GUI for overrides wanted, or is the command line
    (`flatpak override` through the shim) enough?
 3. Does `flatpak override` work for an app ID that is not installed? The

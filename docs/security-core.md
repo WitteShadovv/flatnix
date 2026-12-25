@@ -65,15 +65,15 @@ current numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 30 | about 16,100 |
-| D-Bus proxy | 3 | about 1,700 |
-| Spawn and shim | 16 | about 4,200 |
+| Launcher | 30 | about 16,400 |
+| D-Bus proxy | 3 | about 1,800 |
+| Spawn and shim | 16 | about 4,400 |
 | Seccomp | 3 | about 900 |
-| Builder | 13 | about 10,100 |
+| Builder | 13 | about 11,000 |
 | Curated data | 6 | about 900 |
-| Module guards | 8 | about 5,500 |
+| Module guards | 8 | about 6,300 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 82 | about 42,400 |
+| **Total** | 82 | about 42,800 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -263,8 +263,11 @@ refuse configurations that would weaken every sandbox.
 Invariants:
 
 - A setuid `bwrap` is refused (I4).
-- An `extraBinds` entry is refused at evaluation when it exposes the whole
-  host, the whole home, the runtime directory or a secret in it.
+- An `extraBinds` entry is refused at evaluation when its path names the whole
+  host, the whole home, the runtime directory or a secret from a fixed list.
+  The launcher repeats the check on the resolved path at start. Other
+  sockets in the runtime directory are allowed, and the report marks them with
+  a `NOTE`.
 - Spawn is wired only to a `flatpak-portal` without known escapes.
 - A package is unwrapped only for a reason recorded in the report.
 
@@ -333,10 +336,10 @@ bug in them does not widen a sandbox by itself.
 <!-- security-core: outside -->
 | File | Why it is outside |
 |---|---|
-| `launcher/src/bin/flatnix.rs` | the `flatnix` command: reports and checks, reads only |
+| `launcher/src/bin/flatnix.rs` | the `flatnix` command: reports and checks. `flatnix run` evaluates, builds and starts a package through the builder and `flatnix-run`. |
 | `launcher/src/bin/flatnix-permissions-diff.rs` | prints permission changes and grants nothing. It runs as root at activation, so it is in the audit scope. |
 | `launcher/src/bin/flatnix-profile-tool.rs` | a debugging aid and test tool |
-| `launcher/src/cves.rs` | lists known vulnerabilities, reads only |
+| `launcher/src/cves.rs` | runs vulnix to list known vulnerabilities and changes no sandbox |
 | `launcher/src/dbus.rs` | a D-Bus client for the launcher's host calls. What it asks is decided in `run/portal.rs`. |
 | `launcher/src/doctor.rs` | host checks, reads only |
 | `launcher/src/gvariant.rs` | a GVariant parser used by `dconf.rs`, which decides which keys an app sees |

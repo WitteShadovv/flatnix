@@ -21,6 +21,7 @@ behaviour described in `docs/architecture.md`, `docs/interfaces.md` and
 | [`vm-dconf`](#vm-dconf) | `dconf.nix` | dconf defaults, locks and the `migrate-path` copy (`dconf.enable`) |
 | [`vm-dbus-precedence-*`](#vm-dbus-precedence-broker-vm-dbus-precedence-dbus-daemon) | `precedence.nix` | D-Bus activation with `wrapServicePackages = false` |
 | [`vm-dbus-names`](#vm-dbus-names) | `dbusnames.nix` | bus names an app asks for, answered as under Flatpak, and tray item names with their grants |
+| [`vm-audit`](#vm-audit) | `audit.nix` | audit mode (`FLATNIX_AUDIT=1`) |
 | [`vm-electron`](#vm-electron) | `electron.nix` | Electron and Chromium apps with `chromiumSandbox = "disabled"`, the X11 policy, `XDG_SESSION_TYPE` |
 | [`vm-electron-inner-sandbox`](#vm-electron-inner-sandbox) | `electron.nix` | negative control: Chromium's own sandbox cannot start without zypak |
 | [`vm-fhs-env`](#vm-fhs-env) | `fhs.nix` | FHS mode for `buildFHSEnv` packages (x86_64 only) |
@@ -244,9 +245,10 @@ The `filesystems=host` app sees only its own `~/.var/app` entry and an empty
 `~/.var/cli` (C3). Writes there stay in the sandbox. The probe of the
 matched app is compared with the Flatpak capture of the same app
 (`tests/probe/compare.py --allow parity-allow.json`) and the report is
-logged and kept as the test's output. It does not fail the test: the
-reference was captured on a masked desktop host (home under `/tmp/<env>`, no
-portals, no document mount), so host differences show up as more permissive.
+logged and kept as the test's output. Anything more permissive fails the test
+unless `parity-allow.json` or `parity-allow-vm.json` explains it. The second
+file is for host differences: the reference was captured on a masked desktop
+host (home under `/tmp/<env>`, no portals, no document mount).
 The flake check `probe-compare` holds the checked-in flatnix captures, taken
 on that same host, to their Flatpak captures and fails on any more
 permissive difference that `tests/probe/PARITY.md` does not explain.
@@ -689,6 +691,18 @@ tray icon does.
 The `proxy-parity` flake check compares the same proxy rules with Flatpak's
 for every Flathub app without a VM.
 
+### `vm-audit`
+
+File: `audit.nix`.
+
+Audit mode ([`docs/troubleshooting.md`](../../docs/troubleshooting.md#audit-mode)).
+An app without grants talks to a host service, asks to own a name and talks
+to `org.kde.KWin`. That is a host-escape name with a stand-in on the host
+bus. The proxy refuses all three. At exit the launcher prints the lines for
+the first two and names the third without a line. A second app has the printed
+lines in `apps.<name>.permissions`. The same calls then reach both names, and
+its audit suggests nothing more. Without `FLATNIX_AUDIT` nothing is printed.
+
 ### `vm-electron`
 
 File: `electron.nix`.
@@ -995,8 +1009,9 @@ project without the default paths nothing is left on the host after a launch
 planted and does not suggest dropping the entry.
 
 Started in a directory of checkouts (`~/ws` with `~/ws/repo1/.git`, no
-`.git` of its own) the launcher notices that `repo1` is not protected,
-started in `repo1` it says nothing and its `.git/config` is `EROFS`. With
+`.git` of its own) the protected files of `repo1` are `EROFS` too, the rest
+stays writable and the launcher prints no notice. Started in `repo1` its
+`.git/config` is `EROFS` as well. With
 `protectHostExecuted = [ ]` (`open`) a new hook, `.envrc` and
 `git config --local` reach the host.
 
@@ -1182,7 +1197,7 @@ their path sockets.
 `x11 = "deny"` with the network: `denynet` gets both scopes and `EPERM` for
 `@/tmp/.X11-unix/X5`. `denyoff` (`landlock = "off"`) reaches it, its
 launcher warns that the X server's abstract socket stays reachable and the
-report has `CHECK: X11 withheld, but landlock = off` (also for the default
+report has `NOTE: X11 withheld, but landlock = off` (also for the default
 policy's `off` app, no warning without a local `DISPLAY`).
 
 TCP X displays (a documented limit): there is a second Xwayland
@@ -1190,7 +1205,7 @@ TCP X displays (a documented limit): there is a second Xwayland
 (`x11 = "deny"`, network, `--filesystem=home`) get `EPERM` for
 `@/tmp/.X11-unix/X6` but reach `127.0.0.1:6006`. `denyhome` reads the cookie
 and `xdpyinfo -display 127.0.0.1:6` works, `denynet` is refused by the X
-server. Only `denyhome` has `CHECK: X11 withheld, but network + home access`
+server. Only `denyhome` has `NOTE: X11 withheld, but network + home access`
 in the report. The launcher warns at start: no warning while nothing listens
 on ports 6000-6063 (`:5` has `-nolisten tcp`). With `:6` up, `denynet` and
 `denyhome` get "an X server listens on TCP … :6006 (display :6)" and
@@ -1551,7 +1566,7 @@ portal's `version` (DynamicLauncher's too), `Introspect`, `Peer.Ping`,
 itself rejects and the document portal's `GetMountPoint` go through. Nothing
 is written to the portal's applications directory.
 
-The system app opts in (`apps.<name>.dynamicLauncher = true`, CHECK line in
+The system app opts in (`apps.<name>.dynamicLauncher = true`, NOTE line in
 the report): its `PrepareInstall`/`Install` write
 `<appId>.launcher1.desktop` with
 `Exec=flatpak run --command=<cmd> '<appId>' marker dl` and `X-Flatpak` plus
@@ -2034,7 +2049,8 @@ nix build -L --impure --expr '
 - `runuser` creates no logind session, so `flatnix-run` lands in the root's
   cgroup. The scope step either fails (non-fatal, per architecture.md
   §6.10) or is skipped. D-Bus-activated instances run inside a `.service`
-  and skip the scope by design.
+  and skip the scope by design. An app with `apps.<name>.limits` always gets
+  its scope, and a launch that cannot make it is refused.
 - `xdg-desktop-portal.service` is `Requisite=graphical-session.target`. The
   session module therefore has a `vmtest-session.target` that binds it, and
   the test starts that target after sway.
@@ -2100,11 +2116,12 @@ File: `tests/apps/vm.nix`.
 
 The self-test of the app matrix ([`docs/app-matrix.md`](../../docs/app-matrix.md)),
 which tests Flathub's most installed apps one after another in this VM.
-Nine fixture apps, wrapped with `security.flatnix.wrapPackage` and matched
+Twelve fixture apps, wrapped with `security.flatnix.wrapPackage` and matched
 to a Flathub entry by their metainfo, go through the matrix's own steps
 (`tests/apps/matrix.py`), and each must get the verdict it was built for:
-PASS on Wayland and through Xwayland, WARN for stderr signatures and for a
-D-Bus call the proxy hides, FAIL for a crash (also on its retry in a
+PASS on Wayland, through Xwayland and for a D-Bus call that Flatpak refuses
+too, WARN for stderr signatures and for a refused D-Bus call that Flatpak
+would allow, FAIL for a crash (also on its retry in a
 freshly booted VM), an exit before a window, no window, a blank window,
 and an app that needs X11 its profile does not grant (the control run
 without flatnix passes, so the cause is `flatnix`). Every app's sandbox is
@@ -2134,8 +2151,8 @@ No VM test exercises:
   evaluates it)
 - Home Manager setups other than the tested ones (`useUserPackages = false`,
   `useGlobalPkgs = false` and `programs.gpg` are only evaluated)
-- systemd scope naming (`runuser` creates no logind session)
-- portals in CLI sandboxes (`portals = true`)
+- the app ID in the name of the systemd scope (`vm-process` checks its prefix
+  and suffix)
 - aarch64 hardware (the VM tests run on x86_64 only)
 - Steam beyond its offline bootstrap: the client update, steamwebhelper,
   login, games, Proton and a real Steam Linux Runtime need the network.

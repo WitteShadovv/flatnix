@@ -123,8 +123,9 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     `session_watch_unreadable_root`, `session_watch_replaced_directory`.
   - `vm-cli`, subtests "protectHostExecuted: worktree and submodule in the
     project, missing paths, turned off", "protectHostExecuted: paths that
-    appear while the tool runs are reported at exit", "projectReadOnly" and "a
-    planted link cannot choose the next project".
+    appear while the tool runs are reported at exit" and "a planted link cannot
+    choose the next project".
+  - `vm-cli-grants`, subtest "projectReadOnly".
 
 ## 8.2 `allowNixDaemon`
 

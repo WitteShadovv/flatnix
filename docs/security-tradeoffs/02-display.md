@@ -48,8 +48,9 @@ fields of each entry.
     "require"` refuse to start in that case.
   - **X11 and the network together.** Such an app gets only the signal scope,
     so none of its abstract sockets are scoped, as under Flatpak. That covers
-    584 of the 908 X11-only Flathub apps. Of the 233 apps with `wayland` and
-    `x11` it covers those that the build shows to be X11-only clients.
+    about 590 of the roughly 900 X11-only Flathub apps. Of the 230 or so apps
+    with `wayland` and `x11` it covers those that the build shows to be X11-only
+    clients.
   - **Breakage.** An app that declares Wayland but needs X11 has no window on a
     Wayland session. Examples are Java apps, Python apps with Tk and the Steam
     client. Others select X11 in their own code or download their toolkits or
@@ -59,10 +60,11 @@ fields of each entry.
     unset) to see whether the session has a Wayland display. An app started
     without the session's `WAYLAND_DISPLAY` can get X11 on a Wayland session.
     See "When the launch environment does not name the session's socket" below.
-- **Default.** `wayland-preferred`. In the database snapshot, 1141 Flathub apps
-  get X11 on a Wayland session under Flatpak. Under this policy these still do:
-  - the 908 X11-only apps
-  - those of the 233 apps with `wayland` and `x11` (without `fallback-x11`)
+- **Default.** `wayland-preferred`. In the database snapshot, about 1,140
+  Flathub apps get X11 on a Wayland session under Flatpak. Under this policy
+  these still do:
+  - the roughly 900 X11-only apps
+  - those of the 230 or so apps with `wayland` and `x11` (without `fallback-x11`)
     that the build shows to be X11-only clients or forced to X11. Two of them
     force X11 in their Flathub `environment` (`GDK_BACKEND=x11`,
     `ELECTRON_OZONE_PLATFORM_HINT=x11`). In nixpkgs a349d4b, the wrappers of
@@ -351,7 +353,7 @@ that did not get X11 through `fallback-x11`, do not scan.
   one, so the app holds it next to the restricted socket even when the security
   context exists. Without the grant the launcher closes that fd on exec and
   drops the variable. Spawn sub-sandboxes never inherit it. On Flathub only
-  `org.fcitx.Fcitx5` (1 of 4199 apps) has this grant.
+  `org.fcitx.Fcitx5` (1 of about 4,200 apps) has this grant.
 - **Default.** `auto`. When `auto` falls back to the raw socket and that socket
   offers privileged globals, the launcher prints one warning per launch that
   names them. The warning goes to stderr. It also goes to the journal

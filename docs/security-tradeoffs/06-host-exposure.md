@@ -91,10 +91,11 @@ fields of each entry.
   are also in `broadGrants` (4.2). Grants you add are also listed as
   runtime-directory grants (6.3). Their row shows this one `CHECK` for them,
   not three.
-- **Who is affected.** In the database snapshot, 434 apps have `host` on
-  x86_64: 375 read-write and 59 read-only. On aarch64 one more app has
-  `host:ro`. None has `host-root` directly. Find yours with the report's
-  `CHECK: not meaningfully sandboxed` lines or `hostGrants` in `report.json`.
+- **Who is affected.** In the database snapshot, more than 430 apps have `host`
+  on x86_64: about 375 read-write and about 60 read-only. On aarch64 one more
+  app has `host:ro`. None has `host-root` directly. Find yours with the
+  report's `CHECK: not meaningfully sandboxed` lines or `hostGrants` in
+  `report.json`.
 - **How to decide.** Ask whether you would run the app unsandboxed. If not,
   replace the grant with the directories it needs. Narrowing it to `host:ro` is
   no safer.
@@ -126,10 +127,11 @@ fields of each entry.
   - A compositor's IPC socket (`$NIRI_SOCKET`, `$SWAYSOCK`, Hyprland's) can
     start programs outside any sandbox.
 
-  Flathub's own narrow grants of such locations are applied too.
+  From Flathub's own grants, flatnix drops compositor sockets and writable
+  places whose contents the host runs (4.3). It applies the other narrow ones.
 - **Why.** Your configuration is trusted.
 - **Risk.** A way out of the sandbox, under Flatpak as under flatnix.
-- **Default.** Applied. The report marks with a `CHECK` every writable home
+- **Default.** Applied. The report marks with a `NOTE` every writable home
   grant and every runtime-directory grant that your `apps.<name>.permissions`
   or `extraBinds` add (`userHomeGrants` and `runtimeDirGrants` in
   `report.json`).
@@ -446,7 +448,7 @@ fields of each entry.
   under Flatpak (`network = null`). An app without the network has its own
   namespace with only a loopback and reaches none of this.
 - **Who is affected.** Every app with `--share=network`. In the database
-  snapshot that is about 2,600 of the 4199 apps (about 60 %), plus any app you
+  snapshot that is about 2,600 of 4,200 apps (about 60 %), plus any app you
   grant the network. `flatnix permissions <appId>` lists the grant. On the
   host, `ss -ltnu` lists the listeners. Those on `127.0.0.1`, `::1`, `0.0.0.0`,
   `::` or `*` are reachable.
