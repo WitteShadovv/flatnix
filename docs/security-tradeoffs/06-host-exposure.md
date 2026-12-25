@@ -1147,9 +1147,14 @@ fields of each entry.
     above it is a link. A read-write bind that holds the link is refused. A
     read-write filesystem grant such as `xdg-data` becomes read-only. The message
     names the link. The same holds for `~/.local/share/flatnix/overrides`.
+    Home Manager makes such a link if `xdg.dataFile` has a directory as its
+    `source`. Set `recursive = true` there, then only the files in it are links.
+  - A directory that belongs to you counts as writable even if its mode says
+    otherwise, because the app could change the mode.
   - A grant of your whole home stays read-write, and the launcher prints a
     warning. An app with that access can already change what runs outside the
-    sandbox (6.3), and many apps do not start without it.
+    sandbox (6.3), and many apps do not start without it. A second grant outside
+    your home that holds such a link becomes read-only.
   - If the directory is on another disk, use a bind mount and no link. Then it
     is hidden from every app:
 
@@ -1178,5 +1183,7 @@ fields of each entry.
 - **Evidence.** `launcher/tests/run_refusals_cli.rs`
   (`a_bind_of_a_parent_masks_flatpaks_user_directory`,
   `a_linked_hidden_directory_is_not_left_to_the_app`,
+  `a_link_in_a_directory_without_write_permission_is_not_left_to_the_app`,
+  `a_whole_home_grant_does_not_keep_the_others_writable`,
   `both_flatpak_directories_are_hidden`), `vm-sandbox` for `filesystems=host`
   and `vm-cli-grants` for cli `binds`.
