@@ -2471,19 +2471,11 @@ fn prepare_full(
                 },
                 None => FdSource::Dry,
             };
-            // flatpak_bwrap_add_bind_arg: realpath of the destination's parent
-            let parent = util::dirname(&dest);
-            let dest_real = match util::realpath(&parent) {
-                Some(r) => util::build_filename(&r, &util::basename(&dest)),
-                None if dry => dest.clone(),
-                None => {
-                    crate::warn(&format!(
-                        "Unable to resolve bind mount destination parent directory {}, skipping mount",
-                        parent
-                    ));
-                    continue;
-                }
-            };
+            // flatpak_bwrap_add_bind_arg: realpath of the destination's
+            // parent. [+] The host need not have that directory: bwrap
+            // creates it in the sandbox's own home.
+            let dest_real =
+                util::build_filename(&realpath_existing_prefix(&util::dirname(&dest)), &util::basename(&dest));
             bw.add_fd_arg("--bind-fd", &format!("persist:{}", persist), src, Some(&dest_real));
         }
     }

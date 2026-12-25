@@ -132,6 +132,18 @@ impl Env {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// The arguments a launch passes to bwrap.
+    fn bwrap_args(&self) -> Vec<String> {
+        // bwrap --args <fd> -- ...
+        self.bwrap(&format!("{} /proc/self/fd/$2 >{}", which("cat"), self.p("args")));
+        let o = self.launch().output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let args = std::fs::read(self.p("args")).unwrap();
+        args.split(|b| *b == 0)
+            .map(|a| String::from_utf8(a.to_vec()).unwrap())
+            .collect()
+    }
+
     fn cmd(&self, program: &str, args: &[&str]) -> Command {
         let mut c = Command::new(program);
         c.args(args)
@@ -181,4 +193,22 @@ fn too_many_arguments_are_refused_with_the_reason() {
     assert!(!exists(&e.p("started")), "bwrap was started");
     let o = e.launch().arg("--").arg(&e.exe).args(&many[..8000]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// Two levels of a persistent directory without the first one in the real
+/// home are bound where the app expects them.
+#[test]
+fn nested_persist_is_mounted() {
+    let Some(e) = Env::new("persist") else { return };
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(e.p("profile.json")).unwrap()).unwrap();
+    v["permissions"]["context"]["persistent"] = json!([".java/.userPrefs"]);
+    std::fs::write(e.p("profile.json"), v.to_string()).unwrap();
+    let args = e.bwrap_args();
+    let dest = e.p("home/.java/.userPrefs");
+    assert!(
+        args.windows(3).any(|w| w[0] == "--bind-fd" && w[2] == dest),
+        "{:?}",
+        args
+    );
+    assert!(!exists(&e.p("home/.java")), "created in the real home");
 }
