@@ -348,7 +348,7 @@ class SignatureTest(unittest.TestCase):
         with open(
             os.path.join(HERE, "..", "..", "launcher", "src", "lib.rs"), encoding="utf-8"
         ) as f:
-            self.assertIn('"{}: warning: {}", tag(), msg', f.read())
+            self.assertIn('"{}: warning: {}", tag(), util::one_line(msg)', f.read())
 
     def test_stderr_reason_of_only_the_hint_or_nothing(self):
         self.assertEqual(diag.stderr_reason(""), "")
