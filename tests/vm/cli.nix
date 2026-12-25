@@ -1003,24 +1003,33 @@ in
                        f"readOnly path writable through the project {cwd}: {status} {out!r}")
               soft(sh(f"md5sum {T}/hooks/pre.sh {T}/settings.json") == before, "readOnly files changed through the project")
 
-          with subtest("binds: a read-write bind above the override directory"):
+          with subtest("binds: a read-write bind above the hidden directories"):
               L = f"{HOME}/.local/share"
               LI = "/srv/local/share"
-              alice(f"mkdir -p {L}/flatnix/overrides {L}/keep")
+              alice(f"mkdir -p {L}/flatpak/db {L}/flatnix/overrides {L}/keep && echo host > {L}/flatpak/db/devices")
               r = ops("agent-local", P, [
                   ["write", f"{LI}/new", "ok"],
+                  ["listdir", f"{LI}/flatpak"],
                   ["listdir", f"{LI}/flatnix/overrides"],
+                  ["mkdir", f"{LI}/flatpak/db"],
+                  ["write", f"{LI}/flatpak/db/devices", "evil"],
                   ["write", f"{LI}/flatnix/overrides/global", "evil"],
+                  ["run", "mv", f"{LI}/flatpak", f"{LI}/flatpak2"],
                   ["run", "mv", f"{LI}/flatnix", f"{LI}/flatnix2"],
                   ["run", "mv", LI, "/srv/local/share2"],
                   ["write", f"{LI}/keep/new", "evil"],
               ])
               soft(r[0] == "OK" and sh(f"cat {L}/new") == "ok", f"the bind is not writable: {r[0]}")
-              soft(r[1] == [], f"the override directory is visible: {r[1]}")
-              soft(all(x[0] != 0 for x in r[3:5]), f"a parent of the override directory was renamed: {r[3:5]}")
-              soft(r[5] == "ERR:EROFS", f"the bind's readOnly path is writable: {r[5]}")
-              soft(sh(f"ls -A {L}/flatnix/overrides") == "",
-                   f"the override directory changed on the host: {sh(f'ls -lAR {L}/flatnix')}")
+              soft(r[1] == [] and r[2] == [], f"hidden directories are visible: {r[1:3]}")
+              soft(all(x[0] != 0 for x in r[6:9]), f"hidden directories or their parents renamed: {r[6:9]}")
+              soft(r[9] == "ERR:EROFS", f"the bind's readOnly path is writable: {r[9]}")
+              soft(sh(f"cat {L}/flatpak/db/devices") == "host\n" and sh(f"ls -A {L}/flatnix/overrides") == "",
+                   f"hidden directories changed on the host: {sh(f'ls -lAR {L}/flatpak {L}/flatnix')}")
+              # a link cannot be hidden, so the bind is refused
+              alice(f"mv {L}/flatpak {HOME}/fp && ln -s {HOME}/fp {L}/flatpak")
+              rc, out = rc_of(f"cd {P} && agent-local ops '[]'")
+              soft(rc == 125 and f"{L}/flatpak is a symbolic link" in out, f"a linked directory: exit {rc}: {out}")
+              alice(f"rm {L}/flatpak && mv {HOME}/fp {L}/flatpak")
 
           with subtest("binds and grants that hold the project"):
               T = f"{HOME}/tree"

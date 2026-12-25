@@ -366,6 +366,226 @@ fn extra_bind_of_a_parent_masks_the_override_dir() {
     );
 }
 
+/// Flatpak's user directory below a bind of a parent is hidden as below a
+/// filesystem grant, for an extraBinds and a cli `binds` entry: else the app
+/// could change the portal permissions of every app. The directories above
+/// it cannot be renamed.
+#[test]
+fn a_bind_of_a_parent_masks_flatpaks_user_directory() {
+    let Some(e) = Env::new("mask-flatpak") else { return };
+    let share = e.p("home/.local/share");
+    let fp = format!("{}/flatpak", share);
+    std::fs::create_dir_all(format!("{}/db", fp)).unwrap();
+    let masked = |a: &[String], what: &str| {
+        for hidden in ["/srv/l/share/flatpak", "/srv/l/share/flatnix/overrides"] {
+            assert_eq!(seen(a, hidden), ("--tmpfs", hidden), "{}: {:?}", what, a);
+        }
+        for pin in ["/srv/l/share", "/srv/l/share/flatnix"] {
+            assert_eq!(seen(a, pin).1, pin, "{}: {:?}", what, a);
+        }
+    };
+    let bind = json!([{ "src": "~/.local", "dest": "/srv/l", "mode": "rw" }]);
+    e.profile(|v| v["permissions"]["extraBinds"] = bind.clone());
+    masked(&e.args(&[]), "extraBinds");
+    // a missing one is created and masked: the app must not create it
+    std::fs::remove_dir_all(&fp).unwrap();
+    masked(&e.args(&[]), "extraBinds, missing");
+    // read-only: the app cannot create it, and there is nothing to hide
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.local", "dest": "/srv/l", "mode": "ro" }]);
+    });
+    assert!(find(&e.args(&[]), &["--tmpfs", "/srv/l/share/flatpak"]).is_none());
+    std::fs::create_dir_all(format!("{}/db", fp)).unwrap();
+    assert!(find(&e.args(&[]), &["--tmpfs", "/srv/l/share/flatpak"]).is_some());
+    // --file-access says the same
+    for (src, access) in [("~/.local", "hidden"), ("~/.local/share/flatpak", "read-write")] {
+        e.profile(|v| {
+            v["permissions"]["extraBinds"] = json!([{ "src": src, "dest": src, "mode": "rw" }]);
+        });
+        assert_eq!(e.access(&format!("{}/db/devices", fp)), access, "{}", src);
+    }
+    // a filesystem grant follows the same rule: only one that names it
+    for (grants, access) in [
+        (json!(["home"]), "hidden"),
+        (json!(["home", "~/.local/share/flatpak:ro"]), "read-only"),
+        (json!(["~/.local/share/flatpak"]), "read-write"),
+    ] {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = grants.clone());
+        assert_eq!(e.access(&format!("{}/db", fp)), access, "{}", grants);
+        let a = e.args(&[]);
+        let (option, at) = seen(&a, &format!("{}/db", fp));
+        assert_eq!(at, fp, "{}: {:?}", grants, a);
+        assert_eq!(option == "--tmpfs", access == "hidden", "{}: {:?}", grants, a);
+        assert_eq!(
+            option.starts_with("--ro-bind"),
+            access == "read-only",
+            "{}: {:?}",
+            grants,
+            a
+        );
+    }
+    let project = e.p("home/Documents");
+    e.cli_profile(|v| v["cli"]["binds"] = bind.clone());
+    masked(
+        &cli_dry(&e, &project).unwrap_or_else(|o| panic!("cli: {}", stderr(&o))),
+        "cli binds",
+    );
+}
+
+/// Only a directory can be hidden. A link on the way to one that flatnix
+/// hides stays a link, which a sandbox that can write next to it could
+/// rename to put its own directory there. So a writable bind that holds the
+/// link is refused, a filesystem grant becomes read-only, and only one of
+/// the whole home directory keeps its access, with a warning.
+#[test]
+fn a_linked_hidden_directory_is_not_left_to_the_app() {
+    let Some(e) = Env::new("hidden-link") else { return };
+    let share = e.p("home/.local/share");
+    let data = e.p("home/data");
+    let project = e.p("home/Documents");
+    // `path` becomes a link to `to` (what it held moves there), a file, or a
+    // directory again
+    let link = |path: &str, to: &str| {
+        if std::path::Path::new(path).is_dir() {
+            std::fs::rename(path, to).unwrap();
+        }
+        std::os::unix::fs::symlink(to, path).unwrap();
+    };
+    let dir = |path: &str, from: &str| {
+        std::fs::remove_file(path).unwrap();
+        if std::path::Path::new(from).is_dir() {
+            std::fs::rename(from, path).unwrap();
+        }
+    };
+    let binds = |src: &str, mode: &str| {
+        let bind = json!([{ "src": src, "dest": "/srv/x", "mode": mode }]);
+        e.profile(|v| v["permissions"]["extraBinds"] = bind.clone());
+        let extra = e.dry(&[]);
+        e.cli_profile(|v| v["cli"]["binds"] = bind);
+        [extra, cli_dry(&e, &project).err().unwrap_or(extra_ok())]
+    };
+    let grant = |fs: &str| {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = json!([fs]));
+        let o = e.dry(&[]);
+        assert!(o.status.success(), "{}: {}", fs, stderr(&o));
+        (stderr(&o), e.access(&format!("{}/other", share)))
+    };
+    let refused = |src: &str, at: &str, why: &str| {
+        for o in binds(src, "rw") {
+            let err = stderr(&o);
+            assert_eq!(o.status.code(), Some(125), "{}: {}", src, err);
+            assert!(
+                err.contains(&format!("source {}", src)) || err.contains(&share),
+                "{}",
+                err
+            );
+            assert!(err.contains(&format!("{} {}", at, why)), "{}: {}", src, err);
+        }
+        for o in binds(src, "ro") {
+            assert!(o.status.success(), "{} read-only: {}", src, stderr(&o));
+        }
+    };
+    std::fs::create_dir_all(format!("{}/other", share)).unwrap();
+    for hidden in ["flatpak", "flatnix"] {
+        let at = format!("{}/{}", share, hidden);
+        std::fs::create_dir_all(&at).unwrap();
+        for target in [data.clone(), e.p("home/missing/dir")] {
+            if target != data {
+                std::fs::remove_dir_all(&at).unwrap();
+            }
+            link(&at, &target);
+            refused("~/.local/share", &at, "is a symbolic link");
+            for fs in ["xdg-data", "~/.local"] {
+                let (err, access) = grant(fs);
+                assert_eq!(access, "read-only", "{} {}: {}", hidden, fs, err);
+                assert!(err.contains(&format!("{} is a symbolic link", at)), "{}", err);
+                assert!(err.contains("bind mount") == (target == data), "{}", err);
+            }
+            let (err, access) = grant("home");
+            assert_eq!(access, "read-write", "{}", err);
+            assert!(err.contains(&format!("{} is a symbolic link", at)), "{}", err);
+            // a grant that does not hold the link has nothing to protect
+            assert!(!grant("~/Documents").0.contains("symbolic link"));
+            dir(&at, &target);
+            std::fs::create_dir_all(&at).unwrap();
+        }
+        // a file in its place
+        std::fs::remove_dir_all(&at).unwrap();
+        std::fs::write(&at, "").unwrap();
+        refused("~/.local/share", &at, "is not a directory");
+        assert_eq!(grant("xdg-data").1, "read-only");
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir_all(&at).unwrap();
+    }
+    // the directory above is the link: only what holds the link is limited
+    link(&share, &data);
+    refused("~/.local", &share, "is a symbolic link");
+    assert_eq!(grant("~/.local").1, "hidden");
+    for src in ["~/.local/share", "~/data"] {
+        for o in binds(src, "rw") {
+            assert!(o.status.success(), "{}: {}", src, stderr(&o));
+        }
+    }
+    let (err, access) = grant("xdg-data");
+    assert_eq!(access, "read-write", "{}", err);
+    assert_eq!(e.access(&format!("{}/flatpak/x", share)), "hidden");
+    // the project of a cli sandbox is writable too
+    e.cli_profile(|_| {});
+    let o = cli_dry(&e, &e.p("home/.local")).expect_err("project");
+    assert!(stderr(&o).contains("is a symbolic link"), "{}", stderr(&o));
+    dir(&share, &data);
+}
+
+/// An output of a launch that starts, for the cases above.
+fn extra_ok() -> Output {
+    Command::new("true").output().unwrap()
+}
+
+/// Flatpak's directory below $XDG_DATA_HOME is hidden when $FLATPAK_USER_DIR
+/// names another one: the permission store is always in the first.
+#[test]
+fn both_flatpak_directories_are_hidden() {
+    let Some(e) = Env::new("two-flatpak-dirs") else { return };
+    let dirs = ["home/d/data/flatpak", "home/d/fp", "home/.local/share/flatpak"].map(|d| e.p(d));
+    for d in &dirs {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let binds = |mode: &str| json!([{ "src": "~/d", "dest": "/srv/h", "mode": mode }]);
+    for (binds, grants) in [
+        (binds("rw"), json!([])),
+        (binds("ro"), json!([])),
+        (json!([]), json!(["home"])),
+    ] {
+        e.profile(|v| {
+            v["permissions"]["extraBinds"] = binds.clone();
+            v["permissions"]["context"]["filesystems"] = grants.clone();
+        });
+        let o = e
+            .cmd(&["--profile", &e.p("profile.json"), "--print-bwrap-args=json"])
+            .env("XDG_DATA_HOME", e.p("home/d/data"))
+            .env("FLATPAK_USER_DIR", &dirs[1])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{} {}: {}", binds, grants, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let a: Vec<String> = v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        let home = binds == json!([]);
+        for d in dirs.iter().filter(|d| home || d.contains("/d/")) {
+            let at = if home {
+                d.clone()
+            } else {
+                d.replacen(&e.p("home/d"), "/srv/h", 1)
+            };
+            assert_eq!(seen(&a, &at), ("--tmpfs", at.as_str()), "{} {}: {:?}", binds, grants, a);
+        }
+    }
+}
+
 /// The bwrap arguments of a cli dry run from `dir`, or its output when it
 /// fails.
 fn cli_dry(e: &Env, dir: &str) -> Result<Vec<String>, Output> {
@@ -449,8 +669,10 @@ fn cli_bind_pins_do_not_cover_read_only_paths() {
             let p = format!("/srv/l/{}", p);
             assert_eq!(seen(&a, &p).1, p, "{} can be renamed: {:?}", p, a);
         }
-        let hidden = "/srv/l/share/flatnix/overrides";
-        assert_eq!(seen(&a, hidden), ("--tmpfs", hidden), "{:?}", a);
+        for hidden in ["flatnix/overrides", "flatpak"] {
+            let hidden = format!("/srv/l/share/{}", hidden);
+            assert_eq!(seen(&a, &hidden), ("--tmpfs", hidden.as_str()), "{:?}", a);
+        }
     }
 }
 

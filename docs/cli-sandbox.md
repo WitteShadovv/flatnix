@@ -1026,6 +1026,13 @@ is the sandbox's home (the private home). `dest` defaults to `src` (with
   as `~/.local/share`) is allowed, but the directory is masked at the
   bind's destination, and for a read-write bind the directories between
   are pinned so that the tool cannot rename them (roadmap-v2.md §5).
+  Flatpak's user directory `~/.local/share/flatpak` is masked the same way.
+  To give a tool that directory, bind it by its own path, after the bind of a
+  parent. A later bind covers an earlier one.
+* Read-write, when one of these two directories or a directory above it is a
+  symbolic link in the bind. A link cannot be masked. Use a bind mount instead.
+  The other end of a bind mount, such as a path in `/persist`, is not masked
+  ([security-tradeoffs.md 6.11](security-tradeoffs/06-host-exposure.md#611-flatpaks-directory-is-hidden-below-broader-grants)).
 
 These rules apply in any spelling (`/var/run/dbus`, `//tmp/.X11-unix`).
 The module type and the builder check the path as written; they refuse
@@ -1832,7 +1839,7 @@ rewritten `TERMINFO_DIRS`.
 | `inheritPath` | from a `nix shell`-style `PATH` with a VM store path, that program runs inside; a `/run/current-system/sw/bin` entry is dropped |
 | `projectReadOnly = [ ".envrc" "missing-dir" "conf/run.sh" ]` | writing them fails, a missing one cannot be created, `conf` and `.envrc` cannot be renamed, `conf/other` is writable; a `.envrc` that is a symbolic link refuses the launch (125) |
 | `binds = [ { src = "~/.config/vmtool"; mode = "rw"; readOnly = [ "hooks" "settings.json" "plugins" ]; } ]` | a new file in the bind reaches the host; `settings.json`, an existing and a new hook are `EROFS`; the missing `plugins` cannot be created (an empty directory on the host); `hooks` and `settings.json` cannot be renamed; the host files are unchanged; `hooks` as a symbolic link refuses the launch (125); the tool started in `src` or in its parent (the project root, read-write, would hold the `readOnly` paths) refuses the launch (125) |
-| `binds` of `~/.local` read-write with `readOnly = [ "share/keep" ]` | The override directory is empty in it. Writes there do not reach the host. It and the directories above it cannot be renamed. `share/keep` is `EROFS`. |
+| `binds` of `~/.local` read-write with `readOnly = [ "share/keep" ]` | Flatpak's user directory and the override directory are empty in it. Writes there do not reach the host. They and the directories above them cannot be renamed. `share/keep` is `EROFS`. |
 | `binds` of `~/tree` read-write at its own path and in the private home, or `permissions = [ "--filesystem=~/tree" ]`, started in `~/tree/group/proj` | Other files there and in the project are writable. The project's `.git/config`, hooks and `.envrc` are `EROFS` in both places. `.git`, `proj` and `group` cannot be renamed. The host files are unchanged. |
 
 `portals` has no VM test: the test VM runs no portal stack (§9.7).
