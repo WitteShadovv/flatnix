@@ -94,9 +94,9 @@ confines more. Flatpak is stronger in these places:
 - **Maturity.** Flatpak has years of field use, a private security list, a
   CVE process with a supported-versions table, 35 CVEs handled in NEWS
   (most of them reported by outside researchers), and testing on many
-  architectures and much hardware. flatnix is at 0.2, young, with one author. Its first
-  release is 0.1.0, it has had no outside security review, aarch64 is built but
-  never run, and some paths have no test (real PulseAudio, real GPUs,
+  architectures and much hardware. flatnix's first
+  release came out in December 2026 ([status](../README.md#status-and-limits)). CI starts
+  no apps on aarch64, and some paths have no test (PulseAudio itself, GPUs,
   a desktop's own USB consent dialog).
 
 "Identical" on this page means identical by code reading and by the probe
@@ -814,7 +814,7 @@ Abbreviations in the Evidence column:
 | Wayland security context | `wp_security_context_v1` | HAVE | In-process, engine `org.flatpak`. Can be made mandatory. Without it, a warning names the privileged globals of the raw socket (Flatpak prints none). | `run/wayland.rs`; `opts:749-763`; `vm-wayland` |
 | X11 | filtered Xauthority | BETTER (Xwayland and Xorg tested) | Same cookie filtering. The [X11 policy](#x11-policy) withholds X11 from apps that declare Wayland. With Landlock (Linux 6.12 and later) the abstract X socket is out of reach of network apps; without it, it is reachable with `shared=network`, the same weakness as Flatpak. | `run/x11.rs`; `run/landlock.rs`; PARITY; `vm-x11-policy`, `vm-landlock`, `vm-xorg` |
 | abstract sockets, signals | shared with the host's network namespace; signals limited by the pid namespace | BETTER (Linux 6.12 and later) | [Landlock IPC scoping](#landlock-ipc-scoping). | `run/landlock.rs`; `vm-landlock`, `vm-landlock-unavailable` |
-| PulseAudio, PipeWire | pulse socket, `xdg-run/pipewire-0` | HAVE | Tested with pipewire-pulse and native PipeWire. Real PulseAudio is untested. | `run/sockets.rs:121`; `tests/vm/sockets.nix:205-293` |
+| PulseAudio, PipeWire | pulse socket, `xdg-run/pipewire-0` | HAVE | Tested with pipewire-pulse and native PipeWire. No test uses PulseAudio itself. | `run/sockets.rs:121`; `tests/vm/sockets.nix:205-293` |
 | ssh-auth, pcsc, cups, gpg-agent | sockets | HAVE | pcsc and cups with real daemons (`vm-host-services`), ssh-auth and gpg-agent with real agents (`vm-landlock`). | `run/sockets.rs:187-260` |
 | environment | host environment minus an unset list | BETTER | Allowlist. | arch §1 I7, §6.6; PARITY |
 | `persist`, symlink-swap protection (CVE-2024-42472 class) | `--persist` | HAVE | `O_PATH` and `O_NOFOLLOW`. | `run/exports.rs:389`; `vm-sandbox` |
@@ -863,7 +863,7 @@ Abbreviations in the Evidence column:
 | bus toggles (`--no-a11y-bus`, `--no-documents-portal`, `--log-*-bus`) | per run | PARTIAL | Global options `a11yBus` and `documentPortal`; `FLATNIX_LOG_DBUS`. | `opts:774-788` |
 | `flatpak ps` | instance directories | HAVE | With a real `flatpak` (`vm-sandbox`, `vm-background-flatpak`), and natively in the shim without one (`vm-background`). | `inspect.rs` `ps`; `tests/vm/helpers.py` |
 | `flatpak kill` | yes | HAVE | The real `flatpak`, or the shim's own, which checks the sandbox's `/.flatpak-info` first (`vm-background`, `vm-background-flatpak`). | `shim.rs` `kill` |
-| `flatpak enter` | yes | PARTIAL (untested) | `/run/.userns` is bound. | `run/mod.rs:688`; rm2 §4 |
+| `flatpak enter` | yes | PARTIAL (no test) | `/run/.userns` is bound. | `run/mod.rs:688`; rm2 §4 |
 | `flatpak info`, `list` | yes | PARTIAL | `flatnix info` and `flatnix list`; the shim answers `flatpak info` for flatnix apps, and `flatpak list` when there is no real flatpak. No deploy, so no commit, size or metadata. | `inspect.rs`; `shim_cli.rs`; vm-background |
 | Background portal (autostart) | writes `Exec=flatpak run ...` | HAVE | Through the `flatpak` shim; next to a system Flatpak only with `flatpakShim.enable = true`. | arch §6.15; `vm-background` |
 | background monitor | instance list | HAVE | `BackgroundApps`, `SetStatus`, kill without permission. | `vm-background` |
@@ -954,4 +954,4 @@ build, and the programs left unsandboxed are in the last rows and in the
 | what is sandboxed | everything installed as a Flatpak | declared packages only, minus the built-in excludes and desktop components; imperative Nix installs and store-path launches bypass | Flatpak stronger |
 | parental controls | yes | no | Flatpak stronger |
 | update visibility | permission prompt | reviewed database pull request upstream; changes listed on activation and by `flatnix-permissions-diff`, no prompt | Flatpak stronger for users |
-| maturity and review | long history, external reports, CVE process | 0.1, young, one author, no external review | Flatpak stronger |
+| maturity and review | long history, external reports, CVE process | 0.3, first release December 2026, no outside review | Flatpak stronger |

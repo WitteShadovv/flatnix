@@ -16,10 +16,10 @@ test failed before the fix. -->
 ## Checklist
 
 - [ ] Changelog: a fragment `changelog.d/<name>.<type>.md` for a change a
-      user would notice (`CHANGELOG.md` itself is not edited;
-      CONTRIBUTING.md, Changelog), or: not needed, because ...
+      user would notice (not `CHANGELOG.md` itself, see
+      "Changelog" in CONTRIBUTING.md), or: not needed, because ...
 - [ ] Tests: a unit test, or a VM test for anything that needs a real
-      session (D-Bus, portals, Wayland, signals); `just check-changed` passes
+      session (D-Bus, portals, Wayland, signals). `just check-changed` passes
 - [ ] Documentation: the README, `docs/` and the option descriptions say
       what the code now does
 - [ ] Security trade-off: a change to what a sandbox can reach, or a new

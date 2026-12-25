@@ -11,7 +11,7 @@ and a quick start are in the [README](../README.md).
 - [`first-hour.md`](first-hour.md): one page from installing to undoing:
   the report, `flatnix doctor`, the three most common fixes (a missing
   permission, X11, empty settings) and moving app data.
-- [`faq.md`](faq.md): which desktops and apps have been tested ("Will it
+- [`faq.md`](faq.md): which desktops and apps CI covers ("Will it
   work for me?"), and short answers about GPUs, Home Manager on other
   distributions, browsers, Flatpak next to flatnix, start-up time and
   trying flatnix on one app.
@@ -20,19 +20,16 @@ and a quick start are in the [README](../README.md).
 
 ## Configure
 
-- [`configuration.md`](configuration.md): every option, per-app
-  overrides and the permission syntax; giving an app access to a folder;
-  packages installed through other options; the Spawn portal; Home
-  Manager; configurations without flakes; the binary cache and when it
-  hits; moving existing app data; sharing data with
-  unsandboxed programs; the library without the modules.
+- [`configuration.md`](configuration.md): every option, the permission
+  syntax, packages installed through other options, Home Manager, setups
+  without flakes, the binary cache and app data.
 - [`apps.md`](apps.md): the kinds of app that need a decision from you:
   Firefox-based browsers, Chromium and Electron apps, Steam and
   gamescope, `buildFHSEnv` packages, 32-bit programs, apps that need X11.
 - [`desktop-integration.md`](desktop-integration.md): background apps,
   autostart, app-installed launchers, the `flatpak` shim, and theming.
 - [`cli-sandbox.md`](cli-sandbox.md): sandboxes for command-line tools and
-  coding agents. Its first part is for users; the rest is the design. The
+  coding agents. The first part is for users and the rest is the design. The
   project stays writable: files the host runs by itself are read-only when
   present, and the launcher reports at exit the ones that appeared during
   the session. Review them before you run git on the host

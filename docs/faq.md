@@ -17,9 +17,9 @@ install flatnix, with links to the full explanation.
 
 ## Will it work for me?
 
-What has been tested, per desktop and per kind of app, and the one setting
-each needs. "VM-tested" means a NixOS VM test in `tests/vm` runs it in CI;
-"untested" means no test and no report yet, not that it fails. The VM
+This table shows what CI covers, per desktop and per kind of app, and what each
+setup needs. "VM-tested" means a NixOS VM test in `tests/vm` runs it in CI.
+"Not in CI" only means that no automated test runs there. The VM
 tests run their apps in a headless sway session with the GTK portal
 backend (`tests/vm/common.nix`), and so does the weekly
 [app matrix](app-matrix-results.md) of Flathub's 100 most installed apps.
@@ -27,15 +27,15 @@ backend (`tests/vm/common.nix`), and so does the weekly
 | Setup | Status | What you need |
 |---|---|---|
 | sway | VM-tested: every VM test and the app matrix run in it | `xdg.portal` with a backend, as in the [Quick start](../README.md#quick-start) |
-| Hyprland, niri, labwc, river and other compositors besides sway | Untested. They offer the Wayland security context, as sway does ([Firefox-based browsers](apps.md#firefox-based-browsers), "Wayland") | `xdg.portal` with a backend, as for sway |
-| GNOME (Mutter) | Untested | Nothing beyond `security.flatnix.enable`: GNOME sets up the portal. Mutter has no Wayland security context, so apps get the raw Wayland socket and `flatnix doctor` warns ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)). Keep `wayland.securityContext` at `"auto"` |
-| KDE Plasma (KWin) | Untested. KWin offers the security context | Nothing beyond `security.flatnix.enable`: Plasma sets up the portal |
+| Hyprland, niri, labwc, river and other compositors besides sway | Not in CI. They offer the Wayland security context, as sway does ([Firefox-based browsers](apps.md#firefox-based-browsers), "Wayland") | `xdg.portal` with a backend, as for sway |
+| GNOME (Mutter) | Not in CI | Nothing beyond `security.flatnix.enable`: GNOME sets up the portal. Mutter has no Wayland security context, so apps get the raw Wayland socket and `flatnix doctor` warns ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)). Keep `wayland.securityContext` at `"auto"` |
+| KDE Plasma (KWin) | Not in CI. KWin offers the security context | Nothing beyond `security.flatnix.enable`: Plasma sets up the portal |
 | Firefox | VM-tested, headless (`vm-userns`, `vm-compat`) | Nothing. For `programs.firefox.policies`, one `extraBinds` entry ([below](#does-it-work-with-programsfirefox)) |
 | Chromium and Electron apps | VM-tested with a window, without GPU (`vm-zypak`, `vm-electron`) | Nothing, as long as Spawn is available (the default). Electron older than 38 needs its own Wayland flag or `apps.<name>.x11 = "flatpak"` ([Known issues by kind](compatibility.md#known-issues-by-kind)) |
-| Steam, Proton | Partly: `vm-steam-fhs` tests only the offline bootstrap; no login, no games, no Proton | `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"` ([Steam](apps.md#steam)); next to `services.flatpak` also `spawn.interceptFlatpakPortal = true` |
+| Steam, Proton | Partly: `vm-steam-fhs` tests only the offline bootstrap. No login, no games, no Proton | `apps.steam.spawn = "all"` and `apps.steam.x11 = "flatpak"` ([Steam](apps.md#steam)). Next to `services.flatpak` also `spawn.interceptFlatpakPortal = true` |
 | Apps that need X11 (Java, Tk, Zoom) | Known issue under the default X11 policy | `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)) |
-| NVIDIA | Untested: only Mesa's software renderers are tested ([below](#does-my-gpu-work-what-about-nvidia)) | Nothing known; the device nodes and `/run/opengl-driver` are bound as for any GPU |
-| Ubuntu 23.10 and later (standalone Home Manager) | Untested; AppArmor restricts user namespaces, and no app starts until they are allowed | An AppArmor profile for the store `bwrap` (recommended), or the sysctl ([trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)) |
+| NVIDIA | Not in CI, which only has Mesa's software renderers ([below](#does-my-gpu-work-what-about-nvidia)) | Nothing known. The device nodes and `/run/opengl-driver` are bound as for any GPU |
+| Ubuntu 23.10 and later (standalone Home Manager) | Not in CI. AppArmor restricts user namespaces, and no app starts until they are allowed | An AppArmor profile for the store `bwrap` (recommended), or the sysctl ([trade-off 1.4](security-tradeoffs/01-kernel-surface.md#14-host-requirement-unprivileged-user-namespaces)) |
 
 If your setup works or fails, an issue saying so helps the next reader
 ([`compatibility.md`](compatibility.md) lists apps by status).
@@ -83,9 +83,9 @@ Only Mesa's software renderers are tested: `vm-gpu` runs `eglinfo` and
 
 If your GPU does not work in a sandboxed app, open a bug report with:
 
-- `FLATNIX_DEBUG=1 <app> 2>&1` (remove personal paths first);
+- `FLATNIX_DEBUG=1 <app> 2>&1` (remove personal paths first)
 - `flatnix-run --profile <profile> --print-bwrap-args`, which shows the
-  device nodes and driver paths that are bound ([Debugging commands](troubleshooting.md#debugging-commands));
+  device nodes and driver paths that are bound ([Debugging commands](troubleshooting.md#debugging-commands))
 - `ls -l /dev/dri /dev/nvidia*` on the host, and your `hardware.graphics`
   and `hardware.nvidia` settings.
 
@@ -95,21 +95,21 @@ It should, but only the standalone Home Manager module on a NixOS VM is
 tested (`vm-home-manager-standalone`). What it needs:
 
 - **Unprivileged user namespaces.** bwrap cannot start without them. On
-  NixOS the module checks this; elsewhere nothing checks it for you.
-  Ubuntu 24.04 restricts them through AppArmor; `CONTRIBUTING.md` notes
+  NixOS the module checks this. Elsewhere nothing checks it for you.
+  Ubuntu 24.04 restricts them through AppArmor. `CONTRIBUTING.md` notes
   `sysctl kernel.apparmor_restrict_unprivileged_userns=0`, which lifts the
   restriction for every program on the machine, not just for flatnix.
 - **An xdg-desktop-portal with a backend for your desktop.** Without the
   document portal, apps on the strict profile cannot open files, and the
-  launcher warns at start-up ([`flatnix doctor`](troubleshooting.md#run-flatnix-doctor-first); [Standalone Home Manager](configuration.md#standalone-home-manager)).
+  launcher warns at start-up ([`flatnix doctor`](troubleshooting.md#run-flatnix-doctor-first), [Standalone Home Manager](configuration.md#standalone-home-manager)).
 - **Drivers and fonts.** Without `/etc/flatnix/host.json` the launcher
   computes the host closures with `nix-store -qR` and caches them ([Standalone Home Manager](configuration.md#standalone-home-manager)). The GPU drivers come from
-  `/run/opengl-driver`, which other distributions usually do not have;
+  `/run/opengl-driver`, which other distributions usually do not have.
   flatnix brings no drivers of its own.
 
 ## Do browser extensions that talk to native programs work, such as password managers?
 
-Not tested. What the code does:
+This is not in CI. flatnix handles it like this:
 
 - **Flathub grants that write native-messaging manifests are not
   applied.** Some password managers' Flathub entries grant write access to
@@ -121,7 +121,7 @@ Not tested. What the code does:
   you trust.
 - **Manifests a sandboxed package ships are rewritten.** If the manifest's
   `"path"` is one of the package's programs, it is pointed at the flatnix
-  wrapper, so the native host runs in that app's sandbox; other manifests
+  wrapper, so the native host runs in that app's sandbox. Other manifests
   that would start the package's programs are removed
   ([`lib/README.md`](../lib/README.md), "Other launch points").
 - **A sandboxed browser cannot start another flatnix app.** The launcher
@@ -131,7 +131,7 @@ Not tested. What the code does:
   `programs.firefox.nativeMessagingHosts.packages`, which builds it into
   the Firefox package) runs inside the browser's sandbox, with the
   browser's permissions. To talk to the password manager it then needs
-  the socket that the password manager listens on; grant that path with
+  the socket that the password manager listens on. Grant that path with
   `apps.<name>.permissions`. The report marks such a grant ([Sharing data with unsandboxed programs](configuration.md#sharing-data-with-unsandboxed-programs)).
 
 If you get this working, or it fails, please open an issue with what you
@@ -144,7 +144,7 @@ to `environment.systemPackages`, and flatnix wraps it like any other
 package, matched to Flathub's `org.mozilla.firefox`
 (`lib/data/aliases.json`). Firefox from the binary cache is run in
 `vm-userns` (installed directly) and in `vm-compat` (through
-`programs.firefox`); `eval-programs-modules` also checks a custom
+`programs.firefox`). `eval-programs-modules` also checks a custom
 `programs.firefox.package` and `programs.thunderbird`.
 Settings that the module builds into the package (`autoConfig`,
 `nativeMessagingHosts.packages`) are part of its store closure, so they
@@ -191,7 +191,7 @@ whether the sandbox causes a problem ([Debugging commands](troubleshooting.md#de
 ## How much slower do apps start?
 
 With a warm cache, about 50 to 75 ms more than running the program
-directly; with empty caches, about 0.3 s more; the first launch after a
+directly. With empty caches, about 0.3 s more. The first launch after a
 reboot can take up to about a second. Most of it is bwrap setting up one
 mount per store path. Evaluating a system with flatnix costs roughly 10 %
 more CPU time and memory than without it.
@@ -211,7 +211,7 @@ Electron and Steam, and the options that bring Spawn back, are in
 
 They are sandboxed, and by default they keep Chromium's own sandbox:
 flatnix starts them through zypak, which runs every renderer in a Spawn
-sub-sandbox ([Chromium and Electron apps](apps.md#chromium-and-electron-apps); [`spawn.md`](spawn.md) §6).
+sub-sandbox ([Chromium and Electron apps](apps.md#chromium-and-electron-apps), [`spawn.md`](spawn.md) §6).
 `vm-zypak` checks the renderers of chromium, element-desktop and
 signal-desktop (Chromium's seccomp filter on top of flatnix's, their own
 pid and network namespaces), and that chromium's chrome://sandbox page
@@ -234,16 +234,16 @@ environment.systemPackages = [
 ];
 ```
 
-([Using the library without the modules](configuration.md#using-the-library-without-the-modules); `flake.nix`, `lib.wrapPackage`.)
+([Using the library without the modules](configuration.md#using-the-library-without-the-modules), `flake.nix`, `lib.wrapPackage`.)
 This is how `tests/probe/PARITY.md` compared four apps with their Flathub
 builds.
 
 Without the module you get the sandbox, but not the rest:
 
-- no report and no `flatnix-migrate` index;
+- no report and no `flatnix-migrate` index
 - no Spawn portal, so a Chromium-based browser is not wrapped and an
   Electron app runs with Chromium's sandbox off (the library's defaults,
-  `lib/wrapPackage.nix`, `defaultChromiumSandbox`);
+  `lib/wrapPackage.nix`, `defaultChromiumSandbox`)
 - no `/etc/flatnix/host.json`, so the first launch computes the GPU and
   font closures with `nix-store -qR`.
 
