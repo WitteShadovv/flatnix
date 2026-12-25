@@ -3763,8 +3763,10 @@ launcher splits it into words.
   the invocation must be `flatpak run` of that app, else 125. This is decided
   before anything else. It applies when the requested app is not a flatnix app,
   for other subcommands and with `hostFlatpak = "yield"` too. An entry that
-  cannot be read, or whose keys name two apps, is refused. Entries without
-  either key (the user's own, a terminal's) bind nothing.
+  cannot be read, or whose keys name two apps, is refused. An entry can be gone
+  because it was removed while its terminal stayed open. Then only lines of the
+  form below (`run --command=`) are refused. Entries without either key (the
+  user's own, a terminal's) bind nothing.
 * It reads entries exactly as GLib does (`KeyFile::parse_strict`, checked
   against `g_key_file_load_from_data` with random files). Only GLib's ASCII
   whitespace (` \t\n\f\r`) is stripped. A group header is `[name]` followed by

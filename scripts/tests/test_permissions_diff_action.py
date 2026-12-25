@@ -600,9 +600,12 @@ STUB_GH = textwrap.dedent(
     echo "$*" >>"$STUB_DIR/log"
     args="$*"
     case "$args" in
-      "api user --jq .login") echo flatnix-bot ;;
+      "api user --jq .login")
+        # GITHUB_TOKEN may not read /user: gh prints the answer and fails
+        [ ! -e "$STUB_DIR/no-user" ] || { cat "$STUB_DIR/no-user"; exit 1; }
+        echo flatnix-bot ;;
       "api repos/o/r/pulls/"*) cat "$STUB_DIR/pull" ;;
-      "api --paginate repos/o/r/issues/"*) cat "$STUB_DIR/ids" ;;
+      "api --paginate repos/o/r/issues/"*) jq -r "${@: -1}" "$STUB_DIR/comments" ;;
       *"--method PATCH"* | *"--method POST"*)
         for a in "$@"; do case "$a" in body=@*) cp "${a#body=@}" "$STUB_DIR/body" ;; esac; done ;;
       *) echo "unexpected: $args" >&2; exit 1 ;;
@@ -619,12 +622,19 @@ class Comment(unittest.TestCase):
         self.t = Path(self._tmp.name)
         (self.t / "gh").write_text(STUB_GH)
         (self.t / "gh").chmod(0o755)
-        (self.t / "ids").write_text("")
+        self.comments([])
         self.pull(f"open\t{self.sha}")
         self.write(report([{"name": "sys", "diff": CANNED}], pr=12, sha=self.sha))
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def comments(self, by):
+        """The pull request's comments: (id, login), all with the marker."""
+        marked = render.MARKER + "\nx"
+        (self.t / "comments").write_text(
+            json.dumps([{"id": i, "user": {"login": who}, "body": marked} for i, who in by])
+        )
 
     def pull(self, text):
         (self.t / "pull").write_text(text + "\n")
@@ -655,7 +665,20 @@ class Comment(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("--method POST repos/o/r/issues/12/comments", self.log())
         self.assertTrue((self.t / "body").read_text().startswith(render.MARKER))
-        (self.t / "ids").write_text("99\n")
+        # ours is the newest one with the marker, not someone else's copy
+        self.comments([(98, "flatnix-bot"), (99, "flatnix-bot"), (100, "someone")])
+        r = self.run_comment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--method PATCH repos/o/r/issues/comments/99", self.log())
+
+    def test_the_default_token_cannot_read_its_user(self):
+        (self.t / "no-user").write_text(
+            '{"message": "Resource not accessible by integration", "status": "403"}\n'
+        )
+        r = self.run_comment()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--method POST repos/o/r/issues/12/comments", self.log())
+        self.comments([(99, "github-actions[bot]"), (100, "someone")])
         r = self.run_comment()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("--method PATCH repos/o/r/issues/comments/99", self.log())

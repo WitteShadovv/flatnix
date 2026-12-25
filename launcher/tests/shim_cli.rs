@@ -362,7 +362,7 @@ fn the_launching_entry_must_be_for_the_app() {
         lines(&d.0.join("flatnix-run.argv")).unwrap(),
         ["--profile", &prof, "--", "x", "a", "org.other.App"]
     );
-    // the app's own entry runs it; a missing entry is refused
+    // the app's own entry runs it; a missing entry refuses the line
     let _ = std::fs::remove_file(d.0.join("flatnix-run.argv"));
     let own = d.0.join("org.example.App.l.desktop");
     std::fs::write(&own, "[Desktop Entry]\nName=l\nX-Flatpak=org.example.App\n").unwrap();
@@ -454,6 +454,30 @@ fn the_launching_entry_binds_every_invocation() {
         .unwrap();
         let o = shim_from_entry(&cfg, &two, true, &["run", "org.example.App"]);
         assert_eq!(o.status.code(), Some(125), "{:?}", o);
+    }
+}
+
+#[test]
+fn a_removed_launching_entry_leaves_other_commands() {
+    if !have_sh() {
+        return;
+    }
+    // a terminal's entry was removed while the terminal is open
+    for mode in ["dispatch", "yield"] {
+        let d = tmp(&format!("removed-{}", mode));
+        let real = stub(&d.0, "flatpak");
+        let (cfg, _) = setup(&d.0, Some(&real), mode);
+        let gone = d.0.join("terminal.desktop");
+        for args in [&["list"][..], &["update", "-y"], &["run", "org.other.App"]] {
+            let o = shim_from_entry(&cfg, &gone, false, args);
+            assert!(o.status.success(), "{} {:?}: {:?}", mode, args, o);
+            assert_eq!(lines(&d.0.join("flatpak.argv")).unwrap(), args);
+            let _ = std::fs::remove_file(d.0.join("flatpak.argv"));
+        }
+        // a line of the portals' form is still refused
+        let o = shim_from_entry(&cfg, &gone, false, &["run", "--command=x", "org.other.App"]);
+        assert_eq!(o.status.code(), Some(125), "{:?}", o);
+        assert!(lines(&d.0.join("flatpak.argv")).is_none());
     }
 }
 
