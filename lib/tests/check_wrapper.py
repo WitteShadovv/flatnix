@@ -17,7 +17,7 @@ sys.path.insert(0, sys.argv[1])
 import jsonschema
 from flatnix_mkprofile.cli import check_profile
 from flatnix_mkprofile.keyfile import KeyFile
-from flatnix_mkprofile.wrap import EXEC_KEYS, MANIFEST_REL, store_refs
+from flatnix_mkprofile.wrap import EXEC_KEYS, MANIFEST_REL, store_refs, unit_commands
 
 with open(sys.argv[2]) as f:
     SCHEMA = json.load(f)
@@ -543,20 +543,22 @@ else:
                         k = ln.split("=", 1)[0].strip()
                         if k not in EXEC_KEYS:
                             continue
-                        v = ln.split("=", 1)[1].lstrip("-@:+!").strip()
-                        through = (" " + v).startswith(" " + launcher + " --profile ")
-                        if through or not v:
-                            continue
-                        prog = v.split()[0]
-                        harmless = os.path.basename(prog) in ("kill", "true", "false") and (
-                            "/" not in prog
-                            or os.path.dirname(prog) in ("/run/current-system/sw/bin", "/bin")
-                        )
-                        if store_refs(ln) & group_owner_roots or (ours and not harmless):
-                            err(
-                                f"I8: {os.path.relpath(p, wpath)}: {ln}"
-                                " does not go through the launcher"
+                        # each command of a line (";") by itself
+                        for words in unit_commands(ln.split("=", 1)[1]):
+                            prog = words[0].lstrip("-@:+!")
+                            if prog == launcher and words[1:2] == ["--profile"]:
+                                continue
+                            harmless = os.path.basename(prog) in ("kill", "true", "false") and (
+                                "/" not in prog
+                                or os.path.dirname(prog) in ("/run/current-system/sw/bin", "/bin")
                             )
+                            if store_refs(" ".join(words)) & group_owner_roots or (
+                                ours and not harmless
+                            ):
+                                err(
+                                    f"I8: {os.path.relpath(p, wpath)}: {ln}"
+                                    " does not go through the launcher"
+                                )
         # code that unsandboxed host programs load from every profile
         for t in HOST_LOADED:
             for top in [t] if not t.endswith("*") else _glob_prefix(wpath, t[:-1]):
@@ -595,6 +597,10 @@ else:
                 continue
             for n in filenames:
                 p = os.path.join(dirpath, n)
+                # a file that nothing starts, such as the source of a unit
+                # link in a directory systemd does not read
+                if os.path.relpath(p, wpath) in E.get("inertFiles", []):
+                    continue
                 try:
                     if os.path.getsize(p) > 256 * 1024:
                         continue

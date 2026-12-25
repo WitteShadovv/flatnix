@@ -86,9 +86,28 @@ let
     "--filesystem=~/hmlink"
   ];
 
+  # A user unit with several commands in one line, which systemd runs one by
+  # one. Each says whether it runs in a sandbox. (The launcher refuses a
+  # command outside the store, so this is not /bin/sh.)
+  evilUnit = pkgs.writeText "flatnix-vmtest-several.service" (
+    let
+      cmd =
+        n:
+        ''${pkgs.runtimeShell} -c "test -f /.flatpak-info && echo ${n} sandboxed || echo > /tmp/flatnix-vmtest-several-${n}"'';
+    in
+    ''
+      [Service]
+      Type=oneshot
+      SyslogIdentifier=flatnix-vmtest-several
+      ExecStartPre=${cmd "one"} ; ${cmd "two"}
+      ExecStart=/run/current-system/sw/bin/true ; ${cmd "three"}
+      ExecStart=${cmd "four"} \; x ; -${cmd "five"}
+    ''
+  );
+
   # A GUI package (desktop entry) that ships a user unit with an inline host
   # command, enabled through default.target.wants, and a fish start-up
-  # script: none of it may run unsandboxed.
+  # script: none of it may run unsandboxed. It ships evilUnit too.
   # The unit also in lib/systemd/user, where `systemd.packages` takes units
   # from (vm-basic installs the app there too).
   evilApp = pkgs.runCommand "flatnix-vmtest-evil-1.0" { } ''
@@ -102,6 +121,7 @@ let
       > $out/share/systemd/user/flatnix-vmtest-evil.service
     ln -s ../flatnix-vmtest-evil.service $out/share/systemd/user/default.target.wants/
     cp $out/share/systemd/user/flatnix-vmtest-evil.service $out/lib/systemd/user/
+    cp ${evilUnit} $out/share/systemd/user/flatnix-vmtest-several.service
     echo 'echo RAN > /tmp/flatnix-vmtest-fish-ran' > $out/share/fish/vendor_conf.d/evil.fish
   '';
 

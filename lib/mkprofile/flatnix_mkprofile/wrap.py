@@ -114,6 +114,9 @@ UNIT_DEP_DIR_SUFFIXES = (".wants", ".requires", ".upholds")
 # whose names a package chooses).
 UNIT_HARMLESS_PROGS = {"kill", "true", "false"}
 UNIT_HARMLESS_DIRS = ("/run/current-system/sw/bin/", "/bin/", "/usr/bin/")
+# What systemd strips from lines and splits words at (its WHITESPACE).
+# str.strip() and str.split() know more characters.
+UNIT_WHITESPACE = " \t\n\r"
 # Code that unsandboxed host programs load or source from every profile:
 # shell start-up and completion scripts, toolkit/media/audio plugin
 # directories, desktop-shell extensions, PKCS#11 modules, input-method
@@ -307,7 +310,8 @@ EXTRA_KEYFILE_FORMATS = {
 #              checked: plan_rewrites, plan_exports, plan_launchfiles);
 #              any other file of the group below it is removed
 #   units      systemd user units: rewritten or checked by rewrite_unit,
-#              plan_unit_dep_links and plan_unit_dropin_aliases
+#              plan_unit_dep_links, plan_unit_dropin_aliases and
+#              check_units
 #   data       kept as they are: images, AppStream metadata, man pages
 #   images     only icon image files (ICON_IMAGE_SUFFIXES); the rest, such
 #              as index.theme (which can change the host's default and
@@ -952,6 +956,10 @@ def _follow(cur, rel, hops):
     return cur, off
 
 
+# out_place gives up on a path after this many parts (a link loop)
+OUT_PLACE_STEPS = 4096
+
+
 def _leaves_store(p):
     """True if `p` is a link that leaves the store on any hop: every path
     its target passes through counts, the links followed on the way and
@@ -1144,6 +1152,57 @@ def unit_lines(text):
     return out
 
 
+def unit_commands(value):
+    """The commands of an Exec*= value, each a list of its words as written
+    (quotes and escapes kept), split the way systemd does (config_parse_exec,
+    extract_first_word): a word that is a bare ";" ends a command, "\\;" and
+    a quoted ";" are arguments. Words end at whitespace outside quotes, and a
+    backslash takes the next character with it, inside quotes too. Empty
+    commands are left out. BuildError on an unfinished quote."""
+    cmds = [[]]
+    i = 0
+    while i < len(value):
+        if value[i] in UNIT_WHITESPACE:
+            i += 1
+            continue
+        start = i
+        quote = None
+        while i < len(value) and (quote or value[i] not in UNIT_WHITESPACE):
+            c = value[i]
+            if c == "\\":
+                i += 1  # the next character is part of the escape
+            elif quote:
+                quote = None if c == quote else quote
+            elif c in "\"'":
+                quote = c
+            i += 1
+        if quote:
+            raise BuildError("has an unfinished quote")
+        word = value[start:i]
+        if word == ";":
+            cmds.append([])
+        else:
+            cmds[-1].append(word)
+    return [c for c in cmds if c]
+
+
+def unit_exec_prefix(word):
+    """The special characters systemd takes off the first word of a command
+    (config_parse_exec): each once, "!" also twice, and "+" not together with
+    "!". What follows is the program, even if it starts with one of them."""
+    for i, c in enumerate(word):
+        taken = word[:i]
+        if c == "+":
+            ok = "+" not in taken and "!" not in taken
+        elif c == "!":
+            ok = "+" not in taken and taken.count("!") < 2
+        else:
+            ok = c in "-@:|" and c not in taken
+        if not ok:
+            return taken
+    return word
+
+
 def unit_template_of(name):
     """foo@bar.service -> foo@.service (None if `name` is no instance)."""
     m = re.match(r"^([^@]+)@[^@]+(\.[a-z]+)\Z", name)
@@ -1309,6 +1368,7 @@ class Plan:
         # entries {output, file, action, appId, detail}
         self.exports = []
         self.tree_removes = {}  # output -> [rel] (whole subtrees)
+        self.materialize = {}  # output -> [rel] (links to directories)
         self.unsandboxed_gui = []
         self.chromium = []
         fe = spec.get("fhsEnv")
@@ -1426,6 +1486,7 @@ class Plan:
         self.unit_dep_links = []  # (output, rel, owner of the link target)
         # in-package symlinks to a drop-in directory: (output, rel, owner)
         self.unit_dropin_aliases = []
+        self.materialize = {}
         self.bin_index = {}  # name -> Item (first output wins)
         for o in self.oti:
             root = self.orig[o]
@@ -1455,60 +1516,12 @@ class Plan:
             for fn in self._listdir(os.path.join(root, "share/dbus-1/services")):
                 if fn.endswith(".service"):
                     self.items.append(Item("service", o, "share/dbus-1/services/" + fn, root))
-            seen_units = set()
+            unit_dirs = {}  # place of a unit directory (out_place) -> its path
             for ud in UNIT_DIRS:
-                d = os.path.join(root, ud)
-                if not os.path.isdir(d):
-                    continue
-                for fn in self._listdir(d):
-                    p = os.path.join(d, fn)
-                    if os.path.isdir(p) and fn.endswith(UNIT_DEP_DIR_SUFFIXES):
-                        for c in self._listdir(p):
-                            self.unit_dep_links.append(
-                                (o, ud + "/" + fn + "/" + c, self.owner_of(os.path.join(p, c)))
-                            )
-                        continue
-                    if os.path.isdir(p) and fn.endswith(".d"):
-                        # drop-ins (<unit>.d/*.conf) can replace ExecStart=
-                        if (
-                            os.path.islink(p)
-                            and not os.readlink(p).startswith("/")
-                            and os.path.realpath(p).startswith(root + "/")
-                        ):
-                            # in-package alias of another drop-in dir: its
-                            # .conf files are checked there; the alias name
-                            # is checked in plan_unit_dropin_aliases
-                            self.unit_dropin_aliases.append(
-                                (o, ud + "/" + fn, self.owner_of(os.path.realpath(p)))
-                            )
-                            continue
-                        for c in self._listdir(p):
-                            cp = os.path.join(p, c)
-                            if not c.endswith(".conf") or not os.path.isfile(cp):
-                                continue
-                            key = os.path.realpath(cp)
-                            if key in seen_units:
-                                continue
-                            seen_units.add(key)
-                            it = Item("unit", o, ud + "/" + fn + "/" + c, root)
-                            it.dropin_of = fn[:-2]
-                            self.items.append(it)
-                        continue
-                    if os.path.isdir(p) or not os.path.exists(p):
-                        continue
-                    # in-package relative symlinks (unit aliases, dir symlinks)
-                    # are kept verbatim by the mirror; process the target only
-                    key = os.path.realpath(p)
-                    if key in seen_units:
-                        continue
-                    if (
-                        os.path.islink(p)
-                        and not os.readlink(p).startswith("/")
-                        and os.path.realpath(p).startswith(root + "/")
-                    ):
-                        continue
-                    seen_units.add(key)
-                    self.items.append(Item("unit", o, ud + "/" + fn, root))
+                if os.path.isdir(os.path.join(root, ud)):
+                    unit_dirs.setdefault(self.out_place(o, ud), ud)
+            for at, ud in unit_dirs.items():
+                self.scan_unit_dir(o, ud, at, unit_dirs)
             for bd in ("bin", "sbin"):
                 for fn in self._listdir(os.path.join(root, bd)):
                     it = Item("bin", o, bd + "/" + fn, root)
@@ -1567,6 +1580,76 @@ class Plan:
                     self.markers.setdefault(ow, []).append(m)
         for it in self.items:
             it.owner = self.owner_of(it.path)
+
+    def out_place(self, o, rel, last=True):
+        """Where `rel` of output `o` leads in the finished output, as a path
+        in it. Mirror copies links as they are, so a relative link leads on
+        to the wrapper's own files. An absolute link, or one out of the
+        package, leads to the original files, and so does every link below
+        such a directory: what is written at `rel` stays there. A link at the
+        end of `rel` is not followed with `last=False`."""
+        root = self.orig[o]
+        away = os.path.normpath(rel)  # the place if a link leads out
+        todo = away.split("/")
+        done = []
+        for _ in range(OUT_PLACE_STEPS):
+            if not todo:
+                break
+            part = todo.pop(0)
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not done:
+                    return away
+                done.pop()
+                continue
+            path = os.path.join(root, *done, part)
+            if (last or todo) and os.path.islink(path):
+                away = "/".join([*done, part, *todo])
+                target = os.readlink(path)
+                if target.startswith("/"):
+                    return away
+                todo = target.split("/") + todo
+                continue
+            done.append(part)
+        return "/".join(done + todo)
+
+    def scan_unit_dir(self, o, ud, at, unit_dirs):
+        """The units and drop-ins of unit directory `ud`, which is at `at` in
+        the finished output. `unit_dirs`: the places of all of them. A link
+        to a unit or drop-in directory in one of these is another name for
+        it and stays a link. Any other link gets a file of its own."""
+        root = self.orig[o]
+        for fn in self._listdir(os.path.join(root, ud)):
+            rel = ud + "/" + fn
+            p = os.path.join(root, rel)
+            to = self.out_place(o, rel)
+            alias = to != at + "/" + fn and os.path.dirname(to) in unit_dirs
+            if not os.path.isdir(p):
+                if os.path.exists(p) and not alias:
+                    self.items.append(Item("unit", o, rel, root))
+                continue
+            if fn.endswith(UNIT_DEP_DIR_SUFFIXES):
+                for c in self._listdir(p):
+                    self.unit_dep_links.append(
+                        (o, rel + "/" + c, self.owner_of(os.path.join(p, c)))
+                    )
+                continue
+            if not fn.endswith(".d"):
+                continue
+            # drop-ins (<unit>.d/*.conf) can replace ExecStart=
+            if alias and to.endswith(".d"):
+                # its .conf files are checked there, the name of the link in
+                # plan_unit_dropin_aliases
+                self.unit_dropin_aliases.append((o, rel, self.owner_of(p)))
+                continue
+            if to != at + "/" + fn:
+                self.materialize.setdefault(o, []).append(rel)
+            for c in self._listdir(p):
+                if c.endswith(".conf") and os.path.isfile(os.path.join(p, c)):
+                    it = Item("unit", o, rel + "/" + c, root)
+                    it.dropin_of = fn[:-2]
+                    self.items.append(it)
 
     def is_wrapper_owner(self, owner):
         """True if the package `owner` is left alone as a flatnix wrapper.
@@ -2057,10 +2140,10 @@ class Plan:
             if g is None:
                 cands = [owner_group[o] for o in sorted(it.unit_owners) if o in owner_group]
                 g = cands[0] if cands else None
-            if g is None and it.owner == SELF:
-                g = self_group()
             if g is None:
-                continue
+                # the package's own file, a link into a store path no group
+                # claims included, as for the launch files above
+                g = self_group()
             it.group = g
             g.units.append(it)
             if it.dropin_of is None:
@@ -4703,9 +4786,16 @@ class Plan:
                     g.dropped.append({"kind": "systemd-unit", "value": uname, "reason": why})
                     continue
                 if text is False:
+                    if self.out_place(it.output, it.rel) != self.out_place(
+                        it.output, it.rel, last=False
+                    ):
+                        # a link to a file of the wrapper that may go away
+                        self.add_write(it.output, it.rel, it.text)
                     continue
                 g.rewritten_units.add(uname)
                 self.add_write(it.output, it.rel, text)
+            # a unit in two unit directories is named once
+            g.dropped = [d for i, d in enumerate(g.dropped) if d not in g.dropped[:i]]
             # D-Bus services
             for it in g.services:
                 try:
@@ -5361,23 +5451,49 @@ class Plan:
             return False
         return name in names or unit_template_of(name) in names
 
+    def _unit_command(self, g, words, bin_names, roots):
+        """One command of a unit's Exec*= line (its raw words, unit_commands)
+        as it is written back: behind the launcher unless it is harmless.
+        BuildError if it cannot be sandboxed."""
+        prefix = unit_exec_prefix(words[0])
+        prog = words[0][len(prefix) :]
+        if "|" in prefix:
+            raise BuildError("runs through a shell and cannot be sandboxed")
+        if prog in ("", ";"):
+            # behind the launcher the ";" would be a word by itself, and what
+            # follows it a command outside the sandbox
+            raise BuildError("has a command without a program")
+        if _unit_cmd_harmless(prog, bin_names, roots):
+            return " ".join(words)
+        args = words[1:]
+        if "@" in prefix:
+            args = args[1:]
+            prefix = prefix.replace("@", "")
+        cmd = self.own_exec_line(g, " ".join([prog, *args]))
+        if len(unit_commands(cmd)) != 1:
+            # own_exec_line put in a path with a " ; " in it
+            raise BuildError("has a program path that systemd would split")
+        return f"{prefix}{self.launcher} --profile {g.profile_path} -- {cmd}"
+
     def rewrite_unit(self, g, it):
         """Return (new text, None) to rewrite, (None, reason) to drop the unit
         or drop-in, (False, None) to leave it.
 
         The file is read with systemd's own line rules (unit_lines) and
         written back normalised, so that what systemd runs is what was
-        checked here. Every command line (Exec*= in any section, drop-ins
-        included) is routed through the launcher as a whole (`launcher
-        --profile P -- <line>`), so `sh -c "exec <app>"`, `env X=1 <app>`
-        and inline host commands (`/bin/sh -c '<payload>'`) run in the app's
-        sandbox. Only `kill`/`true`/`false` from the host's own bin
-        directories stay unwrapped (ExecReload=kill -HUP $MAINPID). A `|`
-        (shell) line drops the unit. Directives outside UNIT_ALLOWED_KEYS
-        are removed (they would apply to the launcher before it sandboxes
-        anything, or write host files), and a drop-in for a unit the group
-        does not ship is dropped: it would change a host unit or start this
-        group's units from a host target."""
+        checked here. Every command (Exec*= in any section, drop-ins
+        included, and a line may hold several: unit_commands) is routed
+        through the launcher as a whole (`launcher --profile P --
+        <command>`), so `sh -c "exec <app>"` and `env X=1 <app>` run in the
+        app's sandbox. The launcher refuses a program outside the store
+        (`/bin/sh -c '<payload>'`). Only `kill`/`true`/`false` from the
+        host's own bin directories stay unwrapped (ExecReload=kill -HUP
+        $MAINPID). A `|` (shell) command or a line that cannot be split
+        drops the unit. Directives outside
+        UNIT_ALLOWED_KEYS are removed (they would apply to the launcher
+        before it sandboxes anything, or write host files), and a drop-in for
+        a unit the group does not ship is dropped: it would change a host
+        unit or start this group's units from a host target."""
         uname = it.name if it.dropin_of is None else it.dropin_of + ".d/" + it.name
         if it.dropin_of is not None and not self._unit_of_group(g, it.dropin_of):
             return None, f"drop-in for {it.dropin_of}, which is not a unit of {g.app_id}"
@@ -5389,7 +5505,7 @@ class Plan:
         out = []
         section = None
         for line in unit_lines(it.text):
-            s = line.strip()
+            s = line.strip(UNIT_WHITESPACE)
             if not s:
                 out.append("")
                 continue
@@ -5400,28 +5516,25 @@ class Plan:
             if "=" not in s or section is None:
                 continue  # systemd ignores it
             k, v = s.split("=", 1)
-            k = k.strip()
-            v = v.strip()
+            k = k.strip(UNIT_WHITESPACE)
+            v = v.strip(UNIT_WHITESPACE)
             if section in UNIT_KEEP_SECTIONS or section.startswith("X-"):
                 out.append(f"{k}={v}")
                 continue
             allowed = UNIT_ALLOWED_KEYS.get(section)
             if k in EXEC_KEYS and allowed is not None:
                 if v:
-                    pm = re.match(r"^([-@:+!|]*)(.*)\Z", v)
-                    prefix, rest = pm.group(1), pm.group(2).lstrip()
-                    words = rest.split()
-                    first = words[0] if words else ""
-                    if not _unit_cmd_harmless(first, bin_names, roots):
-                        if "|" in prefix:
-                            return None, f"{k}={v} runs through a shell and cannot be sandboxed"
-                        if "@" in prefix:
-                            parts = rest.split(None, 2)
-                            rest = parts[0] + ((" " + parts[2]) if len(parts) > 2 else "")
-                            prefix = prefix.replace("@", "")
-                        rest = self.own_exec_line(g, rest)
-                        v = f"{prefix}{self.launcher} --profile {g.profile_path} -- {rest}"
-                        changed = True
+                    try:
+                        line = " ; ".join(
+                            self._unit_command(g, words, bin_names, roots)
+                            for words in unit_commands(v)
+                        )
+                    except BuildError as e:
+                        return None, f"{k}={v} {e}"
+                    changed = changed or line != v
+                    if not line:
+                        continue  # only separators. An empty value would reset the list
+                    v = line
                 out.append(f"{k}={v}")
                 continue
             if (
@@ -5464,6 +5577,9 @@ class Plan:
             and not self.service_exportable(g, bus_name)
         ):
             return None, f"Type=dbus BusName not ownable by {g.app_id}"
+        # A line that ends in a backslash had whitespace after it, or it would
+        # have continued on the next line. It gets a space again.
+        out = [ln + " " if (len(ln) - len(ln.rstrip("\\"))) % 2 else ln for ln in out]
         text = "\n".join(out).strip("\n") + "\n"
         if not changed and text == it.text:
             return False, None
@@ -5486,8 +5602,8 @@ class Plan:
         are removed: they would start the unit at login with no user action
         (Flatpak never exports units)."""
         for o, rel, owner in self.unit_dep_links:
-            g = self._live_owner_group(owner)
-            if g is None or self.owner_excluded(owner):
+            g = self._sandboxed_owner_group(owner)
+            if g is None:
                 continue
             self.add_remove(o, rel)
             g.dropped.append(
@@ -5521,6 +5637,82 @@ class Plan:
                     f" {g.app_id}",
                 }
             )
+
+    def _unit_launched(self, text, g):
+        """True if every command of unit file `text` starts this build's
+        launcher with one of its profiles, or is one that rewrite_unit leaves
+        alone. `g`: the group whose original file it is, None for a file
+        flatnix wrote."""
+        profiles = {x.profile_path for x in self.groups if not x.passthrough}
+        bin_names = {b.name for b in g.bins} if g else set()
+        roots = self.group_roots(g) if g else set()
+        section = None
+        for line in unit_lines(text):
+            s = line.strip(UNIT_WHITESPACE)
+            if s.startswith("["):
+                section = s[1:-1] if s.endswith("]") else None
+                continue
+            k, _eq, v = s.partition("=")
+            if (
+                k.strip(UNIT_WHITESPACE) not in EXEC_KEYS
+                or section in UNIT_KEEP_SECTIONS
+                or (section or "").startswith("X-")
+            ):
+                continue
+            try:
+                commands = unit_commands(v.strip(UNIT_WHITESPACE))
+            except BuildError:
+                return False
+            for words in commands:
+                prefix = unit_exec_prefix(words[0])
+                prog = words[0][len(prefix) :]
+                launched = (
+                    prog == self.launcher
+                    and words[1:2] == ["--profile"]
+                    and words[3:4] == ["--"]
+                    and words[2] in profiles
+                )
+                if "|" in prefix or not (launched or _unit_cmd_harmless(prog, bin_names, roots)):
+                    return False
+        return True
+
+    def check_units(self, o):
+        """The last check, over finished output `o`: (path, group) of every
+        unit and drop-in of a sandboxed group that systemd would load there
+        and that does not start through the launcher. Links are followed as
+        the kernel follows them, whatever the steps before made of them. A
+        link that leads nowhere is one too, since the build does not see
+        every store path."""
+        top = self.out[o]
+        written = tuple(p + "/" for p in self.out.values())
+        kept = {self.out_place(o, rel) for rel in self.passthrough_rels(o)}
+        rels = set()
+        for ud in UNIT_DIRS:
+            above = ud.split("/")
+            above = ["/".join(above[: i + 1]) for i in range(len(above))]
+            rels.update(d for d in above if not os.path.exists(os.path.join(top, d)))
+            for fn in self._listdir(os.path.join(top, ud)):
+                rel = ud + "/" + fn
+                if not os.path.isdir(os.path.join(top, rel)):
+                    rels.add(rel)
+                elif fn.endswith(".d"):
+                    confs = self._listdir(os.path.join(top, rel))
+                    rels.update(rel + "/" + c for c in confs if c.endswith(".conf"))
+        for rel in sorted(rels):
+            p = os.path.join(top, rel)
+            real = os.path.realpath(p)
+            if not os.path.lexists(p) or os.path.isdir(p) or self.out_place(o, rel) in kept:
+                continue
+            ours = real.startswith(written)
+            g = self._sandboxed_owner_group(SELF if ours else self.owner_of(real) or SELF)
+            if g is None:
+                continue
+            text = None
+            if os.path.isfile(p):  # the kernel's answer, realpath() only guesses
+                with open(p, encoding="utf-8", errors="surrogateescape") as f:
+                    text = f.read()
+            if text is None or not self._unit_launched(text, None if ours else g):
+                yield rel, g
 
     def plan_host_loaded(self):
         """Remove HOST_LOADED_TREES (and lib/qt-*) of sandboxed groups."""
@@ -5785,9 +5977,7 @@ class Plan:
             handled = set()
             for rel in [w[0] for w in self.writes.get(o, [])] + self.removes.get(o, []):
                 handled.add(os.path.normpath(rel))
-                rp = os.path.realpath(os.path.join(base, rel))
-                if rp.startswith(base + "/"):
-                    handled.add(os.path.relpath(rp, base))
+                handled.add(self.out_place(o, rel, last=False))
             # trees already removed as a whole (plan_host_loaded,
             # plan_export_allowlist, a single file included)
             tree_gone = [os.path.normpath(r) for r in self.tree_removes.get(o, [])]
@@ -5825,8 +6015,8 @@ class Plan:
                             continue
                         p = os.path.join(dirpath, fn)
                         real = os.path.realpath(p)
-                        if real.startswith(base + "/") and os.path.relpath(real, base) in handled:
-                            continue  # in-package alias of a handled file
+                        if self.out_place(o, rel) in handled:
+                            continue  # another name of a handled file
                         try:
                             st = os.stat(real)
                         except OSError:
@@ -6363,9 +6553,15 @@ class Mirror:
         self.written.add(p)
         return p
 
-    def remove(self, rel):
+    def materialize(self, rel):
+        """Give the linked directory `rel` a place of its own."""
         p = self.resolve(rel, create_dirs=False)
-        if p and os.path.lexists(p) and p not in self.written:
+        if p and os.path.islink(p) and os.path.isdir(p):
+            self._materialize(p)
+
+    def remove(self, rel, written=False):
+        p = self.resolve(rel, create_dirs=False)
+        if p and os.path.lexists(p) and (written or p not in self.written):
             os.unlink(p)
 
     def remove_tree(self, rel):
@@ -6385,10 +6581,12 @@ def write_outputs(plan):
         plan.writes = {}
         plan.removes = {}
         plan.tree_removes = {}
+        plan.materialize = {}
         plan.plan_propagated()
-    touched = set(plan.writes) | set(plan.removes) | set(plan.tree_removes)
+    touched = set(plan.writes) | set(plan.removes) | set(plan.tree_removes) | set(plan.materialize)
     if plan.decision == "wrapped":
         touched.add(plan.primary)
+    mirrors = {}
     for o, outp in plan.out.items():
         src = plan.orig.get(o)
         if src is None:
@@ -6396,24 +6594,56 @@ def write_outputs(plan):
         if o not in touched or not os.path.isdir(src) or os.path.islink(src):
             os.symlink(src, outp)
             continue
-        m = Mirror(src, outp)
+        m = mirrors[o] = Mirror(src, outp)
         m.build()
+        for rel in plan.materialize.get(o, []):
+            m.materialize(rel)
         for rel in plan.tree_removes.get(o, []):
             m.remove_tree(rel)
         for rel in plan.removes.get(o, []):
             m.remove(rel)
         for rel, content, mode in plan.writes.get(o, []):
             m.write(rel, content, mode)
-        if o == plan.primary and plan.decision == "wrapped":
-            for g in plan.groups:
-                if g.passthrough:
-                    continue
-                m.write(g.closure_rel, "".join(p + "\n" for p in g.store_closure), 0o444)
-                m.write(
-                    g.profile_rel, json.dumps(g.profile, indent=2, ensure_ascii=False) + "\n", 0o444
-                )
-            m.write(MANIFEST_REL, json.dumps(plan.manifest(), indent=2) + "\n", 0o444)
+    if plan.decision == "wrapped":
+        remove_unlaunched_units(plan, mirrors)
+    if plan.decision == "wrapped" and plan.primary in mirrors:
+        m = mirrors[plan.primary]
+        for g in plan.groups:
+            if g.passthrough:
+                continue
+            m.write(g.closure_rel, "".join(p + "\n" for p in g.store_closure), 0o444)
+            m.write(
+                g.profile_rel, json.dumps(g.profile, indent=2, ensure_ascii=False) + "\n", 0o444
+            )
+        m.write(MANIFEST_REL, json.dumps(plan.manifest(), indent=2) + "\n", 0o444)
     return plan
+
+
+def remove_unlaunched_units(plan, mirrors):
+    """Remove what Plan.check_units finds in the finished outputs."""
+    for o, outp in plan.out.items():
+        # taking a file out of a linked directory gives that directory a
+        # place of its own, so what is left is checked again
+        for _ in range(len(UNIT_DIRS) + 2):
+            found = list(plan.check_units(o))
+            if not found:
+                break
+            if o not in mirrors:
+                os.unlink(outp)
+                mirrors[o] = Mirror(plan.orig[o], outp)
+                mirrors[o].build()
+            for rel, g in found:
+                log(f"{rel}: removing a unit that does not start through the launcher")
+                mirrors[o].remove(rel, written=True)
+                g.dropped.append(
+                    {
+                        "kind": "systemd-unit",
+                        "value": rel,
+                        "reason": "removed: it does not start through the launcher",
+                    }
+                )
+        else:
+            raise BuildError(f"{outp}: units that do not start through the launcher remain")
 
 
 def write_profile_only(plan, outdir):

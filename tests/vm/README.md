@@ -96,6 +96,10 @@ The strict profile must `--unshare-net` and `--tmpfs $HOME`. Also checks
 `/etc/flatnix/host.json` (roots only from §6.4 host paths or
 `extraHostClosureRoots`, which the test sets and which must be listed, and
 closure files equal `nix-store -qR`) and `system.build.flatnixReport`.
+
+A package's user unit with an inline command does not run on the host. A
+second unit has several commands in one `Exec*=` line. It is started, and each
+command must report that it runs in the sandbox.
 `hardening.ioUring = "deny"`
 ([security-tradeoffs.md 1.5](../../docs/security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring))
 is set for `gnome-text-editor` (its dry run stacks the second filter,
@@ -109,8 +113,8 @@ Escape and integration regressions:
 - A GUI package's user unit with an inline `/bin/sh -c` command and a
   `default.target.wants` link does not run at login, its command goes
   through `flatnix-run` (also the copy that `systemd.packages` puts in
-  `/etc/systemd/user`), and started by hand it runs sandboxed (host `/tmp`
-  untouched).
+  `/etc/systemd/user`), and started by hand it leaves the host's `/tmp`
+  untouched. The launcher refuses `/bin/sh`, which is outside the store.
 - Its fish `vendor_conf.d` script is not exported.
 - With `services.gnome.evolution-data-server` and `gnome-online-accounts`
   enabled their session services stay activatable and EDS activates.

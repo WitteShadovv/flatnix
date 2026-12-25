@@ -18,7 +18,8 @@
 #     --remount-ro / last before the --setenv block);
 #   * a package's user unit (inline command, default.target.wants) and fish
 #     script do not run unsandboxed, also when the package is in
-#     `systemd.packages` (/etc/systemd/user); evolution-data-server and
+#     `systemd.packages` (/etc/systemd/user); a unit with several commands in
+#     one line runs each of them in the sandbox; evolution-data-server and
 #     GNOME Online Accounts keep their D-Bus services; the user profile exposes only icon
 #     themes, never its package list;
 #   * hardening.ioUring = "deny" (docs/security-tradeoffs.md 1.5) for one
@@ -282,6 +283,16 @@ in
               # started by hand it runs in the app's sandbox (private /tmp)
               machine.execute(as_alice("systemctl --user start flatnix-vmtest-evil.service"))
               sh("test ! -e /tmp/flatnix-vmtest-evil-ran")
+
+          with subtest("every command of a unit line runs in the sandbox"):
+              unit = "flatnix-vmtest-several.service"
+              st, out = machine.execute(as_alice(f"systemctl --user start {unit} 2>&1; systemctl --user cat {unit}"))
+              ran = sh("ls /tmp | grep flatnix-vmtest-several || true").split()
+              check(ran == [], f"commands ran on the host: {ran}\n{out}")
+              sh("journalctl --sync")
+              several = sh("journalctl -b -o cat -t flatnix-vmtest-several").splitlines()
+              seen = [ln.split()[0] for ln in several if ln.endswith(" sandboxed")]
+              check(seen == ["one", "two", "three", "four", "five"], f"commands in the sandbox: {seen}\n{several}\n{out}")
 
           with subtest("desktop services keep their D-Bus services"):
               names = alice(f"{CFG['gdbus']} call --session --dest org.freedesktop.DBus "
