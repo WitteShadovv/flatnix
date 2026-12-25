@@ -73,7 +73,7 @@ is mutation-tested against GLib in `db/tests/test_units.py`.
 | `keyfile_glib` | `KeyFile::parse` and the getters, against libglib | a file that `g_key_file_load_from_data` loads has the same groups, keys and `get_string`/`get_string_list` results, failures included |
 | `keyfile_write_glib` | the setters and `to_data`, against libglib | the output is `g_key_file_to_data`'s, byte for byte |
 | `overrides_glib` | `overrides::check_keyfile_syntax` and `load_layer` (override files), against libglib | the check accepts exactly what `g_key_file_load_from_data` loads (Flatpak fails `flatpak run` on the rest), except non-ASCII locale tags, which it refuses; a loaded layer survives the context round trips |
-| `metadata` | `Context::load_metadata` (override files, metadata) | the context survives `to_args` and back to finish-args, unflattened and flattened (`/.flatpak-info`) metadata, the profile form, and merging into an empty context or into itself |
+| `metadata` | `Context::load_metadata` (override files, metadata) | the context survives `to_args` and back to finish-args (except bus policies that have no option), unflattened and flattened (`/.flatpak-info`) metadata, the profile form, and merging into an empty context or into itself |
 | `finish_args` | `parse_finish_args` (mostly well-formed options) | the same round trips |
 | `filesystem` | `parse_filesystem` | the result is normalised (no `..`, `//`, `/`); `unparse_filesystem_flags` parses back to it |
 | `profile` | `Profile::from_json` (seeded with `docs/examples`) | a valid profile serialises back to itself; its permissions survive the round trips |
