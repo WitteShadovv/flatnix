@@ -38,6 +38,17 @@ if [ "$branch" != unstable ]; then
         --override-input home-manager "github:nix-community/home-manager/$home_manager"
     )
 fi
+# In CI, download the inputs first and retry: each `nix` below would fetch what
+# is missing itself, and one GitHub timeout there fails the job. The builds are
+# not retried, a failure of theirs counts.
+if [ -n "${CI:-}" ]; then
+    for try in 1 2 3; do
+        nix flake archive "${override[@]}" > /dev/null && break
+        [ "$try" -lt 3 ] || { echo "$0: could not download the flake's inputs" >&2; exit 1; }
+        echo "$0: downloading the flake's inputs failed, trying again" >&2
+        sleep "${CI_RETRY_DELAY:-20}"
+    done
+fi
 system=$(nix eval --impure --raw --expr builtins.currentSystem)
 
 names() { # the attribute names of packages.<system> or checks.<system>
