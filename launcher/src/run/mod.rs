@@ -1106,8 +1106,14 @@ fn cannot_hide_path(path: &str, mode: u32, dir: &str, dry: bool) -> Option<Strin
 /// stays, with a warning: an app with that access can already change what
 /// runs outside the sandbox (docs/security-tradeoffs.md 6.3), and many apps
 /// do not start without it. Grants inside such a one stay too, those beside
-/// it do not. Returns the warnings.
-fn limit_grants(ctx: &mut Context, h: &Host, special: &BTreeMap<String, String>, dry: bool) -> Vec<String> {
+/// it do not. It counts only if the launch shares it. Returns the warnings.
+fn limit_grants(
+    ctx: &mut Context,
+    profile: &Profile,
+    h: &Host,
+    special: &BTreeMap<String, String>,
+    dry: bool,
+) -> Vec<String> {
     let real = |p: &str| realpath_existing_prefix(&util::canonicalize_filename(p));
     let held: Vec<(usize, String, String)> = ctx
         .filesystems
@@ -1120,28 +1126,52 @@ fn limit_grants(ctx: &mut Context, h: &Host, special: &BTreeMap<String, String>,
             Some((i, dir, why))
         })
         .collect();
+    if held.is_empty() {
+        return Vec::new();
+    }
+    // what the exports share of them: they refuse a link that the app can
+    // have made, for one
+    let mut ex = Exports::new(export_guard(h));
+    writable_binds(profile, h, &mut ex);
+    ex.settle(&writable_grants(ctx, h, special, true));
+    let shared: Vec<bool> = held
+        .iter()
+        .map(|(i, ..)| match ctx.filesystems[*i].0.as_str() {
+            "host" | "host-root" => true,
+            fs => grant_path(fs, h, special, true)
+                .is_some_and(|path| ex.add_path_expose(FsMode::ReadWrite, &path).is_ok()),
+        })
+        .collect();
     let home = real(&h.home);
+    // an xdg-* grant never counts: a file that the app may write names it
     let whole: Vec<&(usize, String, String)> = held
         .iter()
-        .filter(|(_, dir, _)| util::has_path_prefix(&home, dir))
+        .zip(&shared)
+        .filter(|((i, dir, _), shared)| {
+            **shared && !ctx.filesystems[*i].0.starts_with("xdg-") && util::has_path_prefix(&home, dir)
+        })
+        .map(|(grant, _)| grant)
         .collect();
     let mut warnings: Vec<String> = whole
         .first()
         .map(|(i, _, why)| {
             format!(
-                "{}. Until then this app could replace it, because it can write \"{}\"",
+                "{}. Until then this app could put its own directory there, because it can write \"{}\"",
                 why, ctx.filesystems[*i].0
             )
         })
         .into_iter()
         .collect();
-    for (i, dir, why) in &held {
+    for ((i, dir, why), shared) in held.iter().zip(shared) {
         if whole.iter().any(|(_, w, _)| util::has_path_prefix(dir, w)) {
             continue;
         }
         let (fs, mode) = &mut ctx.filesystems[*i];
         *mode = FsMode::ReadOnly;
-        warnings.push(format!("Sharing \"{}\" read-only: {}", fs, why));
+        // export_context says why it leaves out the others
+        if shared {
+            warnings.push(format!("Sharing \"{}\" read-only: {}", fs, why));
+        }
     }
     warnings
 }
@@ -1501,7 +1531,7 @@ fn prepare_full(
     }
     apply_overrides(&mut ctx, &profile, &h)?;
     let special = host::user_special_dirs(&h.config_home, &h.home);
-    for w in limit_grants(&mut ctx, &h, &special, dry) {
+    for w in limit_grants(&mut ctx, &profile, &h, &special, dry) {
         crate::warn(&w);
     }
 
@@ -4987,6 +5017,12 @@ fn xdg_base(prefix: &str, h: &Host, special: &BTreeMap<String, String>) -> (Opti
     (special.get(key).cloned(), Some(key))
 }
 
+/// Whether the user directory `path` is `$HOME`: xdg-user-dirs marks a
+/// disabled one that way, and it is not shared.
+fn is_disabled_user_dir(path: &str, h: &Host) -> bool {
+    util::canonicalize_filename(path) == util::canonicalize_filename(&h.home)
+}
+
 /// Why a bind source is refused; for a link, what to do if it is right.
 fn bind_refusal(e: &ExportError, h: &Host) -> String {
     match e {
@@ -5051,8 +5087,8 @@ fn writable_grants(ctx: &Context, h: &Host, special: &BTreeMap<String, String>, 
         .collect()
 }
 
-/// The host path of filesystem grant `fs`. `user_dirs` as in
-/// [`writable_grants`].
+/// The host path of filesystem grant `fs`, `None` for a disabled user
+/// directory. `user_dirs` as in [`writable_grants`].
 fn grant_path(fs: &str, h: &Host, special: &BTreeMap<String, String>, user_dirs: bool) -> Option<String> {
     match fs {
         // host-root is a bind of /, and host implies it
@@ -5063,10 +5099,11 @@ fn grant_path(fs: &str, h: &Host, special: &BTreeMap<String, String>, user_dirs:
         f if f.starts_with("xdg-") => {
             let (prefix, rest) = xdg_user_dir_prefix(f)?;
             let (base, key) = xdg_base(prefix, h, special);
-            base.filter(|b| {
-                user_dirs || !key.is_some_and(|k| *b != util::canonicalize_filename(&default_user_dir(k, h)))
-            })
-            .map(|b| util::build_filename(&b, rest))
+            base.filter(|b| !is_disabled_user_dir(b, h))
+                .filter(|b| {
+                    user_dirs || !key.is_some_and(|k| *b != util::canonicalize_filename(&default_user_dir(k, h)))
+                })
+                .map(|b| util::build_filename(&b, rest))
         }
         f => match f.strip_prefix("~/") {
             Some(r) => Some(util::build_filename(&h.home, r)),
@@ -5247,7 +5284,7 @@ fn export_context(
             };
             let (path, config_key) = xdg_base(prefix, h, special);
             let Some(path) = path else { continue };
-            if util::canonicalize_filename(&path) == util::canonicalize_filename(&h.home) {
+            if is_disabled_user_dir(&path, h) {
                 crate::debug(&format!("Xdg dir {} is $HOME (i.e. disabled), ignoring", fs));
                 continue;
             }

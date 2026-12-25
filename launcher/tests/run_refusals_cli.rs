@@ -645,6 +645,75 @@ fn a_whole_home_grant_does_not_keep_the_others_writable() {
     assert!(err.contains(&format!("Sharing \"{}\" read-only", disk)), "{}", err);
 }
 
+/// The lines of `o` about a directory that flatnix cannot hide.
+fn cannot_hide(o: &Output) -> Vec<String> {
+    let err = stderr(o);
+    err.lines()
+        .filter(|l| l.contains("flatnix hides"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Only a grant that shares the home keeps the grants inside it read-write.
+/// The launch leaves out a user directory that is $HOME and a link that the
+/// app can have made, so these do not count.
+#[test]
+fn a_grant_that_does_not_share_the_home_keeps_nothing_writable() {
+    let Some(e) = Env::new("not-the-home") else { return };
+    let share = e.p("home/.local/share");
+    let other = format!("{}/other", share);
+    for d in [&other, &e.p("home/data"), &e.p("home/.config"), &e.p("disk")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    symlink(e.p("home/data"), format!("{}/flatpak", share)).unwrap();
+    symlink(e.home(), e.p("home/.config/foo")).unwrap();
+    let (disk, link) = (e.p("disk"), e.p("disk/link"));
+    symlink(e.home(), &link).unwrap();
+    let run = |user_dirs: &str, grants: Value| {
+        e.put("home/.config/user-dirs.dirs", user_dirs);
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = grants);
+        let o = e.dry(&[]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        (e.access(&other), cannot_hide(&o).join("\n"), stderr(&o))
+    };
+    for (user_dirs, grants) in [
+        ("XDG_MUSIC_DIR=\"$HOME/\"\n", json!(["xdg-data", "xdg-music"])),
+        // what the app can arrange itself for its next start
+        (
+            "XDG_DOWNLOAD_DIR=\"$HOME\"\n",
+            json!(["xdg-data", "xdg-config", "xdg-download"]),
+        ),
+        ("", json!(["xdg-data", "xdg-config", "xdg-config/foo"])),
+        ("", json!(["xdg-data", disk, link])),
+    ] {
+        let (access, said, err) = run(user_dirs, grants.clone());
+        assert_eq!(access, "read-only", "{}: {}", grants, err);
+        assert!(said.contains("Sharing \"xdg-data\" read-only"), "{}: {}", grants, err);
+        assert_eq!(said.lines().count(), 1, "{}: {}", grants, err);
+    }
+    let whole = |grant: &str| {
+        let (access, said, err) = run("", json!(["xdg-data", grant]));
+        assert_eq!(access, "read-write", "{}: {}", grant, err);
+        let why = format!("because it can write \"{}\"", grant);
+        assert!(said.contains(&why), "{}: {}", grant, err);
+        assert_eq!(said.lines().count(), 1, "{}: {}", grant, err);
+    };
+    // the link is the user's when the app cannot write next to it
+    for grant in ["home", "host", &e.home(), &link] {
+        whole(grant);
+    }
+    // the home is a link
+    std::fs::create_dir(e.p("above")).unwrap();
+    std::fs::rename(e.home(), e.p("above/u")).unwrap();
+    symlink(e.p("above/u"), e.home()).unwrap();
+    for grant in ["home", &e.home(), &e.p("above/u"), &e.p("above")] {
+        whole(grant);
+    }
+    let named = format!("XDG_MUSIC_DIR=\"{}\"\n", e.p("above"));
+    let (access, _, err) = run(&named, json!(["xdg-data", "xdg-music"]));
+    assert_eq!(access, "read-only", "{}", err);
+}
+
 /// An output of a launch that starts, for the cases above.
 fn extra_ok() -> Output {
     Command::new("true").output().unwrap()
