@@ -2123,6 +2123,10 @@ H  flatpak_run_add_environment_args port, same internal order:                  
        --ro-bind of a store directory); --ro-bind-data of plugin configuration files with rewritten paths;
      sockets: wayland (+ --sync-fd), x11 (+ Xauthority data), pulseaudio, ssh-auth, pcsc, cups, gpg-agent;
      session/system/a11y bus binds (proxy sockets or real ones for session-bus/system-bus)
+     Links: a link on a granted path is followed only if this launch cannot have made it, and
+                never into other sandboxes' data (linktrust.rs, security-tradeoffs.md 6.10). Every
+                export is --bind-fd/--ro-bind-fd of an fd opened at the checked path without following
+                links (a dry run prints the path form)
      Export guard [+]: after realpath, refuse any export under $XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix}
      host/host-root [+]: after --bind / /run/host/root, --tmpfs /run/host/root<d> for each of those guarded
                          dirs that exists and is not a symlink (so bwrap never creates a host directory)

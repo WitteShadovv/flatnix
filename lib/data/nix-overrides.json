@@ -1,4 +1,7 @@
 {
+  "com.heroicgameslauncher.hgl": [
+    "--filesystem=~/.local/share/Steam"
+  ],
   "io.github.CyberTimon.RapidRAW": [
     "--nofilesystem=/var/lib/colord/icc",
     "--nofilesystem=xdg-data/icc",

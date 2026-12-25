@@ -77,6 +77,10 @@ let
     # ~/vmlink -> /nix (created by the test): /nix is reserved, the export
     # must not re-expose the store.
     "--filesystem=~/vmlink:ro"
+    # a writable directory and a grant below it, which the app can replace
+    # with a link while it does not exist
+    "--filesystem=~/.vmgrant:create"
+    "--filesystem=~/.vmgrant/sub"
     # ~/hmlink -> a store file (Home Manager dotfile): its closure is bound
     # read-only and the link recreated
     "--filesystem=~/hmlink"
