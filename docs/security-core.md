@@ -65,7 +65,7 @@ current numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 30 | about 16,400 |
+| Launcher | 31 | about 16,600 |
 | D-Bus proxy | 3 | about 1,800 |
 | Spawn and shim | 16 | about 4,400 |
 | Seccomp | 3 | about 900 |
@@ -73,7 +73,7 @@ current numbers.
 | Curated data | 6 | about 900 |
 | Module guards | 8 | about 6,300 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 82 | about 42,800 |
+| **Total** | 83 | about 43,000 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -118,6 +118,7 @@ Invariants: I1 to I7 and C1 to C5. Two more apply:
 | `launcher/src/run/netns.rs` | per-app network control (`options.network`) |
 | `launcher/src/run/landlock.rs` | the Landlock IPC scoping applied before `bwrap` runs |
 | `launcher/src/run/instance.rs` | instance IDs, the `.ref` lock (I6) and the per-app runtime directories |
+| `launcher/src/run/monitor.rs` | the sandbox's copy of `/etc/resolv.conf` without flatpak-session-helper, written by the supervising launcher |
 | `launcher/src/run/supervise.rs` | `bwrap` in its own process group, signal forwarding and the end of the sandbox |
 | `launcher/src/run/host.rs` | which host store paths (drivers, fonts, icon and font farms) are mounted in addition to the closure (I5) |
 | `launcher/src/run/fonts.rs` | which host font directories (the system's at `/run/host/fonts`, the user's Nix profiles' `share/fonts`) are mounted read-only (I5) |

@@ -437,6 +437,15 @@ Some cases differ:
   checks look at the wrapper and not at the program it runs. A prebuilt program
   behind such a wrapper is not recognised.
 
+### The sandbox needs too many bwrap arguments
+
+`bwrap` takes at most 9000 arguments. Every store path in a package's
+closure needs three, so a package with more than about 2,900 store paths
+does not start. The arguments you pass to the program count too. The
+launcher then prints `its sandbox needs ... bwrap arguments` with both
+numbers. For a cli tool, set `nixStore = "all"`, which shows it the whole
+store read-only. For a graphical app, use a package with fewer dependencies.
+
 ### SELinux and AppArmor
 
 flatnix reads the security modules' state and never changes it. It has no
