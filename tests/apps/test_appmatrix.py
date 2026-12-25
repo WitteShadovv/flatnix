@@ -1573,16 +1573,22 @@ class SandboxTest(unittest.TestCase):
                 "DBUS_SESSION_BUS_ADDRESS": f"unix:path={run}/bus",
                 "WAYLAND_DISPLAY": "wayland-1",
             }
-            # each child waits on its stdin; closed at the end
+            # each child says when it runs and waits on its stdin; closed at
+            # the end. Popen can return before the kernel has set up the
+            # child's environment, and /proc/<pid>/environ is empty until then
+            code = "import sys; print('up', flush=True); sys.stdin.read()"
             kids = [
                 subprocess.Popen(
-                    [sys.executable, "-I", "-c", "import sys; sys.stdin.read()"],
+                    [sys.executable, "-I", "-c", code],
                     stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
                     env=env,
                 )
                 for _ in range(2)
             ]
             try:
+                for k in kids:
+                    self.assertEqual(k.stdout.readline(), b"up\n")
                 app, own = kids
                 info = "[Application]\nname=org.example.App\n"
                 real_read = appcheck.read
@@ -1613,6 +1619,7 @@ class SandboxTest(unittest.TestCase):
                 for k in kids:
                     k.stdin.close()
                     k.wait(timeout=30)
+                    k.stdout.close()
                     self.assertNotEqual(k.returncode, -signal.SIGKILL)
         text = "\n".join(fails)
         for want in (
