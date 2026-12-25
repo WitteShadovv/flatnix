@@ -17,20 +17,21 @@
 //! * the child execs bwrap in a new process group (the CVE mitigation is
 //!   kept: the launcher is outside the sandbox's group) and, if the launcher
 //!   was in the terminal's foreground group, makes that group the
-//!   foreground group;
+//!   foreground group. In a pipe (`app | less`) the sandbox gets the
+//!   terminal only when the app uses it (Tty);
 //! * signals sent to the launcher (SIGTERM, SIGINT, SIGHUP, SIGQUIT,
 //!   SIGUSR1/2, SIGALRM, SIGWINCH, SIGTSTP, SIGCONT) are forwarded to the
 //!   sandbox's process group; signals the caller ignored stay ignored and are
-//!   inherited, as with exec;
+//!   inherited, as with exec (except SIGTTIN and SIGTTOU, see `run`);
 //! * bwrap does not forward signals, so a signal that kills the outer bwrap
 //!   leaves the app running in its pid namespace. The launcher is a child
 //!   subreaper: the sandbox's pid 1 is then reparented to it, and the
 //!   launcher returns only when that has exited, with its status (the app's
 //!   status, as bwrap would have reported it);
-//! * job control: when the sandbox is stopped (^Z, SIGTTIN) the launcher
-//!   takes the terminal back and stops itself, so the shell sees a stopped
-//!   job; on SIGCONT it hands the terminal back (if it is in the foreground)
-//!   and continues the sandbox;
+//! * job control: when the sandbox is stopped (^Z, or SIGTTIN in a
+//!   background job) the launcher takes the terminal back and stops itself,
+//!   so the shell sees a stopped job; on SIGCONT it continues the sandbox,
+//!   which gets the terminal as it did at the start;
 //! * exit status: bwrap's exit code; if bwrap was killed by a signal, the
 //!   status of the reparented sandbox pid 1 or, failing that, the same
 //!   signal raised on the launcher;
@@ -76,41 +77,87 @@ fn sig_ignored(sig: libc::c_int) -> bool {
     }
 }
 
-/// The controlling terminal, if any, and whether we are in its foreground
-/// process group.
-fn controlling_tty() -> (Option<OwnedFd>, bool) {
-    // SAFETY: plain open of a constant path.
-    let fd = unsafe { libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return (None, false);
-    }
-    // SAFETY: fd was just opened and is owned here.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    // SAFETY: plain syscalls.
-    let fg = unsafe { libc::tcgetpgrp(fd.as_raw_fd()) == libc::getpgrp() };
-    (Some(fd), fg)
-}
+/// How long an app may take to stop itself after it caught SIGTTIN or
+/// SIGTTOU: some restore the terminal's settings first. SIGCONT has to come
+/// after that.
+const SELF_STOP: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// The controlling terminal and who gets it (architecture.md 6.12):
+///
+/// 1. While the launcher's process group has the terminal, the sandbox gets
+///    it at the start and on SIGCONT, if stdin is a terminal and stdout is
+///    not a pipe. Otherwise something else in that group may need it: a
+///    pager, a chooser or the script that started the app with `&`.
+/// 2. The sandbox also gets it when the app uses it. The kernel then stops
+///    the sandbox with SIGTTIN or SIGTTOU, and the launcher continues it.
+///
+/// The launcher takes it back when the sandbox stops or exits.
+///
+/// All of this needs SIGTTIN and SIGTTOU blocked.
 struct Tty {
     fd: Option<OwnedFd>,
+    /// Rule 1: stdin is a terminal and stdout is not a pipe.
+    at_once: bool,
 }
 
 impl Tty {
-    fn foreground(&self) -> Option<libc::pid_t> {
-        let fd = self.fd.as_ref()?;
-        // SAFETY: plain syscall.
-        let p = unsafe { libc::tcgetpgrp(fd.as_raw_fd()) };
-        (p > 0).then_some(p)
-    }
-
-    /// tcsetpgrp; SIGTTOU is blocked in the supervisor, so this also works
-    /// from a background group.
-    fn set_foreground(&self, pgrp: libc::pid_t) {
-        if let Some(fd) = &self.fd {
-            // SAFETY: plain syscall.
-            unsafe { libc::tcsetpgrp(fd.as_raw_fd(), pgrp) };
+    fn open() -> Tty {
+        let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK;
+        // SAFETY: plain open of a constant path; the fd is owned here.
+        let fd = unsafe {
+            let fd = libc::open(c"/dev/tty".as_ptr(), flags);
+            (fd >= 0).then(|| OwnedFd::from_raw_fd(fd))
+        };
+        Tty {
+            fd,
+            // SAFETY: isatty has no preconditions.
+            at_once: unsafe { libc::isatty(0) } == 1 && !stdout_is_pipe(),
         }
     }
+
+    /// Whether the launcher's process group has the terminal. Comparing
+    /// tcgetpgrp with getpgrp does not tell: in a PID namespace both are 0
+    /// for a group from outside, whichever has it. So the kernel is asked:
+    /// with SIGTTIN blocked, a read from the background fails with EIO, even
+    /// one of 0 bytes.
+    fn ours(&self) -> bool {
+        let Some(fd) = &self.fd else { return false };
+        let mut buf = [0u8; 1];
+        // SAFETY: valid buffer, our fd.
+        let r = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), 0) };
+        r >= 0 || util::errno() != libc::EIO
+    }
+
+    /// tcsetpgrp to the sandbox's group.
+    fn give(&self, pid: libc::pid_t) {
+        if let Some(fd) = &self.fd {
+            // SAFETY: plain syscall.
+            unsafe { libc::tcsetpgrp(fd.as_raw_fd(), pid) };
+        }
+    }
+
+    /// Back to the launcher's group, if the sandbox's group has it. A group
+    /// from outside the PID namespace has no number here and cannot get it
+    /// back. A shell with job control takes the terminal itself.
+    fn take_back(&self, pid: libc::pid_t) {
+        if let Some(fd) = &self.fd {
+            // SAFETY: plain syscalls.
+            unsafe {
+                if libc::tcgetpgrp(fd.as_raw_fd()) == pid {
+                    libc::tcsetpgrp(fd.as_raw_fd(), libc::getpgrp());
+                }
+            }
+        }
+    }
+}
+
+/// Whether stdout is a pipe. Some shells use socket pairs.
+fn stdout_is_pipe() -> bool {
+    // SAFETY: zeroed stat is a valid out-parameter.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: valid out-parameter.
+    let ok = unsafe { libc::fstat(1, &mut st) } == 0;
+    ok && matches!(st.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFSOCK)
 }
 
 /// Remove a cleanup path: a file, or a directory with everything in it
@@ -222,10 +269,6 @@ pub fn run(l: Launch) -> Error {
     // domain and can keep forwarding signals into it.
     let landlock: Option<(RawFd, u32)> = l.landlock.as_ref().map(|r| (r.raw(), r.flags));
 
-    let (tty_fd, fg) = controlling_tty();
-    let tty = Tty { fd: tty_fd };
-    let tty_raw: RawFd = tty.fd.as_ref().map(|f| f.as_raw_fd()).unwrap_or(-1);
-
     // Signals the caller ignored stay ignored (and are inherited by bwrap
     // and the app across fork + execve, as with a plain exec).
     let forward: Vec<libc::c_int> = FORWARD.iter().copied().filter(|s| !sig_ignored(*s)).collect();
@@ -265,6 +308,10 @@ pub fn run(l: Launch) -> Error {
         libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
     }
 
+    let tty = Tty::open();
+    let ours = tty.ours();
+    let give = ours && tty.at_once;
+
     // SAFETY: fork; the child only uses async-signal-safe calls on memory
     // prepared before the fork, then execve or _exit.
     let pid = unsafe { libc::fork() };
@@ -277,8 +324,8 @@ pub fn run(l: Launch) -> Error {
             // New process group (flatpak_bwrap_child_setup): kill(0, ...) in
             // the sandbox must not reach the launcher or its callers.
             libc::setpgid(0, 0);
-            if fg && tty_raw >= 0 {
-                libc::tcsetpgrp(tty_raw, libc::getpid());
+            if give {
+                tty.give(libc::getpid());
             }
             libc::personality(0 /* PER_LINUX */);
             // The Rust runtime sets SIGPIPE to SIG_IGN, which would survive
@@ -286,6 +333,13 @@ pub fn run(l: Launch) -> Error {
             libc::signal(libc::SIGPIPE, libc::SIG_DFL);
             if chld_ignored {
                 libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            }
+            // Interactive bash runs `$(...)` with these two ignored. The app
+            // would then get EIO from the terminal and the launcher no sign
+            // that it wants it.
+            if ours && !give {
+                libc::signal(libc::SIGTTIN, libc::SIG_DFL);
+                libc::signal(libc::SIGTTOU, libc::SIG_DFL);
             }
             let mut empty: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut empty);
@@ -314,8 +368,8 @@ pub fn run(l: Launch) -> Error {
     // SAFETY: plain syscalls (racing the child's own setpgid/tcsetpgrp, as
     // shells do; whichever runs first wins, the other is a no-op or EACCES).
     unsafe { libc::setpgid(pid, pid) };
-    if fg {
-        tty.set_foreground(pid);
+    if give {
+        tty.give(pid);
     }
     if let Some(pf) = &l.pid_file {
         if let Err(e) = std::fs::write(pf, pid.to_string()) {
@@ -339,10 +393,7 @@ pub fn run(l: Launch) -> Error {
         }
         // SAFETY: reap the failed child.
         unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
-        if fg {
-            // SAFETY: plain syscall.
-            tty.set_foreground(unsafe { libc::getpgrp() });
-        }
+        tty.take_back(pid);
         let err = std::io::Error::from_raw_os_error(e[1]);
         return Error::setup(match e[0] {
             STEP_EXEC => format!(
@@ -380,10 +431,7 @@ pub fn run(l: Launch) -> Error {
                 for p in &l.cleanup {
                     remove_path(p);
                 }
-                if fg {
-                    // SAFETY: plain syscall.
-                    tty.set_foreground(unsafe { libc::getpgrp() });
-                }
+                tty.take_back(pid);
                 return Error::setup(format!(
                     "Unable to start app: options.network: {} (docs/troubleshooting.md, \"Network control\")",
                     e
@@ -456,8 +504,6 @@ fn supervise(
     spare_outer: bool,
     bus_proxy: Option<Box<super::proxy::Watch>>,
 ) -> (End, bool) {
-    // SAFETY: getpgrp has no preconditions.
-    let own_pgrp = unsafe { libc::getpgrp() };
     // With a D-Bus proxy to watch, the signals come from a signalfd, polled
     // together with the proxy's pidfd; without one, from sigwaitinfo.
     // SAFETY: valid set; a fresh fd we own.
@@ -471,11 +517,10 @@ fn supervise(
     let mut inner: Option<libc::c_int> = None;
     let mut forwarded = false;
 
-    // Hand the terminal to the sandbox if we are (again) in the foreground,
-    // then continue it.
-    let resume = || {
-        if tty.foreground() == Some(own_pgrp) {
-            tty.set_foreground(pid);
+    // Continue the sandbox, with the terminal if `give` and it is ours.
+    let resume = |give: bool| {
+        if give && tty.ours() {
+            tty.give(pid);
         }
         // SAFETY: plain syscall.
         unsafe { libc::kill(-pid, libc::SIGCONT) };
@@ -499,9 +544,7 @@ fn supervise(
                 }
                 // ECHILD: bwrap and the reparented sandbox pid 1 are gone.
                 // Take the terminal back if the sandbox still has it.
-                if tty.foreground() == Some(pid) {
-                    tty.set_foreground(own_pgrp);
-                }
+                tty.take_back(pid);
                 // [+] notifyBlocked: the proxy logs a refusal before the app
                 // gets its reply, so what the app was refused is already in
                 // the pipe; read it before the launcher exits
@@ -522,14 +565,21 @@ fn supervise(
                 // caller's job: stopping ourselves then would leave the
                 // launcher stopped when that tool continues only the sandbox.
                 if r == pid && is_job_stop(libc::WSTOPSIG(st)) {
-                    crate::debug(&format!("sandbox stopped (signal {})", libc::WSTOPSIG(st)));
-                    if tty.foreground() == Some(pid) {
-                        tty.set_foreground(own_pgrp);
+                    let sig = libc::WSTOPSIG(st);
+                    crate::debug(&format!("sandbox stopped (signal {})", sig));
+                    if sig != libc::SIGTSTP {
+                        // the app uses the terminal (rule 2)
+                        std::thread::sleep(SELF_STOP);
+                        if tty.ours() {
+                            resume(true);
+                            continue;
+                        }
                     }
+                    tty.take_back(pid);
                     // Stop like the job we belong to; we continue here.
                     // SAFETY: plain syscalls.
                     unsafe { libc::kill(libc::getpid(), libc::SIGSTOP) };
-                    resume();
+                    resume(tty.at_once);
                 }
                 continue;
             }
@@ -570,7 +620,7 @@ fn supervise(
         };
         match sig {
             libc::SIGCHLD | libc::SIGTTIN | libc::SIGTTOU => {}
-            libc::SIGCONT => resume(),
+            libc::SIGCONT => resume(tty.at_once),
             s if forward.contains(&s) => {
                 crate::debug(&format!("forwarding signal {} to the sandbox", s));
                 forwarded |= STOP.contains(&s);
