@@ -684,6 +684,49 @@ fn a_grant_that_does_not_share_the_home_keeps_nothing_writable() {
     assert_eq!(access, "read-only", "{}", err);
 }
 
+/// The mask is on the directory that the kernel finds. A link to
+/// `dir/../flatpak` leads elsewhere than its text says if `dir` is a link.
+#[test]
+fn a_mask_is_where_the_link_leads() {
+    let Some(e) = Env::new("mask-real") else { return };
+    for d in [
+        "disk/flatpak",
+        "disk/overrides",
+        "there/v1",
+        "there/flatpak",
+        "there/overrides",
+    ] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    let share = e.p("home/.local/share");
+    std::fs::remove_dir(format!("{}/flatnix/overrides", share)).unwrap();
+    symlink(e.p("there/v1"), e.p("disk/cur")).unwrap();
+    for (at, to) in [("flatpak", "flatpak"), ("flatnix/overrides", "overrides")] {
+        symlink(e.p(&format!("disk/cur/../{}", to)), format!("{}/{}", share, at)).unwrap();
+    }
+    let hidden = ["there/flatpak", "there/overrides"].map(|d| e.p(d));
+    let missing = e.p("disk/flatpak");
+    for (grants, below) in [
+        (json!([e.p("there"), e.p("disk")]), ""),
+        (json!([e.p("there")]), ""),
+        (json!(["host"]), "/run/host/root"),
+    ] {
+        // the directory that the text names may not exist
+        for gone in [false, true] {
+            if gone {
+                std::fs::remove_dir(&missing).unwrap();
+            }
+            e.profile(|v| v["permissions"]["context"]["filesystems"] = grants.clone());
+            let a = e.args(&[]);
+            for h in &hidden {
+                let h = format!("{}{}", below, h);
+                assert_eq!(seen(&a, &h), ("--tmpfs", h.as_str()), "{} {}: {:?}", grants, gone, a);
+            }
+        }
+        std::fs::create_dir(&missing).unwrap();
+    }
+}
+
 /// An output of a launch that starts, for the cases above.
 fn extra_ok() -> Output {
     Command::new("true").output().unwrap()

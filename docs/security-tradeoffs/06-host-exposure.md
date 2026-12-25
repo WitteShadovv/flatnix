@@ -1188,5 +1188,6 @@ fields of each entry.
   `a_link_in_a_directory_without_write_permission_is_not_left_to_the_app`,
   `a_whole_home_grant_does_not_keep_the_others_writable`,
   `a_grant_that_does_not_share_the_home_keeps_nothing_writable`,
+  `a_mask_is_where_the_link_leads`,
   `both_flatpak_directories_are_hidden`), `vm-sandbox` for `filesystems=host`
   and `vm-cli-grants` for cli `binds`.

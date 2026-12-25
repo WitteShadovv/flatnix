@@ -6,3 +6,5 @@
 - A grant such as `xdg-music` no longer counts as a grant of your whole home if
   `user-dirs.dirs` sets it to `$HOME`. In 0.3.6 `xdg-data` stayed read-write
   next to it, and an app could replace a link at `~/.local/share/flatpak`.
+- Flatpak's directory is now also hidden if a link to it has `..` in its target
+  and passes another link before that. In 0.3.6 such a directory stayed visible.

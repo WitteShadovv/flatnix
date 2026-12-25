@@ -1014,15 +1014,20 @@ impl Exports {
     /// is hidden, and its parents pinned, the same way. Call it after the
     /// grants: the parents are pinned by what the grants make writable.
     pub fn add_path_hidden(&mut self, path: &str) -> Result<(), ExportError> {
-        self.add_path_tmpfs(path)?;
+        let spelled = self.add_path_tmpfs(path);
         let Some(real) = util::realpath(path).filter(|r| path_is_dir_nofollow(r)) else {
-            return Ok(());
+            return spelled;
         };
-        self.pin_parents(&real)?;
         if !self.hidden.contains(&real) {
-            self.hidden.push(real);
+            self.hidden.push(real.clone());
         }
-        Ok(())
+        // exports follow a link to `a/../b` as text, so they end elsewhere
+        // when `a` is a link
+        if self.path_is_visible(&real) {
+            self.add_path_tmpfs(&real)?;
+        }
+        self.pin_parents(&real)?;
+        spelled
     }
 
     /// [+] Bind every parent of `real` (a real path) that the sandbox can
