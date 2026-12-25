@@ -207,7 +207,7 @@ impl Env {
             // SAFETY: plain syscall on our fd.
             unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
         }
-        let mut c = self.cmd(&which("bash"), &["-c", script]);
+        let mut c = self.cmd("/bin/sh", &["-c", script]);
         c.env("RUN", format!("{} --profile {}", BIN, self.p("profile.json")))
             .env("NS", PID_NS)
             .stdin(s.try_clone().unwrap())
@@ -302,18 +302,41 @@ fn the_terminal_goes_to_the_sandbox() {
     type_in(&m, "end\n");
 }
 
+/// `app <in >out`: the app has the terminal from the start. It could not ask
+/// for it later if it does not stop on SIGTTIN, as a password prompt of
+/// openssl.
+#[test]
+fn an_app_with_a_file_on_stdin_gets_the_terminal() {
+    let Some(mut e) = Env::new("file") else { return };
+    e.bwrap("trap '' TTIN; read x </dev/tty; read y; echo \"$x $y\"");
+    std::fs::write(e.p("in"), "text\n").unwrap();
+    let (m, leader) = e.on_tty(&format!("$RUN <{} >{}; read z", e.p("in"), e.p("out")));
+    wait_until("the sandbox did not get the terminal", || foreground(&m) != leader);
+    type_in(&m, "key\n");
+    wait_until("the app got no key", || has(&e.p("out"), "key text\n"));
+    wait_until("the caller did not get the terminal back", || foreground(&m) == leader);
+    type_in(&m, "end\n");
+}
+
 /// `app | pager`: the pager has the terminal while the app runs.
 #[test]
 fn a_pager_keeps_the_terminal() {
-    let Some(mut e) = Env::new("pager") else { return };
-    e.bwrap(&e.wait_go());
-    // the reader asks for the terminal as a pager does
-    let script = format!("$RUN | {{ read x </dev/tty; echo \"$x\" >{}; cat; }}", e.p("read"));
-    let (m, leader) = e.on_tty(&script);
-    wait_until("bwrap did not start", || exists(&e.p("started")));
-    assert_eq!(foreground(&m), leader, "the sandbox took the pager's terminal");
-    type_in(&m, "key\n");
-    wait_until("the pager got no key", || has(&e.p("read"), "key\n"));
+    for (name, stdin) in [("pager", ""), ("pager-file", "<file")] {
+        let Some(mut e) = Env::new(name) else { return };
+        e.bwrap(&e.wait_go());
+        std::fs::write(e.p("home/file"), "").unwrap();
+        // the reader asks for the terminal as a pager does
+        let script = format!(
+            "$RUN {} | {{ read x </dev/tty; echo \"$x\" >{}; cat; }}",
+            stdin,
+            e.p("read")
+        );
+        let (m, leader) = e.on_tty(&script);
+        wait_until("bwrap did not start", || exists(&e.p("started")));
+        assert_eq!(foreground(&m), leader, "the sandbox took the pager's terminal");
+        type_in(&m, "key\n");
+        wait_until("the pager got no key", || has(&e.p("read"), "key\n"));
+    }
 }
 
 /// `x=$(app)`, a chooser that reads the terminal itself: it gets the
@@ -399,20 +422,26 @@ fn a_background_pipeline_gets_the_terminal_after_fg() {
 }
 
 /// `app &` in a script without job control: the script keeps the terminal.
+/// Such a shell connects stdin to /dev/null, or to the file if there is one,
+/// and ignores SIGINT.
 #[test]
 fn a_script_keeps_the_terminal_next_to_an_app() {
-    let Some(mut e) = Env::new("script") else { return };
-    e.bwrap(&e.wait_go());
-    let script = format!(
-        "$RUN & while [ ! -e {} ]; do {} 0.02; done; read x; echo \"$x\" >{}; read z",
-        e.p("started"),
-        which("sleep"),
-        e.p("read")
-    );
-    let (m, _) = e.on_tty(&script);
-    type_in(&m, "key\n");
-    wait_until("the script got no key", || has(&e.p("read"), "key\n"));
-    type_in(&m, "end\n");
+    for (name, stdin) in [("script", ""), ("script-file", "<file")] {
+        let Some(mut e) = Env::new(name) else { return };
+        e.bwrap(&e.wait_go());
+        std::fs::write(e.p("home/file"), "").unwrap();
+        let script = format!(
+            "$RUN {} & while [ ! -e {} ]; do {} 0.02; done; read x; echo \"$x\" >{}; read z",
+            stdin,
+            e.p("started"),
+            which("sleep"),
+            e.p("read")
+        );
+        let (m, _) = e.on_tty(&script);
+        type_in(&m, "key\n");
+        wait_until("the script got no key", || has(&e.p("read"), "key\n"));
+        type_in(&m, "end\n");
+    }
 }
 
 /// An app may catch SIGTTIN, clean up and then stop only itself. It has to be
