@@ -26,6 +26,7 @@ pub mod instance;
 pub mod landlock;
 pub mod linktrust;
 pub mod messages;
+pub mod monitor;
 pub mod netns;
 pub mod nixdaemon;
 pub mod notice;
@@ -1349,6 +1350,9 @@ pub struct Launch {
     /// sandbox has exited: bwrap takes its own only once it has mounted
     /// everything.
     pub locks: Vec<OwnedFd>,
+    /// [+] The sandbox's copy of `/etc/resolv.conf`, kept up to date while
+    /// it runs (monitor.rs).
+    pub monitor: Option<monitor::Monitor>,
     pub pid_file: Option<String>,
     /// `--instance-id-fd` (Spawn's NOTIFY_START): the instance id is
     /// written to this fd, which is then closed, right after the pid file
@@ -2173,15 +2177,25 @@ fn prepare_full(
     bw.add_data("timezone", format!("{}\n", tz).as_bytes(), "/etc/timezone");
     seccomp.add_to(&mut bw);
     // monitor
+    // A file the profile binds itself is no link here: bwrap cannot mount
+    // over one.
+    let bound = |f: &str| {
+        profile.permissions.extra_binds.iter().any(|b| {
+            let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), &h, true);
+            util::canonicalize_filename(&dest) == f
+        })
+    };
+    let mut follow_resolv_conf = false;
     match portal::request_session(&mut session).map(|sd| portal::checked_session_data(sd, &h.real_rt, h.uid)) {
         Some(sd) => {
             if let Some(mp) = &sd.monitor_path {
                 bw.add(&["--ro-bind", mp, "/run/host/monitor"]);
                 for f in ["resolv.conf", "host.conf", "hosts", "gai.conf"] {
-                    if f == "resolv.conf" && private_net {
+                    let dest = format!("/etc/{}", f);
+                    if (f == "resolv.conf" && private_net) || bound(&dest) {
                         continue;
                     }
-                    bw.add(&["--symlink", &format!("/run/host/monitor/{}", f), &format!("/etc/{}", f)]);
+                    bw.add(&["--symlink", &format!("/run/host/monitor/{}", f), &dest]);
                 }
             }
             if let Some(p11) = &sd.pkcs11_socket {
@@ -2197,7 +2211,9 @@ fn prepare_full(
         }
         None => {
             for f in ["/etc/resolv.conf", "/etc/host.conf", "/etc/hosts", "/etc/gai.conf"] {
-                if f == "/etc/resolv.conf" && private_net {
+                if f == monitor::RESOLV_CONF && (private_net || !bound(f)) {
+                    // [+] followed while the sandbox runs (step D)
+                    follow_resolv_conf = !private_net;
                     continue;
                 }
                 if util::exists(f) {
@@ -2238,6 +2254,11 @@ fn prepare_full(
         &format!("{}/.ref", sandbox_inst),
     ]);
     bw.add_runtime_dir_member(".flatpak");
+    let resolv_monitor = if follow_resolv_conf {
+        add_resolv_conf(&mut bw, &instance_dir)
+    } else {
+        None
+    };
 
     let mut kf = KeyFile::new();
     kf.set_string("Application", "name", &app_id);
@@ -3610,6 +3631,7 @@ fn prepare_full(
                 inherit: fin.inherit,
                 noinherit: fin.noinherit,
                 locks,
+                monitor: resolv_monitor,
                 pid_file: Some(format!("{}/pid", instance_dir)),
                 notify: r.notify_fd.take().map(|fd| (fd, instance_id.clone())),
                 cleanup: eph_dir.iter().map(|e| e.backing.clone()).collect(),
@@ -3645,6 +3667,7 @@ fn prepare_full(
             inherit: fin.inherit,
             noinherit: fin.noinherit,
             locks,
+            monitor: resolv_monitor,
             pid_file: Some(format!("{}/pid", instance_dir)),
             notify: None,
             cleanup,
@@ -4690,6 +4713,32 @@ fn add_store_bind(bw: &mut Bwrap, p: &str, all: &BTreeSet<String>) {
         return;
     }
     bw.add(&["--ro-bind", p, p]);
+}
+
+/// [+] `/etc/resolv.conf` without flatpak-session-helper: a link to a copy
+/// that the launcher updates while the sandbox runs (monitor.rs). Without
+/// the monitor it is the file itself.
+fn add_resolv_conf(bw: &mut Bwrap, instance_dir: &str) -> Option<monitor::Monitor> {
+    let dir = format!("{}-private/{}", instance_dir, monitor::DIR_NAME);
+    let m = (!bw.dry).then(|| monitor::Monitor::new(monitor::RESOLV_CONF, &dir));
+    let m = match m.transpose() {
+        Ok(m) => m,
+        Err(e) => {
+            crate::warn(&format!(
+                "the app will not see later changes of {}: {}: {}",
+                monitor::RESOLV_CONF,
+                dir,
+                e
+            ));
+            if util::exists(monitor::RESOLV_CONF) {
+                bw.add(&["--ro-bind", monitor::RESOLV_CONF, monitor::RESOLV_CONF]);
+            }
+            return None;
+        }
+    };
+    bw.add(&["--ro-bind", &dir, "/run/host/monitor"]);
+    bw.add(&["--symlink", "/run/host/monitor/resolv.conf", monitor::RESOLV_CONF]);
+    m
 }
 
 /// Refuse a command line that bwrap would refuse (bwrap::MAX_ARGS), and

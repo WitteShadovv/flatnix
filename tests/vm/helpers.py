@@ -738,7 +738,15 @@ def check_bwrap_argv(
         inst = re.fullmatch(rf"{re.escape(RUNTIME)}/\.flatpak/(\d+|\{{instance-id\}})", src)
         if inst or under(dst, "/run/flatpak/.flatpak"):
             check(o == "--ro-bind", f"instance dir must be --ro-bind: {where} (§6.3 D)")
-        if under(src, f"{RUNTIME}/.flatpak") and not inst:
+        # [+] without flatpak-session-helper: the launcher's copy of resolv.conf
+        monitor = (
+            o == "--ro-bind"
+            and dst == "/run/host/monitor"
+            and re.fullmatch(
+                rf"{re.escape(RUNTIME)}/\.flatpak/(\d+|\{{instance-id\}})-private/monitor", src
+            )
+        )
+        if under(src, f"{RUNTIME}/.flatpak") and not inst and not monitor:
             ok = re.fullmatch(
                 rf"{re.escape(RUNTIME)}/\.flatpak/{re.escape(app_id)}/(xdg-run|tmp|\.ref)", src
             )

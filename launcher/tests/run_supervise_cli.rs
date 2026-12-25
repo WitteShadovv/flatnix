@@ -547,3 +547,26 @@ fn nested_persist_is_mounted() {
     );
     assert!(!exists(&e.p("home/.java")), "created in the real home");
 }
+
+/// Without flatpak-session-helper `/etc/resolv.conf` is a link into a
+/// directory that holds the launcher's copy.
+#[test]
+fn resolv_conf_is_a_link_to_a_copy() {
+    let Some(e) = Env::new("resolv") else { return };
+    let args = e.bwrap_args();
+    let link = ["--symlink", "/run/host/monitor/resolv.conf", "/etc/resolv.conf"];
+    assert!(args.windows(3).any(|w| w == link), "{:?}", args);
+    let dir = &args
+        .windows(3)
+        .find(|w| w[0] == "--ro-bind" && w[2] == "/run/host/monitor")
+        .expect("no monitor directory")[1];
+    assert!(
+        dir.starts_with(&e.p("rt/.flatpak/")) && dir.ends_with("-private/monitor"),
+        "{}",
+        dir
+    );
+    assert_eq!(
+        std::fs::read(format!("{}/resolv.conf", dir)).ok(),
+        std::fs::read("/etc/resolv.conf").ok()
+    );
+}
