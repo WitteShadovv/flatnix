@@ -445,24 +445,27 @@ fn a_script_keeps_the_terminal_next_to_an_app() {
 }
 
 /// An app may catch SIGTTIN, clean up and then stop only itself. It has to be
-/// continued after that.
+/// continued after that, also when the cleaning up takes a while.
 #[test]
 fn an_app_that_stops_itself_is_continued() {
-    let Some(mut e) = Env::new("self-stop") else { return };
-    let app = format!(
-        "trap 'trap - TTIN; {} 0.005; kill -TTIN $$' TTIN
-        read x </dev/tty || read x </dev/tty
-        echo \"$x\"",
-        which("sleep")
-    );
-    std::fs::write(e.p("app"), app).unwrap();
-    e.bwrap(&format!("{} {}; {}", which("bash"), e.p("app"), e.wait_go()));
-    let (m, leader) = e.on_tty(&format!("$RUN | cat >{}; read z", e.p("read")));
-    wait_until("the app did not get the terminal", || foreground(&m) != leader);
-    type_in(&m, "key\n");
-    wait_until("the app got no key", || has(&e.p("read"), "key\n"));
-    std::fs::write(e.p("go"), "").unwrap();
-    type_in(&m, "end\n");
+    for (name, seconds) in [("self-stop", "0.005"), ("self-stop-late", "0.4")] {
+        let Some(mut e) = Env::new(name) else { return };
+        let app = format!(
+            "trap 'trap - TTIN; {} {}; kill -TTIN $$' TTIN
+            read x </dev/tty || read x </dev/tty
+            echo \"$x\"",
+            which("sleep"),
+            seconds
+        );
+        std::fs::write(e.p("app"), app).unwrap();
+        e.bwrap(&format!("{} {}; {}", which("bash"), e.p("app"), e.wait_go()));
+        let (m, leader) = e.on_tty(&format!("$RUN | cat >{}; read z", e.p("read")));
+        wait_until("the app did not get the terminal", || foreground(&m) != leader);
+        type_in(&m, "key\n");
+        wait_until("the app got no key", || has(&e.p("read"), "key\n"));
+        std::fs::write(e.p("go"), "").unwrap();
+        type_in(&m, "end\n");
+    }
 }
 
 /// In a PID namespace the launcher cannot see its own process group. In the
