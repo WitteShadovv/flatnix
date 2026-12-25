@@ -1491,6 +1491,15 @@ class Plan:
             return None
         return SELF if root in self.self_roots else root
 
+    def program_owner(self, path):
+        """owner_of the program an Exec names. It may be missing. A package
+        that is not in the closure can own nothing: the text can be a
+        misspelt store path."""
+        if os.path.exists(path):
+            return self.owner_of(path)
+        root = store_root(path)
+        return root if not self.graph or root in self.graph else None
+
     def _listdir(self, d):
         try:
             return sorted(os.listdir(d))
@@ -1962,9 +1971,7 @@ class Plan:
                     it.exec_path = tgt
                     it.exec_env = env_assignments(argv)
                     if tgt:
-                        it.exec_owner = (
-                            self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
-                        )
+                        it.exec_owner = self.program_owner(tgt)
                 except ExecParseError as e:
                     log(f"{it.rel}: {e}")
             it.qualifies = (
@@ -1984,9 +1991,7 @@ class Plan:
                     if ex:
                         _prog, tgt = self.exec_target(parse_exec(ex))
                         if tgt:
-                            it.exec_owner = (
-                                self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
-                            )
+                            it.exec_owner = self.program_owner(tgt)
                 except (OSError, UnicodeDecodeError, ExecParseError) as e:
                     log(f"{it.rel}: {e}")
             elif it.kind == "launchfile":
@@ -2005,9 +2010,7 @@ class Plan:
                     except ExecParseError:
                         continue
                     if tgt:
-                        it.exec_owners.add(
-                            self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
-                        )
+                        it.exec_owners.add(self.program_owner(tgt))
             elif it.kind == "unit":
                 try:
                     # newline="": a "\r" counts as a change (rewrite_unit)
@@ -2871,7 +2874,7 @@ class Plan:
         lines = self.exec_evidence(it.kf)
         why = [f"entry of {trusted}"] if trusted else []
         if tgt and tgt.startswith(STORE + "/"):
-            root = self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
+            root = self.program_owner(tgt)
             if root in (None, SELF):
                 return ("default",)
             starts = f"Exec starts {comp_mod.short(tgt)}"
@@ -3035,7 +3038,7 @@ class Plan:
                 g.evidence += [e for e in ev if e not in g.evidence]
                 tgt = it.exec_path
                 if tgt and tgt.startswith(STORE + "/"):
-                    root = self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
+                    root = self.program_owner(tgt)
                     if root not in (None, SELF) and store_name(root) not in g.launcher_targets:
                         g.launcher_targets.append(store_name(root))
             else:

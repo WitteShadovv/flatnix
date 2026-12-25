@@ -795,7 +795,8 @@ class AnyBytes(Build):
         app = (self.pkg + "/bin/app").encode()
         values = [app + b"\0", app + b"\0/x", b"app\0", app + b"/\0", b"\0", app + b" \xff"]
         values += [app[:-4] + b"\xff", app + b" \xed\xa0\x80", b"env \0=x app", app + b"\\"]
-        values.append(self.pkg.encode() + b"\x1b/bin/app")  # not a store path
+        # not a store path, and one that does not exist
+        values += [self.pkg.encode() + end + b"/bin/app" for end in (b"\x1b", b"0")]
         texts = [self.entry(v) for v in values]
         for v in ("\\u0000", "\\ud800", "/\\u0000", "x\\udce9", "\0", "/x" * 5000):
             texts.append(b'{"path": "%s%s"}' % (app, v.encode()))
