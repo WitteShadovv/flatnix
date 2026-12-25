@@ -158,18 +158,30 @@ def files_below(top):
     """(path below `top`, path) of every file. Links to directories are
     followed, but not out of the store (check_link reports those) and not into
     a directory that holds the link."""
-    stack, n = [("", top, ())], 0
+    if not os.path.isdir(top):
+        yield "", top
+        return
+    # (path below `top` and "/", path, real path, the real paths above it)
+    stack, n = [("", top, os.path.realpath(top), ())], 0
     while stack:
-        rel, path, above = stack.pop()
-        n += 1
+        rel, path, real, above = stack.pop()
+        if real in above or not store_root(real):
+            continue
+        above = (*above, real)
+        with os.scandir(path) as it:
+            entries = list(it)
+        n += len(entries)
         if n > MAX_FILES:
             raise ValueError("too many files")
-        real = os.path.realpath(path)
-        if not os.path.isdir(path):
-            yield rel, path
-        elif real not in above and store_root(real):
-            for name in sorted(os.listdir(path), reverse=True):
-                stack.append((f"{rel}/{name}".lstrip("/"), f"{path}/{name}", (*above, real)))
+        for e in entries:
+            # only a link needs a look at where it leads: a package can have
+            # a hundred thousand files
+            if e.is_symlink() and os.path.isdir(e.path):
+                stack.append((f"{rel}{e.name}/", e.path, os.path.realpath(e.path), above))
+            elif e.is_dir(follow_symlinks=False):
+                stack.append((f"{rel}{e.name}/", e.path, f"{real}/{e.name}", above))
+            else:
+                yield rel + e.name, e.path
 
 
 class Check:
@@ -179,6 +191,7 @@ class Check:
         self.outs = list(attrs["outputs"].values())
         self.propagated = spec.get("propagated") or []
         self.starts, self.findings = [], []
+        self.real_dirs = {}  # real_target()
         self.where = ""
         # Only files that this build wrote (`written`). A link may lead to a
         # file of that name in the package.
@@ -203,7 +216,9 @@ class Check:
                 self.listed_entries.update(("applications", i) for i in g["desktopFiles"])
                 self.listed_entries.update(("autostart", i) for i in g["autostart"])
         originals = [os.path.realpath(o) for o in spec["package"]["outputs"].values()]
-        self.listed_packages -= {store_root(o) for o in originals}
+        if not any(g.get("passthrough") for g in manifest["groups"]):
+            # the package itself is on the list only along with an app of it
+            self.listed_packages -= {store_root(o) for o in originals}
         for o in (*self.outs, *self.listed_packages):
             for p in self.written(o, ".closure"):
                 self.roots.update(self.read(p).split())
@@ -341,60 +356,88 @@ class Check:
 
     def check_file(self, rel, path):
         """Find the reader of file `rel`, and check it as that reader sees it."""
+        try:
+            what, check = self.reader(rel, path)
+        except OSError:
+            if store_root(os.path.realpath(path)) not in self.listed_packages:
+                raise
+            return
+        if not what:
+            return
+        root = store_root(os.path.realpath(path))
+        if root in self.listed_packages or not check:
+            self.starts.append((self.where, what, "unsandboxed, on the list"))
+            self.roots.add(root)
+        else:
+            check(path)
+
+    def reader(self, rel, path):
+        """(what file `rel` is, the method that checks it). (None, None) if
+        nothing is started from it. No method: it is on the list."""
         top, *dirs = rel.split("/")
         name = dirs.pop() if dirs else top
-        if store_root(os.path.realpath(path)) in self.listed_packages:
-            return
         listed_id = None
         if rel.startswith("share/applications/"):
             listed_id = ("applications", rel.split("/", 2)[2].replace("/", "-"))
         elif dirs[-1:] == ["autostart"]:
             listed_id = ("autostart", name)
         if NATIVE_HOST.match(rel):
-            self.check_native_host(path)
-        elif m := SYSTEMD.match(rel):
+            return "native messaging host", self.check_native_host
+        if m := SYSTEMD.match(rel):
             if rel in self.listed_units:
-                self.starts.append((self.where, "system unit", "unsandboxed, on the list"))
-                self.roots.add(store_root(os.path.realpath(path)))
-            elif m[1] in ("user", "system"):
-                self.check_unit(path)
-            elif m[1].endswith("-generators") or m[1] in ("system-sleep", "system-shutdown"):
-                self.check_program(path)
-        elif top not in ("etc", "share") or (top == "share" and dirs[:1] and dirs[0] in DATA):
-            return
-        elif listed_id in self.listed_entries:
-            self.starts.append((self.where, "entry", "unsandboxed, on the list"))
-            self.roots.add(store_root(os.path.realpath(path)))
-        elif name.endswith(MIME_LISTS):
-            self.check_mime_list(path)
-        elif top == "share" and dirs[:1] == ["dbus-1"] and name.endswith(".service"):
-            self.check_key_file(path, by_shell=False)
-        elif listed_id and name.endswith(".desktop"):
-            self.check_key_file(path)
-        else:
-            # thumbnailers, service menus, sessions and formats still to come
-            with open(path, "rb") as f:
-                data = f.read()
-            # An app's archive. GLib reads no file that does not start with a
-            # group. KDE does, but only *.desktop. The search takes seconds in
-            # a large file, so this comes first.
-            if (
-                b"\0" in data
-                and not name.endswith(".desktop")
-                and not re.match(rb"(?:[ \t\r]*(?:#[^\n]*)?\n)*[ \t\r]*\[", data)
-            ):
-                return
-            if b"exec" in data.lower() and re.search(
-                rb"(?mi)^[ \t]*(Try)?Exec(\[.*\])?[ \t]*=", data
-            ):
-                self.check_key_file(path)
+                return "system unit", None
+            if m[1] in ("user", "system"):
+                return m[1] + " unit", self.check_unit
+            if m[1].endswith("-generators") or m[1] in ("system-sleep", "system-shutdown"):
+                return "program", self.check_program
+            return None, None
+        if top not in ("etc", "share") or (top == "share" and dirs[:1] and dirs[0] in DATA):
+            return None, None
+        if listed_id in self.listed_entries:
+            return "entry", None
+        if name.endswith(MIME_LISTS):
+            return "list of default applications", self.check_mime_list
+        if top == "share" and dirs[:1] == ["dbus-1"] and name.endswith(".service"):
+            return "D-Bus service", lambda p: self.check_key_file(p, by_shell=False)
+        if listed_id and name.endswith(".desktop") or self.has_exec(name, path):
+            return "entry", self.check_key_file
+        return None, None
+
+    @staticmethod
+    def has_exec(name, path):
+        """Whether a file has an Exec line: thumbnailers, service menus,
+        sessions and formats still to come."""
+        with open(path, "rb") as f:
+            data = f.read()
+        # An app's archive. GLib reads no file that does not start with a
+        # group. KDE does, but only *.desktop. The search takes seconds in
+        # a large file, so this comes first.
+        if (
+            b"\0" in data
+            and not name.endswith(".desktop")
+            and not re.match(rb"(?:[ \t\r]*(?:#[^\n]*)?\n)*[ \t\r]*\[", data)
+        ):
+            return False
+        return b"exec" in data.lower() and bool(
+            re.search(rb"(?mi)^[ \t]*(Try)?Exec(\[.*\])?[ \t]*=", data)
+        )
+
+    def real_target(self, target):
+        """os.path.realpath of an absolute path, which resolves the directory
+        only once for all its files."""
+        d, name = os.path.split(target)
+        if d not in self.real_dirs:
+            self.real_dirs[d] = os.path.realpath(d)
+        real = f"{self.real_dirs[d]}/{name}"
+        return os.path.realpath(target) if name in ("", ".", "..") or os.path.islink(real) else real
 
     def check_link(self, path):
-        real = os.path.realpath(path)
-        if store_root(os.readlink(path)) in self.listed_packages:
+        target = os.readlink(path)
+        if store_root(target) in self.listed_packages:
             return
+        real = self.real_target(target) if target.startswith(STORE) else os.path.realpath(path)
         if not os.path.exists(path):
-            self.finding(f"is a link that leads nowhere ({os.readlink(path)})")
+            self.finding(f"is a link that leads nowhere ({target})")
         elif store_root(real) is None:
             self.finding(f"is a link out of the store ({real})")
         elif store_root(real) not in self.roots:

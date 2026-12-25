@@ -450,6 +450,68 @@ class BuilderOutput(Build):
         self.manifest["systemUnits"].remove(rel)
         self.assertEqual([f.split(":")[0] for f in self.check()], [rel])
 
+    def test_a_member_on_the_list(self):
+        """The files of a package that stays as a whole are in the list of
+        ways to start, by the reader that finds them."""
+        files = {
+            SYSTEM + "/t.service": f"[Service]\nExecStart={self.dep}/libexec/t\n",
+            "lib/systemd/system-shutdown/t": "#!/bin/sh\n",
+            "etc/xdg/autostart/t.desktop": "[Desktop Entry]\nType=Application\nExec=/x/t\n",
+            "lib/mozilla/native-messaging-hosts/t.json": '{"path": "/x"}',
+            "share/thumbnailers/t.thumbnailer": "[Thumbnailer Entry]\nExec=t\n",
+        }
+        data = {"share/t/data": "none\n", "share/doc/t.desktop": "[X]\nExec=t\n"}
+        for rel, text in (files | data).items():
+            self.link(f"{self.pkg}/{rel}", self.put(f"{self.dep}/{rel}", text, 0o755))
+        self.link(self.dep + "/share/t2/gone", "none")
+        self.link(self.pkg + "/share/t2", self.dep + "/share/t2")
+        self.build()
+        self.assertEqual([m["package"] for m in self.manifest["unwrappedMembers"]], [self.dep])
+        self.assertEqual(self.check(), [])
+        listed = [w for w, _what, v in self.starts if v == "unsandboxed, on the list"]
+        self.assertEqual(sorted(listed), sorted(files))
+        self.manifest["unwrappedMembers"] = []
+        found = {f.split(":")[0] for f in self.check()}
+        self.assertEqual(found, {*files, "share/t2/gone"})
+
+    def test_a_package_whose_own_app_is_off(self):
+        """apps.<name>.enable = false for the app of a joined package, while
+        the app of another member stays sandboxed."""
+        rel = "share/applications/org.example.Other.desktop"
+        text = "[Desktop Entry]\nType=Application\nName=O\nExec=x\n"
+        self.link(f"{self.pkg}/{rel}", self.put(f"{self.dep}/{rel}", text))
+        self.link(self.pkg + "/bin/x", self.dep + "/bin/x")
+        files = {
+            SYSTEM + "/d.service": "[Service]\nExecStart=/bin/sh\n",
+            "lib/systemd/user/d.service": "[Service]\nExecStart=/bin/sh\n",
+            "lib/systemd/system-shutdown/h": "#!/bin/sh\n",
+            "lib/mozilla/native-messaging-hosts/h.json": '{"path": "/bin/sh"}',
+        }
+        for f, text in files.items():
+            self.put(f"{self.pkg}/{f}", text, 0o755)
+        self.build(overrides={"app": {"enable": False}})
+        self.assertEqual([m["package"] for m in self.manifest["unwrappedMembers"]], [self.pkg])
+        self.assertEqual(self.check(), [])
+        for f in files:
+            self.assertIn((f, "unsandboxed, on the list"), {(w, v) for w, _k, v in self.starts})
+        self.assertIn(("bin/x", "program", "sandboxed"), self.starts)
+        # the package itself is on the list only along with an app of it
+        for g in self.manifest["groups"]:
+            g.pop("passthrough", None)
+        self.assertTrue(set(files) <= {f.split(":")[0] for f in self.check()})
+
+    def test_many_files(self):
+        """The time for a file that nothing starts is short: no link is
+        resolved for it."""
+        for i in range(500):
+            self.put(f"{self.pkg}/lib/app/{i % 5}/{i}.js", "x")
+        self.build()
+        for d in ("lib", "lib/app"):  # as real files, not one link
+            self.assertTrue(os.path.isdir(f"{self.out}/{d}"))
+        with mock.patch.object(os.path, "realpath", side_effect=os.path.realpath) as real:
+            self.assertEqual(self.check(), [])
+        self.assertLess(real.call_count, 100)
+
     def test_a_package_left_alone(self):
         os.unlink(self.pkg + "/share/applications/org.example.App.desktop")
         self.assertEqual(self.build()["decision"], "passthrough")
