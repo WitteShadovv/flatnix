@@ -560,7 +560,7 @@ fn parse_filesystem_flags(filesystem: &str, negated: bool, strict: bool) -> Resu
             "" => {}
             other if strict => {
                 return Err(fail(format!(
-                    "Unexpected filesystem suffix \":{}\" in {:?} (valid: :ro, :rw, :create; :reset with \
+                    "Unexpected filesystem suffix \":{}\" in {:?} (valid: :ro, :rw, :create, and :reset with \
                      --nofilesystem=host)",
                     other, filesystem
                 )));

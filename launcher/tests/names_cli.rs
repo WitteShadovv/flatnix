@@ -159,7 +159,7 @@ fn a_name_of_two_apps_is_refused_with_both_ids() {
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     let err = stderr(&o);
     assert!(err.contains(APP) && err.contains(OTHER), "{}", err);
-    assert!(err.contains("give the app ID"), "{}", err);
+    assert!(err.contains("Give the app ID"), "{}", err);
 }
 
 #[test]

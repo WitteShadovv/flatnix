@@ -22,7 +22,8 @@
 #
 # Not a configuration for a real machine: the password is public, and the
 # session logs in without one. To make it yours, start from the template
-# (`nix flake init -t github:WitteShadovv/flatnix`, README "Try it in a VM").
+# (`nix flake init -t github:WitteShadovv/flatnix`, docs/faq.md
+# "How do I start a new system with flatnix?").
 #
 # What it takes, on x86_64 or aarch64 Linux with Nix (not macOS):
 # - flakes: without them in your nix.conf, run
@@ -43,10 +44,10 @@
 # - The VM writes its changes to $TMPDIR (/tmp by default, which may be in
 #   RAM): a few hundred MB for a short try.
 #
-# aarch64: built by CI, but not booted by anyone yet.
+# aarch64: CI builds it but boots only the x86_64 one.
 { lib, pkgs, ... }:
 let
-  # The commands are README.md's, from one file: the vm-try VM test runs
+  # The commands are examples/README.md's, from one file: the vm-try VM test runs
   # them as they are printed here and checks the output they show.
   welcome = ''
 
@@ -104,7 +105,7 @@ in
       mkdir -p ~/.config/sway
       sed s/Mod4/Mod1/ /etc/sway/config > ~/.config/sway/config
       WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 sway
-      echo "sway stopped; type sway to start it again"
+      echo "sway stopped. Type sway to start it again."
     fi
   '';
   environment.etc."sway/config.d/flatnix-demo.conf".text = ''

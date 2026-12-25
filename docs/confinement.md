@@ -1,158 +1,154 @@
 # How confined are the apps?
 
-What flatnix's sandbox lets Flathub's most installed apps reach: the
-network, the home directory and the host's files, host sockets, devices,
-bus names, and what the report says about each app. The figures cover
-the 100 apps of the [app matrix](app-matrix.md), with the default
-settings and with `strictness = "narrowed"`
-([security-tradeoffs.md 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
+This page shows what Flathub's most installed apps can reach in flatnix's
+sandbox. It covers the network, the home directory, the host's files, host
+sockets, devices and bus names. It also shows what the report says about each
+app. The figures cover the 100 apps of the [app matrix](app-matrix.md), with
+the default settings and with `strictness = "narrowed"` ([security-tradeoffs.md
+4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
 
-The figures are static. They are read from the profiles that flatnix
-generates for each app and from the report of a configuration with only
-those apps. No app is started. A grant says what an app can reach, not
-what it uses.
+The figures come from the profiles that flatnix generates for each app and from
+the report of a configuration with only those apps. No app is started. A grant
+says what an app can reach. It does not say what the app uses.
 
 ## Summary
 
-Rounded; the tables at the end have the exact counts. "Measured" are the
-apps that flatnix sandboxes by default and whose wrapper built: about 80 of
-the 100.
+The numbers here are rounded. The tables at the end have the exact counts.
+"Measured" are the apps that flatnix sandboxes by default and whose wrapper
+built, 80 of the 100.
 
-- **Not every app is sandboxed.** 80 of the 100 were measured, all sandboxed.
-  7 are left unsandboxed by flatnix's defaults: FHS launchers (Bottles, Heroic,
-  Lutris), editors used as development tools (Visual Studio Code,
-  VSCodium), a system tool (LACT), and one package the wrapper build
-  passes through (Resources). Each reason is in
-  [`lib/data/excludes.json`](../lib/data/excludes.json) or the build log.
-  For the other 13 it is unknown: they were not measured, because they
-  have no nixpkgs package (7), no window of their own (4), or a build
-  that failed (2).
-- **Most apps have the network.** About 85 % of the measured apps share
-  the host's network, as under Flatpak. None runs in a private network
-  namespace, because `apps.<name>.network` is off by default
+- **Some apps are not sandboxed.** The defaults leave 7 unsandboxed: FHS
+  launchers (Bottles, Heroic, Lutris), editors used as development tools
+  (Visual Studio Code, VSCodium), a system tool (LACT) and Resources. The
+  wrapper build passes that last package through. Each reason is in
+  [`lib/data/excludes.json`](../lib/data/excludes.json) or the build log. The
+  other 13 were not measured. They have no nixpkgs package (7), no window of
+  their own (4) or a build that failed (2).
+- **Most apps have the network.** About 85 % of the measured apps share the
+  host's network, as under Flatpak. None runs in a private network namespace,
+  because `apps.<name>.network` is off by default
   ([security-tradeoffs.md 6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta)).
-- **Two in five measured apps get the whole home directory or more.**
-  32 of the 80 measured apps (40 %) get `home` or `host`, most of them
-  writable. About 20 get the whole host, and the
-  report marks each of them `CHECK: not meaningfully sandboxed`: through
-  `/run/host/root` they reach the raw session bus and other sockets in the
-  runtime directory
+- **Two in five measured apps get the whole home directory or more.** 32 of the
+  80 (40 %) get `home` or `host`, most of them writable. About 20 get the whole
+  host. The report marks each of those `CHECK: not meaningfully sandboxed`.
+  Through `/run/host/root` they reach the raw session bus and other sockets in
+  the runtime directory
   ([security-tradeoffs.md 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)).
-- **A few apps lose their broad grants for an unconfirmed app ID.** 4
-  measured apps match their Flathub entry through two of the package's
-  signals but not the three that its broad grants need
-  ([security-tradeoffs.md 4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)):
-  3 lose `host` (one of them read-only) and 3 `devices=all`, which
-  becomes `dri`. Each gets a `CHECK` with the `apps.<name>.appId` line
+- **A few apps lose their broad grants for an unconfirmed app ID.** 4 measured
+  apps match their Flathub entry through two of the package's signals. The
+  broad grants need three ([security-tradeoffs.md
+  4.11](security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
+  Of these, 3 lose `host` (one of them read-only) and 3 lose `devices=all`,
+  which becomes `dri`. Each gets a `CHECK` with the `apps.<name>.appId` line
   that gives them back.
-- **`strictness = "narrowed"` removes these grants.** With it, no
-  measured app keeps the whole host or `home`. About two in five measured
-  apps get `xdg-documents` and `xdg-download` instead. Two of them, PDF
-  Arranger and Gear Lever, are Python GTK apps, which show the
-  FileChooser portal's client code through the GObject introspection
-  typelibs they load. The figures do not say whether those apps still
-  work as before. The app matrix's narrowed run only shows that an app
-  starts and shows its window; an app that manages files in a fixed
-  folder of the home directory loses that folder.
-- **Few apps reach no files.** About 1 in 10 measured apps has no grant
-  in the home directory and none of the host's (`host`, `host-os`,
-  `host-etc`) beyond its own data in `~/.var/app`. Only a handful have
-  neither the network nor the whole home directory (4 by default, 11 with
-  `narrowed`).
-- **X11.** About 1 in 8 measured apps keeps X11 on a Wayland session:
-  apps that declare no Wayland support, and two whose programs need X11.
-  Each gets a report `NOTE`, and all of them have the network too. The others get X11 only on a session without Wayland
+- **`strictness = "narrowed"` removes these grants.** With it, no measured app
+  keeps the whole host or `home`. About two in five get `xdg-documents` and
+  `xdg-download` instead. An app that manages files in a fixed folder of the
+  home directory loses that folder. The figures do not say whether the apps
+  still work as before. The app matrix's narrowed run only shows that an app
+  starts and shows its window. Two of the narrowed apps, PDF Arranger and Gear
+  Lever, are Python GTK apps. They show the FileChooser portal's client code
+  through the GObject introspection typelibs they load.
+- **Few apps reach no files.** About 1 in 10 measured apps has only its own
+  data in `~/.var/app`. It has no other grant in the home directory and none of
+  the host's (`host`, `host-os`, `host-etc`). Only a few have neither the
+  network nor the whole home directory (4 by default, 11 with `narrowed`).
+- **X11.** About 1 in 8 measured apps keeps X11 on a Wayland session. These
+  apps declare no Wayland support, except two whose programs need X11. Each
+  gets a report `NOTE`, and all of them have the network too. The others get
+  X11 only on a session without Wayland
   ([wayland-only.md 2](wayland-only.md#2-x11-policy)).
-- **Sockets and devices.** About two thirds reach PulseAudio, about 1 in 6
-  the PipeWire socket, about 1 in 8 the printing (CUPS) and smart-card
-  (PC/SC) sockets, and 2 apps the SSH agent. About half get every
-  device node (`devices=all`, as under Flatpak); most others get only the
-  GPU (`dri`), 2 the GPU and input devices, and 1 no device.
-- **Bus names.** About three quarters talk to a session bus name beyond
-  their own app ID (notifications, the tray, screen savers, media
-  players), and about a third to a system bus name. No app gets the raw
-  session or system bus.
+- **Sockets.** About two thirds reach PulseAudio, about 1 in 6 the PipeWire
+  socket, and about 1 in 8 the printing (CUPS) and smart-card (PC/SC) sockets.
+  2 apps reach the SSH agent.
+- **Devices.** About half get every device node (`devices=all`, as under
+  Flatpak). Most others get only the GPU (`dri`), 2 the GPU and input devices,
+  and 1 no device.
+- **Bus names.** About three quarters talk to a session bus name beyond their
+  own app ID, such as notifications, the tray, screen savers or media players.
+  About a third talk to a system bus name. No app gets the raw session or
+  system bus.
 - **Host-escape grants.** Flathub declares one for about a quarter of the
-  measured apps: most often `org.freedesktop.Flatpak`, which runs commands
-  on the host, then folders where a written file starts a program outside
-  the sandbox (desktop entries, shell start-up files, browsers'
-  native-messaging hosts). flatnix does not apply them
-  ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
-- **The report.** About 55 % of the measured apps have at least one
-  `CHECK` line (about 40 % with `narrowed`), and about 1 in 5 has neither
-  a `CHECK` nor a `NOTE`.
+  measured apps. The most common is `org.freedesktop.Flatpak`, which runs
+  commands on the host. Next come folders where a written file starts a program
+  outside the sandbox, such as desktop entries, shell start-up files and
+  browsers' native-messaging hosts. These grants are not applied
+  ([security-tradeoffs.md
+  4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
+- **The report.** About 55 % of the measured apps have at least one `CHECK` line
+  (about 40 % with `narrowed`). About 1 in 5 has neither a `CHECK` nor a
+  `NOTE`.
 
 ## What is counted
 
 Each sandboxed app is counted once, by the profile of its own group (the
 group with its Flathub ID).
 
-- **Network**: `shared=network`. "In a private namespace": the profile's
+- **Network**: `shared=network`. "In a private namespace" is the profile's
   `options.network` (`no-loopback`, `no-lan`).
 - **Files**: the profile's filesystem grants after flatnix's filters, plus
-  `extraBinds`, by kind: the whole host (`host`, `host-root`), the host's
-  system directories (`host-os`, `host-etc`), the whole home directory
-  (`home`), part of it (`xdg-*` other than `xdg-run`, `~/...`), the
-  runtime directory (`xdg-run/...`) and other paths (`/media`, `/tmp`,
-  ...). Hidden paths (`!path`) are not grants. A grant without `:ro` is
-  writable. The app's own data directory `~/.var/app/<id>`, which every
-  app gets, is not counted; an explicit grant of it in the app's Flathub
-  entry is. Absolute paths of home directories (`/home`, `/var/home`,
-  `/home/<user>`) count as the whole home directory, paths below them as
-  part of it.
+  `extraBinds`, by kind:
+  - the whole host (`host`, `host-root`)
+  - the host's system directories (`host-os`, `host-etc`)
+  - the whole home directory (`home`), also as an absolute path (`/home`,
+    `/var/home`, `/home/<user>`)
+  - part of it (`xdg-*` other than `xdg-run`, `~/...`), also as an absolute
+    path
+  - the runtime directory (`xdg-run/...`)
+  - other paths (`/media`, `/tmp`, ...)
+
+  A grant without `:ro` is writable. Hidden paths (`!path`) are not grants.
+  Every app gets its own data directory `~/.var/app/<id>`, so that is not
+  counted. An explicit grant of it in the app's Flathub entry is.
 - **Conditional grants** (`if:<perm>:<condition>`) are evaluated as the
   launcher evaluates them on a Wayland session: `has-input-device`,
-  `has-usb-device` and `has-wayland` are true, `false` is false, and a
-  grant that depends on `has-usb-portal` is counted as granted.
+  `has-usb-device` and `has-wayland` are true, and `false` is false. A grant
+  that depends on `has-usb-portal` is counted as granted.
 - **Sockets**: `pulseaudio`, `ssh-auth`, `gpg-agent`, `cups`, `pcsc`,
   `session-bus` and `system-bus` as the profile grants them, and PipeWire
   when an `xdg-run/pipewire-0` grant is there. `x11` counts an app that
   gets X11 on a Wayland session too. An app with `fallback-x11` gets X11
   only without Wayland, also when it lists `x11` as well, as in Flatpak.
 - **Devices**: the profile's `devices`.
-- **Bus names**: names the app may talk to or own beyond its own app ID
-  and the names below it, which the D-Bus proxy lets every app own. `see`
-  is not counted. The portals are reachable for every app and not listed.
+- **Bus names**: names the app may talk to or own beyond its own app ID and the
+  names below it. The D-Bus proxy lets every app own those. `see` is not
+  counted. The portals are reachable for every app and not listed.
 - **Host-escape grants withheld**: grants of the app's Flathub entry that
   flatnix does not apply (`escapeGrantsDropped` in the manifest).
-- **Report**: the `CHECK` and `NOTE` lines of the app's row in the report
-  of a configuration that has only the measured apps, as `report.txt`
-  prints them. The tables group the lines by their words before the first
-  colon.
+- **Report**: the `CHECK` and `NOTE` lines of the app's row in the report, as
+  `report.txt` prints them. The configuration has only the measured apps. The
+  tables group the lines by their words before the first colon.
 
 ## Limits
 
-- **Grants, not use.** An app with the network may never use it, and an
-  app with `home` may open only the files the user picks. The figures
-  cannot tell these apart. What an app reaches through the portals (files
-  the user picks, the camera after a prompt) is not counted either.
-- **"Part of the home directory" is not always small.** It holds narrow
-  grants such as `xdg-download` next to wide ones: a writable
-  `~/.var/app` reaches every other Flatpak-style app's data, and
-  `xdg-config` or `xdg-data` reach other programs' settings and data.
+- **Grants, not use.** An app with the network may never use it, and an app with
+  `home` may open only the files the user picks. What an app reaches through the
+  portals is not counted either, such as files the user picks or the camera
+  after a prompt.
+- **"Part of the home directory" can be large.** `xdg-download` is a narrow
+  grant. But a writable `~/.var/app` reaches every other Flatpak-style app's
+  data, and `xdg-config` or `xdg-data` reach other programs' settings and data.
   The per-app tables list each grant.
-- **Not every name is a risk.** Talking to the notification service or
-  the tray is routine. The bus figures count names, not what the services
-  behind them allow.
-- **Flathub's permissions, applied as Flatpak applies them.** flatnix
-  takes the permissions from its snapshot of the Flathub database and
-  changes them only where its documented filters and policies do: the
-  host-escape grants, the X11 policy, the strict profile for unknown
-  apps, the broad grants of apps whose ID is not confirmed and, when set,
-  `narrowed`. Most figures therefore describe
-  Flathub's declarations. Another snapshot or another nixpkgs gives other
-  figures, which is why the generated part names both.
-- **One configuration.** The figures are those of the app matrix's
-  configuration: the flatnix module with its defaults, and Spawn wired. A
-  configuration with `apps.<name>` settings gets other profiles.
-- **Percentages are of the measured apps.** The 7 apps left unsandboxed
-  have no sandbox at all under the defaults, and the 13 not measured are
-  not in the totals.
-- **flatnix's own code.** The profiles and the report come from the same
-  code that builds the wrappers, so a mistake there would be repeated
-  here. The app matrix's sandbox checks look at running apps from outside
-  and are a separate test ([app-matrix.md 6](app-matrix.md#6-per-app-checks)).
-  No one outside the project has reviewed these figures.
+- **Many bus names are routine**, such as the notification service or the tray.
+  The bus figures count names. They do not show what the services behind them
+  allow.
+- **Most figures describe Flathub's declarations.** flatnix takes the
+  permissions from its snapshot of the Flathub database. It changes them only
+  through its documented filters and policies. These are the host-escape grants,
+  the X11 policy, the strict profile for unknown apps and the broad grants of
+  apps whose ID is not confirmed. `narrowed` comes on top when set. Another
+  snapshot or another nixpkgs gives other figures, so the generated part names
+  both.
+- **One configuration.** The figures are for the app matrix's configuration: the
+  flatnix module with its defaults, and Spawn wired. A configuration with
+  `apps.<name>` settings gets other profiles.
+- **Percentages are of the measured apps.** The 7 unsandboxed apps and the 13
+  that were not measured are not in the totals.
+- **flatnix's own code.** The profiles and the report come from the same code
+  that builds the wrappers, so a mistake there would be repeated here. The app
+  matrix's sandbox checks look at running apps from outside and are a separate
+  test ([app-matrix.md 6](app-matrix.md#6-per-app-checks)). No one outside the
+  project has reviewed these figures.
 
 ## Computing them again
 
@@ -161,16 +157,17 @@ just confinement                                   # all apps, rewrites the tabl
 scripts/app-matrix confinement --apps org.gnome.Loupe --out /tmp/c   # a few apps, no doc change
 ```
 
-`scripts/app-matrix confinement` evaluates the apps of
-`tests/apps/apps.json`, builds each wrapper under both settings, builds
-`appMatrix.reportFor` and `appMatrixNarrowed.reportFor` over the apps that
-were sandboxed ([app-matrix.md 3.1](app-matrix.md#31-the-vm-image-testsappsvmnix)),
-and counts. It writes `confinement.json` (every app's figures) and
-`confinement.md` to `--out`; `--doc` replaces the part of this file between
-the markers below. It needs no VM and no KVM, but it realises every
-app's closure, tens of GiB, and compiles the few apps that the binary
-cache does not have. The unit tests are `ConfinementTest` and
-`ConfinementCommandTest` in `tests/apps/test_appmatrix.py`.
+`scripts/app-matrix confinement` evaluates the apps of `tests/apps/apps.json`
+and builds each wrapper under both settings. It builds `appMatrix.reportFor`
+and `appMatrixNarrowed.reportFor` over the apps that were sandboxed
+([app-matrix.md 3.1](app-matrix.md#31-the-vm-image-testsappsvmnix)), and
+counts. It writes `confinement.json` (every app's figures) and `confinement.md`
+to `--out`. `--doc` replaces the part of this file between the markers below.
+
+It needs no VM and no KVM. It realises every app's closure, tens of GiB, and
+compiles the few apps that the binary cache does not have. The unit tests are
+`ConfinementTest` and `ConfinementCommandTest` in
+`tests/apps/test_appmatrix.py`.
 
 ## Results
 
@@ -210,8 +207,8 @@ Generated from flatnix `ea0e6bf480fd`, nixpkgs `a349d4b3ce42` and the Flathub da
 | socket `gpg-agent` | 0 (0 %) | 0 (0 %) |
 | socket `cups` | 10 (12 %) | 10 (12 %) |
 | socket `pcsc` | 10 (12 %) | 10 (12 %) |
-| the raw session bus as a socket grant (`session-bus`; `host` reaches it through `/run/host/root` anyway) | 0 (0 %) | 0 (0 %) |
-| the raw system bus as a socket grant (`system-bus`; `host` reaches it through `/run/host/root` anyway) | 0 (0 %) | 0 (0 %) |
+| the raw session bus as a socket grant (`session-bus`, which `host` reaches through `/run/host/root` anyway) | 0 (0 %) | 0 (0 %) |
+| the raw system bus as a socket grant (`system-bus`, which `host` reaches through `/run/host/root` anyway) | 0 (0 %) | 0 (0 %) |
 | device `all` | 39 (49 %) | 39 (49 %) |
 | device `dri` | 40 (50 %) | 40 (50 %) |
 | device `input` | 2 (2 %) | 2 (2 %) |
@@ -397,14 +394,14 @@ Not measured or not sandboxed:
 - Fcitx 5 (`org.fcitx.Fcitx5`): not measured: no-window: an input method daemon (nixpkgs fcitx5): it opens no window of its own
 - chiaki-ng (`io.github.streetpea.Chiaki4deck`): not measured: did not build (chiaki-ng-1.10.1)
 - Supermodel (`com.supermodel3.Supermodel`): not measured: no-window: a command-line arcade emulator (nixpkgs supermodel): it opens a window only for a ROM set given as an argument
-- Wine (`org.winehq.Wine`): not measured: no-window: a compatibility layer (nixpkgs wine): `wine` alone opens no window; a console application on Flathub
+- Wine (`org.winehq.Wine`): not measured: no-window: a compatibility layer (nixpkgs wine): `wine` alone opens no window, and it is a console application on Flathub
 - Resources (`net.nokyan.Resources`): not sandboxed: the wrapper build passed it through
 - Fightcade (`com.fightcade.Fightcade`): not measured: not-in-nixpkgs: no nixpkgs package
 - Sunshine (`dev.lizardbyte.app.Sunshine`): not measured: no-window: a game streaming server (nixpkgs sunshine) configured through a web interface: it opens no window
 - VSCodium (`com.vscodium.codium`): not sandboxed: builtin exclude: editor/IDE used as a CLI or development tool: needs host toolchains and files
 - PortProton (`ru.linux_gaming.PortProton`): not measured: not-in-nixpkgs: no nixpkgs package
 - Hidamari (`io.github.jeffshee.Hidamari`): not measured: not-in-nixpkgs: no nixpkgs package
-- Minecraft Launcher (`com.mojang.Minecraft`): not measured: not-in-nixpkgs: the nixpkgs launcher was removed (minecraft throws); Prism Launcher is tested instead under its own ID
+- Minecraft Launcher (`com.mojang.Minecraft`): not measured: not-in-nixpkgs: the nixpkgs launcher was removed (minecraft throws), so Prism Launcher is tested instead under its own ID
 - LACT (`io.github.ilya_zlobintsev.LACT`): not sandboxed: builtin exclude: system administration tool: needs host devices, polkit or the system bus
 
 ### Per app, `strictness = "narrowed"`: the apps that differ from the table above

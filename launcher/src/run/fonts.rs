@@ -94,7 +94,7 @@ pub fn profile_font_dirs(
         let Some(r) = realpath(p) else { continue };
         if crate::util::store_root(&r).is_none() {
             crate::debug(&format!(
-                "{} does not resolve into the store; its fonts are not used",
+                "{} does not resolve into the store. Its fonts are not used",
                 p
             ));
             continue;

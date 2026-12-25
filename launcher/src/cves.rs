@@ -44,7 +44,7 @@ pub const BROAD_FILESYSTEMS: &[&str] = &[
 /// cannot tell.
 pub const LIMITS: &str = "Matched by package name and version against the NVD feed (vulnix). Fixes that nixpkgs \
      applies without a version change show as false positives unless the patch is named after the \
-     CVE; code an app bundles (vendored libraries, binary apps) is not matched. See docs/cves.md.";
+     CVE. Code an app bundles (vendored libraries, binary apps) is not matched. See docs/cves.md.";
 
 /// What `flatnix cves` was asked for.
 #[derive(Debug, Default, PartialEq, Eq)]

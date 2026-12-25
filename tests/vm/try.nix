@@ -2,8 +2,8 @@
 #
 # vm-try: README.md's "Try it in a VM", as `nix run .#demo-vm` boots it
 # (examples/demo-vm/configuration.nix, on the template's system).
-#   * the commands are examples/demo-vm/commands.txt, which README.md
-#     shows verbatim (`just hygiene` checks that: a README-only change
+#   * the commands are examples/demo-vm/commands.txt, which
+#     examples/README.md shows verbatim (`just hygiene` checks that: a README-only change
 #     skips the VM tests) and the VM's welcome terminal prints;
 #   * the session starts by itself: getty logs `demo` in on tty1, sway
 #     starts, and its first window is the welcome terminal (foot);
@@ -11,7 +11,7 @@
 #     that terminal's shell, and exits 0; each output line commands.txt
 #     shows after it (`#   <line>`, or `#   <prefix> ...`) is in its output,
 #     and every line the launcher prints (`flatnix-run[...]`) is one of
-#     them, so that the README shows the launcher's own lines (such as the
+#     them, so that examples/README.md shows the launcher's own lines (such as the
 #     one-time first-start line);
 #   * the two apps started at the end (`gnome-calculator &`) open windows;
 #   * `demo` can use sudo with the password the welcome text gives.

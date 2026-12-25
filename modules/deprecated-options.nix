@@ -106,7 +106,7 @@ let
           description = "Deprecated, has no effect: ${e.message}";
         }
       );
-      config.warnings = lib.optional (lib.getAttrFromPath e.option options).isDefined "The option `${showOption e.option}' is deprecated and has no effect; a later release removes it. ${e.message}";
+      config.warnings = lib.optional (lib.getAttrFromPath e.option options).isDefined "The option `${showOption e.option}' is deprecated and has no effect. A later release removes it. ${e.message}";
     };
 in
 if unknownKinds != [ ] then

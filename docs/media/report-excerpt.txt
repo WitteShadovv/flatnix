@@ -1,27 +1,27 @@
 Spawn: on (flatnix-flatpak-portal.service)
-Flathub database: generated 2026-12-14T23:18:11Z (4199 apps); 5 days newer than 2026-12-09 (the date
+Flathub database: generated 2026-12-14T23:18:11Z (4199 apps). 5 days newer than 2026-12-09 (the date
   of the nixpkgs you build with)
 
 Summary: sandboxed 13 (11 need a look), not sandboxed 24, skipped 79 (no GUI entry)
 
 Legend:
-    wrapped      sandboxed by flatnix; the indented lines are its apps (app ID, how it was
+    wrapped      sandboxed by flatnix. The indented lines are its apps (app ID, how it was
                  matched, where its permissions come from)
-    passthrough  installed as it is, without a sandbox; the reason says why
+    passthrough  installed as it is, without a sandbox. The reason says why
     ...
 
 === Need a look ===
 (packages with CHECK or NOTE lines, unsandboxed desktop components, and errors)
 firefox-162.0                            wrapped
     org.mozilla.firefox                      method=alias       source=flathub
-        NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix; its
+        NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix. Its
           chroot and user/network/IPC namespaces are unavailable (as on Flathub) unless
           apps.<name>.allowUserNamespaces is set (docs/apps.md: Firefox-based browsers)
 thunderbird-162.0                        wrapped
     org.mozilla.thunderbird                  method=alias       source=flathub
         CHECK: host-escape grants not applied: ~/.gnupg; grant them with apps.<name>.permissions if
           intended
-        NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix; its
+        NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix. Its
           chroot and user/network/IPC namespaces are unavailable (as on Flathub) unless
           apps.<name>.allowUserNamespaces is set (docs/apps.md: Firefox-based browsers)
 libreoffice-26.8.3.1-wrapped             wrapped
@@ -29,7 +29,7 @@ libreoffice-26.8.3.1-wrapped             wrapped
         CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
           PipeWire and PulseAudio sockets in your runtime directory, even read-only; replace it with
           the directories the app needs: remove it from apps.<name>.permissions if you added it
-          there, else add --nofilesystem=host there, and --filesystem=<dir>; see
+          there, else add --nofilesystem=host there, and --filesystem=<dir>. See
           docs/security-tradeoffs.md 6.2
         CHECK: X11 withheld, but network + home access: an X server that listens on TCP (-listen
           tcp, ssh -X) stays reachable and the app can read the X authority cookie; the launcher
@@ -41,7 +41,7 @@ gimp-3.2.8                               wrapped
         CHECK: not meaningfully sandboxed: host reaches the raw session bus and the compositor,
           PipeWire and PulseAudio sockets in your runtime directory, even read-only; replace it with
           the directories the app needs: remove it from apps.<name>.permissions if you added it
-          there, else add --nofilesystem=host there, and --filesystem=<dir>; see
+          there, else add --nofilesystem=host there, and --filesystem=<dir>. See
           docs/security-tradeoffs.md 6.2
         CHECK: X11 withheld, but network + home access: an X server that listens on TCP (-listen
           tcp, ssh -X) stays reachable and the app can read the X authority cookie; the launcher

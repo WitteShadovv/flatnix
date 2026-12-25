@@ -3109,7 +3109,7 @@ in
       "flatnix-flatpak-portal) is not installed"
       "flatnix apps that start processes through Spawn"
       "The flatnix report marks each app that sets"
-      "real Flatpak apps are"
+      "Real Flatpak apps are"
       "security.flatnix.spawn.interceptFlatpakPortal = true;"
       "passes the Spawn calls of real Flatpak apps on to"
       "security.flatnix.spawn.enable = false;"
@@ -3263,7 +3263,7 @@ in
       (
         spawnOf noFpIntercept == {
           available = true;
-          status = "on (flatnix-flatpak-portal.service; interceptFlatpakPortal ignored: no services.flatpak.enable)";
+          status = "on (flatnix-flatpak-portal.service, interceptFlatpakPortal ignored: no services.flatpak.enable)";
         }
       )
       "eval-spawn-modes: interceptFlatpakPortal without Flatpak: spawn.available/status ${builtins.toJSON (spawnOf noFpIntercept)}";
@@ -3420,7 +3420,7 @@ in
       awk -f ${../lib/tests/report-entries.awk} ${off}/report.txt > off.txt
       [ "$(grep -c 'DynamicLauncher' off.txt)" = 1 ]
       grep 'CHECK: DynamicLauncher portal reachable (apps.swayimg.dynamicLauncher)' off.txt \
-        | grep 'the flatpak shim is off: the launchers it installs do not start' | grep -q swayimg
+        | grep 'The flatpak shim is off: the launchers it installs do not start' | grep -q swayimg
       cat ${on}/report.txt
       awk -f ${../lib/tests/report-entries.awk} ${on}/report.txt > on.txt
       [ "$(grep -c 'DynamicLauncher' on.txt)" = 1 ]
@@ -3488,7 +3488,7 @@ in
       grep 'NOTE: runtime-directory grant added by security.flatnix.apps.swayimg.permissions (xdg-run/example:ro)' \
         entries.txt | grep -q org.flatnix.swayimg
       [ "$(grep -c 'NOTE: compositor IPC socket: runs programs outside any sandbox' entries.txt)" = 1 ]
-      grep 'NOTE: compositor IPC socket: runs programs outside any sandbox; added by security.flatnix.apps.swayimg.permissions (xdg-run/hypr)' \
+      grep 'NOTE: compositor IPC socket: runs programs outside any sandbox. Added by security.flatnix.apps.swayimg.permissions (xdg-run/hypr)' \
         entries.txt | grep -q org.flatnix.swayimg
       [ "$(grep -c 'CHECK: not meaningfully sandboxed' entries.txt)" = 1 ]
       grep 'CHECK: not meaningfully sandboxed: host-root:ro reaches the raw session bus' \

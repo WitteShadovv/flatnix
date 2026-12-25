@@ -42,11 +42,11 @@ SOCKET_LABELS = {
     "pipewire": "PipeWire (`xdg-run/pipewire-0`)",
     "session-bus": (
         "the raw session bus as a socket grant"
-        " (`session-bus`; `host` reaches it through `/run/host/root` anyway)"
+        " (`session-bus`, which `host` reaches through `/run/host/root` anyway)"
     ),
     "system-bus": (
         "the raw system bus as a socket grant"
-        " (`system-bus`; `host` reaches it through `/run/host/root` anyway)"
+        " (`system-bus`, which `host` reaches through `/run/host/root` anyway)"
     ),
 }
 DEVICES = ("all", "dri", "input", "kvm", "shm", "usb")
@@ -189,10 +189,10 @@ def bus_beyond_app(policy: dict[str, str], app_id: str) -> dict[str, list[str]]:
 
 def check_kind(line: str) -> str:
     """A short label of a report CHECK or NOTE line: the words before the
-    first colon, parenthesis or semicolon, with version numbers and store
+    first colon, parenthesis, semicolon or full stop, with version numbers and store
     names cut, so that the same check of different apps counts once."""
     text = re.sub(r"^\(?\s*(CHECK|NOTE):\s*", "", line.strip())
-    head = re.split(r"[:;(]", text, maxsplit=1)[0].strip()
+    head = re.split(r"[:;(]|\. ", text, maxsplit=1)[0].strip()
     # "links gvfs-1.58.0, whose ...": the package is not part of the kind
     head = re.sub(r"^links \S+,", "links a package,", head)
     head = re.sub(r"\S*\d+\.\d+\S*", "<version>", head)

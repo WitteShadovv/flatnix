@@ -610,7 +610,7 @@ fn launchers_without_a_signal() {
         ] {
             let o = shim(&cfg, args);
             assert_eq!(o.status.code(), Some(125), "{} {:?}: {:?}", mode, args, o);
-            assert!(String::from_utf8_lossy(&o.stderr).contains("refused"), "{:?}", o);
+            assert!(String::from_utf8_lossy(&o.stderr).contains("Refused"), "{:?}", o);
             assert!(lines(&d.0.join("flatpak.argv")).is_none(), "{} {:?}", mode, args);
             assert!(lines(&d.0.join("flatnix-run.argv")).is_none(), "{} {:?}", mode, args);
         }

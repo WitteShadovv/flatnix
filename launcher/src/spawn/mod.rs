@@ -183,7 +183,7 @@ fn pid_mode(req: &request::Request) -> PidMode {
 pub fn admit(req: &request::Request, rec: &record::Record) -> Result<()> {
     if !policy::access_allows(rec.spawn, req) {
         let hint = if req.is_relaunch() {
-            "; relaunches (Spawn without SANDBOX, e.g. pressure-vessel) need security.flatnix.apps.<name>.spawn = \"all\""
+            ". Relaunches (Spawn without SANDBOX, e.g. pressure-vessel) need security.flatnix.apps.<name>.spawn = \"all\""
         } else {
             " (security.flatnix.apps.<name>.spawn)"
         };
@@ -731,7 +731,7 @@ mod tests {
         );
         let m = err(admit(&req(RELAUNCH), &rec(Kind::App, Access::Sandbox)));
         assert!(
-            m.starts_with("org.example.App: spawn access Sandbox does not allow this request; relaunches"),
+            m.starts_with("org.example.App: spawn access Sandbox does not allow this request. Relaunches"),
             "{}",
             m
         );
@@ -757,7 +757,7 @@ mod tests {
         let new = req(&["--sandbox", "--unshare=network"]);
         for r in [&expose, &share] {
             let m = err(admit_profile(r, &userns));
-            assert!(m.contains("allowUserNamespaces") && m.contains("refused"), "{}", m);
+            assert!(m.contains("allowUserNamespaces") && m.contains("Refused"), "{}", m);
         }
         assert_eq!(admit_profile(&expose, &plain).unwrap(), PidMode::Expose);
         assert_eq!(admit_profile(&share, &plain).unwrap(), PidMode::Share);

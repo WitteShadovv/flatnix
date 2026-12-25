@@ -462,7 +462,7 @@ fn x11_tcp_port_only_is_softer() {
     );
     let i = x11_tcp(&f);
     assert_eq!(i.status, Status::Warn);
-    assert!(i.detail.contains("if it is an X server"), "{:?}", i);
+    assert!(i.detail.contains("If it is an X server"), "{:?}", i);
 }
 
 // --- database
@@ -847,7 +847,7 @@ fn lsm_apparmor() {
     assert_eq!(i.status, Status::Pass);
     assert_eq!(
         i.detail,
-        "SELinux not active; AppArmor active (LSMs: lockdown,capability,landlock,yama,apparmor)"
+        "SELinux not active. AppArmor active (LSMs: lockdown,capability,landlock,yama,apparmor)"
     );
     let f = f.file("/proc/self/attr/apparmor/current", "/usr/bin/foo (enforce)\n");
     assert!(lsm_item(&f)
@@ -858,7 +858,7 @@ fn lsm_apparmor() {
     let i = lsm_item(&f);
     assert_eq!((i.status, i.detail.as_str()), (Status::Pass, "SELinux not found"));
     let f = Fake::default().file("/sys/module/apparmor/parameters/enabled", "Y\n");
-    assert_eq!(lsm_item(&f).detail, "SELinux not found; AppArmor active");
+    assert_eq!(lsm_item(&f).detail, "SELinux not found. AppArmor active");
 }
 
 #[test]
@@ -999,7 +999,7 @@ fn failed_starts_are_listed_newest_first_with_their_advice() {
     );
     assert!(
         out.contains(
-            "  org.example.Old, 3 h ago: the app exited with status 127 0.2 s after the start; no likely cause known\n"
+            "  org.example.Old, 3 h ago: the app exited with status 127 0.2 s after the start. No likely cause known\n"
         ),
         "{}",
         out

@@ -245,7 +245,7 @@ fn filesystem_suffix_strict_and_lenient() {
         assert_eq!(
             e.msg,
             format!(
-                "Unexpected filesystem suffix \":{}\" in {:?} (valid: :ro, :rw, :create; :reset with \
+                "Unexpected filesystem suffix \":{}\" in {:?} (valid: :ro, :rw, :create, and :reset with \
                  --nofilesystem=host)",
                 suffix, bad
             )
@@ -398,7 +398,7 @@ fn from_profile_refusals() {
         ),
         (
             serde_json::json!({"context": {"filesystems": ["~/x:rwx"]}}),
-            r#"filesystem "~/x:rwx": Unexpected filesystem suffix ":rwx" in "~/x:rwx" (valid: :ro, :rw, :create; :reset with --nofilesystem=host)"#,
+            r#"filesystem "~/x:rwx": Unexpected filesystem suffix ":rwx" in "~/x:rwx" (valid: :ro, :rw, :create, and :reset with --nofilesystem=host)"#,
         ),
         (
             serde_json::json!({"context": {"filesystems": ["/a/../b"]}}),

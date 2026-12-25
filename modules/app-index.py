@@ -217,16 +217,16 @@ def scan(store, outputs, warn, packages=None, where="the installed packages", co
                 continue
             real = os.path.realpath(os.path.join(d, name))
             if not in_store(store, real) or not os.path.isfile(real):
-                warn(f"{d}/{name}: {real} is not a file in {store}; not indexed")
+                warn(f"{d}/{name}: {real} is not a file in {store}. Not indexed")
                 continue
             try:
                 with open(real, encoding="utf-8") as f:
                     profile = json.load(f)
             except (OSError, ValueError) as e:
-                warn(f"{real}: {e}; not indexed")
+                warn(f"{real}: {e}. Not indexed")
                 continue
             if not isinstance(profile, dict) or profile.get("appId") != app_id:
-                warn(f"{real}: appId is not {app_id}; not indexed")
+                warn(f"{real}: appId is not {app_id}. Not indexed")
                 continue
             if "cli" in profile:
                 continue
@@ -258,7 +258,7 @@ def scan(store, outputs, warn, packages=None, where="the installed packages", co
         else:
             warn(
                 f"{app_id} is installed only through launcher entries whose sandboxes"
-                " differ; recorded as ambiguous"
+                " differ. Recorded as ambiguous"
             )
             found[app_id] = None
     return found

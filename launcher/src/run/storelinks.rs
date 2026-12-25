@@ -186,7 +186,7 @@ pub fn plan(src: &str, dest: &str, trust: &Trust, store: &Store) -> Plan {
         } else {
             crate::warn(&format!(
                 "bind {}: resolves into {}, a host profile or system store path or one whose \
-                 closure holds one; bound without its closure, its links into the store may not \
+                 closure holds one. Bound without its closure, its links into the store may not \
                  resolve in the sandbox",
                 src, root
             ));
@@ -215,7 +215,7 @@ pub fn plan(src: &str, dest: &str, trust: &Trust, store: &Store) -> Plan {
     }
     if let Some(why) = &w.incomplete {
         crate::warn(&format!(
-            "bind {}: not re-created ({}); its links into the store may not resolve in the sandbox",
+            "bind {}: not re-created ({}). Its links into the store may not resolve in the sandbox",
             src, why
         ));
         return plan;

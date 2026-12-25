@@ -203,7 +203,7 @@ impl<'a> HostClosures<'a> {
             if let Some(ns) = self.profile.tools.nix_store.as_deref().filter(|n| util::exists(n)) {
                 if self.dry {
                     crate::debug(&format!(
-                        "dry run: not running {} -qR {}; binding the root alone",
+                        "dry run: not running {} -qR {}. Binding the root alone",
                         ns, root
                     ));
                     return vec![root.to_string()];
@@ -230,7 +230,7 @@ impl<'a> HostClosures<'a> {
                 }
             }
         }
-        crate::warn(&format!("no closure known for host path {}; binding it alone", root));
+        crate::warn(&format!("no closure known for host path {}. Binding it alone", root));
         vec![root.to_string()]
     }
 
@@ -271,7 +271,7 @@ impl<'a> HostClosures<'a> {
             return vec![];
         };
         if util::store_root(&real).is_none() {
-            crate::debug(&format!("farm {} is not in the store; not walked", farm));
+            crate::debug(&format!("farm {} is not in the store. Not walked", farm));
             return vec![];
         }
         let key: String = real.trim_start_matches('/').replace('/', "_");

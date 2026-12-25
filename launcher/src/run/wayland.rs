@@ -183,7 +183,7 @@ fn raw_socket_warning(app_id: &str, privileged: &[String]) -> Option<String> {
 pub(crate) fn context_failed_warning(app_id: &str, reason: &str) -> String {
     format!(
         "Wayland security context failed ({}): {} gets no Wayland socket, and a fallback-x11 grant \
-         gives it no X11 either; check that the compositor works and that $XDG_RUNTIME_DIR is writable \
+         gives it no X11 either. Check that the compositor works and that $XDG_RUNTIME_DIR is writable \
          and not full, or set wayland.securityContext = \"off\" to use the raw socket \
          (see docs/security-tradeoffs.md 2.3)",
         reason, app_id
@@ -200,8 +200,8 @@ pub(crate) fn context_failed_warning(app_id: &str, reason: &str) -> String {
 /// `require` already refuses; `off` is an explicit choice and gets none.
 pub(crate) fn userns_raw_socket_warning(userns: bool, mode: &str) -> Option<&'static str> {
     (userns && mode == "auto").then_some(
-        "allowUserNamespaces: the compositor has no Wayland security context; a compromised app can hide or \
-         forge its app ID towards compositors that identify clients by /.flatpak-info; set \
+        "allowUserNamespaces: the compositor has no Wayland security context. A compromised app can hide or \
+         forge its app ID towards compositors that identify clients by /.flatpak-info. Set \
          wayland.securityContext = \"require\" to refuse",
     )
 }

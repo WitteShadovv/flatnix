@@ -43,7 +43,7 @@ pub fn on_tmpfs(path: &str) -> bool {
 pub fn create(private_dir: &str, require_tmpfs: bool) -> Result<(String, OwnedFd)> {
     if require_tmpfs && !on_tmpfs(private_dir) {
         return Err(Error::setup(format!(
-            "--ephemeral: {} is not on a tmpfs; refusing to keep the app's data on a disk \
+            "--ephemeral: {} is not on a tmpfs. Refusing to keep the app's data on a disk \
              (the user's runtime directory, $XDG_RUNTIME_DIR, must be a tmpfs)",
             private_dir
         )));

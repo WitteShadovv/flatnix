@@ -28,10 +28,10 @@ instead of the summary. Flatpak refuses to install a commit whose
 metadata differs from the summary's.
 
 A full refresh takes about 10 HTTP requests and 18 MB, with no per-app
-requests and no flathub.org API. The scrape takes about 8 seconds on a
-fast link; most of that is the 12 MB AppStream download, so it can take
-minutes on a slow one. `--validate` adds `flatpak remote-info` calls for every changed app: about
-three minutes for 600 app refs.
+requests and no flathub.org API. The scrape takes about 8 seconds on a fast
+link. Most of that is the 12 MB AppStream download, so it can take minutes
+on a slow one. `--validate` adds `flatpak remote-info` calls for every
+changed app: about three minutes for 600 app refs.
 
 ### What is verified, and what is not
 
@@ -39,29 +39,29 @@ three minutes for 600 app refs.
   summary. `summary.idx.sig` is a GVariant `a{sv}` whose `ostree.gpgsigs`
   entry holds detached OpenPGP signatures of `summary.idx`. `scrape.py`
   checks each one with `gpgv` against `flathub.gpg` alone: Flathub's key,
-  pinned in this repository ([The signing key](#the-signing-key)). At
-  least one signature must be good (`GOODSIG`: the key is neither expired
-  nor revoked) and made by the primary key
-  `6E5C 05D9 79C7 6DAF 93C0 8135 4184 DD4D 907A 7CAE` or one of its
-  subkeys (`VALIDSIG`). A signature that does not match the data
-  (`BADSIG`) fails the refresh even next to a good one; signatures by
-  other keys are ignored. Without a good signature nothing is written.
-  `summary.idx` and its signature are two downloads, so a server or cache
-  that changes them in between gives `BADSIG`; the pair is then
-  downloaded again once, and a second `BADSIG` fails the refresh.
-- A summary signed earlier than the one the checked-in database came from
-  is refused, so a server that replays a summary older than that cannot
-  roll permissions back. The meta file records the signing key and time
+  pinned in this repository ([The signing key](#the-signing-key)). At least
+  one signature must be good (`GOODSIG`: the key is neither expired nor
+  revoked) and made by the primary key
+  `6E5C 05D9 79C7 6DAF 93C0 8135 4184 DD4D 907A 7CAE` or one of its subkeys
+  (`VALIDSIG`). A signature that does not match the data (`BADSIG`) fails
+  the refresh even next to a good one. Signatures by other keys are ignored.
+  Without a good signature nothing is written. `summary.idx` and its
+  signature are two downloads, so a server or cache that changes them in
+  between gives `BADSIG`. The pair is then downloaded again once, and a
+  second `BADSIG` fails the refresh.
+- A summary signed earlier than the one the checked-in database came from is
+  refused, so a server that replays a summary older than that cannot roll
+  permissions back. The meta file records the signing key and time
   (`signature`). A previous meta file without `signature` (one written
   before the scraper recorded it) has only its generation time
-  (`generated`); a summary signed more than three days before that is
+  (`generated`). A summary signed more than three days before that is
   refused. Without a previous meta file there is nothing to compare with,
   and an unreadable one fails the refresh.
 - The check cannot tell the newest summary from any later one. OSTree
   summaries carry no expiry, so a server or network attacker can keep
-  serving a validly signed summary from after the last refresh, and so
-  hold back later changes: a narrowed permission, a new end-of-life
-  notice. The database then stays at that state; it does not go back.
+  serving a validly signed summary from after the last refresh, and so hold
+  back later changes such as a narrowed permission or a new end-of-life
+  notice. The database then stays at that state. It does not go back.
 - Each subsummary is checked against the sha256 that `summary.idx` lists
   for it. The per-app metadata, and so every permission in the database,
   is covered by the signature.
@@ -88,15 +88,19 @@ three minutes for 600 app refs.
   and removed apps and the changed desktop-ID mappings, and a person
   merges it.
 
-The remaining risks are a compromise of Flathub's signing key or of
-Flathub's build infrastructure, which signs whatever it publishes; a
-changed AppStream object, which rests on TLS to `dl.flathub.org` and on
-review of the mappings; and a compromised CI runner or repository, which
-could change the pin itself, together with a reviewer who misses the
-change. Checking the AppStream objects' checksums is still open (TODO.md,
-"Verify the AppStream objects"). [`docs/updates.md`](../docs/updates.md)
-describes what flatnix shows when the data changes: the database's age,
-and the permission changes between generations.
+These risks remain:
+
+- Flathub's signing key or its build infrastructure is compromised. The
+  infrastructure signs whatever it publishes.
+- An AppStream object is changed. Only TLS to `dl.flathub.org` and the
+  review of the mappings protect against that. Checking the objects'
+  checksums is still open (TODO.md, "Verify the AppStream objects").
+- A CI runner or the repository is compromised and changes the pin itself,
+  and the reviewer misses the change.
+
+[`docs/updates.md`](../docs/updates.md) describes what flatnix shows when
+the data changes: the database's age, and the permission changes between
+generations.
 
 ### The signing key
 
@@ -199,7 +203,7 @@ It has two limits, both recorded in the meta file (`mode:
 | `changes.py` | what changed between two databases: the refresh pull request's list (`summary`) and the app refs `update.sh --validate` checks (`targets`) |
 | `tests/validate.py` | cross-checks apps against `flatpak remote-info` (in a throwaway `FLATPAK_USER_DIR`, with the pinned key) |
 | `tests/check_glib.py` | cross-checks every app ref and runtime against GLib's own GVariant and GKeyFile parsers (PyGObject) |
-| `tests/test_units.py` | offline: the GKeyFile reading against GLib on generated metadata (Unicode whitespace, line separators), the metadata groups, the desktop index, and a GVariant fuzz of the fixtures against GLib (PyGObject; `--require-glib` in the flake check and `just unit-db`) |
+| `tests/test_units.py` | offline: the GKeyFile reading against GLib on generated metadata (Unicode whitespace, line separators), the metadata groups, the desktop index, and a GVariant fuzz of the fixtures against GLib (PyGObject, with `--require-glib` in the flake check and `just unit-db`) |
 | `tests/test_provenance.py` | offline (needs GnuPG): the summary signature check with throwaway keys (good, changed data, missing, another key, an expired key, an older summary, a subsummary the signed index does not list, a signature of another summary fetched again once) and with Flathub's real key and a real signature, the key expiry check, the change set, `update.sh --validate` with a stand-in scraper and validator, and `validate.py` with flatpak stubbed out (the pinned key, the `STALE` limit) |
 | `tests/make_fixtures.py` | builds `tests/fixtures/` (a `summary.idx` and a subsummary of 20 real refs) with GLib.Variant |
 | `default.nix` | `pkgs.callPackage ./db { }` gives a derivation with `passthru.permissions`, `runtimes`, `desktopIndex`, `lookup`, `appIdForDesktopId` and `update` |
@@ -271,10 +275,10 @@ as Flatpak cannot use it either. `tests/check_glib.py` and
 
 Changes in schema version 2:
 
-- added `base` and `applicationOther`;
+- added `base` and `applicationOther`
 - GLib-exact list semantics (version 1 stripped items and dropped empty
-  ones);
-- a new format for the desktop index's `conflicts` (below).
+  ones)
+- a new format for the desktop index's `conflicts` (below)
 
 ### `desktop-id-index.json`
 
@@ -302,9 +306,9 @@ Changes in schema version 2:
   `com.system76.CosmicApplication`. `byBinary` keeps lists, so it can be
   ambiguous.
 - About 750 apps in `flathub-permissions.json` have no AppStream entry, so
-  they are absent from the index. Nearly all of them are end-of-life; the
-  rest are BaseApp-like or tool refs. `meta.desktopIndex.dbAppsWithoutAppstream`
-  has the current number.
+  they are absent from the index. Nearly all of them are end-of-life. The
+  rest are BaseApp-like or tool refs.
+  `meta.desktopIndex.dbAppsWithoutAppstream` has the current number.
 - AppStream lists only the main launchable. Flatpak also exports secondary
   desktop files prefixed with the app ID, such as
   `org.libreoffice.LibreOffice.writer.desktop`. Resolve those by the
@@ -326,14 +330,14 @@ nix run .#flathub-db-update -- db --validate   # also cross-check every changed 
 
 Then review the diff, run `nix flake check`, and commit.
 [What is verified, and what is not](#what-is-verified-and-what-is-not)
-covers the trust in the download. Wrappers read the database at build
-time, so a refresh rebuilds all wrappers; they are small.
-A weekly workflow (`.github/workflows/db-update.yml`) runs the same
-command with `--validate`. When an app or runtime changed, it tests the
-result with the full CI and opens a pull request that lists the added,
-removed and changed apps and says whether CI passed. A person still
-reviews and merges it: passing tests show that the sandboxes still work,
-not that an app's new permissions are ones it should get.
+covers the trust in the download. Wrappers read the database at build time,
+so a refresh rebuilds all wrappers. They are small. A weekly workflow
+(`.github/workflows/db-update.yml`) runs the same command with `--validate`.
+When an app or runtime changed, it tests the result with the full CI and
+opens a pull request that lists the added, removed and changed apps and says
+whether CI passed. A person still reviews and merges it: passing tests show
+that the sandboxes still work, not that an app's new permissions are ones it
+should get.
 
 When a refresh widens the permissions of an app that `lib/data/aliases.json`
 maps a nixpkgs package to, the reviewer either accepts the new grants or
@@ -348,7 +352,7 @@ the merged profile. A user who wants a withheld grant adds it back in
 
 `nix run .#flathub-db-update -- db [--validate] [--check-glib] [-- scrape args]`
 must run from the root of a writable checkout. The first argument is the
-database directory; the rest goes to `update.sh`. A failed refresh leaves
+database directory. The rest goes to `update.sh`. A failed refresh leaves
 the checked-in files unchanged and exits non-zero.
 
 The scripts can also be run directly:
@@ -365,7 +369,7 @@ python3 db/changes.py targets db db/.staging.XXXXXX   # what --validate would ch
 ```
 
 `update.sh` needs `python3` and `gpgv`, and takes either from nixpkgs
-(`nix shell`) when it is not on `PATH`; the `flathub-db-update` app brings
+(`nix shell`) when it is not on `PATH`. The `flathub-db-update` app brings
 both.
 
 ### Failure handling
@@ -383,11 +387,11 @@ The refresh is safe to run unattended:
   at the end. `update.sh` scrapes into `db/.staging.*/`, runs the requested
   checks on the staged files, and only then moves them over the
   checked-in ones. Any failure leaves the old files untouched.
-- `update.sh --validate` fails, and changes nothing, when more app refs
-  were added or changed than `--validate-max` (default 2000; `0` for no
-  limit). A normal week changes several hundred, mostly new commits. More
-  than the limit points at a broken previous database or a long gap since
-  the last refresh: check the previous database, then rerun with a higher
+- `update.sh --validate` fails, and changes nothing, when more app refs were
+  added or changed than `--validate-max` (default 2000, `0` for no limit). A
+  normal week changes several hundred, mostly new commits. More than the
+  limit points at a broken previous database or a long gap since the last
+  refresh: check the previous database, then rerun with a higher
   `--validate-max`. `--validate-batch` (default 250) is the number of app
   refs per `validate.py` run.
 - `--no-appstream` keeps the previous `desktop-id-index.json` and records
@@ -417,14 +421,14 @@ commit and cannot be compared, so it is reported as `STALE` instead of
 failing the refresh. More than a tenth of a run's apps (at least 4)
 `STALE` fails it.
 
-Flatpak prints metadata escaped for the terminal: a backslash as `\\`,
-and a character that is neither graphic nor a space or newline as `\xHH`,
-`\uHHHH` or `\UHHHHHHHH`. The validator undoes that first, so it compares
-the metadata as stored. It parses it with `GLib.KeyFile` when PyGObject is
+Flatpak prints metadata escaped for the terminal: a backslash as `\\`, and a
+character that is neither graphic nor a space or newline as `\xHH`, `\uHHHH`
+or `\UHHHHHHHH`. The validator undoes that first, so it compares the
+metadata as stored. It parses it with `GLib.KeyFile` when PyGObject is
 importable, and otherwise with configparser plus its own GKeyFile list
-semantics, independent of `scrape.py`. It compares every entry field
-except `extraDataSize`, which Flatpak does not show per ref;
-`tests/check_glib.py` covers that field.
+semantics, independent of `scrape.py`. It compares every entry field except
+`extraDataSize`, which Flatpak does not show per ref. `tests/check_glib.py`
+covers that field.
 
 ```sh
 python3 db/tests/validate.py --flatpak-user-dir /tmp/fp --random 50
@@ -542,11 +546,11 @@ Or read the JSON directly: `lib.importJSON ./db/flathub-permissions.json`.
 ## Limits
 
 - Only the `stable` branch of the main Flathub remote is covered.
-  Flathub-beta is a separate repository; `--repo
-  https://dl.flathub.org/beta-repo/ --branch beta` should add it, but this
-  is not tested. It is signed with its own key: pass it with `--keyring`
-  and `--key-fingerprint`. Non-`stable` app branches (BaseApps such as
-  `com.riverbankcomputing.PyQt.BaseApp`) are skipped.
+  Flathub-beta is a separate repository.
+  `--repo https://dl.flathub.org/beta-repo/ --branch beta` should add it,
+  but no test covers this. It is signed with its own key: pass it with
+  `--keyring` and `--key-fingerprint`. Non-`stable` app branches (BaseApps
+  such as `com.riverbankcomputing.PyQt.BaseApp`) are skipped.
 - i386 and arm are not scraped. Pass `--arch` to add them.
 - The entries are what Flathub ships. At run time Flatpak applies user and
   admin overrides (`flatpak override`) and permissions granted through

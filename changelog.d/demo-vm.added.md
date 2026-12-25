@@ -5,8 +5,7 @@
   grant) sandboxed, and a fake key in `~/.ssh` to compare them with. The
   disk is a temporary copy-on-write file, deleted when the VM stops
   ([examples/demo-vm/configuration.nix](examples/demo-vm/configuration.nix)
-  says what it takes). README's "Try it in a VM" now starts with it.
-- The `vm-try` VM test boots that system and runs the README's commands
-  (examples/demo-vm/commands.txt, which the README shows verbatim),
-  checking the output the README shows, the launcher's first-start line
-  included.
+  says what it takes). README's "Try it in a VM" uses it.
+- The `vm-try` VM test boots that system and runs the commands
+  its terminal lists ([examples/README.md](examples/README.md#the-demo-vm))
+  and checks their output.

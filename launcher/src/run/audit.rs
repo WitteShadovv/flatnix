@@ -264,14 +264,14 @@ impl Recorder {
 pub fn withheld(name: &str) -> Option<String> {
     if let Some(n) = crate::profile::escape_bus_name(name) {
         return Some(format!(
-            "host-escape name (the service behind {} runs code or injects input on the host for its caller; \
+            "host-escape name (the service behind {} runs code or injects input on the host for its caller, see \
              docs/security-tradeoffs/04-identity-permissions-and-data.md, 4.3)",
             n
         ));
     }
     if name == "org.freedesktop.portal" || name.starts_with("org.freedesktop.portal.") {
         return Some(
-            "portal name (reachable already; which portal calls are allowed comes from the portal options, \
+            "portal name (reachable already, but which portal calls are allowed comes from the portal options, \
              docs/configuration.md)"
                 .to_string(),
         );
@@ -305,7 +305,7 @@ pub fn report(app_id: &str, rec: &Recorder) -> String {
                 match withheld(n) {
                     Some(why) => held.push(format!("  {} ({}, refused {}): {}", n, arg, times(s.count), why)),
                     None if matches!(r, Refusal::Own(_)) && !own_subtree(app_id, n) => lines.push(format!(
-                        "    \"{}={}\"  # {} refused {}; CHECK: not under {}, owning it lets the app answer \
+                        "    \"{}={}\"  # {} refused {}. CHECK: not under {}, owning it lets the app answer \
                          as that service to every program that calls it",
                         arg,
                         n,
@@ -333,8 +333,9 @@ pub fn report(app_id: &str, rec: &Recorder) -> String {
     if !lines.is_empty() {
         let _ = writeln!(
             out,
-            "Permission lines that would have allowed it (apps.<name>.permissions, keyed by the package \
-             name or the app ID; read each one before you add it, the app chose what it asked for):"
+            "Permission lines that would have allowed it. Read each one before you add it, because the \
+             app chose what it asked for. The key can be the package name or the app ID \
+             (apps.<name>.permissions):"
         );
         let _ = writeln!(out, "  security.flatnix.apps.\"{}\".permissions = [", app_id);
         for l in &lines {
@@ -372,7 +373,7 @@ pub fn report(app_id: &str, rec: &Recorder) -> String {
     );
     let _ = writeln!(
         out,
-        "end of the flatnix audit of {} (printed after the sandbox exited; text the app printed is above it)",
+        "end of the flatnix audit of {} (printed after the sandbox exited, text the app printed is above it)",
         app_id
     );
     out

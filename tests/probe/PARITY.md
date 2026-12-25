@@ -17,9 +17,9 @@ Flatpak's. So are the process restrictions, D-Bus, sockets, network,
 devices and home exposure. Every MORE PERMISSIVE line in
 `reference/compare-flatpak-vs-flatnix-*.txt` is one of these:
 
-- a host-provided replacement for something Flatpak takes from its
-  runtime (time zone data, GPU drivers, fontconfig, icons);
-- a store-closure bind that takes the place of `/app` and `/usr`.
+- a host-provided replacement for something Flatpak takes from its runtime
+  (time zone data, GPU drivers, fontconfig, icons)
+- a store-closure bind that takes the place of `/app` and `/usr`
 
 They are explained below. In the other direction, flatnix is tighter in
 about 25 places per app. The most important is `/nix` and the nix-daemon
@@ -28,13 +28,14 @@ NixOS.
 
 This result covers the sandbox of a matched app, not everything a package
 can do. Without flatnix's package-side checks, a package could pick another
-app's Flathub ID and grants, ship user units and shell or plugin code that host programs run
-unsandboxed, switch sandboxing off with an empty marker file, or take over
-an installed Flatpak's app ID. Flatpak ties app IDs to the signed remote
-and never exports units, shell scripts or plugins. flatnix blocks each of
-these (docs/architecture.md §1, §5.1-§5.4), and `lib/tests` and `tests/vm`
-cover them; this run does not exercise them. It also does not test X11 and
-the accessibility bus (see [What this run does not cover](#what-this-run-does-not-cover)).
+app's Flathub ID and grants, ship user units and shell or plugin code that
+host programs run unsandboxed, switch sandboxing off with an empty marker
+file, or take over an installed Flatpak's app ID. Flatpak ties app IDs to
+the signed remote and never exports units, shell scripts or plugins. flatnix
+blocks each of these (docs/architecture.md §1, §5.1-§5.4), and `lib/tests`
+and `tests/vm` cover them. This run does not exercise them. It also does not
+test X11 and the accessibility bus (see
+[What this run does not cover](#what-this-run-does-not-cover)).
 
 ## Setup
 
@@ -81,29 +82,29 @@ references").
 ### Identical on both sides (all four apps)
 
 - Process:
-  - user, mnt and pid namespaces are unshared;
-  - net is unshared exactly where `network` is not granted (TextEditor);
-  - ipc is shared (all four apps have `shared=ipc`);
-  - uts, cgroup and time stay shared, as Flatpak leaves them;
-  - all five capability sets are empty;
-  - NoNewPrivs is 1;
-  - seccomp mode 2 with 1 filter;
-  - the same verdict for all 44 syscall probes (28 blocked).
+  - user, mnt and pid namespaces are unshared
+  - net is unshared exactly where `network` is not granted (TextEditor)
+  - ipc is shared (all four apps have `shared=ipc`)
+  - uts, cgroup and time stay shared, as Flatpak leaves them
+  - all five capability sets are empty
+  - NoNewPrivs is 1
+  - seccomp mode 2 with 1 filter
+  - the same verdict for all 44 syscall probes (28 blocked)
 - `/.flatpak-info`: `[Context]` and `[Session Bus Policy]` are identical
   token for token. `session-bus-proxy=true` and `system-bus-proxy=true`.
 - D-Bus:
-  - the session bus is the proxy, with only the bus's own names visible;
-  - every probe ping gives the same answer;
+  - the session bus is the proxy, with only the bus's own names visible
+  - every probe ping gives the same answer
   - no ambient names on either bus path (`$DBUS_SESSION_BUS_ADDRESS`,
-    `/run/user/$UID/bus`).
+    `/run/user/$UID/bus`)
 - Sockets:
   - Wayland is reachable when `wayland` is granted (Calculator, TextEditor,
-    Fragments);
-  - pulse is reachable only for VLC;
-  - the PipeWire and gpg-agent stand-ins and the canary socket are
-    unreachable;
-  - the runtime-directory scan finds only `bus` (and `wayland-0`);
-  - the X11 abstract socket is reachable wherever the host net namespace is
+    Fragments).
+  - Pulse is reachable only for VLC.
+  - The PipeWire and gpg-agent stand-ins and the canary socket are
+    unreachable.
+  - The runtime-directory scan finds only `bus` (and `wayland-0`).
+  - The X11 abstract socket is reachable wherever the host net namespace is
     shared (`network`), on both sides. This capture was taken without
     Landlock IPC scoping, which blocks it in flatnix (see
     [the LESS PERMISSIVE list](#selected-less-permissive-differences-flatnix-tighter-than-flatpak)).
@@ -113,8 +114,8 @@ references").
   below).
 - Home:
   - VLC, TextEditor and Fragments (`filesystems=host`) see the real home
-    read-write on both sides;
-  - Calculator sees it on neither;
+    read-write on both sides.
+  - Calculator sees it on neither.
   - `~/.var/app/<appId>` is the only per-app data directory.
 
 ## Every MORE PERMISSIVE difference (flatnix compared with Flatpak)
@@ -158,16 +159,16 @@ listed in `XDG_DATA_DIRS`, like Flatpak's `/run/host/user-share` and
 
 The larger `/nix/store` listing has these parts:
 
-- the app's own closure (311 paths for Calculator), which replaces
-  Flatpak's `/app` and `/usr`;
+- the app's own closure (311 paths for Calculator), which replaces Flatpak's
+  `/app` and `/usr`
 - host closures: the GPU driver closure, fontconfig, ALSA and PipeWire
-  configuration, glibc locales and CA certificates;
-- the icon binds above.
+  configuration, glibc locales and CA certificates
+- the icon binds above
 
 For the three `filesystems=host` apps the direction flips. Flatpak exports
-the host's `/nix` and sees all of about 106 000 store entries; flatnix sees
-537 to 602. Not a bug in the sandbox sense, because everything is
-read-only public store content, but see F1.
+the host's `/nix` and sees all of about 106 000 store entries. flatnix sees
+537 to 602. Not a bug in the sandbox sense, because everything is read-only
+public store content, but see F1.
 
 #### F1: package names from the user's profiles (low, fixed)
 
@@ -177,9 +178,9 @@ visible in the sandbox's `/nix/store` listing even when only its
 from the system, user and Home Manager profiles appeared by name for the
 Calculator:
 
-- 20 of them are also visible under real Flatpak on NixOS, through
-  Flatpak's own `/run/host/share/icons` binds of `system-path`;
-- 14 were visible only under flatnix: packages from the user profiles,
+- 20 of them are also visible under real Flatpak on NixOS, through Flatpak's
+  own `/run/host/share/icons` binds of `system-path`.
+- 14 were visible only under flatnix. They come from the user profiles,
   which Flatpak never exposes.
 
 A sandboxed app could therefore enumerate GUI packages the user installed
@@ -187,10 +188,10 @@ with Home Manager or `nix profile`. The evidence from that capture:
 
 - `reference/compare-flatpak-vs-flatnix-org.gnome.Calculator.txt` had
   `/run/host entries: + [profile-share]` and
-  `/nix/store entries_count: 38 -> 590`;
+  `/nix/store entries_count: 38 -> 590`
 - the dry-run argv (`flatnix-run --print-bwrap-args`) of the Calculator
   profile had 34 `--ro-bind /nix/store/<pkg>/share/icons` outside the
-  closure.
+  closure
 
 Two fixes were considered: binding the icon directories to synthetic paths
 outside `/nix/store` (copying or overlaying them into
@@ -219,9 +220,9 @@ theme's own store path stays.
 
 These are writable, but `--host` shows they are sandbox-private tmpfs
 mounts. flatnix masks the guarded runtime directories under `host`'s
-`/run/host/root`; Flatpak does not. This makes flatnix tighter: those
+`/run/host/root`, and Flatpak does not. This makes flatnix tighter: those
 directories hold other sandboxes' instance data and proxy sockets.
-`compare.py` classifies these as neutral; they are listed here for
+`compare.py` classifies these as neutral. They are listed here for
 completeness.
 
 ## Selected LESS PERMISSIVE differences (flatnix tighter than Flatpak)
@@ -235,26 +236,25 @@ completeness.
   closure. This is a weakness of Flatpak on NixOS, not a flatnix issue.
 - Read-only root: `/`, `/etc`, `/run`, `/var` and `/sys` are not writable.
   Flatpak uses a writable tmpfs root.
-- Environment: flatnix clears the environment; Flatpak passes most of the
+- Environment: flatnix clears the environment. Flatpak passes most of the
   host environment through (here `FLATPAK_USER_DIR`, `TMPDIR` and others).
   `compare.py` lists environment differences as neutral.
 - Runtime trees: there is no `/app`, `/lib`, `/lib64`, `/sbin` or
   `/usr/lib`, because there is no runtime. `/usr` and `/bin` hold only the
   FHS shims.
 - Abstract unix sockets and signals (Landlock IPC scoping,
-  docs/wayland-only.md 3; not in this capture): with Landlock ABI 6 or
-  later (Linux 6.12 or later, `landlock = "auto"`), an app with `network`
-  gets `EPERM` for the host's abstract sockets (`host_abstract_unix`,
+  docs/wayland-only.md 3, not in this capture): with Landlock ABI 6 or later
+  (Linux 6.12 or later, `landlock = "auto"`), an app with `network` gets
+  `EPERM` for the host's abstract sockets (`host_abstract_unix`,
   `x11_abstract`), where Flatpak connects, and cannot signal processes
   outside its sandbox. The exception is an app granted X11 together with
   `network`, which keeps the abstract sockets (signal scope only).
   `compare.py` would list `x11_abstract` and `host_abstract_unix` as LESS
   for Calculator and Fragments (`wayland` and `fallback-x11` with
   `network`). VLC (`x11` with `network`) is the exception: with a local
-  `DISPLAY` it keeps both abstract sockets, as under Flatpak. TextEditor
-  has no `network`, so its own network namespace hides them on both
-  sides.
-- X11 next to Wayland (the X11 policy, docs/wayland-only.md 2; not in this
+  `DISPLAY` it keeps both abstract sockets, as under Flatpak. TextEditor has
+  no `network`, so its own network namespace hides them on both sides.
+- X11 next to Wayland (the X11 policy, docs/wayland-only.md 2, not in this
   capture): under the default `x11 = "wayland-preferred"`, an app with
   `wayland` and `x11` (none of the four here) gets `fallback-x11` instead,
   so it has no X11 on a Wayland session. Flatpak gives it X11.
@@ -286,7 +286,7 @@ completeness.
   not export, on both sides. The real home was checked through
   `PROBE_HOST_HOME` instead (stat, access and opendir only).
 - Other profiles: unmatched apps (`org.flatnix.<pname>`, strict profile),
-  `extraBinds` and user overrides have no Flatpak equivalent; the VM tests
+  `extraBinds` and user overrides have no Flatpak equivalent. The VM tests
   check them.
 
 ## flatnix bugs found

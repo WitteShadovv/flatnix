@@ -158,7 +158,7 @@ pub(crate) fn proxy_died_message(sockets: &[String]) -> String {
         .filter_map(|s| s.rsplit('/').next()?.split_once("-bus-proxy-").map(|(b, _)| b))
         .collect();
     format!(
-        "the D-Bus proxy exited while the app is running; the app has lost its bus connections ({}) \
+        "the D-Bus proxy exited while the app is running. The app has lost its bus connections ({}) \
          and cannot reconnect. It keeps running without bus access (it never falls back to the \
          host's bus). Restart the app to get its buses back.",
         if buses.is_empty() {

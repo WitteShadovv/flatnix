@@ -305,7 +305,7 @@ let
         done
         case "$name" in
         ${cases}
-          "") bad "several sandboxes exist; choose one with -s NAME" ;;
+          "") bad "several sandboxes exist, choose one with -s NAME" ;;
           *) bad "no cli sandbox named '$name'" ;;
         esac
         if [ $# -eq 0 ]; then set -- "$shell"; fi

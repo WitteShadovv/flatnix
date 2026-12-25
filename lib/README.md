@@ -12,10 +12,10 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 | Attribute | What it is |
 |---|---|
 | `wrapPackage { package, appId?, permissions?, replacePermissions?, extraBinds?, environment?, envPassthrough?, spawn?, chromiumSandbox?, hostTheming?, x11?, landlock?, dynamicLauncher?, allowUserNamespaces?, strictness?, policy?, desktopComponents?, force?, userLauncher?, overrides?, options?, hostClosures?, tools?, chromiumSandboxDefaults?, fhs? }` | the wrapper derivation, without the evaluation-time identity rules |
-| `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip` unless in `extraPackagesToWrap`, a wrapper made with this `cfg` or listed in `cfg.knownWrappers`, Home Manager's environment: the exact name `home-manager-path`, or with `cfg.homeManagerPaths` a store path in that list; excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function |
+| `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip` unless in `extraPackagesToWrap`, a wrapper made with this `cfg` or listed in `cfg.knownWrappers`, Home Manager's environment by the exact name `home-manager-path` or with `cfg.homeManagerPaths` by a store path in that list, excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function |
 | `mkProfile args` | profiles only: `$out/<appId>.profile.json`, `<appId>.closure` and `manifest.json`, at the top of `$out` |
 | `resolveAppId { package, appId?, overrides?, policy? }` | the classification as JSON: decision, groups, app IDs, match methods |
-| `parseFinishArgs [ "--share=network" ... ]` | the parsed context layer as JSON; the build fails on invalid strings |
+| `parseFinishArgs [ "--share=network" ... ]` | the parsed context layer as JSON. The build fails on invalid strings |
 | `report cfg packages` | `report.json` and `report.txt`, which the modules expose as the report (`flatnixReport`) |
 | `reportWithSections cfg packages sections` | the same, with other reports appended (the NixOS report uses it for each Home Manager user) |
 | `wrapCli`, `mkCliShell` | CLI sandboxes ([`docs/cli-sandbox.md`](../docs/cli-sandbox.md)) |
@@ -157,23 +157,22 @@ This deviates from architecture.md 5.2:
   and `talk` access to `org.freedesktop.Flatpak`. The report flags such
   groups with `CHECK`. To fix one, add an entry to `data/aliases.json` or
   set `appId`.
-- Matches of steps 2 to 4 need corroboration: a second of the four
-  signals (`appid.SIGNALS`: `id`, `program`, `pname`, `homepage`) must
-  name the app besides the one that made the hit. A program name or the
-  pname names it when it equals the database's `command`, a binary the
-  index lists for the app, or the ID's last component (word separators
-  aside: `orca-slicer` is `OrcaSlicer`), or is a curated alias of it; the
-  homepage when it is the app's (`Database.names_match`,
-  `Database.homepage_matches`). These signals come from the same package
-  as the ID: they stop accidental matches, not a package built to look
-  like another app. An uncorroborated hit is only a
-  candidate, and a Flathub ID is never taken as the package's own ID
-  (step 6a).
-- A match is confirmed with three signals (`appid.CONFIRMING_SIGNALS`) or
-  an explicit `appId`. An unconfirmed one keeps its Flathub permissions
-  without the identity-gated ones (`context.IDENTITY_GATED_FILESYSTEMS`,
-  `IDENTITY_GATED_DEVICES`), which the `nix-unconfirmed-id` layer
-  withholds (`wrap.py` `unconfirmed_id_layer`; the report's `CHECK`;
+- Matches of steps 2 to 4 need corroboration: a second of the four signals
+  (`appid.SIGNALS`: `id`, `program`, `pname`, `homepage`) must name the app
+  besides the one that made the hit. A program name or the pname names it
+  when it equals the database's `command`, a binary the index lists for the
+  app, or the ID's last component (word separators aside: `orca-slicer` is
+  `OrcaSlicer`), or is a curated alias of it. The homepage names it when it
+  is the app's (`Database.names_match`, `Database.homepage_matches`). These
+  signals come from the same package as the ID: they stop accidental
+  matches, not a package built to look like another app. An uncorroborated
+  hit is only a candidate, and a Flathub ID is never taken as the package's
+  own ID (step 6a).
+- A match is confirmed with three signals (`appid.CONFIRMING_SIGNALS`) or an
+  explicit `appId`. An unconfirmed one keeps its Flathub permissions without
+  the identity-gated ones (`context.IDENTITY_GATED_FILESYSTEMS`,
+  `IDENTITY_GATED_DEVICES`), which the `nix-unconfirmed-id` layer withholds
+  (`wrap.py` `unconfirmed_id_layer`, the report's `CHECK`,
   docs/security-tradeoffs.md 4.11).
 - Alias lookups (step 4, `appid.alias_keys`) try `<pname>@<release line>`
   first: the letters the version ends with, so `thunderbird@esr` matches
@@ -186,16 +185,16 @@ This deviates from architecture.md 5.2:
   `host-escape grant` (`context.strip_escape_grants`, docs/architecture.md
   5.3). `apps.<name>.permissions` can grant them back. They are:
   - `org.freedesktop.Flatpak` and `org.freedesktop.systemd1` on the session
-    bus;
+    bus
   - the `session-bus` and `system-bus` sockets, and container and VM engine
-    sockets;
+    sockets
   - writable locations a host program runs or loads code from: start-up
     files, compositor, GTK, dconf, git, ssh and gpg configuration, shell
     extensions, browser profiles and native-messaging manifests, and the
-    user's Flatpak and Steam client trees.
+    user's Flatpak and Steam client trees
 - An unknown filesystem mode suffix in a user override is a build error.
-  Flatpak only warns and grants read-write; the Flathub database layer
-  keeps Flatpak's behaviour.
+  Flatpak only warns and grants read-write. The Flathub database layer keeps
+  Flatpak's behaviour.
 - `extraBinds` destinations and `--filesystem` paths are canonicalised
   (`//`, `/./`, `/var/run` to `/run`, `/run/user/<n>` to
   `$XDG_RUNTIME_DIR`) before the reserved-path checks.
@@ -206,15 +205,15 @@ This deviates from architecture.md 5.2:
 
 - Systemd user units (`lib/systemd/user`, `share/systemd/user`,
   `etc/xdg/systemd/user`) and their drop-ins (`<unit>.d/*.conf`):
-  - every command line (`Exec*=` in any section) is routed through the
-    launcher as a whole, including `sh -c "exec <app>"`, `env X=1 <app>`
-    and inline host commands. Only `kill`, `true` and `false` from the
-    host's bin directories stay unwrapped;
+  - Every command line (`Exec*=` in any section) is routed through the
+    launcher as a whole, including `sh -c "exec <app>"`, `env X=1 <app>` and
+    inline host commands. Only `kill`, `true` and `false` from the host's
+    bin directories stay unwrapped.
   - `ExecSearchPath=` into the group is removed, and a `|` (shell) command
-    line drops the unit;
-  - `<unit>.wants/`, `.requires/` and `.upholds/` links are removed;
-  - units with `Type=dbus` whose `BusName` the app may not own are dropped,
-    like the matching D-Bus service files;
+    line drops the unit.
+  - `<unit>.wants/`, `.requires/` and `.upholds/` links are removed.
+  - Units with `Type=dbus` whose `BusName` the app may not own are dropped,
+    like the matching D-Bus service files.
   - `ExecStart=@prog argv0 ...` loses the custom argv0.
 - Code that unsandboxed host programs load (`HOST_LOADED_TREES` in
   `wrap.py`) is removed from the wrapper for sandboxed groups: shell
@@ -237,12 +236,12 @@ This deviates from architecture.md 5.2:
   named after the app ID or one of its desktop IDs. Every such file of the
   package is checked, links into store paths no group claims included.
 - A final fail-closed sweep goes over small text files in `share/`, `etc/`
-  and `lib/**/native-messaging-hosts`. It removes anything with an
-  `Exec*=` or `TryExec=` line naming a sandboxed group's store path, such as
+  and `lib/**/native-messaging-hosts`. It removes anything with an `Exec*=`
+  or `TryExec=` line naming a sandboxed group's store path, such as
   thumbnailers with an absolute Exec. Browser native-messaging manifests
   whose `"path"` is one of the group's programs are pointed at the wrapper
-  script; others are removed. Everything removed is listed in the
-  manifest's `swept` and the profile's `match.dropped`.
+  script. Others are removed. Everything removed is listed in the manifest's
+  `swept` and the profile's `match.dropped`.
 - Export sanitisation (architecture.md 5.4.1, `exports.py`) applies
   Flatpak's export rules to what a sandboxed group exports. Desktop
   entries, autostart entries and D-Bus services keep only Flatpak's allowed
@@ -252,7 +251,7 @@ This deviates from architecture.md 5.2:
   are filtered by name and bus name. The changes are listed in the
   manifest's `exports`.
 - `env` in Exec lines: options with a separate argument (`-u`, `-C`) are
-  skipped when looking for the program; `env -S` is never resolved.
+  skipped when looking for the program. `env -S` is never resolved.
 
 ### Chromium and Electron
 
@@ -292,19 +291,19 @@ derivation, `multiArch`, and the package's bwrap options.
   effect, the manifest's `fhs.multiarchFilter` and a report `CHECK` say so,
   because that filter has no socket-family filtering.
 - The report's multiarch `CHECK` is not limited to FHS mode
-  (docs/security-tradeoffs.md 1.3). Whichever layer grants `multiarch`
-  (the matched Flathub entry, nix-overrides, `nix-fhs:multiarch`,
+  (docs/security-tradeoffs.md 1.3). Whichever layer grants `multiarch` (the
+  matched Flathub entry, nix-overrides, `nix-fhs:multiarch`,
   `apps.<name>.permissions`), the group's `multiarch.from` in the manifest
   lists the layers that granted it while it is in effect
-  (`wrap.multiarch_granted_by`; a `--disallow=multiarch` drops the layers
-  before it). The report says `CHECK` once per group and names them.
-- The profile's `fhs` object gets `rootfs`, `init`, `ldSoConf`,
-  `glibcEtc`, `launcherInits`, `multiArch` and `dropped`. `dropped` holds
-  the package's bwrap options, which are never applied; any of them makes
-  the report say `CHECK`. `launcherInits` maps the path of each of the
-  package's bubblewrap scripts to the init script that launcher runs
-  instead (`wrap.fhs_launcher_inits`), for programs that exec a launcher
-  by its path, such as a `wrapProgram` wrapper around it.
+  (`wrap.multiarch_granted_by`). A `--disallow=multiarch` drops the layers
+  before it. The report says `CHECK` once per group and names them.
+- The profile's `fhs` object gets `rootfs`, `init`, `ldSoConf`, `glibcEtc`,
+  `launcherInits`, `multiArch` and `dropped`. `dropped` holds the package's
+  bwrap options, which are never applied. Any of them makes the report say
+  `CHECK`. `launcherInits` maps the path of each of the package's bubblewrap
+  scripts to the init script that launcher runs instead
+  (`wrap.fhs_launcher_inits`), for programs that exec a launcher by its
+  path, such as a `wrapProgram` wrapper around it.
 - A launcher whose `/init` cannot be found (none or several in its
   bubblewrap command) fails the build (`BuildError`).
 - `fhs.enable = false` gives the passthrough reason `fhs-disabled`.
@@ -320,15 +319,15 @@ derivation, `multiArch`, and the package's bwrap options.
 
 For a group with `apps.<name>.allowUserNamespaces`
 ([Firefox-based browsers](../docs/apps.md#firefox-based-browsers)), the
-layer `nix-userns:pipewire` comes after nix-overrides and the generated
-FHS and Chromium/Electron layers. It withholds every PipeWire socket in
-the runtime directory (`xdg-run/pipewire-*`, `/run/user/<uid>/pipewire-*`,
-matched by `USERNS_PIPEWIRE_SOCKET_RE`) that the layers below grant, in
-any mode. User `permissions` merge after it and can grant them again.
-`match.dropped`, the manifest's `userNamespacesWithheld` and a report
-`NOTE` list what stays withheld. Without such a grant the layer is not
-added and the profile is unchanged. The PulseAudio socket, `host` and
-`host-root` are not withheld; the identity `CHECK` names them.
+layer `nix-userns:pipewire` comes after nix-overrides and the generated FHS
+and Chromium/Electron layers. It withholds every PipeWire socket in the
+runtime directory (`xdg-run/pipewire-*`, `/run/user/<uid>/pipewire-*`,
+matched by `USERNS_PIPEWIRE_SOCKET_RE`) that the layers below grant, in any
+mode. User `permissions` merge after it and can grant them again.
+`match.dropped`, the manifest's `userNamespacesWithheld` and a report `NOTE`
+list what stays withheld. Without such a grant the layer is not added and
+the profile is unchanged. The PulseAudio socket, `host` and `host-root` are
+not withheld. The identity `CHECK` names them.
 
 ### 32-bit programs
 
@@ -348,10 +347,10 @@ FHS root are not searched: the root grants multiarch.
 - The manifest's `compatPrograms` lists up to eight of them, with `cut`
   when there may be more, and `onlyIf` (the conditions) when multiarch is
   granted only by `if:multiarch:<cond>`. It is `null` when no search ran.
-- The report says `CHECK: <path> is a 32-bit program; ...` for each of
-  them (`cli.compat_checks`), and one more `CHECK` when the list is not
-  empty and `cut` is set. The profile does not change, and nothing is
-  said when the list is empty.
+- The report says `CHECK: <path> is a 32-bit program: ...` for each of them
+  (`cli.compat_checks`), and one more `CHECK` when the list is not empty and
+  `cut` is set. The profile does not change, and nothing is said when the
+  list is empty.
 - The search uses the bounds of the other program scans: at most
   `MAX_WINDOW_FILES` files, `MAX_PLUGINS` files and `OWN_DEPTH`
   directories per package, `MAX_CHAIN` wrapper hops, and `FOLLOW_MAX`
@@ -367,4 +366,4 @@ python3 -I -B lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db
 
 By default the suite uses a stub `flatnix-run` that exits with status 126,
 so it tests only the wrapper builder. Pass `flatnix-run = ...` to use the
-real launcher; the flake check `lib-tests` does.
+real launcher. The flake check `lib-tests` does.

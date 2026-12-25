@@ -217,7 +217,7 @@ in
                   return alice(f"cd {HOME}/hint && {r} --profile {p} {extra} 2>&1 >/dev/null")
               err = dry_err(run2, prof2_path, f"--print-bwrap-args -- swayimg pic.png /etc/hostname {HOME}/hint -v")
               lines = err.splitlines()
-              want = (f"{tag}pic.png is not visible in the sandbox; open it via the desktop entry or file chooser, "
+              want = (f"{tag}pic.png is not visible in the sandbox. Open it via the desktop entry or file chooser, "
                       'or grant apps.<name>.permissions = [ "--filesystem=~/hint:ro" ]')
               check(want in lines, f"no hint for pic.png:\n{err}")
               check(any(ln.startswith(f"{tag}{HOME}/hint is not visible") and "~/hint:ro" in ln for ln in lines),

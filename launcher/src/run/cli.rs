@@ -121,8 +121,8 @@ pub fn resolve_project(
         };
         if let Some((link, target)) = escaping_link(&abs) {
             return Err(format!(
-                "project directory {}: {} is a symbolic link to {}, outside the directory that holds it; \
-                 name the real path if that is the project you mean",
+                "project directory {}: {} is a symbolic link to {}, outside the directory that holds it. \
+                 Name the real path if that is the project you mean",
                 d, link, target
             ));
         }
@@ -144,7 +144,7 @@ pub fn resolve_project(
             if let Some((link, target)) = escaping_link(pwd) {
                 return Err(format!(
                     "the working directory {} was reached through the symbolic link {} to {}, which leads out \
-                     of the directory that holds it; a sandboxed tool can plant such a link in a project. \
+                     of the directory that holds it. A sandboxed tool can plant such a link in a project. \
                      cd to {} or name the project explicitly (flatnix-shell DIR)",
                     pwd, link, target, cwd_real
                 ));
@@ -159,7 +159,7 @@ pub fn resolve_project(
                 None => (
                     cwd_real.clone(),
                     Some(format!(
-                        "no {} at or above {}; the project is that directory",
+                        "no {} at or above {}. The project is that directory",
                         markers.join(", "),
                         cwd_real
                     )),
@@ -398,7 +398,7 @@ pub fn project_read_only(
                         .unwrap_or_else(|| "?".into());
                     // the names below the root are the tool's choice
                     return Err(format!(
-                        "{} {}: cannot check {} ({}; {} has mode {}); refusing to start (the \
+                        "{} {}: cannot check {} ({}, {} has mode {}). Refusing to start (the \
                          path could not be protected). Restore the permissions, e.g. chmod u+rwx {}",
                         if optional { "protectHostExecuted" } else { what },
                         shown(e.as_ref()),
@@ -423,7 +423,7 @@ pub fn project_read_only(
                         (what, "remove the link, or the entry")
                     };
                     return Err(format!(
-                        "{} {}: {} is a symbolic link; refusing to start (the path could not be \
+                        "{} {}: {} is a symbolic link. Refusing to start (the path could not be \
                          protected). {}",
                         opt,
                         shown(e.as_ref()),
@@ -608,7 +608,7 @@ fn cannot_list(root: &str, errno: i32) -> String {
         .map(|st| format!("{:o}", st.st_mode & 0o7777))
         .unwrap_or_else(|| "?".into());
     format!(
-        "protectHostExecuted: cannot list the project root {} ({}; it has mode {}); refusing to \
+        "protectHostExecuted: cannot list the project root {} ({}, it has mode {}). Refusing to \
          start (the directories directly below it could not be checked, and a repository there \
          could not be protected). Restore the permissions, e.g. chmod u+rwx {}",
         shown(root.as_ref()),
@@ -693,7 +693,7 @@ fn notice_below(root: &str, found: &[Child], protected: &[String]) -> Option<Str
     let one = n == 1;
     Some(format!(
         "protectHostExecuted: {}{} below the project root {} {} not protected (it covers the \
-         root and up to {} directories directly below it, with names in UTF-8; start the tool \
+         root and up to {} directories directly below it, with names in UTF-8. Start the tool \
          inside {} to protect {})",
         hits.join(", "),
         if n > 3 {
@@ -824,7 +824,7 @@ impl SessionWatch {
             out.push(format!(
                 "the directories directly below the project root {} could not be listed when the \
                  tool exited ({}): a tool can hide a repository or .envrc it created there by \
-                 making the root unreadable; restore the permissions (chmod u+rwx {}) and inspect \
+                 making the root unreadable. Restore the permissions (chmod u+rwx {}) and inspect \
                  them before you run host programs there",
                 root,
                 std::io::Error::from_raw_os_error(e),
@@ -835,20 +835,20 @@ impl SessionWatch {
             Found::Appeared => format!(
                 "{} appeared in {} while the tool ran: it is a path of protectHostExecuted, \
                  which only protects paths that exist at launch, and host programs may run \
-                 code from it; inspect it, or run those programs there inside flatnix-shell, \
+                 code from it. Inspect it, or run those programs there inside flatnix-shell, \
                  before you run them on the host",
                 p, root
             ),
             Found::Replaced => format!(
                 "{} in {} was a directory at launch and is not one now: it was replaced while \
                  the tool ran, and host programs may run code from what is there now (it is on \
-                 the way to a path of protectHostExecuted); inspect it before you run them there",
+                 the way to a path of protectHostExecuted). Inspect it before you run them there",
                 p, root
             ),
             Found::Unchecked(e) => format!(
                 "{} in {} could not be checked when the tool exited ({}): it is a path of \
                  protectHostExecuted that was missing at launch, and a tool can hide one it \
-                 created by making a directory on the way unsearchable; restore the \
+                 created by making a directory on the way unsearchable. Restore the \
                  permissions and inspect it before you run host programs there",
                 p,
                 root,
@@ -1004,7 +1004,7 @@ pub fn bind_read_only_overlap(bind: &str, protected: &[String], writable: &[(Str
             .find(|(w, _)| util::has_path_prefix(p, w) || util::has_path_prefix(w, p))
         {
             return Err(format!(
-                "binds {}: read-only path {} is also writable in the sandbox through {} ({}); \
+                "binds {}: read-only path {} is also writable in the sandbox through {} ({}), \
                  refusing to start (the path could not be protected)",
                 bind, p, w, what
             ));
@@ -1936,7 +1936,7 @@ mod tests {
         let n = w.notices();
         assert_eq!(n.len(), 5);
         assert!(
-            n[0].contains(".envrc appeared in") && n[0].contains(d.as_str()) && n[0].contains("inspect"),
+            n[0].contains(".envrc appeared in") && n[0].contains(d.as_str()) && n[0].contains("Inspect"),
             "{:?}",
             n
         );
@@ -1982,7 +1982,7 @@ mod tests {
             assert!(
                 m.contains("cannot list the project root")
                     && m.contains(&format!("mode {:o}", mode))
-                    && m.contains("refusing to start"),
+                    && m.contains("Refusing to start"),
                 "{:o}: {}",
                 mode,
                 m

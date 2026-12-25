@@ -237,7 +237,7 @@ def markdown(report, limit=MAX_MARKDOWN):
         text = "\n".join(section)
         if i > 1 and len("\n".join(body)) + 1 + len(text) > budget:
             body += [
-                f"The report is too long; configurations {i} to {len(confs)} are left out. "
+                f"The report is too long. Configurations {i} to {len(confs)} are left out. "
                 "The job's artifact has all of it.",
                 "",
             ]
@@ -339,8 +339,8 @@ def collect(argv):
         size, i = max(sizes)
         confs[i] = {
             "name": confs[i]["name"],
-            "error": f"the diff is too large for the report ({size} bytes); "
-            "run flatnix-permissions-diff on it locally",
+            "error": f"the diff is too large for the report ({size} bytes). "
+            "Run flatnix-permissions-diff on it locally",
         }
         text = serialize(report)
     with open(out, "w", encoding="utf-8") as f:

@@ -236,7 +236,7 @@ pub fn list(
     for (id, p) in shim::indexed_apps(indexes, store_dir, user, warn) {
         let Some(p) = p else {
             warn(format!(
-                "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ); not listed",
+                "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ). Not listed",
                 id
             ));
             continue;
@@ -247,7 +247,7 @@ pub fn list(
                 out.push_str(&row.join("\t"));
                 out.push('\n');
             }
-            Lookup::Refused(e) => warn(format!("{}; not listed", e)),
+            Lookup::Refused(e) => warn(format!("{}. Not listed", e)),
             Lookup::NotFlatnix => {}
         }
     }
@@ -675,7 +675,7 @@ pub fn reports(dirs: &[String], store_dir: &str, json: bool, warn: &mut dyn FnMu
             continue;
         }
         let Some(real) = util::realpath(&p).filter(|r| shim::in_store_dir(store_dir, r) && util::is_regular(r)) else {
-            warn(format!("{} is not a file in {}; skipped", p, store_dir));
+            warn(format!("{} is not a file in {}. Skipped", p, store_dir));
             continue;
         };
         match std::fs::read_to_string(&real) {
