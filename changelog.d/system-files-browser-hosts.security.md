@@ -2,7 +2,8 @@
   outside the sandbox. This happened if the package's native messaging host
   named a program of another package or `/bin/sh`, and a browser without a
   sandbox used it. Such hosts are now left out of the wrapper. If an extension
-  needs one, install the host's package on its own.
+  needs one, install the host's package on its own. The security trade-offs show
+  what to do if the program is part of the app's own package.
 - A sandboxed package in `systemd.packages` could run its systemd generators
   and shutdown programs as root outside the sandbox, at boot and at shutdown.
   They are now left out of the wrapper. If you need one, take it from the

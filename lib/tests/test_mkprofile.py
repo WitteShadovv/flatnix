@@ -11100,7 +11100,7 @@ class OnePackage(unittest.TestCase):
         os.makedirs(os.path.dirname(p), exist_ok=True)
         os.symlink(target, p)
 
-    def plan(self, exclude=(), full=True, outputs=None, force=False):
+    def plan(self, exclude=(), full=True, outputs=None, force=False, overrides=None):
         outputs = outputs or {"out": self.pkg}
         p = W.Plan(
             {
@@ -11114,7 +11114,7 @@ class OnePackage(unittest.TestCase):
                 "data": {},
                 "exclude": list(exclude),
                 "force": force,
-                "overrides": {},
+                "overrides": overrides or {},
                 "shell": "/bin/sh",
             }
         )
@@ -11474,7 +11474,7 @@ class SystemFiles(OnePackage):
         self.assertEqual(os.path.realpath(f"{out}/{self.NMH}t.json"), host)
         self.assertEqual(self.left_out(p), {})
         # without a program in bin/ it was on no list
-        want = [{"package": self.tool, "reason": "excluded"}]
+        want = [{"package": self.tool, "reason": "excluded", "files": [self.NMH + "t.json"]}]
         self.assertEqual(p.manifest()["unwrappedMembers"], want)
         shutil.rmtree(out)
         self.assertIn(self.NMH + "t.json", self.left_out(self.built()[0]))
@@ -11583,8 +11583,103 @@ class SystemFiles(OnePackage):
         rel = "etc/xdg/autostart/t.desktop"
         self.link(rel, self.put(rel, entry, root=self.tool))
         p, _g, _out = self.built(exclude=["tool"])
-        want = [{"package": self.tool, "reason": "excluded"}]
+        want = [{"package": self.tool, "reason": "excluded", "files": []}]
         self.assertEqual(p.manifest()["unwrappedMembers"], want)
+
+    def report(self, p):
+        """The package's lines of report.txt, as one line."""
+        from flatnix_mkprofile.cli import report_text
+
+        m = p.manifest()
+        row = {"package": "app-1.0", "pname": "app", "decision": "wrapped", "reason": None}
+        row["groups"] = [ReportText.group("org.example.App")]
+        row |= {k: m[k] for k in ("systemUnits", "leftOut", "unwrappedMembers")}
+        return " ".join(report_text([row]).split())
+
+    def test_a_member_that_is_a_system_component(self):
+        """Its files stay as they are, and the report names them. Nobody has
+        excluded it."""
+        unit, hook = self.SYS + "t.service", "lib/systemd/system-shutdown/t"
+        entry = "etc/xdg/autostart/t.desktop"
+        for rel, text in (
+            (unit, f"[Service]\nExecStart={self.tool}/libexec/t\n"),
+            (hook, "#!/bin/sh\n"),
+            (entry, "[Desktop Entry]\nType=Application\nName=T\nExec=/x/t\n"),
+        ):
+            self.link(rel, self.put(rel, text, root=self.tool, mode=0o755))
+        for exclude, reason, level in (
+            ((), "system-component:lib/systemd/system", "CHECK"),
+            (["tool"], "excluded", "NOTE"),
+        ):
+            p, _g, out = self.built(exclude=exclude)
+            want = [{"package": self.tool, "reason": reason, "files": [hook, unit]}]
+            self.assertEqual(p.manifest()["unwrappedMembers"], want)
+            self.assertIn(
+                f"({level}: tool-1.0 stays UNSANDBOXED ({reason}). systemd or a browser can"
+                f" start these files of it: {hook}, {unit}",
+                self.report(p),
+            )
+            shutil.rmtree(out)
+
+    def test_a_package_whose_own_app_is_off(self):
+        """apps.<name>.enable = false for the app of a joined package, while
+        the app of another member stays sandboxed."""
+        rel = "share/applications/org.example.Other.desktop"
+        self.put("bin/other", "#!/bin/sh\n", root=self.dep, mode=0o755)
+        text = "[Desktop Entry]\nType=Application\nName=O\nExec=other\n"
+        self.link(rel, self.put(rel, text, root=self.dep))
+        self.link("bin/other", self.dep + "/bin/other")
+        files = [self.NMH + "h.json", self.SYS + "d.service", "lib/systemd/system-shutdown/h"]
+        self.put(files[0], self.host("/bin/sh"))
+        self.put(files[1], "[Service]\nExecStart=/bin/sh\n")
+        self.put(files[2], "#!/bin/sh\n", mode=0o755)
+        p, _g, out = self.built(overrides={"app": {"enable": False}})
+        want = [{"package": self.pkg, "reason": "disabled", "files": sorted(files)}]
+        self.assertEqual(p.manifest()["unwrappedMembers"], want)
+        for f in files:
+            self.assertTrue(os.path.exists(f"{out}/{f}"), f)
+        self.assertIn("NOTE: app-1.0 stays UNSANDBOXED (disabled). systemd", self.report(p))
+
+    def test_members_that_the_report_names_already(self):
+        def text(*members):
+            from flatnix_mkprofile.cli import report_text
+
+            row = {"package": "app-1.0", "decision": "wrapped", "reason": None, "groups": []}
+            row["unwrappedMembers"] = [
+                {"package": self.tool, "reason": why, "files": files} for why, files in members
+            ]
+            return report_text([row])
+
+        plain = text()
+        for why in ("already-wrapped", "desktop-component", "disabled", "unmatched"):
+            self.assertEqual(text((why, [])), plain)
+        self.assertEqual(text(("already-wrapped", ["lib/x"])), plain)
+        self.assertIn("(CHECK: tool-1.0 stays UNSANDBOXED", text(("desktop-component", ["lib/x"])))
+
+    def test_nothing_outside_the_store_is_read(self):
+        """A link out of the store goes away. What is behind it at build time
+        can be a whole system."""
+        outside = os.path.dirname(self.store) + "/outside"
+        names = ("a", "b", "native-messaging-hosts", "u.service")
+        for d in names:
+            for i in range(20):
+                self.put(f"{outside}/{d}/{i}", "x", mode=0o755)
+        links = ["lib/app/state", "lib/x", "lib/y/native-messaging-hosts", "libexec/x"]
+        links += [self.SYS + "x", "lib/systemd/system-sleep", "bin/x"]
+        for rel in links:
+            self.link(rel, outside)
+        self.link("lib/app/tool", self.tool)
+        listdir, seen = os.listdir, []
+        with mock.patch.object(os, "listdir", lambda d: seen.append(str(d)) or listdir(d)):
+            p, _g, out = self.built(exclude=["tool"])
+        below = {d for d in map(os.path.realpath, seen) if d.startswith(outside + "/")}
+        self.assertEqual(below, set())
+        want = [{"package": self.tool, "reason": "excluded", "files": []}]
+        self.assertEqual(p.manifest()["unwrappedMembers"], want)
+        self.assertEqual((p.manifest()["systemUnits"], self.left_out(p)), ([], {}))
+        for rel in links:
+            if rel != "libexec/x":  # no program of the host reads it
+                self.assertFalse(os.path.lexists(f"{out}/{rel}"), rel)
 
     def test_tryexec_of_service_menus(self):
         """TryExec names the wrapper's program or goes, in every group."""
@@ -11604,16 +11699,10 @@ class SystemFiles(OnePackage):
             self.assertEqual(found, [*want, "vi"])
 
     def test_the_report(self):
-        from flatnix_mkprofile.cli import report_text
-
         self.put(self.SYS + "d.service", "[Service]\nExecStart=/bin/sh\n")
         self.put("lib/systemd/system-sleep/own", "", mode=0o755)
         self.put(self.NMH + "h.json", self.host("/bin/sh"))
-        m = self.built()[0].manifest()
-        row = {"package": "app-1.0", "pname": "app", "decision": "wrapped", "reason": None}
-        row["groups"] = [ReportText.group("org.example.App")]
-        row |= {k: m[k] for k in ("systemUnits", "leftOut")}
-        text = " ".join(report_text([row]).split())
+        text = self.report(self.built()[0])
         for want in (
             f"CHECK: system units {self.SYS}d.service run outside the sandbox",
             "CHECK: left out of the wrapper: lib/systemd/system-sleep/own",
