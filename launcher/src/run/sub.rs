@@ -368,7 +368,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     bw.add_data("timezone", format!("{}\n", tz).as_bytes(), "/etc/timezone");
     seccomp.add_to(&mut bw);
     if shares & SHARED_NETWORK != 0 {
-        for f in ["/etc/resolv.conf", "/etc/host.conf", "/etc/hosts", "/etc/gai.conf"] {
+        for f in ["/etc/host.conf", "/etc/hosts", "/etc/gai.conf"] {
             if let Some(r) = util::realpath(f) {
                 bw.add(&["--ro-bind", &r, f]);
             }
@@ -391,6 +391,11 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         &format!("{}/.ref", sandbox_inst),
     ]);
     bw.add_runtime_dir_member(".flatpak");
+    let resolv_monitor = if shares & SHARED_NETWORK != 0 {
+        super::add_resolv_conf(&mut bw, &instance_dir)
+    } else {
+        None
+    };
 
     // [Context] of the sub-sandbox: exactly the grants.
     let mut ctx = Context::new();
@@ -462,9 +467,6 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     } else {
         (FdSource::Dry, FdSource::Dry, FdSource::Dry)
     };
-    if let Some(l) = owned_inst_lock {
-        bw.add_noinherit(l);
-    }
     bw.add(&["--perms", "0600"]);
     bw.add_fd_arg("--file", "flatpak-info-file", info_fd1, Some("/.flatpak-info"));
     bw.add_fd_arg("--ro-bind-data", "flatpak-info-data", info_fd2, Some("/.flatpak-info"));
@@ -666,6 +668,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     argv.push(b"--".to_vec());
     argv.push(s.command.clone());
     argv.extend(s.args);
+    super::check_arg_count(fin.n_args, &argv, Some(closure.len()), false)?;
     crate::debug(&format!(
         "exec {}",
         argv.iter()
@@ -674,10 +677,12 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             .join(" ")
     ));
     Ok((
-        Outcome::Exec(Launch {
+        Outcome::Exec(Box::new(Launch {
             argv,
             inherit: fin.inherit,
             noinherit: fin.noinherit,
+            locks: owned_inst_lock.into_iter().collect(),
+            monitor: resolv_monitor,
             pid_file: Some(format!("{}/pid", instance_dir)),
             notify: s.notify_fd.map(|fd| (fd, instance_id.clone())),
             cleanup: Vec::new(),
@@ -689,7 +694,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             audit: None,
             watch: None,
             advice: None,
-        }),
+        })),
         Some(rec),
     ))
 }
@@ -1048,9 +1053,15 @@ mod tests {
             }
         };
         let unshared = |a: &[String]| a.iter().any(|x| x == "--unshare-net");
-        assert!(!unshared(&build(&profile(None))), "the grant stands without the option");
+        // with the network it follows /etc/resolv.conf as a launch does
+        let link = ["--symlink", "/run/host/monitor/resolv.conf", "/etc/resolv.conf"];
+        let followed = |a: &[String]| a.windows(3).any(|w| w == link);
+        let a = build(&profile(None));
+        assert!(!unshared(&a), "the grant stands without the option");
+        assert!(followed(&a), "{:?}", a);
         for mode in crate::profile::NETWORK_MODES {
-            assert!(unshared(&build(&profile(Some(mode)))), "{}", mode);
+            let a = build(&profile(Some(mode)));
+            assert!(unshared(&a) && !followed(&a), "{}: {:?}", mode, a);
         }
         let _ = std::fs::remove_dir_all(&base);
     }
