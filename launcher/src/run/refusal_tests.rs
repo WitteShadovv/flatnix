@@ -3,8 +3,9 @@
 // Unit tests of the launcher's refusals in run/mod.rs: the extraBinds
 // source and destination rules (architecture.md 6.11) on the realpath of
 // the source, the mask of the runtime override directory below a bind of
-// one of its parents, the persist-path walk (mkdir_open_beneath), and the
-// seccomp filter that must exist. Everything runs in a throwaway directory.
+// one of its parents, the persist-path walk (mkdir_open_beneath), the
+// seccomp filter that must exist, and bwrap's argument limit. Everything runs
+// in a throwaway directory.
 
 use super::*;
 
@@ -1204,4 +1205,26 @@ fn private_directories_of_a_home_with_two_names() {
             assert_eq!(ex.path_get_mode(&real), FsMode::ReadWrite, "{} {}", name, grant);
         }
     }
+}
+
+/// bwrap's limit counts its own arguments without its name, and the
+/// message advises only what helps.
+#[test]
+fn argument_limit() {
+    let argv = vec![b"a".to_vec(); 1001];
+    assert!(check_arg_count(8000, &argv, Some(2000), false).is_ok());
+    let refused = |closure, cli| {
+        let e = check_arg_count(8001, &argv, closure, cli).unwrap_err();
+        assert_eq!(e.code, util::EXIT_SETUP);
+        assert!(e.msg.contains("needs 9001 bwrap arguments"), "{}", e.msg);
+        e.msg
+    };
+    let all = "nixStore = \"all\"";
+    let m = refused(Some(2000), true);
+    assert!(m.contains("2000 store paths") && m.contains(all), "{}", m);
+    let m = refused(Some(2000), false);
+    assert!(m.contains("2000 store paths") && !m.contains(all), "{}", m);
+    // the whole store is one argument, and the setting is already in use
+    let m = refused(None, true);
+    assert!(!m.contains("store paths") && !m.contains(all), "{}", m);
 }

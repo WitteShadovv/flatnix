@@ -3419,6 +3419,7 @@ fn prepare_full(
     argv.extend(rest);
     let mut noinherit = fin.noinherit;
     noinherit.extend(noinherit_extra);
+    check_arg_count(fin.n_args, &argv, (!whole_store).then_some(closure.len()), is_cli)?;
     if let Some(fd) = app_dir_fd {
         drop(fd);
     }
@@ -4567,6 +4568,33 @@ fn add_store_bind(bw: &mut Bwrap, p: &str, all: &BTreeSet<String>) {
         return;
     }
     bw.add(&["--ro-bind", p, p]);
+}
+
+/// Refuse a command line that bwrap would refuse (bwrap::MAX_ARGS), and
+/// name what makes it long. `n` arguments are in the `--args` file; `argv` is
+/// bwrap's own command line with the app's. `closure` is the number of store
+/// paths, or None when the whole store is bound.
+fn check_arg_count(n: usize, argv: &[Vec<u8>], closure: Option<usize>, is_cli: bool) -> Result<()> {
+    let total = n + argv.len() - 1;
+    if total <= bwrap::MAX_ARGS {
+        return Ok(());
+    }
+    let mut msg = format!(
+        "Unable to start app: its sandbox needs {} bwrap arguments and bwrap takes at most {}. \
+         The command line has {} arguments",
+        total,
+        bwrap::MAX_ARGS,
+        argv.len()
+    );
+    if let Some(c) = closure {
+        msg += &format!(", the package's closure {} store paths of 3 arguments each", c);
+    }
+    msg += match (closure, is_cli) {
+        (Some(_), true) => ". For a large closure set nixStore = \"all\" for this tool. Otherwise pass fewer arguments",
+        (Some(_), false) => ". Use a package with fewer dependencies or pass fewer arguments",
+        (None, _) => ". Pass fewer arguments",
+    };
+    Err(Error::setup(msg))
 }
 
 /// `realpath("/nix/store") == "/nix/store"`, computed once.
