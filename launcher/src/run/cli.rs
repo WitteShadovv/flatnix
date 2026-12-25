@@ -520,9 +520,7 @@ pub fn shown(s: &std::ffi::OsStr) -> String {
     let mut out = String::new();
     for chunk in s.as_bytes().utf8_chunks() {
         for c in chunk.valid().chars() {
-            if c.is_control()
-                || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            {
+            if util::hides_text(c) {
                 out.extend(c.escape_default());
             } else {
                 out.push(c);
@@ -881,12 +879,14 @@ enum Found {
 
 /// One `cli.binds` entry: `~/` in `src` is the real home, in `dest` the
 /// sandbox home. Returns (bwrap option, src, dest) or why it is refused.
-/// `None` in the Ok case: an optional source that does not exist.
+/// `None` in the Ok case: an optional source that does not exist. `create`
+/// makes the directory of a `create` entry.
 pub fn user_bind(
     b: &CliBind,
     home: &str,
     sandbox_home: &str,
     runtime_dir: &str,
+    create: &dyn Fn(&str),
 ) -> Result<Option<(String, String, String)>, String> {
     let exp = |s: &str, h: &str| match s.strip_prefix("~/") {
         Some(r) => util::build_filename(h, r),
@@ -901,8 +901,9 @@ pub fn user_bind(
     };
     if b.create && util::lstat(&src).is_none() {
         // judged by where it would be created, before it is
-        refuse(&super::realpath_existing_prefix(&src))?;
-        let _ = util::mkdir_p(&src, 0o700);
+        let at = super::realpath_existing_prefix(&src);
+        refuse(&at)?;
+        create(&src);
     }
     let Some(real) = util::realpath(&src) else {
         if b.optional {
@@ -939,7 +940,7 @@ pub fn user_bind(
 /// (docs/cli-sandbox.md 5.5): your home directory or above it; in or above
 /// `~/.var` (the data of the sandboxes) or the runtime directory; at, under
 /// or above a path of the extraBinds source rules (SYSTEM_SECRETS).
-fn refused_bind_source(real: &str, home_real: &str, runtime_dir: &str) -> Option<String> {
+pub fn refused_bind_source(real: &str, home_real: &str, runtime_dir: &str) -> Option<String> {
     if util::has_path_prefix(home_real, real) {
         return Some("your home directory or above it".into());
     }
@@ -2113,6 +2114,17 @@ mod tests {
             let m = r.unwrap_err();
             assert!(m.contains("cannot check") && !m.contains('\x1b'), "{:?}", m);
         }
+    }
+
+    fn user_bind(
+        b: &CliBind,
+        home: &str,
+        sandbox_home: &str,
+        runtime_dir: &str,
+    ) -> Result<Option<(String, String, String)>, String> {
+        super::user_bind(b, home, sandbox_home, runtime_dir, &|s| {
+            let _ = util::mkdir_p(s, 0o700);
+        })
     }
 
     #[test]

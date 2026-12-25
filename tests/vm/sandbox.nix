@@ -79,6 +79,11 @@ let
     pname = "flatnix-vmtest-etcbind";
     desktopId = "flatnix-vmtest-etcbind";
   };
+  outOfStoreLink = pkgs.runCommand "flatnix-vmtest-oos" { } ''
+    mkdir $out
+    ln -s ${common.home}/vmoos $out/bind
+    ln -s ${common.home}/.config/vmoos-real $out/xdg
+  '';
   etcBindExt = pkgs.writeText "flatnix-vmtest-etcbind-ext" "extension-payload\n";
   etcBindPolicy = pkgs.writeText "flatnix-vmtest-policies.json" (
     builtins.toJSON {
@@ -165,6 +170,20 @@ in
               dest = "/run/flatnix-vmtest-sw-applications";
               mode = "ro";
             }
+            # a link through the store (Home Manager's mkOutOfStoreSymlink),
+            # made by the test
+            {
+              src = "~/vmoos-link";
+              dest = "/run/flatnix-vmtest-oos";
+              mode = "rw";
+              optional = true;
+            }
+          ];
+          flatnix-vmtest-etcbind.permissions = [
+            "--filesystem=~/vmoos/sub"
+            # its second mount, at the app's own directory, follows the link
+            "--filesystem=xdg-config/vmoos"
+            "--filesystem=~/.config/vmoos-real/sub"
           ];
         };
       };
@@ -213,6 +232,7 @@ in
       {
         inherit preconditionsOnly dbusImplementation;
         etcBindExt = "${etcBindExt}";
+        outOfStoreLink = "${outOfStoreLink}";
         etcBindPolicy = "${etcBindPolicy}";
         unixListen = "${./unixlisten.py}";
         probeCompare = "${probeCompare}";
@@ -494,6 +514,29 @@ in
               check(sh(f"ls -A {HOME}/.ssh") == ssh_before, "the launcher wrote into ~/.ssh through the swapped symlink")
               alice(f"rm -f {pdir} {cdir}")
 
+          with subtest("a link below a writable grant is not followed"):
+              # ~/.vmgrant:create and ~/.vmgrant/sub: the first launch makes the
+              # parent; the app (here the test, as the same user) then puts a
+              # link where the second grant is missing
+              sub = f"{HOME}/.vmgrant/sub"
+              probe = f"--path {HOME}/.vmgrant --path {HOME}/.ssh/id_vmtest --path {HOME}/secret.txt"
+              r = run_checker(PBIN, probe)
+              check(r["paths"][f"{HOME}/.vmgrant"]["exists"], "control: ~/.vmgrant not shared")
+              sh(f"test ! -e {sub}")
+              for target in (HOME, f"{HOME}/.ssh", "../.ssh"):
+                  alice(f"ln -sfn {target} {sub}")
+                  r = run_checker(PBIN, probe)
+                  check(r["paths"][f"{HOME}/.vmgrant"]["exists"], f"{target}: ~/.vmgrant not shared")
+                  for q in (f"{HOME}/.ssh/id_vmtest", f"{HOME}/secret.txt"):
+                      check(not r["paths"][q]["exists"], f"link to {target} followed: {q} visible")
+                  err = alice(checker_cmd(PBIN, probe) + " 2>&1 >/dev/null")
+                  check("is a symbolic link in a place this app can write" in err, f"{target}: no warning: {err}")
+              # the real directory is shared, from the fd the launcher checked
+              alice(f"rm {sub} && mkdir {sub} && echo ok > {sub}/f")
+              r = run_checker(PBIN, f"--path {sub}/f")
+              check(r["paths"][f"{sub}/f"]["exists"], "~/.vmgrant/sub not shared")
+              alice(f"rm -r {HOME}/.vmgrant")
+
           with subtest(f"D-Bus activation starts the sandboxed service ({CFG['dbusImplementation']})"):
               marker = f"{HOME}/.var/app/{APP}/data/activated.json"
               raw_marker = f"{HOME}/.local/share/activated.json"
@@ -619,6 +662,31 @@ in
                   check(r.split("/")[3] not in sstore, f"{r} is bound")
               sextra = sorted(set(sstore) - eallowed)
               check(not sextra, f"/nix/store entries outside the closures: {sextra[:20]}")
+
+          with subtest("read-write mounts through a store link count as writable"):
+              oos, target, dest = f"{HOME}/vmoos-link", f"{HOME}/vmoos", "/run/flatnix-vmtest-oos"
+              alice(f"mkdir -p {target}/sub && ln -s {CFG['outOfStoreLink']}/bind {oos}")
+              probe = f"--path {target}/sub --path {HOME}/.ssh/id_vmtest --write {dest}/new"
+              r = run_checker(EBIN, probe)
+              check(r["writes"][f"{dest}/new"] == "OK", f"control: {dest} not writable: {r['writes']}")
+              check(r["paths"][f"{target}/sub"]["exists"], f"control: {target}/sub not shared")
+              alice(f"rmdir {target}/sub && ln -s {HOME}/.ssh {target}/sub")
+              r = run_checker(EBIN, probe)
+              check(not r["paths"][f"{HOME}/.ssh/id_vmtest"]["exists"], f"{target}/sub was followed")
+              alice(f"rm -r {oos} {target}")
+              # the same for an xdg grant
+              oos, target = f"{HOME}/.config/vmoos", f"{HOME}/.config/vmoos-real"
+              dest = f"{HOME}/.var/app/{read_json(eprof_path)['appId']}/config/vmoos"
+              alice(f"mkdir -p {target}/sub && ln -s {CFG['outOfStoreLink']}/xdg {oos}")
+              probe = f"--path {target}/sub --path {HOME}/.ssh/id_vmtest --write {dest}/new"
+              r = run_checker(EBIN, probe)
+              check(r["writes"][f"{dest}/new"] == "OK", f"control: {dest} not writable: {r['writes']}")
+              check(r["paths"][f"{target}/sub"]["exists"], f"control: {target}/sub not shared")
+              sh(f"test -e {target}/new")
+              alice(f"rmdir {target}/sub && ln -s {HOME}/.ssh {target}/sub")
+              r = run_checker(EBIN, probe)
+              check(not r["paths"][f"{HOME}/.ssh/id_vmtest"]["exists"], f"{target}/sub was followed")
+              alice(f"rm -r {oos} {target}")
 
           with subtest("startup cost (architecture 8.5)"):
               n = len(sh(f"cat {prof['storeClosure']}").split())

@@ -348,6 +348,7 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
         _ => Vec::new(),
     };
     let own_dir = (!ephemeral).then_some(app_id_dir.as_str());
+    writable_binds(profile, h, &mut ex);
     export_context(ctx, &mut ex, h, &special, own_dir, &previous, false, false);
     Ok(match exposed_mode(&ex, profile, h, &target) {
         FsMode::None => "hidden",
@@ -465,12 +466,23 @@ pub fn file_argument_hints(
 /// The hint line for `h` (without the program prefix). The grant is
 /// written as a Nix string.
 pub fn file_argument_hint_text(h: &HiddenArg) -> String {
-    let nix = h.grant.replace('\\', "\\\\").replace('"', "\\\"").replace("${", "\\${");
     format!(
         "{} is not visible in the sandbox. Open it via the desktop entry or file chooser, \
-         or grant apps.<name>.permissions = [ \"--filesystem={}\" ]",
-        h.arg, nix
+         or grant apps.<name>.{}",
+        h.arg,
+        filesystem_permission(&h.grant)
     )
+}
+
+/// `s` as a Nix string.
+pub(super) fn nix_string(s: &str) -> String {
+    let nix = s.replace('\\', "\\\\").replace('"', "\\\"").replace("${", "\\${");
+    format!("\"{}\"", nix)
+}
+
+/// The setting that grants `grant`, a filesystem permission, as Nix.
+pub(super) fn filesystem_permission(grant: &str) -> String {
+    format!("permissions = [ {} ]", nix_string(&format!("--filesystem={}", grant)))
 }
 
 /// What makes a launcher entry's profile its sandbox: the profile without

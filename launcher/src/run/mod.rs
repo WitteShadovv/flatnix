@@ -25,6 +25,7 @@ pub mod host;
 pub mod info;
 pub mod instance;
 pub mod landlock;
+pub mod linktrust;
 pub mod messages;
 pub mod netns;
 pub mod nixdaemon;
@@ -57,7 +58,7 @@ use crate::profile::Profile;
 use crate::util::{self, Error, Result};
 
 use self::bwrap::{Bwrap, FdSource};
-use self::exports::{ExportError, Exports};
+use self::exports::{ExportError, Exports, Source};
 use self::host::HostClosures;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -796,22 +797,76 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTree
     }
     // A source that does not exist yet (`create`) is judged by where it
     // would be created: through the links of its existing ancestors.
-    let src_real = realpath_existing_prefix(src);
-    if let Some(what) = secret_bind_source(&src_real, h) {
-        return Err(Error::usage(format!(
+    check_bind_source(src, &realpath_existing_prefix(src), h).map_err(Error::usage)
+}
+
+/// The source rules of `check_extra_bind`, for source `src` at the real path
+/// `src_real`.
+fn check_bind_source(src: &str, src_real: &str, h: &Host) -> std::result::Result<(), String> {
+    if let Some(what) = secret_bind_source(src_real, h) {
+        return Err(format!(
             "extraBinds: source {} (resolved to {}) is at, under or above {}, which is never bound",
             src, src_real, what
-        )));
+        ));
     }
     if let Some(ov) = user_overrides_real(h) {
-        if util::has_path_prefix(&src_real, &ov) {
-            return Err(Error::usage(format!(
+        if util::has_path_prefix(src_real, &ov) {
+            return Err(format!(
                 "extraBinds: source {} is in the permission override directory {}, which is never exported",
                 src, ov
-            )));
+            ));
         }
     }
     Ok(())
+}
+
+/// The opened source of an extraBinds or cli `binds` entry
+/// (`Exports::source`). In a dry run a source that does not exist is shown
+/// as given.
+fn bind_source(
+    ex: &Exports,
+    src: &str,
+    mode: FsMode,
+    dry: bool,
+    check: &dyn Fn(&str, bool) -> std::result::Result<(), String>,
+) -> std::result::Result<Source, ExportError> {
+    match ex.source(src, mode, dry, check) {
+        Ok(s) if dry => Ok(Source {
+            path: src.to_string(),
+            ..s
+        }),
+        Err(ExportError::NotFound(_)) if dry => Ok(Source {
+            path: src.to_string(),
+            fd: None,
+        }),
+        r => r,
+    }
+}
+
+/// Tell the exports which host paths the profile's binds make writable.
+/// And which paths later read-only mounts cover (`Exports::shows_all`).
+fn writable_binds(p: &Profile, h: &Host, ex: &mut Exports) {
+    // a bind shows something else than an export of its destination would,
+    // unless it is a writable one of the same path
+    let mut overlay = |dest: &Option<String>, src: &str, same: bool| {
+        let src = expand_bind_path(src, h, false);
+        let dest = dest.as_deref().map_or(src.clone(), |d| expand_bind_path(d, h, false));
+        if !same || util::canonicalize_filename(&dest) != util::canonicalize_filename(&src) {
+            ex.add_overlaid(&dest);
+        }
+    };
+    for b in &p.permissions.extra_binds {
+        overlay(&b.dest, &b.src, b.mode != "ro");
+    }
+    for b in p.cli.iter().flat_map(|c| &c.binds) {
+        overlay(&b.dest, &b.src, b.mode == "rw" && b.read_only.is_empty());
+    }
+    for b in p.permissions.extra_binds.iter().filter(|b| b.mode != "ro") {
+        ex.also_writable(&expand_bind_path(&b.src, h, false));
+    }
+    for b in p.cli.iter().flat_map(|c| &c.binds).filter(|b| b.mode == "rw") {
+        ex.also_writable(&expand_bind_path(&b.src, h, false));
+    }
 }
 
 /// [+] The host's D-Bus interface directories, where xdg-desktop-portal
@@ -2266,6 +2321,20 @@ fn prepare_full(
     // exports (flatpak_context_get_exports_full)
     let mut ex = Exports::new(export_guard(&h));
     let special = host::user_special_dirs(&h.config_home, &h.home);
+    // what the sandbox can write other than through an export
+    writable_binds(&profile, &h, &mut ex);
+    if let Some(c) = &cli_st {
+        ex.also_writable(&c.project.root);
+        ex.also_writable(&c.home);
+        // projectReadOnly and protectHostExecuted
+        ex.add_overlaid(&c.project.root);
+    }
+    if devices & (DEVICE_SHM | DEVICE_ALL) != 0 {
+        ex.also_writable("/dev/shm");
+    }
+    for e in rl.iter().flat_map(|r| &r.exposes).filter(|e| e.writable) {
+        ex.also_writable(&e.dest);
+    }
     let (xdg_dirs_conf, home_access) = export_context(
         &ctx,
         &mut ex,
@@ -2295,8 +2364,38 @@ fn prepare_full(
     // dotfiles): Flatpak exports the target; flatnix binds the target's store
     // closure read-only (never the whole store) and recreates the link.
     let mut extra_store: BTreeSet<String> = BTreeSet::new();
-    for root in &ex.store_roots {
-        extra_store.extend(hc.closure_of(root).into_iter().filter(|p| !binds.contains(p)));
+    // Not the host's system or profiles (as for host theming and
+    // read-only extraBinds): their closures list its packages and hold its
+    // configuration, and an app may have made the link.
+    let deny_roots: std::cell::OnceCell<(BTreeSet<String>, BTreeSet<String>)> = std::cell::OnceCell::new();
+    let denied = || deny_roots.get_or_init(|| (nix_profile_store_roots(&h), system_store_roots()));
+    let deny = |root: &str| denied().0.contains(root) || is_profile_store_path(root);
+    // a user's own dotfiles may name the user's profile (Home Manager's font
+    // configuration does), but not the system
+    let store_closure = |root: &str| {
+        Some(root)
+            .filter(|r| !deny(r))
+            .map(|r| hc.closure_of(r))
+            .filter(|c| !c.iter().any(|p| denied().1.contains(p)))
+    };
+    // the same for a bind whose links end in the store
+    let store_ok = |real: &str| match util::store_root(real) {
+        Some(r) if !whole_store && store_closure(&r).is_none() => Err(format!(
+            "it leads to {}, which is or holds the host's system configuration or a Nix profile",
+            real
+        )),
+        _ => Ok(()),
+    };
+    for root in ex.store_roots.iter().filter(|_| !whole_store) {
+        let Some(closure) = store_closure(root) else {
+            crate::warn(&format!(
+                "Not sharing {} with sandbox: a granted path links to it, and it is or holds the host's \
+                 system configuration or a Nix profile, which is never bound",
+                root
+            ));
+            continue;
+        };
+        extra_store.extend(closure.into_iter().filter(|p| !binds.contains(p)));
     }
     let mut all_store: BTreeSet<String> = binds.union(&extra_store).cloned().collect();
     for p in extra_store.iter().filter(|_| !whole_store) {
@@ -2443,15 +2542,28 @@ fn prepare_full(
             } else {
                 "--bind"
             };
-            // [+] bwrap resolves the source again: judge where it leads.
-            let Some(real) = util::realpath(&xdg_path) else {
-                continue;
+            // opened where it was judged to lead, under the rules for
+            // links of the export above
+            let src = ex.source(&xdg_path, *mode, dry, &|real, _| match mirror_refusal(
+                real, base_dir, &hidden, &rt_guard,
+            ) {
+                Some(why) => Err(why),
+                None => store_ok(real),
+            });
+            let src = match src {
+                Ok(s) => s,
+                Err(e) => {
+                    let msg = format!("Not sharing \"{}\" with sandbox: {}", xdg_path, e.msg());
+                    match e {
+                        // the export has said so
+                        ExportError::Link(..) | ExportError::NotFound(_) => crate::debug(&msg),
+                        _ => crate::warn(&msg),
+                    }
+                    continue;
+                }
             };
-            if let Some(why) = mirror_refusal(&real, base_dir, &hidden, &rt_guard) {
-                crate::warn(&format!("Not sharing \"{}\" with sandbox: {}", xdg_path, why));
-                continue;
-            }
-            if add_app_bind_arg(&mut bw, opt, &real, &in_app, eph_dir.as_ref()) {
+            let real = src.path.clone();
+            if add_app_bind_arg(&mut bw, opt, src, &in_app, eph_dir.as_ref()) {
                 let dest = util::build_filename(
                     &util::realpath(&util::dirname(&in_app)).unwrap_or_else(|| util::dirname(&in_app)),
                     &util::basename(&in_app),
@@ -2470,13 +2582,23 @@ fn prepare_full(
     if home_access {
         let src = format!("{}/user-dirs.dirs", h.config_home);
         if util::exists(&src) {
-            add_app_bind_arg(
-                &mut bw,
-                "--ro-bind",
-                &src,
-                &format!("{}/{}/user-dirs.dirs", app_id_dir, config_sub),
-                eph_dir.as_ref(),
-            );
+            let check = |real: &str, app_made: bool| {
+                if !util::is_regular(real) {
+                    return Err("it is not a regular file".to_string());
+                }
+                if app_made {
+                    store_ok(real)
+                } else {
+                    Ok(())
+                }
+            };
+            match ex.source(&src, FsMode::ReadOnly, dry, &check) {
+                Ok(s) => {
+                    let dest = format!("{}/{}/user-dirs.dirs", app_id_dir, config_sub);
+                    add_app_bind_arg(&mut bw, "--ro-bind", s, &dest, eph_dir.as_ref());
+                }
+                Err(e) => crate::warn(&format!("Not sharing \"{}\" with sandbox: {}", src, e.msg())),
+            }
         }
     } else if !xdg_dirs_conf.is_empty() {
         bw.add_data(
@@ -2776,16 +2898,12 @@ fn prepare_full(
     // the deny list is read once, and only when a bind needs it. A store
     // root is refused when its closure holds a denied path, not only when
     // it is one (an /etc entry can name the system's package set).
-    let deny_roots: std::cell::OnceCell<BTreeSet<String>> = std::cell::OnceCell::new();
-    let deny = |root: &str| {
-        deny_roots.get_or_init(|| nix_profile_store_roots(&h)).contains(root) || is_profile_store_path(root)
-    };
     let closure_of = |root: &str| hc.closure_of(root);
     let store = storelinks::Store {
         closure: &closure_of,
         deny: &deny,
     };
-    let mut ro_bind = |bw: &mut Bwrap, opt: &str, src: &str, dest: &str| {
+    let mut ro_bind = |bw: &mut Bwrap, opt: &str, src: &str, source: Source, dest: &str| {
         let plan = storelinks::plan(src, dest, &storelinks::Trust::system(), &store);
         let new: Vec<String> = plan
             .store_paths
@@ -2803,7 +2921,7 @@ fn prepare_full(
                     bw.add(&op.args());
                 }
             }
-            None => bw.add(&[opt, src, dest]),
+            None => source.bind(bw, opt, dest),
         }
     };
     for b in &profile.permissions.extra_binds {
@@ -2811,7 +2929,9 @@ fn prepare_full(
         let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), &h, true);
         check_extra_bind(&src, &dest, &b.mode, &h, &closure)?;
         if b.create && !dry {
-            let _ = util::mkdir_p(&src, 0o755);
+            if let Err(e) = ex.create_dir(&src, 0o755) {
+                crate::debug(&format!("Unable to create directory {}: {}", src, e));
+            }
         }
         let opt = match (b.mode.as_str(), b.optional) {
             ("ro", false) => "--ro-bind",
@@ -2821,12 +2941,39 @@ fn prepare_full(
             ("dev", false) => "--dev-bind",
             _ => "--dev-bind-try",
         };
-        if b.mode == "ro" {
-            ro_bind(&mut bw, opt, &src, &dest);
+        let mode = if b.mode == "ro" {
+            FsMode::ReadOnly
         } else {
-            bw.add(&[opt, &src, &dest]);
+            FsMode::ReadWrite
+        };
+        // opened where the checks found it to lead (bwrap would resolve
+        // the path again)
+        let check = |r: &str, app_made: bool| {
+            check_bind_source(&src, r, &h)?;
+            if app_made {
+                store_ok(r)
+            } else {
+                Ok(())
+            }
+        };
+        let source = match bind_source(&ex, &src, mode, dry, &check) {
+            Ok(s) => s,
+            Err(ExportError::NotFound(_)) if b.optional => continue,
+            Err(e) => {
+                return Err(Error::usage(format!(
+                    "extraBinds: source {}: {}",
+                    src,
+                    bind_refusal(&e, &h)
+                )))
+            }
+        };
+        let real = source.path.clone();
+        if b.mode == "ro" {
+            ro_bind(&mut bw, opt, &src, source, &dest);
+        } else {
+            source.bind(&mut bw, opt, &dest);
         }
-        mask_overrides_below(&mut bw, &h, &src, &dest, b.mode != "ro");
+        mask_overrides_below(&mut bw, &h, &real, &dest, b.mode != "ro");
     }
     if let Some(pd) = &probe {
         bw.add(&["--ro-bind", pd, pd]);
@@ -2876,8 +3023,45 @@ fn prepare_full(
         }
         let mut resolved = Vec::new();
         for b in &cfg.binds {
-            match cli::user_bind(b, &h.home, &c.home, &h.real_rt).map_err(Error::usage)? {
-                Some(r) => resolved.push((b, r)),
+            // before `create` makes a directory through a link
+            let src = expand_bind_path(&b.src, &h, false);
+            let mode = if b.mode == "rw" {
+                FsMode::ReadWrite
+            } else {
+                FsMode::ReadOnly
+            };
+            let home_real = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
+            let check = |r: &str, app_made: bool| {
+                if let Some(why) = cli::refused_bind_source(r, &home_real, &h.real_rt) {
+                    return Err(format!("it is {}", why));
+                }
+                if app_made {
+                    store_ok(r)
+                } else {
+                    Ok(())
+                }
+            };
+            let follow = || match ex.source(&src, mode, true, &check) {
+                Ok(s) => Ok(Some(s.path)),
+                Err(ExportError::NotFound(_)) => Ok(None),
+                Err(e) => Err(Error::usage(format!(
+                    "binds: source {}: {}",
+                    b.src,
+                    bind_refusal(&e, &h)
+                ))),
+            };
+            let create = |s: &str| {
+                if let Err(e) = ex.create_dir(s, 0o700) {
+                    crate::debug(&format!("Unable to create directory {}: {}", s, e));
+                }
+            };
+            match cli::user_bind(b, &h.home, &c.home, &h.real_rt, &create).map_err(Error::usage)? {
+                // bound where the checked links lead
+                Some((opt, _, dest)) => match follow()? {
+                    Some(path) => resolved.push((b, (opt, path, dest))),
+                    None if b.optional => {}
+                    None => return Err(Error::usage(format!("binds: source {} does not exist", b.src))),
+                },
                 None => crate::debug(&format!("optional bind {} does not exist", b.src)),
             }
         }
@@ -2913,10 +3097,34 @@ fn prepare_full(
                 // a read-only bind's links into the store are re-created
                 // (storelinks.rs); readOnly needs mode "rw", so a bind with
                 // readOnly paths is never one
+                // `src` is a real path by now: opened there, or refused
+                // when a link has replaced it
+                let mode = if ro { FsMode::ReadOnly } else { FsMode::ReadWrite };
+                let source = bind_source(&ex, src, mode, dry, &|r, _| {
+                    if r == src {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "it was replaced while flatnix-run was starting (it now leads to {})",
+                            r
+                        ))
+                    }
+                });
+                let source = match source {
+                    Ok(s) => s,
+                    Err(ExportError::NotFound(_)) if b.optional => continue,
+                    Err(e) => {
+                        return Err(Error::usage(format!(
+                            "binds: source {}: {}",
+                            b.src,
+                            bind_refusal(&e, &h)
+                        )))
+                    }
+                };
                 if ro {
-                    ro_bind(&mut bw, opt, src, dest);
+                    ro_bind(&mut bw, opt, src, source, dest);
                 } else {
-                    bw.add(&[opt, src, dest]);
+                    source.bind(&mut bw, opt, dest);
                 }
                 mask_overrides_below(&mut bw, &h, src, dest, !ro);
                 continue;
@@ -3333,15 +3541,15 @@ fn basename_bytes(path: &[u8]) -> &[u8] {
 /// [+] `add_bind_arg` for a destination that may lie in the app's data
 /// directory, which an ephemeral run does not have on the host
 /// (ephemeral::Dir::map).
-fn add_app_bind_arg(bw: &mut Bwrap, opt: &str, src: &str, dest: &str, eph: Option<&ephemeral::Dir>) -> bool {
+fn add_app_bind_arg(bw: &mut Bwrap, opt: &str, src: Source, dest: &str, eph: Option<&ephemeral::Dir>) -> bool {
     match eph.and_then(|e| e.map(dest)) {
         None => add_bind_arg(bw, opt, src, dest),
         Some(Some(d)) => {
-            bw.add(&[opt, src, &d]);
+            src.bind(bw, opt, &d);
             true
         }
         Some(None) if bw.dry => {
-            bw.add(&[opt, src, dest]);
+            src.bind(bw, opt, dest);
             true
         }
         Some(None) => {
@@ -3354,16 +3562,26 @@ fn add_app_bind_arg(bw: &mut Bwrap, opt: &str, src: &str, dest: &str, eph: Optio
     }
 }
 
-fn add_bind_arg(bw: &mut Bwrap, opt: &str, src: &str, dest: &str) -> bool {
+fn add_bind_arg(bw: &mut Bwrap, opt: &str, src: Source, dest: &str) -> bool {
     let parent = util::dirname(dest);
     match util::realpath(&parent) {
         Some(r) => {
             let d = util::build_filename(&r, &util::basename(dest));
-            bw.add(&[opt, src, &d]);
+            // the app can write here: bwrap refuses a link in the place
+            // of the mount, and prints the path as it is
+            let is_link = util::lstat(&d).is_some_and(|s| util::is_type(&s, libc::S_IFLNK));
+            if is_link || d.chars().any(util::hides_text) {
+                crate::warn(&format!(
+                    "Not mounting {}: a symbolic link or an unusual name is in the way",
+                    d
+                ));
+                return false;
+            }
+            src.bind(bw, opt, &d);
             true
         }
         None if bw.dry => {
-            bw.add(&[opt, src, dest]);
+            src.bind(bw, opt, dest);
             true
         }
         None => {
@@ -3713,6 +3931,21 @@ fn nix_profile_store_roots(h: &Host) -> BTreeSet<String> {
         .filter_map(|l| util::realpath(l))
         .filter_map(|r| util::store_root(&r))
         .collect()
+}
+
+/// The store paths of the running and booted system and its /etc tree.
+fn system_store_roots() -> BTreeSet<String> {
+    [
+        "/run/current-system",
+        "/run/current-system/sw",
+        "/run/booted-system",
+        "/run/booted-system/sw",
+        "/etc/static",
+    ]
+    .iter()
+    .filter_map(|l| util::realpath(l))
+    .filter_map(|r| util::store_root(&r))
+    .collect()
 }
 
 /// [+] A store path that is a Nix profile: a `buildEnv` with a manifest.
@@ -4526,6 +4759,109 @@ fn realpath_existing_prefix(path: &str) -> String {
     c
 }
 
+/// The host directory of an `xdg-*` filesystem prefix and, for a directory
+/// that user-dirs.dirs names, its key there.
+fn xdg_base(prefix: &str, h: &Host, special: &BTreeMap<String, String>) -> (Option<String>, Option<&'static str>) {
+    let key = match prefix {
+        "xdg-desktop" => "XDG_DESKTOP_DIR",
+        "xdg-documents" => "XDG_DOCUMENTS_DIR",
+        "xdg-download" => "XDG_DOWNLOAD_DIR",
+        "xdg-music" => "XDG_MUSIC_DIR",
+        "xdg-pictures" => "XDG_PICTURES_DIR",
+        "xdg-public-share" => "XDG_PUBLICSHARE_DIR",
+        "xdg-templates" => "XDG_TEMPLATES_DIR",
+        "xdg-videos" => "XDG_VIDEOS_DIR",
+        "xdg-data" => return (Some(h.data_home.clone()), None),
+        "xdg-cache" => return (Some(h.cache_home.clone()), None),
+        "xdg-config" => return (Some(h.config_home.clone()), None),
+        "xdg-run" => return (Some(h.real_rt.clone()), None),
+        _ => return (None, None),
+    };
+    (special.get(key).cloned(), Some(key))
+}
+
+/// Why a bind source is refused; for a link, what to do if it is right.
+fn bind_refusal(e: &ExportError, h: &Host) -> String {
+    match e {
+        ExportError::Link(m, target, true) if can_suggest(target, h) => {
+            format!("{}. If you did, use {} as the source", m, info::nix_string(target))
+        }
+        _ => e.msg().to_string(),
+    }
+}
+
+/// Whether a message may suggest to share `target`: not the home
+/// directory or one above it, and not a name that cannot be printed as it
+/// is.
+fn can_suggest(target: &str, h: &Host) -> bool {
+    let home = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
+    !util::has_path_prefix(&home, target) && !target.chars().any(util::hides_text)
+}
+
+/// What to set when a link that was not followed is the user's: the
+/// permission that grants its target, if that `can_suggest`.
+fn link_grant_hint(target: &str, mode: FsMode, h: &Host, is_cli: bool) -> String {
+    let home = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
+    if mode == FsMode::None || !can_suggest(target, h) {
+        return String::new();
+    }
+    let location = if util::has_path_prefix(target, &home) {
+        format!("~{}", &target[home.trim_end_matches('/').len()..])
+    } else {
+        target.to_string()
+    };
+    let grant = crate::context::unparse_filesystem_flags(&location, mode.min(FsMode::ReadWrite));
+    format!(
+        ". If you did, set {}.<name>.{}",
+        if is_cli { "cli" } else { "apps" },
+        info::filesystem_permission(&grant)
+    )
+}
+
+/// The standard place of the user directory `key`.
+fn default_user_dir(key: &str, h: &Host) -> String {
+    let name = match key {
+        "XDG_DESKTOP_DIR" => "Desktop",
+        "XDG_DOCUMENTS_DIR" => "Documents",
+        "XDG_DOWNLOAD_DIR" => "Downloads",
+        "XDG_MUSIC_DIR" => "Music",
+        "XDG_PICTURES_DIR" => "Pictures",
+        "XDG_PUBLICSHARE_DIR" => "Public",
+        "XDG_TEMPLATES_DIR" => "Templates",
+        _ => "Videos",
+    };
+    util::build_filename(&h.home, name)
+}
+
+/// The host paths the read-write filesystem permissions name, as
+/// spelled (`Exports::settle`). `user_dirs`: also those that user-dirs.dirs
+/// names.
+fn writable_grants(ctx: &Context, h: &Host, special: &BTreeMap<String, String>, user_dirs: bool) -> Vec<String> {
+    let mut v = Vec::new();
+    for (fs, _) in ctx.filesystems.iter().filter(|(_, m)| *m >= FsMode::ReadWrite) {
+        let path = match fs.as_str() {
+            // host-root is a bind of /, and host implies it
+            "host" | "host-root" => Some("/".to_string()),
+            "host-etc" => Some("/etc".to_string()),
+            "home" => Some(h.home.clone()),
+            f if SPECIAL_FILESYSTEMS.contains(&f) => None,
+            f if f.starts_with("xdg-") => xdg_user_dir_prefix(f).and_then(|(prefix, rest)| {
+                let (base, key) = xdg_base(prefix, h, special);
+                base.filter(|b| {
+                    user_dirs || !key.is_some_and(|k| *b != util::canonicalize_filename(&default_user_dir(k, h)))
+                })
+                .map(|b| util::build_filename(&b, rest))
+            }),
+            f => match f.strip_prefix("~/") {
+                Some(r) => Some(util::build_filename(&h.home, r)),
+                None => f.starts_with('/').then(|| f.to_string()),
+            },
+        };
+        v.extend(path);
+    }
+    v
+}
+
 /// `flatpak_context_export` + the default dirs of
 /// `flatpak_context_get_exports_full`. Returns (xdg_dirs_conf, home_access).
 // flatpak_context_export's arguments, plus the cli and dry-run switches
@@ -4542,13 +4878,21 @@ fn export_context(
 ) -> (String, bool) {
     let mut home_access = false;
     let mut xdg_conf = String::new();
+    // grants not followed through a link: reported at the end, when it is
+    // known whether another grant shows the target anyway
+    let not_followed = std::cell::RefCell::new(Vec::<(FsMode, String, String)>::new());
     let log = |mode: FsMode, path: &str, e: &ExportError| {
         let msg = match mode {
             FsMode::None => format!("Not replacing \"{}\" with tmpfs: {}", path, e.msg()),
             _ => format!("Not sharing \"{}\" with sandbox: {}", path, e.msg()),
         };
+        let msg = match e {
+            ExportError::Link(_, target, true) => msg + &link_grant_hint(target, mode, h, is_cli),
+            _ => msg,
+        };
         match e {
             ExportError::NotFound(_) => crate::debug(&msg),
+            ExportError::Link(_, target, _) => not_followed.borrow_mut().push((mode, target.clone(), msg)),
             _ => crate::warn(&msg),
         }
     };
@@ -4575,7 +4919,8 @@ fn export_context(
         // Resolve through the nearest existing ancestor, so that a path
         // which does not exist yet (`:create`) is judged by where it would
         // be created, before anything is created.
-        let c = realpath_existing_prefix(path);
+        // `..` is folded first, as the export does.
+        let c = realpath_existing_prefix(&util::canonicalize_filename(path));
         if util::has_path_prefix(&c, overrides_real) {
             crate::warn(&format!(
                 "Not sharing \"{}\" with sandbox: the permission override directory {} is never exported",
@@ -4585,6 +4930,41 @@ fn export_context(
         }
         false
     };
+    // What the sandbox can write, before any link is followed
+    // (linktrust.rs): the apps' and tools' own directories, and the grants.
+    let homes: BTreeSet<&str> = [h.home.as_str(), h.pw_home.as_str()]
+        .into_iter()
+        .filter(|p| p.starts_with('/'))
+        .collect();
+    for home in homes {
+        for d in [".var/app", ".var/cli"] {
+            let d = util::build_filename(home, d);
+            ex.add_per_app_dir(&d);
+            ex.add_private(&d);
+        }
+    }
+    ex.add_per_app_dir(&format!("{}/app", h.real_rt));
+    for d in user_overrides.iter().cloned().chain(user_flatpak_dirs(h)) {
+        ex.add_private(&d);
+    }
+    if let Some(d) = app_id_dir {
+        ex.add_own(d);
+        ex.also_writable(d);
+    }
+    for d in previous_app_id_dirs {
+        ex.also_writable(d);
+    }
+    ex.settle(&writable_grants(ctx, h, special, false));
+    // the user directories are named by a file: one the app may have
+    // written is as good as a link it made
+    let user_dirs = format!("{}/user-dirs.dirs", h.config_home);
+    let user_dirs_trusted = !ex.may_have_written(&user_dirs) && {
+        ex.settle(&writable_grants(ctx, h, special, true));
+        !ex.may_have_written(&user_dirs)
+    };
+    for d in previous_app_id_dirs {
+        ex.add_previous(d);
+    }
     let fs_mode = ctx.filesystem_mode("host").unwrap_or(FsMode::None);
     if fs_mode != FsMode::None {
         home_access = true;
@@ -4637,6 +5017,13 @@ fn export_context(
     }
     for (fs, mode) in &ctx.filesystems {
         let mode = *mode;
+        let create = |mode: FsMode, path: &str| {
+            if mode == FsMode::Create && do_create {
+                if let Err(e) = ex.create_dir(path, 0o755) {
+                    crate::debug(&format!("Unable to create directory {}: {}", path, e));
+                }
+            }
+        };
         if SPECIAL_FILESYSTEMS.contains(&fs.as_str()) {
             continue;
         }
@@ -4645,21 +5032,7 @@ fn export_context(
                 crate::warn(&format!("Unsupported xdg dir {}", fs));
                 continue;
             };
-            let (path, config_key): (Option<String>, Option<&str>) = match prefix {
-                "xdg-desktop" => (special.get("XDG_DESKTOP_DIR").cloned(), Some("XDG_DESKTOP_DIR")),
-                "xdg-documents" => (special.get("XDG_DOCUMENTS_DIR").cloned(), Some("XDG_DOCUMENTS_DIR")),
-                "xdg-download" => (special.get("XDG_DOWNLOAD_DIR").cloned(), Some("XDG_DOWNLOAD_DIR")),
-                "xdg-music" => (special.get("XDG_MUSIC_DIR").cloned(), Some("XDG_MUSIC_DIR")),
-                "xdg-pictures" => (special.get("XDG_PICTURES_DIR").cloned(), Some("XDG_PICTURES_DIR")),
-                "xdg-public-share" => (special.get("XDG_PUBLICSHARE_DIR").cloned(), Some("XDG_PUBLICSHARE_DIR")),
-                "xdg-templates" => (special.get("XDG_TEMPLATES_DIR").cloned(), Some("XDG_TEMPLATES_DIR")),
-                "xdg-videos" => (special.get("XDG_VIDEOS_DIR").cloned(), Some("XDG_VIDEOS_DIR")),
-                "xdg-data" => (Some(h.data_home.clone()), None),
-                "xdg-cache" => (Some(h.cache_home.clone()), None),
-                "xdg-config" => (Some(h.config_home.clone()), None),
-                "xdg-run" => (Some(h.real_rt.clone()), None),
-                _ => (None, None),
-            };
+            let (path, config_key) = xdg_base(prefix, h, special);
             let Some(path) = path else { continue };
             if util::canonicalize_filename(&path) == util::canonicalize_filename(&h.home) {
                 crate::debug(&format!("Xdg dir {} is $HOME (i.e. disabled), ignoring", fs));
@@ -4669,9 +5042,32 @@ fn export_context(
             if reaches_overrides(mode, &subpath) {
                 continue;
             }
-            if mode == FsMode::Create && do_create && util::mkdir_p(&subpath, 0o755).is_err() {
-                crate::debug(&format!("Unable to create directory {}", subpath));
+            // judged as a link from the file to the directory
+            // (the standard name is what the grant says anyway)
+            let standard = config_key.is_some_and(|k| path == util::canonicalize_filename(&default_user_dir(k, h)));
+            if config_key.is_some() && !standard && mode != FsMode::None {
+                let real = realpath_existing_prefix(&util::canonicalize_filename(&subpath));
+                let refused = if user_dirs_trusted {
+                    // another app may have written it
+                    ex.refuse_named_by(&user_dirs, &real)
+                } else {
+                    let suggest = ex.private_dir(&real).is_none();
+                    Err(ExportError::Link(
+                        format!(
+                            "{} says that it is {}, and this app can write that file. If you did not set this \
+                             up, undo it",
+                            user_dirs, real
+                        ),
+                        real,
+                        suggest,
+                    ))
+                };
+                if let Err(e) = refused {
+                    log(mode, &subpath, &e);
+                    continue;
+                }
             }
+            create(mode, &subpath);
             if util::exists(&subpath) {
                 if let Some(k) = config_key {
                     xdg_conf.push_str(&format!("{}=\"{}\"\n", k, path));
@@ -4685,9 +5081,7 @@ fn export_context(
             if reaches_overrides(mode, &path) {
                 continue;
             }
-            if mode == FsMode::Create && do_create && util::mkdir_p(&path, 0o755).is_err() {
-                crate::debug(&format!("Unable to create directory {}", path));
-            }
+            create(mode, &path);
             if let Err(e) = ex.add_path_expose_or_hide(mode, &path) {
                 log(mode, &path, &e);
             }
@@ -4695,9 +5089,7 @@ fn export_context(
             if reaches_overrides(mode, fs) {
                 continue;
             }
-            if mode == FsMode::Create && do_create && util::mkdir_p(fs, 0o755).is_err() {
-                crate::debug(&format!("Unable to create directory {}", fs));
-            }
+            create(mode, fs);
             if let Err(e) = ex.add_path_expose_or_hide(mode, fs) {
                 log(mode, fs, &e);
             }
@@ -4755,7 +5147,7 @@ fn export_context(
         if !do_create && !util::exists(app_id_dir) {
             // dry run: the real launch creates it before exporting
             ex.add_path_assumed(FsMode::ReadWrite, app_id_dir);
-        } else if let Err(e) = ex.add_path_expose(FsMode::ReadWrite, app_id_dir) {
+        } else if let Err(e) = ex.add_path_expose_own(FsMode::ReadWrite, app_id_dir) {
             log(FsMode::ReadWrite, app_id_dir, &e);
         }
     }
@@ -4802,6 +5194,13 @@ fn export_context(
     if let Some(user_overrides) = &user_overrides {
         if let Some((p, e)) = hide_where_visible(ex, user_overrides) {
             log(FsMode::None, &p, &e);
+        }
+    }
+    for (mode, target, msg) in not_followed.into_inner() {
+        if ex.shows_all(&target, mode) {
+            crate::debug(&format!("{} (another grant shows the target)", msg));
+        } else {
+            crate::warn(&msg);
         }
     }
     if let Err(e) = ex.add_path_dir(&h.home) {

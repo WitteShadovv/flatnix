@@ -538,6 +538,27 @@ pub fn read_to_string(path: &str) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
+/// Whether `c` could hide or forge text on a terminal: a control character
+/// (escape sequences start with one) or one that changes the direction of
+/// the text around it.
+pub fn hides_text(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// `msg` for one line of output, with such characters escaped (`\u{1b}`,
+/// `\n`): paths and link targets in it may be an app's choice.
+pub fn one_line(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    for c in msg.chars() {
+        if hides_text(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Shell-style quoting used for debug output only.
 pub fn quote(s: &str) -> String {
     if !s.is_empty()

@@ -61,7 +61,9 @@ only python3.
   when no pname, desktop file or metainfo ID resolves the package.
 - `data/excludes.json`: `{ schemaVersion, excludes: { <pname>: <reason> } }`.
 - `data/nix-overrides.json`: `{ <appId>: [ finish-args ] }`, merged
-  after the Flathub layer of the nixpkgs build. Its entries withhold
+  after the Flathub layer of the nixpkgs build. `com.heroicgameslauncher.hgl`
+  (Heroic) gets `~/.local/share/Steam`, where Steam keeps its library.
+  Other entries withhold
   grants that a database refresh added to an aliased app and that were
   not accepted for the nixpkgs build:
   `io.github.CyberTimon.RapidRAW` (RapidRAW) loses the read-only colour

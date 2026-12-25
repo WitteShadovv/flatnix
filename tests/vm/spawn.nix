@@ -66,6 +66,8 @@
 #     compare.py) and has the same [Context]; a forged caller-side
 #     FLATNIX_INSTANCE_ID changes nothing; an allowUserNamespaces app's
 #     EXPOSE_PIDS/SHARE_PIDS requests are refused;
+#   * links on granted paths (docs/security-tradeoffs/06-host-exposure.md
+#     6.11) are checked for a relaunch that a running app asks for too;
 #   * process groups: kill(0) and kill(-1) in a sub-sandbox leave the
 #     caller, flatnix-spawn and the portal alive;
 #   * lifetime: SpawnStarted's relative pid, SpawnSignal (SIGTERM reaches
@@ -186,6 +188,8 @@ in
             permissions = [
               "--share=network"
               "--filesystem=~/spawnall"
+              # missing until the app puts a link there
+              "--filesystem=~/spawnall/sub"
             ];
           };
           flatnix-vmtest-spawnuserns = {
@@ -1073,6 +1077,31 @@ in
           p = rep["calls"][0]["probe"]
           soft(p is not None and p["info"]["Application"]["name"] == ALLAPP, f"forged id relaunch: {rep}")
           sh("pkill -f 'm-fhol[d]' || true")
+
+      with subtest("links on granted paths are checked for a relaunch too"):
+          # one caller that keeps running: its first relaunch puts a link at
+          # ~/spawnall/sub, a grant, and its second one looks where it leads
+          sub = f"{HOME}/spawnall/sub"
+          code = (
+              "import json, os\n"
+              f"made = not os.path.lexists({sub!r})\n"
+              f"if made: os.symlink({HOME!r}, {sub!r})\n"
+              f"print(json.dumps([made, os.path.exists({HOME + '/hostsecret.txt'!r}), "
+              f"os.path.exists({sub + '/hostsecret.txt'!r}), os.path.isdir({HOME + '/spawnall'!r})]))\n"
+          )
+          sh(f"test ! -e {sub} && test -e {HOME}/hostsecret.txt")
+          got = []
+          for c in spawn({"argv": [APY, "-c", code], "flags": 0, "count": 2, "gap": 3}, ACLIENT)["calls"]:
+              check(c["status"] == 0, f"relaunch: {c}\n{portal_log()}")
+              got.append(json.loads(next(ln for ln in c["output"].splitlines() if ln.startswith("["))))
+          check(got[0] == [True, False, False, True], f"first relaunch: {got}")
+          check(got[1] == [False, False, False, True], f"the link was followed in a relaunch: {got}")
+          check(sh(f"readlink {sub}").strip() == HOME, "control: no link to check")
+          # a sub-sandbox has no filesystem grant at all
+          c = one({"argv": [APROBE, "m-link", "exit", "0", f"{HOME}/hostsecret.txt", f"{sub}/hostsecret.txt"],
+                   "flags": SANDBOX | NO_NETWORK}, ACLIENT)
+          check(c["probe"] is not None and not any(c["probe"]["exists"].values()), f"sub-sandbox: {c}")
+          alice(f"rm {sub}")
 
       with subtest("allowUserNamespaces: no sub-instance joins the app's namespaces"):
           for what, flags in (("SANDBOX|EXPOSE_PIDS", SANDBOX | NO_NETWORK | EXPOSE_PIDS),
