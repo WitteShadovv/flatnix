@@ -390,7 +390,9 @@ The layers are merged in that order with `Context::merge`, over the
 profile's permissions and before anything else runs. Everything after it
 sees the final context. The order is the same as in Flatpak: base, global,
 app, user. The files use Flatpak's key-file format, so Flatpak's
-documentation and any key-file editor work.
+documentation and any key-file editor work. As in Flatpak, a section
+`[Accessibility Bus Policy]` in these files is ignored. To give an app a name
+on that bus, set `--a11y-own-name=` in `apps.<name>.permissions`.
 
 - **Trust and fail-closed rules.** An override file must be a regular file
   of at most 64 KiB. Symlinks are refused (`O_NOFOLLOW` after `lstat`). It

@@ -472,10 +472,10 @@ fn ignored_grants_names_what_restrict_to_drops() {
 }
 
 /// security-tradeoffs.md 4.6: the other kinds of grant an override file can
-/// hold are named too: USB queries, accessibility-bus names, generic
-/// policies (`[Policy <subsystem>]`) and `[X-DConf]` keys.
+/// hold are named too: USB queries, generic policies
+/// (`[Policy <subsystem>]`) and `[X-DConf]` keys.
 #[test]
-fn ignored_grants_names_usb_a11y_policy_and_dconf() {
+fn ignored_grants_names_usb_policy_and_dconf() {
     let kf = |t: &str| crate::keyfile::KeyFile::parse(t);
     let mut ctx = Context::new();
     let mut d = Vec::new();
@@ -491,7 +491,6 @@ fn ignored_grants_names_usb_a11y_policy_and_dconf() {
     let mut o = Context::new();
     o.load_metadata(
         &kf("[USB Devices]\nenumerable-devices=vnd:0001;all;\n\
-             [Accessibility Bus Policy]\norg.a11y.atspi.Registry=talk\n\
              [Policy sub]\nkept=a;!gone;\nnew=b;\n\
              [X-DConf]\npaths=/org/example/;\nmigrate-path=/org/other/\n"),
         &mut d,
@@ -501,20 +500,38 @@ fn ignored_grants_names_usb_a11y_policy_and_dconf() {
     f.merge(&o);
     assert_eq!(
         ctx.ignored_grants(&f),
-        vec![
-            "a11y bus org.a11y.atspi.Registry=talk",
-            "usb all",
-            "policy sub.new=b",
-            "dconf migrate-path",
-        ]
+        vec!["usb all", "policy sub.new=b", "dconf migrate-path",]
     );
     // restrict_to applies none of them
     let mut r = ctx.clone();
     r.restrict_to(&f);
     assert_eq!(r.usb_enumerable, ctx.usb_enumerable);
-    assert!(r.a11y_bus.is_empty());
     assert_eq!(r.generic_policy, ctx.generic_policy);
     assert_eq!(r.dconf, ctx.dconf);
+}
+
+/// Flatpak writes `[Accessibility Bus Policy]` and never reads it
+/// (flatpak_context_load_metadata): a name on that bus comes only from the
+/// profile, so an override file neither grants nor removes one.
+#[test]
+fn accessibility_bus_section_is_not_read() {
+    let mut c = parse_finish_args(&["--a11y-own-name=org.example.Own"]).unwrap();
+    let mut o = Context::new();
+    let mut d = Vec::new();
+    o.load_metadata(
+        &crate::keyfile::KeyFile::parse(
+            "[Accessibility Bus Policy]\norg.a11y.atspi.Registry=talk\norg.example.App=own\norg.example.Own=none\n",
+        ),
+        &mut d,
+    )
+    .unwrap();
+    assert!(o.a11y_bus.is_empty(), "{:?}", o.a11y_bus);
+    assert_eq!(d, ["[Accessibility Bus Policy]: not read from files"]);
+    c.merge(&o);
+    assert_eq!(
+        c.a11y_bus.iter().collect::<Vec<_>>(),
+        [(&"org.example.Own".to_string(), &Policy::Own)]
+    );
 }
 
 /// Unicode format characters (bidirectional overrides and the like) in a
