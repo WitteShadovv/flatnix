@@ -1306,16 +1306,18 @@ class Plan:
         self.spec = spec
         self.mode = mode
         self.pkg = spec["package"]
-        self.orig = self.pkg["outputs"]  # name -> original store path
-        self.oti = [o for o in (self.pkg.get("outputsToInstall") or ["out"]) if o in self.orig]
+        self.given = self.pkg["outputs"]  # name -> original store path
+        self.oti = [o for o in (self.pkg.get("outputsToInstall") or ["out"]) if o in self.given]
         if not self.oti:
-            self.oti = [next(iter(self.orig))]
+            self.oti = [next(iter(self.given))]
+        # name -> where the output's files are: an output can be a link
+        self.orig = {o: self.output_files(o) for o in self.given}
         # Only the outputs the wrapper builds are inputs (outputsToInstall and
         # the first output); the others are known by path only (no string
         # context, so they are never realised) and used to recognise the
         # package's own files.
         self.other_outputs = self.pkg.get("otherOutputs") or {}
-        self.self_roots = set(self.orig.values()) | set(self.other_outputs.values())
+        self.self_roots = set(self.given.values()) | set(self.other_outputs.values())
         self.out = outputs or {}
         if isinstance(graph, dict):
             self.graph = graph  # already path -> references (cmd_report)
@@ -1346,6 +1348,12 @@ class Plan:
                 self.nix_overrides = json.load(f)
         self.overrides = spec.get("overrides") or {}
         self.force = bool(spec.get("force"))
+        # what a linked output leads to is the package's own, unless it is
+        # excluded
+        for root in {store_root(self.orig[o]) for o in self.oti} - {None}:
+            pn = parse_drv_name(store_name(root))[0]
+            if self.force or not (pn in self.user_excludes or pn in self.excludes):
+                self.self_roots.add(root)
         self.policy = spec.get("policy") or "strict"
         self.launcher = spec["launcher"]
         self.decision = None
@@ -1396,6 +1404,27 @@ class Plan:
         self.launcher_notes = {}  # desktop ID -> why it is not the configuration's
         self._subs = {}  # root -> classified sub-plan (launcher targets)
         self._trusted = {}  # desktop ID -> trusted_entry()
+
+    def output_files(self, o):
+        """Where the files of output `o` are. An output can be a link to
+        another package or to a directory in one (`ln -s ${firefox} $out`),
+        and is wrapped like what it leads to. A link that leads to nothing
+        the build can read stops the build: the app would run unsandboxed
+        wherever the link leads somewhere. A single file has no programs or
+        entries to sandbox, linked or not."""
+        path = self.given[o]
+        if self.mode == "classify" or not os.path.islink(path):
+            return path
+        real = os.path.realpath(path)
+        if store_root(real) is not None and os.path.exists(real):
+            return real if os.path.isdir(real) else path
+        pname = self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
+        raise BuildError(
+            f"{self.pkg['name']}: output {o} is a link to {os.readlink(path)}, which leads to"
+            " nothing in the store, so flatnix cannot sandbox what it holds. Make it a link to a"
+            f" store path, or leave the package unsandboxed: apps.{nix_attr_name(pname)}.enable ="
+            f' false, exclude = [ "{pname}" ]'
+        )
 
     # -- scanning ----------------------------------------------------------
 
@@ -4351,7 +4380,7 @@ class Plan:
     def owner_paths(self, g):
         paths = []
         if SELF in g.owners:
-            paths += [self.orig[o] for o in self.oti]
+            paths += [self.given[o] for o in self.oti]
         paths += sorted(o for o in g.owners if o != SELF)
         return paths
 
@@ -4485,7 +4514,7 @@ class Plan:
             for p in self.owner_paths(g):
                 for bd in ("bin", "sbin"):
                     if os.path.isdir(os.path.join(p, bd)) and not (
-                        fhs_group and p in self.orig.values()
+                        fhs_group and p in self.given.values()
                     ):
                         path.append(os.path.join(p, bd))
                 data_dirs.append(os.path.join(p, "share"))
@@ -4540,8 +4569,8 @@ class Plan:
                     pkgm["pname"] = self.pkg["pname"]
                 if self.pkg.get("version"):
                     pkgm["version"] = self.pkg["version"]
-                pkgm["outputs"] = {o: self.orig[o] for o in self.oti}
-                pkgm["owner"] = self.orig[self.oti[0]]
+                pkgm["outputs"] = {o: self.given[o] for o in self.oti}
+                pkgm["owner"] = self.given[self.oti[0]]
             else:
                 owner = self.owner_paths(g)[0]
                 pn, ver = parse_drv_name(store_name(owner))
@@ -6460,6 +6489,9 @@ class Mirror:
         self.src = src
         self.dst = dst
         self.written = set()
+        # a directory inside a store path (Plan.output_files) is not as deep
+        # as the wrapper
+        self.nested = store_root(src) not in (src, None)
 
     def build(self):
         os.mkdir(self.dst)
@@ -6470,7 +6502,7 @@ class Mirror:
             for d in dirnames:
                 sp = os.path.join(dirpath, d)
                 if os.path.islink(sp):
-                    os.symlink(os.readlink(sp), os.path.join(outdir, d))
+                    os.symlink(self._link(sp, rel), os.path.join(outdir, d))
                 else:
                     os.mkdir(os.path.join(outdir, d))
                     keep.append(d)
@@ -6478,9 +6510,24 @@ class Mirror:
             for f in filenames:
                 sp = os.path.join(dirpath, f)
                 if os.path.islink(sp):
-                    os.symlink(os.readlink(sp), os.path.join(outdir, f))
+                    os.symlink(self._link(sp, rel), os.path.join(outdir, f))
                 else:
                     os.symlink(sp, os.path.join(outdir, f))
+
+    def _link(self, sp, rel):
+        """The target of link `sp`, which is in directory `rel` of the
+        source, for its copy: absolute when a relative one leads out of a
+        nested source."""
+        link = os.readlink(sp)
+        if link.startswith("/") or not self.nested:
+            return link
+        depth = 0 if rel == "." else len(rel.split("/"))
+        for part in link.split("/"):
+            depth += {"": 0, ".": 0, "..": -1}.get(part, 1)
+            if depth < 0:
+                at = os.path.join(os.path.dirname(sp), link)
+                return os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at))
+        return link
 
     def _materialize(self, outdir):
         """Replace a symlink-to-directory with a real dir of symlinks."""
@@ -6591,9 +6638,15 @@ def write_outputs(plan):
         src = plan.orig.get(o)
         if src is None:
             raise BuildError(f"output {o} has no original counterpart")
-        if o not in touched or not os.path.isdir(src) or os.path.islink(src):
-            os.symlink(src, outp)
+        if o not in touched:
+            os.symlink(plan.given[o], outp)
             continue
+        if not os.path.isdir(src):
+            # never the original in place of a wrapper
+            raise BuildError(
+                f"{plan.pkg['name']}: output {o} is not a directory ({plan.given[o]}), so it"
+                " cannot hold the wrapper of the package's app"
+            )
         m = mirrors[o] = Mirror(src, outp)
         m.build()
         for rel in plan.materialize.get(o, []):

@@ -477,6 +477,10 @@ let
       ln -s $d/abs.service $out/share/systemd/user/abs.service
     ''
   );
+  # A package that is only a link to another one, as an overlay makes it.
+  fakeLink = pkgs.runCommand "fake-link-1.0" { } "ln -s ${fakeUnits} $out";
+  # ... and one that leads out of the store
+  fakeLinkNowhere = pkgs.runCommand "fake-link-nowhere-1.0" { } "ln -s /home/me/result $out";
   # Ships a flatnix marker without being a wrapper: must be wrapped anyway.
   fakeSpoof = pkgs.runCommand "fake-spoof-1.0" { } (
     script "spoof"
@@ -4425,6 +4429,28 @@ let
         "lib/edge/units/d/x.conf"
       ];
     };
+
+    linked-output = check "linked-output" (w fakeLink) fakeLink {
+      decision = "wrapped";
+      groups."io.example.Units" = {
+        method = "own-id";
+        closureIncludes = [ "${fakeUnits}" ];
+      };
+      fileContains = {
+        "bin/unitapp" = "exec ${launcherPath} --profile ";
+        "share/applications/io.example.Units.desktop" = "Exec=${launcherPath} --profile ";
+        "lib/systemd/user/c.service" = "ExecStart=${launcherPath} --profile ";
+      };
+    };
+    linked-output-nowhere =
+      let
+        f = expectBuildFailure (w fakeLinkNowhere);
+      in
+      pkgs.runCommand "flatnix-lib-linked-output-nowhere" { } ''
+        grep -F 'output out is a link to /home/me/result, which leads to nothing in the store' ${f}/testBuildFailure.log
+        grep -F 'exclude = [ "fake-link-nowhere" ]' ${f}/testBuildFailure.log
+        touch $out
+      '';
 
     marker-not-trusted = check "marker-not-trusted" (w fakeSpoof) fakeSpoof {
       decision = "wrapped";

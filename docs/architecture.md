@@ -329,6 +329,11 @@ The other directories define these interfaces:
 
 Properties:
 
+* **An output can be a link.** An overlay may replace a package by a link to
+  another one (`ln -s ${pkgs.firefox} $out`), or to a directory in one. wrap.py
+  `output_files` follows it, and the package is wrapped like the files it
+  leads to. If they are nowhere in the store, the build stops. A wrapped
+  package never falls back to a link to the original.
 * **No IFD.** Everything that depends on package contents (desktop files,
   metainfo, closure) runs inside the wrapper's builder. Eval-time decisions use
   only attributes: `name`, `pname`, `outputs`, `meta`, `passthru`,
