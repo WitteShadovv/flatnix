@@ -7,7 +7,7 @@ git history has the details.
 
 ## [Unreleased]
 
-## [0.3.6] - Unreleased
+## [0.3.6] - 2026-12-25
 
 Update: this release closes security holes in 0.1.0 to 0.3.5. Restart your apps
 and your user services afterwards.
@@ -52,9 +52,10 @@ and your user services afterwards.
   `~/.local/share/flatpak` itself.
 - flatnix can only hide a directory, and not a symbolic link. This matters if
   `~/.local/share/flatpak` or a directory above it is a link. A read-write bind
-  that holds the link is now refused, and a read-write filesystem grant becomes
-  read-only. The message says how to use a bind mount instead. A grant of your
-  whole home stays read-write with a warning. The same holds for
+  or a CLI project that holds the link is now refused, and a read-write
+  filesystem grant becomes read-only. The message says what to do, usually to
+  use a bind mount instead of the link. A grant of your whole home stays
+  read-write with a warning. The same holds for
   `~/.local/share/flatnix/overrides`.
 - The Flatpak directory in `$XDG_DATA_HOME` stays hidden when
   `$FLATPAK_USER_DIR` names another one.
