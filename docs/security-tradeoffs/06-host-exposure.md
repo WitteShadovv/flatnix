@@ -1031,9 +1031,15 @@ the fields of each entry.
     names the link. The same happens if the directory is missing and flatnix
     cannot create it, or if flatnix cannot read a directory above it. It also
     happens if a link leads through `..` out of a directory that the app could
-    replace. All of this also holds for `~/.local/share/flatnix/overrides`.
-    Home Manager makes such a link if `xdg.dataFile` has a directory as its
-    `source`. Set `recursive = true` there, then only the files in it are links.
+    replace, or to a name that is not UTF-8. All of this also holds for
+    `~/.local/share/flatnix/overrides`. Home Manager makes such a link if
+    `xdg.dataFile` has a directory as its `source`. Set `recursive = true` there,
+    then only the files in it are links.
+  - A tool in cli mode does not start in a project that such a link leads into,
+    even if the directory is missing there.
+  - Filesystem grants are checked the same way for links to `~/.var/app` and
+    `~/.var/cli`, where the other apps and tools keep their data. `extraBinds` and
+    cli `binds` are not. Do not bind a directory that such a link leads into.
   - A directory that belongs to you counts as writable even if its mode says
     otherwise, because the app could change the mode. This does not apply on a
     read-only mount. In a writable directory the app can also replace the
@@ -1082,5 +1088,10 @@ the fields of each entry.
   `a_mask_is_where_the_link_leads`,
   `a_dry_run_says_what_the_launch_cannot_create`,
   `a_dry_run_masks_only_what_the_launch_creates`,
+  `a_project_that_a_link_leads_into_is_refused`,
+  `a_directory_that_a_grant_creates_is_checked_too`,
+  `links_to_the_data_of_other_apps_are_checked`,
+  `a_hidden_directory_in_another_one_hides_both`,
+  `a_link_to_a_name_that_is_not_utf8_is_not_left_to_the_app`,
   `both_flatpak_directories_are_hidden`), `vm-sandbox` for `filesystems=host`
   and `vm-cli-grants` for cli `binds`.

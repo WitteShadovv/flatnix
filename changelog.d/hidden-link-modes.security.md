@@ -12,3 +12,18 @@
   create it. They also apply if the app could replace a directory above it that
   belongs to another user, or one that a link leaves again with `..`. The
   message says what to do.
+- A cli tool no longer starts in a project if `~/.local/share/flatpak` or
+  `~/.local/share/flatnix/overrides` is a link to a missing directory there. In
+  0.3.6 the tool could create the directory and give other apps more access. If
+  you have such a link, check the files that it leads to.
+- Links to `~/.var/app` and `~/.var/cli` are now checked like those to Flatpak's
+  directory. A grant that could replace one becomes read-only. In 0.3.6 an app
+  could direct the data of other apps to a directory of its own. If you share
+  your whole home and `~/.var` is a link, you now see a warning.
+- `~/.var/cli` is now also hidden from GUI apps if it is a link to a directory
+  that they can access.
+- `$FLATPAK_USER_DIR` now stays hidden if `~/.local/share/flatpak` leads to a
+  directory in it. In 0.3.6 an app with access to the disk could write there.
+- A `:create` grant no longer leaves Flatpak's directory to the app if a link
+  leads to a missing directory in it. A link to a name that is not UTF-8 makes
+  the grant read-only.

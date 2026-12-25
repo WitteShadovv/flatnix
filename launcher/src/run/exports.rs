@@ -1011,8 +1011,8 @@ impl Exports {
     /// bound over itself: a mount point cannot be renamed or removed
     /// (EBUSY), and inside the sandbox's user namespace it cannot be
     /// unmounted either. Below /run/host/root (`host-root`) the directory
-    /// is hidden, and its parents pinned, the same way. Call it after the
-    /// grants: the parents are pinned by what the grants make writable.
+    /// is hidden, and its parents pinned, the same way. Call `pin_hidden`
+    /// after the last one.
     pub fn add_path_hidden(&mut self, path: &str) -> Result<(), ExportError> {
         let spelled = self.add_path_tmpfs(path);
         let Some(real) = util::realpath(path).filter(|r| path_is_dir_nofollow(r)) else {
@@ -1026,8 +1026,18 @@ impl Exports {
         if self.path_is_visible(&real) {
             self.add_path_tmpfs(&real)?;
         }
-        self.pin_parents(&real)?;
         spelled
+    }
+
+    /// [+] Pin the parents of every hidden directory. Call it after the
+    /// grants, which say what the sandbox can write, and after every
+    /// `add_path_hidden`: a pin of a directory that is hidden itself would
+    /// show it.
+    pub fn pin_hidden(&mut self) -> Result<(), ExportError> {
+        for real in self.hidden.clone() {
+            self.pin_parents(&real)?;
+        }
+        Ok(())
     }
 
     /// [+] Bind every parent of `real` (a real path) that the sandbox can
@@ -1326,6 +1336,7 @@ mod tests {
         let mut e = Exports::new(vec![]);
         e.add_path_expose(FsMode::ReadWrite, &home).unwrap();
         e.add_path_hidden(&ov).unwrap();
+        e.pin_hidden().unwrap();
         let a = args(&mut e);
         let mask = pos(&a, "--tmpfs", &ov).unwrap_or_else(|| panic!("{:?}", a));
         let mut last = pos(&a, "--bind", &home).unwrap();
@@ -1341,6 +1352,7 @@ mod tests {
         let mut e = Exports::new(vec![]);
         e.add_path_expose(FsMode::ReadWrite, &share).unwrap();
         e.add_path_hidden(&ov).unwrap();
+        e.pin_hidden().unwrap();
         let a = args(&mut e).join(" ");
         assert!(a.contains(&format!("--bind {0}/flatnix {0}/flatnix", share)), "{}", a);
         assert!(!a.contains(&format!("--bind {0}/.local {0}/.local ", home)), "{}", a);
@@ -1349,6 +1361,7 @@ mod tests {
         let mut e = Exports::new(vec![]);
         e.add_path_expose(FsMode::ReadOnly, &home).unwrap();
         e.add_path_hidden(&ov).unwrap();
+        e.pin_hidden().unwrap();
         let a = args(&mut e).join(" ");
         assert!(!a.contains("--bind "), "{}", a);
         let mut e = Exports::new(vec![]);
@@ -1356,12 +1369,14 @@ mod tests {
         e.add_path_expose(FsMode::ReadOnly, &format!("{}/.local", home))
             .unwrap();
         e.add_path_hidden(&ov).unwrap();
+        e.pin_hidden().unwrap();
         let a = args(&mut e).join(" ");
         assert!(a.contains(&format!("--ro-bind {0}/.local {0}/.local", home)), "{}", a);
         assert!(!a.contains(&format!("--bind {0} {0}", share)), "{}", a);
         // not visible at all: nothing pinned
         let mut e = Exports::new(vec![]);
         e.add_path_hidden(&ov).unwrap();
+        e.pin_hidden().unwrap();
         let a = args(&mut e).join(" ");
         assert!(!a.contains("--bind "), "{}", a);
         let _ = std::fs::remove_dir_all(&d);
