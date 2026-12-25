@@ -14,6 +14,10 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use crate::util::{self, Error, Result};
 
+/// bwrap's own limit (MAX_ARGS in bubblewrap.c): its command line without
+/// its name, the app's arguments included, plus what `--args` names.
+pub const MAX_ARGS: usize = 9000;
+
 pub enum FdSource {
     /// Content for a sealed memfd (`flatpak_bwrap_add_args_data`).
     Data(Vec<u8>),
@@ -51,6 +55,8 @@ pub struct Bwrap {
 /// Result of finalizing: argv for execve and the fds that must survive it.
 pub struct Finished {
     pub argv: Vec<String>,
+    /// How many arguments the `--args` file holds.
+    pub n_args: usize,
     pub inherit: Vec<OwnedFd>,
     pub noinherit: Vec<OwnedFd>,
 }
@@ -253,6 +259,7 @@ impl Bwrap {
         }
         Ok(Finished {
             argv,
+            n_args: args.len(),
             inherit,
             noinherit,
         })

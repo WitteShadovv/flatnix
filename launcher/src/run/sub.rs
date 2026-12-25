@@ -658,6 +658,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     argv.push(b"--".to_vec());
     argv.push(s.command.clone());
     argv.extend(s.args);
+    super::check_arg_count(fin.n_args, &argv, Some(closure.len()), false)?;
     crate::debug(&format!(
         "exec {}",
         argv.iter()
