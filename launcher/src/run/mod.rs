@@ -1013,7 +1013,7 @@ fn user_overrides_real(h: &Host) -> Option<String> {
 
 /// [+] The host directories every launch hides (export_context) that a bind
 /// may hold: the runtime override directory and Flatpak's user directories.
-/// Resolved as far as they exist.
+/// Where they are or would be created.
 fn hidden_dirs(h: &Host) -> Vec<String> {
     let mut v: Vec<String> = std::iter::once(masked_overrides_dir(h))
         .chain(user_flatpak_dirs(h))
@@ -1034,6 +1034,16 @@ fn cannot_hide(h: &Host, dir: &str, dry: bool) -> Option<String> {
     std::iter::once((masked_overrides_dir(h), 0o700))
         .chain(user_flatpak_dirs(h).into_iter().map(|d| (d, 0o755)))
         .find_map(|(path, mode)| cannot_hide_path(&path, mode, dir, dry))
+}
+
+/// [+] The same for the data of the other apps and tools, which
+/// export_context hides below every filesystem grant.
+fn cannot_hide_data(h: &Host, dir: &str, dry: bool) -> Option<String> {
+    [&h.home, &h.pw_home]
+        .into_iter()
+        .filter(|home| home.starts_with('/'))
+        .flat_map(|home| [".var/app", ".var/cli"].map(|d| util::build_filename(home, d)))
+        .find_map(|path| cannot_hide_path(&path, 0o700, dir, dry))
 }
 
 /// [`cannot_hide`] for one directory `path`, created with `mode`.
@@ -1069,8 +1079,10 @@ fn cannot_hide_path(path: &str, mode: u32, dir: &str, dry: bool) -> Option<Strin
             }
             Ok(m) if m.file_type().is_symlink() => {
                 links += 1;
+                let Some(to) = util::readlink(&at) else {
+                    return say(&at, "is a symbolic link to a name that is not UTF-8. Rename its target");
+                };
                 if !theirs && links <= 40 {
-                    let to = util::readlink(&at)?;
                     if to.starts_with('/') {
                         done = "/".to_string();
                     }
@@ -1086,12 +1098,17 @@ fn cannot_hide_path(path: &str, mode: u32, dir: &str, dry: bool) -> Option<Strin
                 }
             }
             Ok(_) => "is not a directory. Move it away".to_string(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && theirs => {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let rest: Vec<&str> = todo.iter().rev().map(String::as_str).collect();
+                let all = util::build_filename(&at, &rest.join("/"));
+                // a missing `dir` is created for the app later
+                let in_dir = util::has_path_prefix(dir, &at) && util::has_path_prefix(&all, dir);
+                if !theirs && !in_dir {
+                    return None;
+                }
                 if rest.contains(&"..") {
                     return say(&at, dotdot);
                 }
-                let all = util::build_filename(&at, &rest.join("/"));
                 let made = match dry {
                     true => util::may_write(&done),
                     false => util::mkdir_p(&all, mode),
@@ -1111,11 +1128,12 @@ fn cannot_hide_path(path: &str, mode: u32, dir: &str, dry: bool) -> Option<Strin
 }
 
 /// [+] Read-write filesystem grants that hold a directory flatnix cannot
-/// hide (cannot_hide) become read-only. One of the whole home directory
-/// stays, with a warning: an app with that access can already change what
-/// runs outside the sandbox (docs/security-tradeoffs.md 6.3), and many apps
-/// do not start without it. Grants inside such a one stay too, those beside
-/// it do not. It counts only if the launch shares it. Returns the warnings.
+/// hide (cannot_hide, cannot_hide_data) become read-only. One of the whole
+/// home directory stays, with a warning: an app with that access can already
+/// change what runs outside the sandbox (docs/security-tradeoffs.md 6.3),
+/// and many apps do not start without it. Grants inside such a one stay too,
+/// those beside it do not. It counts only if the launch shares it. Returns
+/// the warnings.
 fn limit_grants(
     ctx: &mut Context,
     profile: &Profile,
@@ -1124,6 +1142,13 @@ fn limit_grants(
     dry: bool,
 ) -> Vec<String> {
     let real = |p: &str| realpath_existing_prefix(&util::canonicalize_filename(p));
+    // what the launch creates, and shares with a grant of a parent too
+    let created: Vec<String> = ctx
+        .filesystems
+        .iter()
+        .filter(|(_, m)| *m == FsMode::Create)
+        .filter_map(|(fs, _)| Some(real(&grant_path(fs, h, special, true)?)))
+        .collect();
     let held: Vec<(usize, String, String)> = ctx
         .filesystems
         .iter()
@@ -1131,7 +1156,10 @@ fn limit_grants(
         .filter(|(_, (_, m))| *m >= FsMode::ReadWrite)
         .filter_map(|(i, (fs, _))| {
             let dir = real(&grant_path(fs, h, special, true)?);
-            let why = cannot_hide(h, &dir, dry)?;
+            if !util::exists(&dir) && !created.iter().any(|c| util::has_path_prefix(c, &dir)) {
+                return None;
+            }
+            let why = cannot_hide(h, &dir, dry).or_else(|| cannot_hide_data(h, &dir, dry))?;
             Some((i, dir, why))
         })
         .collect();
@@ -1147,8 +1175,13 @@ fn limit_grants(
         .iter()
         .map(|(i, ..)| match ctx.filesystems[*i].0.as_str() {
             "host" | "host-root" => true,
-            fs => grant_path(fs, h, special, true)
-                .is_some_and(|path| ex.add_path_expose(FsMode::ReadWrite, &path).is_ok()),
+            fs => grant_path(fs, h, special, true).is_some_and(|path| {
+                match ex.add_path_expose(FsMode::ReadWrite, &path) {
+                    // the launch would create it
+                    Err(ExportError::NotFound(_)) => true,
+                    shared => shared.is_ok(),
+                }
+            }),
         })
         .collect();
     let home = real(&h.home);
@@ -1340,7 +1373,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
             project.root, why, hint
         )));
     }
-    // a missing directory there is refused above
+    // a directory that would be created there is refused above
     if let Some(why) = cannot_hide(h, &project.root, true) {
         return Err(Error::usage(format!("refusing project root {}: {}", project.root, why)));
     }
@@ -5060,28 +5093,32 @@ fn existing_parent(path: &str) -> String {
     p
 }
 
-/// `realpath` of the longest existing ancestor of `path`, with the
-/// remaining components appended (and `.`/`..` folded lexically). For a path
-/// that exists this is its `realpath`.
+/// Where `path` is or would be created: `realpath` of its longest existing
+/// ancestor, with the remaining components appended (and `.`/`..` folded
+/// lexically). A link that leads nowhere is followed too. For a path that
+/// exists this is its `realpath`.
 fn realpath_existing_prefix(path: &str) -> String {
-    if let Some(r) = util::realpath(path) {
-        return r;
-    }
-    let c = util::canonicalize_filename(path);
-    let mut parent = c.clone();
-    let mut rest: Vec<String> = Vec::new();
+    util::realpath(path).unwrap_or_else(|| missing_realpath(&util::canonicalize_filename(path), 40))
+}
+
+/// [`realpath_existing_prefix`] of a missing `path`, through at most `links`
+/// links that lead nowhere.
+fn missing_realpath(path: &str, links: u32) -> String {
+    let mut parent = path.to_string();
+    let mut rest = String::new();
     while parent != "/" {
-        rest.push(util::basename(&parent));
+        let name = util::basename(&parent);
         parent = util::dirname(&parent);
-        if let Some(r) = util::realpath(&parent) {
-            let mut out = r;
-            for x in rest.iter().rev() {
-                out = util::build_filename(&out, x);
-            }
-            return util::canonicalize_filename(&out);
+        if let Some(real) = util::realpath(&parent) {
+            let at = util::build_filename(&real, &name);
+            return match util::resolve_link(&at).filter(|_| links > 0) {
+                Some(to) => missing_realpath(&util::build_filename(&to, &rest), links - 1),
+                None => util::canonicalize_filename(&util::build_filename(&at, &rest)),
+            };
         }
+        rest = util::build_filename(&name, &rest);
     }
-    c
+    path.to_string()
 }
 
 /// The host directory of an `xdg-*` filesystem prefix and, for a directory
@@ -5458,10 +5495,8 @@ fn export_context(
     if let Err(e) = ex.add_path_hidden(always) {
         log(FsMode::None, always, &e);
     }
-    if ex.path_is_visible(if_visible) {
-        if let Err(e) = ex.add_path_hidden(if_visible) {
-            log(FsMode::None, if_visible, &e);
-        }
+    if let Some((p, e)) = hide_where_visible(ex, if_visible) {
+        log(FsMode::None, &p, &e);
     }
     // [+] The same below the passwd home when $HOME points elsewhere: the
     // other launches keep the apps' data and the cli homes there.
@@ -5533,6 +5568,12 @@ fn export_context(
         if let Some((p, e)) = hide_where_visible(ex, user_overrides) {
             log(FsMode::None, &p, &e);
         }
+    }
+    if let Err(e) = ex.pin_hidden() {
+        crate::warn(&format!(
+            "This app could move a directory that flatnix hides: {}",
+            e.msg()
+        ));
     }
     for (mode, target, msg) in not_followed.into_inner() {
         if ex.shows_all(&target, mode) {
@@ -5900,6 +5941,27 @@ mod tests {
             realpath_existing_prefix(&format!("{}/link/a/../b", d)),
             format!("{}/b", real)
         );
+        // a link that leads nowhere: followed as the kernel does, so `..`
+        // leaves the directory that `link` leads to
+        for (name, to, at) in [
+            ("absolute", format!("{}/link/new", d), format!("{}/new", real)),
+            (
+                "relative",
+                "link/../new".into(),
+                format!("{}/new", util::dirname(&real)),
+            ),
+            ("twice", "absolute/x".into(), format!("{}/new/x", real)),
+        ] {
+            std::os::unix::fs::symlink(to, format!("{}/{}", d, name)).unwrap();
+            assert_eq!(realpath_existing_prefix(&format!("{}/{}", d, name)), at);
+            assert_eq!(
+                realpath_existing_prefix(&format!("{}/{}/a", d, name)),
+                format!("{}/a", at)
+            );
+        }
+        // and one that leads to itself ends somewhere
+        std::os::unix::fs::symlink("loop", format!("{}/loop", d)).unwrap();
+        assert!(realpath_existing_prefix(&format!("{}/loop/a", d)).ends_with("/loop/a"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

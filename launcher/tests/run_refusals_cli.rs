@@ -1082,6 +1082,181 @@ fn a_dry_run_masks_only_what_the_launch_creates() {
     }
 }
 
+/// The project is refused if a hidden directory would be created in it. A
+/// link leads there, and the tool could create the directory.
+#[test]
+fn a_project_that_a_link_leads_into_is_refused() {
+    let Some(e) = Env::new("dangling-project") else { return };
+    let share = e.p("home/.local/share");
+    let (proj, beside) = (e.p("home/proj"), e.p("home/beside"));
+    for d in [&proj, &beside] {
+        std::fs::create_dir(d).unwrap();
+    }
+    std::fs::remove_dir(format!("{}/flatnix/overrides", share)).unwrap();
+    e.cli_profile(|_| {});
+    for at in ["flatpak", "flatnix/overrides"] {
+        let at = format!("{}/{}", share, at);
+        symlink("../proj/new", format!("{}/.local/hop", e.home())).unwrap();
+        for to in [format!("{}/new", proj), format!("{}/.local/hop/dir", e.home())] {
+            symlink(&to, &at).unwrap();
+            let o = cli_dry(&e, &proj).expect_err(&at);
+            refused(&o, 125, "refusing project root", &at);
+            assert!(cli_dry(&e, &beside).is_ok());
+            std::fs::remove_file(&at).unwrap();
+        }
+        std::fs::remove_file(format!("{}/.local/hop", e.home())).unwrap();
+    }
+}
+
+/// A `:create` grant makes the directory in which a hidden one is missing.
+/// The launcher creates and hides that one too.
+#[test]
+fn a_directory_that_a_grant_creates_is_checked_too() {
+    let Some(e) = Env::new("create-hidden") else { return };
+    let share = e.p("home/.local/share");
+    let new = e.p("disk/new");
+    std::fs::create_dir(e.p("disk")).unwrap();
+    std::fs::remove_dir(format!("{}/flatnix/overrides", share)).unwrap();
+    let link = |to: &str| {
+        let _ = std::fs::remove_dir_all(&new);
+        for (at, name) in [("flatpak", "flatpak"), ("flatnix/overrides", "ov")] {
+            let at = format!("{}/{}", share, at);
+            let _ = std::fs::remove_file(&at);
+            symlink(format!("{}/{}", to, name), &at).unwrap();
+        }
+    };
+    let (create, below) = (format!("{}:create", new), format!("{}/x:create", new));
+    // also when it creates only a directory in the one that another shares
+    for grants in [json!([create]), json!([below, new])] {
+        link(&new);
+        let o = launch(&e, &[], &|v| {
+            v["permissions"]["context"]["filesystems"] = grants.clone()
+        });
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert_eq!(cannot_hide(&o), [""; 0]);
+        let a = e.args(&[]);
+        for name in ["flatpak", "ov"] {
+            let d = format!("{}/{}", new, name);
+            assert!(std::path::Path::new(&d).is_dir(), "{}: {}", grants, d);
+            assert_eq!(seen(&a, &d), ("--tmpfs", d.as_str()), "{}: {:?}", grants, a);
+        }
+    }
+    // the directory is not created if a hidden one cannot be hidden in it
+    link(&format!("{}/a/..", new));
+    let o = launch(&e, &[], &|v| {
+        v["permissions"]["context"]["filesystems"] = json!([create])
+    });
+    let said = cannot_hide(&o).join("\n");
+    assert!(
+        said.contains(&format!("Sharing \"{}\" read-only", new)),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!std::path::Path::new(&new).exists());
+    // a missing directory that nobody creates is left alone
+    link(&new);
+    let o = launch(&e, &[], &|v| v["permissions"]["context"]["filesystems"] = json!([new]));
+    assert_eq!(cannot_hide(&o), [""; 0]);
+    assert!(!std::path::Path::new(&new).exists());
+}
+
+/// The data of the other apps and tools is not left to the app either: no
+/// link on the way to it can be replaced, and a missing directory is
+/// created and hidden.
+#[test]
+fn links_to_the_data_of_other_apps_are_checked() {
+    let Some(e) = Env::new("hidden-var") else { return };
+    let disk = e.p("disk");
+    for d in ["disk/v1/app", "disk/a", "disk/vapp", "disk/x"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    symlink(e.p("disk/v1"), e.p("disk/cur")).unwrap();
+    let grant: Change = &|v| v["permissions"]["context"]["filesystems"] = json!([disk]);
+    for at in ["app", "cli"] {
+        let at = e.p(&format!("home/.var/{}", at));
+        std::fs::remove_dir(&at).unwrap();
+        for (to, access) in [
+            ("cur/app", "read-only"),
+            ("a/../vapp", "read-only"),
+            ("vapp", "read-write"),
+            ("new", "read-write"),
+        ] {
+            let to = format!("{}/{}", disk, to);
+            symlink(&to, &at).unwrap();
+            let o = launch(&e, &[], grant);
+            assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+            let limits = usize::from(access == "read-only");
+            assert_eq!(cannot_hide(&o).len(), limits, "{} {}: {}", at, to, stderr(&o));
+            assert_eq!(e.access(&format!("{}/x", disk)), access, "{} {}", at, to);
+            if limits == 0 {
+                let a = e.args(&[]);
+                assert_eq!(seen(&a, &to), ("--tmpfs", to.as_str()), "{}: {:?}", at, a);
+            }
+            std::fs::remove_file(&at).unwrap();
+        }
+        std::fs::remove_dir_all(format!("{}/new", disk)).unwrap();
+        std::fs::create_dir(&at).unwrap();
+    }
+}
+
+/// A hidden directory inside another one: the outer one stays hidden, and
+/// the app cannot rename a directory above it.
+#[test]
+fn a_hidden_directory_in_another_one_hides_both() {
+    let Some(e) = Env::new("hidden-nested") else { return };
+    let (disk, above, outer) = (e.p("disk"), e.p("disk/up"), e.p("disk/up/fp"));
+    let inner = format!("{}/data/flatpak", outer);
+    for d in [&inner, &e.p("disk/x")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    symlink(&inner, e.p("home/.local/share/flatpak")).unwrap();
+    let prof = e.p("profile.json");
+    for (grant, below) in [(disk.as_str(), ""), ("host", "/run/host/root")] {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = json!([grant]));
+        for data in [e.p("home/.local/share"), format!("{}/data", outer), outer.clone()] {
+            let o = e
+                .cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+                .env("FLATPAK_USER_DIR", &outer)
+                .env("XDG_DATA_HOME", &data)
+                .output()
+                .unwrap();
+            let a = bwrap_args(&o);
+            for d in ["", "/overrides", "/data", "/data/x"] {
+                let d = format!("{}{}{}", below, outer, d);
+                let by = seen(&a, &d);
+                assert_eq!(by.0, "--tmpfs", "{} {} by {:?}: {:?}", data, d, by, a);
+            }
+            let x = format!("{}{}/x", below, disk);
+            assert_eq!(seen(&a, &x).0, "--bind", "{:?}", a);
+            let pin = format!("{}{}", below, above);
+            assert_eq!(seen(&a, &pin), ("--bind", pin.as_str()), "{:?}", a);
+        }
+    }
+}
+
+/// flatnix cannot hide a directory whose name is not UTF-8, so the app does
+/// not get write access to it.
+#[test]
+fn a_link_to_a_name_that_is_not_utf8_is_not_left_to_the_app() {
+    use std::os::unix::ffi::OsStringExt;
+    let Some(e) = Env::new("hidden-bytes") else { return };
+    let disk = e.p("disk");
+    let mut odd = format!("{}/", disk).into_bytes();
+    odd.push(0xff);
+    let odd = std::ffi::OsString::from_vec(odd);
+    std::fs::create_dir_all(PathBuf::from(&odd).join("flatpak")).unwrap();
+    std::fs::create_dir(e.p("disk/x")).unwrap();
+    symlink(PathBuf::from(&odd).join("flatpak"), e.p("home/.local/share/flatpak")).unwrap();
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!([disk]));
+    let said = cannot_hide(&e.dry(&[])).join("\n");
+    assert!(said.contains("not UTF-8"), "{}", said);
+    assert_eq!(e.access(&format!("{}/x", disk)), "read-only");
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": disk, "dest": "/srv/x", "mode": "rw" }]);
+    });
+    refused(&e.dry(&[]), 125, "not UTF-8", "bind");
+}
+
 /// An output of a launch that starts, for the cases above.
 fn extra_ok() -> Output {
     Command::new("true").output().unwrap()
