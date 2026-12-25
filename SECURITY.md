@@ -12,9 +12,9 @@ issue or pull request for it.
 
 Include what we need to reproduce it:
 
-- the flatnix commit and the nixpkgs revision;
-- the app, or a minimal package;
-- the relevant `security.flatnix` settings;
+- the flatnix commit and the nixpkgs revision
+- the app, or a minimal package
+- the relevant `security.flatnix` settings
 - if it is about the sandbox itself, the output of
   `flatnix-run --profile <profile> --print-bwrap-args`.
 
@@ -22,8 +22,8 @@ A NixOS VM test that shows the problem is the most useful form (see
 [`tests/vm/README.md`](tests/vm/README.md)).
 
 We develop the fix in the private advisory and release it with a note in
-[`CHANGELOG.md`](CHANGELOG.md). The advisory is published once the fix is
-on `main`.
+[`CHANGELOG.md`](CHANGELOG.md). The advisory is published with that release.
+`main` gets the fix right after.
 
 ## Supported versions
 
@@ -52,14 +52,14 @@ in [flatnix and Flatpak](docs/flatpak-comparison.md#threat-model).
 Examples of security bugs:
 
 - escaping the `bwrap` sandbox, or reading or writing host files, sockets or
-  D-Bus names that the profile does not grant;
+  D-Bus names that the profile does not grant
 - a package that obtains another app's ID, a Flathub match it should not
-  get, or a host-escape grant;
+  get, or a host-escape grant
 - an unwrapped launch path (desktop file, D-Bus service, systemd unit,
-  autostart entry) that flatnix claims to rewrite;
+  autostart entry) that flatnix claims to rewrite
 - seccomp, environment or mount differences that make flatnix weaker than
   Flatpak where `docs/architecture.md` §7 says it is identical or
-  stronger;
+  stronger
 - the launcher following symlinks that the app planted in a directory it
   can write, such as its `persist=` or cache directories (the
   CVE-2024-42472 class).
