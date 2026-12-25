@@ -20,8 +20,9 @@ lines.
 ## From unsandboxed apps
 
 Once `security.flatnix.enable = true` is set, the GUI apps in the declarative
-package lists run sandboxed, except the
-[built-in excludes](flatpak-comparison.md#what-stays-unsandboxed).
+package lists run sandboxed. A few
+[stay unsandboxed](flatpak-comparison.md#what-stays-unsandboxed), mainly the
+built-in excludes.
 Each sandboxed app keeps its settings and data in `~/.var/app/<appId>`, so it
 starts empty the first time. What it wrote to `~/.config/<x>` before is still
 there, but the app no longer sees it.

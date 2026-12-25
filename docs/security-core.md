@@ -252,7 +252,7 @@ them.
 | `lib/data/narrowing.json` | the narrowing rules, keyed by broad Flathub grant |
 | `lib/data/excludes.json` | the built-in excludes, which stay unsandboxed |
 | `lib/data/aliases.json` | package name to app ID, and so which Flathub entry applies |
-| `lib/data/nix-overrides.json` | restrictions added to Flathub entries for the Nix packages |
+| `lib/data/nix-overrides.json` | changes to Flathub entries for the Nix packages |
 <!-- security-core: end -->
 
 ### 3.7 Module guards

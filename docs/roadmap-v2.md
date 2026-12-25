@@ -74,8 +74,8 @@ in `PATH`. The code is in `launcher/src/shim.rs`,
    store configuration. If that is null, the shim searches `PATH`, then the
    usual system directories, for a `flatpak` that is not a flatnix shim. If
    there is none, it answers `list`, `ps` and `kill` itself (section 4) and
-   exits with 127 for everything else. The shim always answers `info` for a
-   flatnix app.
+   exits with 127 for everything else. The shim also answers `info` for a
+   flatnix app, unless a real Flatpak with the same ID is installed.
 3. **Options.** Parsing follows `flatpak_builtin_run`. The first argument
    that does not start with `-` is the ref, and a separate `--command X`
    makes `X` the ref, as in Flatpak.

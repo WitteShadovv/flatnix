@@ -65,7 +65,7 @@ Manager `home.packages`. The bubblewrap sandbox works like the one from
   for Flathub's build and are applied to the nixpkgs one.
 * Wrapped apps without a Flathub match get the strict profile.
 
-Not every GUI application is wrapped. System and desktop components run
+Not every GUI application is wrapped. System components run
 unsandboxed. So do the built-in excludes (terminals, editors and IDEs, file
 managers and others) and anything installed or started outside those
 package lists. See
@@ -216,7 +216,7 @@ Every component keeps these security invariants, and tests check them:
 | I2 | xdg-dbus-proxy always runs inside its own `bwrap` that carries `/.flatpak-info` (Flatpak's `add_bwrap_wrapper` in `common/flatpak-run-dbus.c`). A bare host proxy would make the portal treat the app as a host app. |
 | I3 | `/.flatpak-info` is placed with `--perms 0600 --file FD` followed by `--ro-bind-data FD`, never with a bind of a host file. The app can never write to `$XDG_RUNTIME_DIR/.flatpak` or `$XDG_RUNTIME_DIR/.dbus-proxy`. |
 | I4 | `--unshare-user --disable-userns` whenever `bwrap` is not setuid, except for the user-namespace profiles below. A seccomp filter is always loaded, and a missing filter file is a hard error. There is never a writable bind on `/`. |
-| I5 | Only the store paths in the app's closure and in the closures of the host paths it gets (drivers, fonts, icons, theme plugins) are mounted, never the whole `/nix/store`. The exception is a cli profile with `cli.nixStore = "all"`, where `/nix/store` is bound read-only as a whole (never `/nix/var` except the daemon socket directory with `cli.nixDaemon`). `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. The one mount onto store subpaths is FHS mode's read-only tmpfs over `<glibc>/etc` (§6.14). |
+| I5 | Only the store paths in the app's closure and the ones behind the host paths it gets are mounted, never the whole `/nix/store`. Such host paths are drivers, fonts, icons, theme plugins, locales, the entries of `/etc/alsa` and store paths that its grants lead to. The exception is a cli profile with `cli.nixStore = "all"`, where `/nix/store` is bound read-only as a whole (never `/nix/var` except the daemon socket directory with `cli.nixDaemon`). `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. The one mount onto store subpaths is FHS mode's read-only tmpfs over `<glibc>/etc` (§6.14). |
 | I6 | The `.ref` of the instance stays fcntl-locked for the whole life of the sandbox. The launcher holds the lock until it execs `bwrap`, and `bwrap` holds it from `--lock-file` on. |
 | I7 | The environment is built from an allowlist (§6.6). Host variables never pass through unless the allowlist names them. |
 | I8 | When the wrapper builder cannot classify something, the result is "sandboxed with the strict profile" or "passthrough with a recorded reason". A wrapper must never run an app unsandboxed while claiming that it sandboxes it. |

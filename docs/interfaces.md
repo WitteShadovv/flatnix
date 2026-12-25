@@ -274,6 +274,10 @@ Elsewhere:
 `flatnix cves`, when turned on and run, has vulnix keep its cache in
 `realpath($XDG_RUNTIME_DIR)/.flatnix/vulnix/` (0700, docs/cves.md).
 
+A CLI sandbox has its private home in `~/.var/cli/<name>`, or below
+`~/.var/cli/<name>/by-project/` with one home per project. The launcher also
+creates the directories of grants and binds with `:create`.
+
 The launcher creates nothing else. It never writes inside
 `~/.local/share/flatpak` or any Flatpak installation, and it never writes
 override files.

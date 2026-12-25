@@ -68,7 +68,9 @@ command-line sandboxes have their own model in [cli-sandbox.md
   [host themes](security-tradeoffs/06-host-exposure.md#61-host-theming) and the
   [fonts of the user's Nix
   profiles](security-tradeoffs/06-host-exposure.md#610-host-fonts-system-fonts-and-your-nix-profiles-fonts).
-  It gets nothing else beyond that unless the user grants it. A package must
+  Differences from Flathub's permissions that flatnix ships itself are in
+  `lib/data/nix-overrides.json` and in the app's report. The user can grant
+  more. A package must
   not get code run outside the sandbox through the files it ships. It must not
   pick its own identity or permissions beyond the rules in [What a package can
   claim](flatpak-comparison.md#what-a-package-can-claim).

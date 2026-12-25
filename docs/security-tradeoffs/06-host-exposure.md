@@ -127,8 +127,10 @@ fields of each entry.
   - A compositor's IPC socket (`$NIRI_SOCKET`, `$SWAYSOCK`, Hyprland's) can
     start programs outside any sandbox.
 
-  From Flathub's own grants, flatnix drops compositor sockets and writable
-  places whose contents the host runs (4.3). It applies the other narrow ones.
+  From Flathub's own grants, flatnix drops the sockets that lead out of the
+  sandbox and writable places whose contents the host runs (4.3). Writable
+  grants of the keyring's, GnuPG's and PulseAudio's runtime directories become
+  read-only. It applies the other narrow ones.
 - **Why.** Your configuration is trusted.
 - **Risk.** A way out of the sandbox, under Flatpak as under flatnix.
 - **Default.** Applied. The report marks with a `NOTE` every writable home

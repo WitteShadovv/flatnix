@@ -1483,8 +1483,8 @@ system's `pkgs`. A store path is in the cache only if CI built it from
 the same nixpkgs revision. CI builds two (`.github/workflows/ci.yml`,
 `scripts/ci-build`):
 
-- **The flake's own `flake.lock`** (nixos-unstable), on every push to `main`
-  or `development`, daily run and manual run of these branches. Pull requests
+- **The flake's own `flake.lock`** (nixos-unstable), on every push to `main`,
+  in the daily run and in manual runs on `main` or `development`. Pull requests
   do not push to the cache. flatnix's lock is updated about once a
   month (`.github/dependabot.yml`), so it is usually older than the
   nixos-unstable you update to. With `inputs.nixpkgs.follows = "nixpkgs"`,
