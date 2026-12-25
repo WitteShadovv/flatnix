@@ -203,7 +203,7 @@ fn main() {
             flatnix::out::print(&render_dry(&d, opts.print, opts.with_proxy));
             std::process::exit(0);
         }
-        Ok(Outcome::Exec(l)) => fail(&run::supervise::run(l)),
+        Ok(Outcome::Exec(l)) => fail(&run::supervise::run(*l)),
         Err(e) => fail(&e),
     }
 }

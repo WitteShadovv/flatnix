@@ -1345,6 +1345,10 @@ pub struct Launch {
     pub argv: Vec<Vec<u8>>,
     pub inherit: Vec<OwnedFd>,
     pub noinherit: Vec<OwnedFd>,
+    /// The locks on the instance's and the app's `.ref`, held until the
+    /// sandbox has exited: bwrap takes its own only once it has mounted
+    /// everything.
+    pub locks: Vec<OwnedFd>,
     pub pid_file: Option<String>,
     /// `--instance-id-fd` (Spawn's NOTIFY_START): the instance id is
     /// written to this fd, which is then closed, right after the pid file
@@ -1390,7 +1394,7 @@ pub struct DryRun {
 }
 
 pub enum Outcome {
-    Exec(Launch),
+    Exec(Box<Launch>),
     Printed(DryRun),
 }
 
@@ -2311,9 +2315,6 @@ fn prepare_full(
     } else {
         (FdSource::Dry, FdSource::Dry, FdSource::Dry, FdSource::Dry)
     };
-    if let Some(l) = owned_inst_lock {
-        bw.add_noinherit(l);
-    }
     bw.add(&["--perms", "0600"]);
     bw.add_fd_arg("--file", "flatpak-info-file", info_fd1, Some("/.flatpak-info"));
     bw.add_fd_arg("--ro-bind-data", "flatpak-info-data", info_fd2, Some("/.flatpak-info"));
@@ -3547,10 +3548,7 @@ fn prepare_full(
         }),
         None => None,
     };
-    let mut noinherit_extra = Vec::new();
-    if let Some(pa) = per_app {
-        noinherit_extra.push(pa.lock);
-    }
+    let locks: Vec<OwnedFd> = owned_inst_lock.into_iter().chain(per_app.map(|pa| pa.lock)).collect();
     // [+] for the advice after a failed start (advice.rs): the displays
     // the sandbox has, as match_session_type sees them
     let advice_facts = advice::Facts {
@@ -3578,8 +3576,6 @@ fn prepare_full(
         None => argv.push(command0.into_bytes()),
     }
     argv.extend(rest);
-    let mut noinherit = fin.noinherit;
-    noinherit.extend(noinherit_extra);
     check_arg_count(fin.n_args, &argv, (!whole_store).then_some(closure.len()), is_cli)?;
     if let Some(fd) = app_dir_fd {
         drop(fd);
@@ -3609,10 +3605,11 @@ fn prepare_full(
         crate::debug(&messages::exec_line(&argv));
         eph_guard.disarm();
         return Ok((
-            Outcome::Exec(Launch {
+            Outcome::Exec(Box::new(Launch {
                 argv,
                 inherit: fin.inherit,
-                noinherit,
+                noinherit: fin.noinherit,
+                locks,
                 pid_file: Some(format!("{}/pid", instance_dir)),
                 notify: r.notify_fd.take().map(|fd| (fd, instance_id.clone())),
                 cleanup: eph_dir.iter().map(|e| e.backing.clone()).collect(),
@@ -3628,7 +3625,7 @@ fn prepare_full(
                 // a relaunched cli profile is checked at exit as well
                 watch: cli_st.as_mut().and_then(|c| c.watch.take()),
                 advice: None,
-            }),
+            })),
             Some(rec),
         ));
     }
@@ -3643,10 +3640,11 @@ fn prepare_full(
     }
     crate::debug(&messages::exec_line(&argv));
     Ok((
-        Outcome::Exec(Launch {
+        Outcome::Exec(Box::new(Launch {
             argv,
             inherit: fin.inherit,
-            noinherit,
+            noinherit: fin.noinherit,
+            locks,
             pid_file: Some(format!("{}/pid", instance_dir)),
             notify: None,
             cleanup,
@@ -3658,7 +3656,7 @@ fn prepare_full(
             audit: audit_pending,
             watch: cli_st.as_mut().and_then(|c| c.watch.take()),
             advice: Some(Box::new(advice_facts)),
-        }),
+        })),
         None,
     ))
 }

@@ -2019,10 +2019,11 @@ portal must agree on `XDG_RUNTIME_DIR`. On NixOS both are `/run/user/$UID`.
 2. **Allocate**: loop: `id = getrandom u32` as decimal; `mkdir(base/id, 0755)`;
    on `EEXIST` retry, on anything else fail. Create `id/.ref` (O_CREAT,
    0644, empty) and take `F_SETLK F_RDLCK` on it, held on an fd that is
-   `O_CLOEXEC`. The launcher releases it once `bwrap` has exec'd (§6.12;
-   fcntl locks are not inherited by the forked child), and `bwrap`'s
-   `--lock-file` takes it again. The window is safe because of the 3-second mtime grace in
-   step 1, which Flatpak relies on too. flatnix uses numeric IDs so that its
+   `O_CLOEXEC`. The launcher keeps the lock until the sandbox has exited
+   (§6.12), like the per-app lock of item 7. `bwrap`'s `--lock-file` takes a
+   second read lock, but only after all mounts. On a loaded machine that can
+   be later than the 3-second mtime grace in step 1, which Flatpak relies
+   on. flatnix uses numeric IDs so that its
    instances are indistinguishable from Flatpak instances to the portal,
    the Background portal, `flatpak ps` and Flatpak's GC.
 3. `id-private/` (0700) holds `run-environ` (0400, the caller's environ,
@@ -3042,8 +3043,9 @@ flatnix-run therefore keeps the caller's process group and supervises `bwrap`
    not scoped. Inside, `kill(0, sig)` still reaches the sandbox's own group.
 7. **Descriptors.** After `bwrap` has exec'd (reported over a CLOEXEC pipe;
    an `execve` failure is still exit 126) the launcher closes every fd it
-   passed to `bwrap` and the per-app lock, so the D-Bus proxy (whose sync fd
-   the sandbox holds) exits with the sandbox, not with the launcher.
+   passed to `bwrap`, so the D-Bus proxy (whose sync fd the sandbox holds)
+   exits with the sandbox, not with the launcher. The launcher keeps the
+   locks on the instance's and the app's `.ref` (§6.1).
 8. **D-Bus proxy.** [+] The launcher keeps a pidfd of the proxy's `bwrap`
    (taken when the proxy starts, §6.7) and polls it together with a
    signalfd of the signals it waits for. When the proxy's `bwrap` exits

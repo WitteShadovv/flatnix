@@ -455,9 +455,6 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     } else {
         (FdSource::Dry, FdSource::Dry, FdSource::Dry)
     };
-    if let Some(l) = owned_inst_lock {
-        bw.add_noinherit(l);
-    }
     bw.add(&["--perms", "0600"]);
     bw.add_fd_arg("--file", "flatpak-info-file", info_fd1, Some("/.flatpak-info"));
     bw.add_fd_arg("--ro-bind-data", "flatpak-info-data", info_fd2, Some("/.flatpak-info"));
@@ -667,10 +664,11 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             .join(" ")
     ));
     Ok((
-        Outcome::Exec(Launch {
+        Outcome::Exec(Box::new(Launch {
             argv,
             inherit: fin.inherit,
             noinherit: fin.noinherit,
+            locks: owned_inst_lock.into_iter().collect(),
             pid_file: Some(format!("{}/pid", instance_dir)),
             notify: s.notify_fd.map(|fd| (fd, instance_id.clone())),
             cleanup: Vec::new(),
@@ -682,7 +680,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             audit: None,
             watch: None,
             advice: None,
-        }),
+        })),
         Some(rec),
     ))
 }

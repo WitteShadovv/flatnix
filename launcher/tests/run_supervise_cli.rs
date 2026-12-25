@@ -11,6 +11,7 @@
 
 mod common;
 
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ use serde_json::{json, Value};
 
 const BIN: &str = env!("CARGO_BIN_EXE_flatnix-run");
 const EXAMPLE: &str = include_str!("../../docs/examples/org.gnome.TextEditor.profile.json");
+const APP: &str = "org.gnome.TextEditor";
 
 /// An executable of the store, found through PATH.
 fn store_exe() -> (String, String) {
@@ -144,6 +146,11 @@ impl Env {
             .collect()
     }
 
+    /// Shell text that waits until the test (or its end) writes `go`.
+    fn wait_go(&self) -> String {
+        format!("while [ ! -e {} ]; do {} 0.02; done", self.p("go"), which("sleep"))
+    }
+
     fn cmd(&self, program: &str, args: &[&str]) -> Command {
         let mut c = Command::new(program);
         c.args(args)
@@ -173,8 +180,71 @@ impl Env {
     }
 }
 
+fn wait_until(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !f() {
+        assert!(Instant::now() < end, "{}", what);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn exists(p: &str) -> bool {
     std::path::Path::new(p).exists()
+}
+
+/// Whether another process holds a lock on `path`.
+fn locked(path: &str) -> bool {
+    let f = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+    // SAFETY: zeroed flock is valid.
+    let mut l: libc::flock = unsafe { std::mem::zeroed() };
+    l.l_type = libc::F_WRLCK as i16;
+    // SAFETY: valid fd and flock.
+    assert_eq!(unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETLK, &mut l) }, 0);
+    l.l_type != libc::F_UNLCK as i16
+}
+
+/// While bwrap still mounts (it takes its own locks after that) another
+/// launch must not collect the instance, however old it is.
+#[test]
+fn a_slow_start_keeps_its_instance_directory() {
+    let Some(mut e) = Env::new("slow") else { return };
+    e.bwrap(&e.wait_go());
+    let c = e.launch().stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    e.children.push(c);
+    wait_until("bwrap did not start", || exists(&e.p("started")));
+    let base = e.p("rt/.flatpak");
+    let id = std::fs::read_dir(&base)
+        .unwrap()
+        .flatten()
+        .map(|d| d.file_name().into_string().unwrap())
+        .find(|n| n.bytes().all(|b| b.is_ascii_digit()))
+        .expect("no instance directory");
+    // past the collector's grace period of 3 s
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    for r in [format!("{}/{}/.ref", base, id), format!("{}/{}/.ref", base, APP)] {
+        std::fs::File::options()
+            .write(true)
+            .open(&r)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+    e.bwrap("exit 0");
+    let o = e.launch().output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        exists(&format!("{}/{}/info", base, id)),
+        "the instance directory is gone"
+    );
+    assert!(
+        exists(&format!("{}/{}-private/run-environ", base, id)),
+        "the private directory is gone"
+    );
+    assert!(locked(&format!("{}/{}/.ref", base, id)), "no lock on the instance");
+    assert!(
+        locked(&format!("{}/{}/.ref", base, APP)),
+        "no lock on the app's directory"
+    );
 }
 
 /// More arguments than bwrap takes: refused with the reason, before bwrap.
