@@ -460,7 +460,9 @@ zypak and FHS mode add.
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
   "unwrappedMembers": [],             // packages in this one that stay as they are: [{ package: <store path>,
-                                      //  reason }] (excluded, already-wrapped, a passthrough group's, ...)
+                                      //  reason, files }] (excluded, already-wrapped, a passthrough group's, ...).
+                                      //  files: system units, systemd hooks and native messaging hosts of it.
+                                      //  The package itself is listed if only its own app is passed through
   "systemUnits": [],                  // files in lib/systemd/system that stay and run outside the sandbox
   "leftOut": [],                      // [{ file, reason }]: system units, systemd hooks and native messaging
                                       // hosts that the wrapper does not have (security-tradeoffs.md 5.8)
@@ -932,7 +934,10 @@ For the others it adds
 `CHECK: leaves alone flatnix wrappers that this configuration did not make: <names>`.
 
 It also has `unwrappedMembers`, `systemUnits` and `leftOut` from the manifest.
-`report.txt` adds `CHECK: system units <files> run outside the sandbox`,
+`report.txt` adds `CHECK: <name> stays UNSANDBOXED (<reason>)` for a member,
+with its `files`, or a `NOTE` if the reason is `excluded` or `disabled`. It
+leaves the line out if another line says the same and there are no `files`. It
+adds `CHECK: system units <files> run outside the sandbox`,
 `CHECK: left out of the wrapper: <files>` for systemd's files and
 `NOTE: left out of the wrapper: native messaging hosts <files>`.
 

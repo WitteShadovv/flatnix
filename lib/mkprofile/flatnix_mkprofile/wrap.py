@@ -993,6 +993,21 @@ def _leaves_store(p):
     return off or _off_store(real)
 
 
+def _walk_inside(top):
+    """(path, whether it is a link that leaves the store) of every path below
+    directory `top`, as _walk_tree. Nothing outside the store is visited: at
+    build time a whole system can be there, and plan_outside_links removes
+    the link."""
+    if _leaves_store(top) or _off_store(os.path.realpath(top)):
+        return
+    leaving = set()
+    for p in _walk_tree(top, leaving):
+        leaves = _leaves_store(p)
+        if leaves:
+            leaving.add(p)
+        yield p, leaves
+
+
 def is_executable_file(path):
     try:
         st = os.stat(path)
@@ -1389,7 +1404,9 @@ class Plan:
         self.groups = []
         self.items = []
         self.unwrapped_bins = []
-        self.unwrapped_members = {}
+        self._tree_links = None  # tree_links()
+        # the Items of scan_system_files that unsandboxed members own
+        self.member_files = []
         # system units that stay in the wrapper and run outside the sandbox,
         # and files that systemd or a browser would start there and that are
         # left out: [(Item, reason)] (classify_system_files)
@@ -1657,7 +1674,7 @@ class Plan:
         lib += [f"{a}/{b}" for a in lib for b in self._listdir(os.path.join(root, a))]
         dirs += [("nativehost", f"{a}/{NATIVE_HOSTS_DIR}") for a in lib]
         for kind, d in dirs:
-            for p in _walk_tree(os.path.join(root, d)):
+            for p, _leaves in _walk_inside(os.path.join(root, d)):
                 if not os.path.isdir(p):
                     self.items.append(Item(kind, o, os.path.relpath(p, root), root))
 
@@ -1896,13 +1913,13 @@ class Plan:
             return None
         if self.is_wrapper_owner(owner):
             return "already-wrapped"
+        pn = parse_drv_name(store_name(owner))[0]
+        if pn in self.user_excludes:
+            return "excluded"
         if owner in self.markers:
             return "system-component:" + self.markers[owner][0]
         if owner in self.components and self.component_mode == "unsandboxed":
             return "desktop-component"
-        pn = parse_drv_name(store_name(owner))[0]
-        if pn in self.user_excludes:
-            return "excluded"
         if pn in self.excludes:
             return "excluded"
         return None
@@ -2245,7 +2262,6 @@ class Plan:
             reasons = sorted({g.passthrough for g in self.groups}) or ["no-gui-entry"]
             return self._passthrough(reasons[0])
         self.decision = "wrapped"
-        self.unwrapped_members = self.find_unwrapped_members()
         self.classify_system_files()
         self.detect_chromium()
         for g in live:
@@ -2276,6 +2292,7 @@ class Plan:
                 continue
             it.group = self._sandboxed_owner_group(it.owner or SELF)
             if it.group is None:
+                self.member_files.append(it)
                 continue
             if it.kind == "syshook":
                 self.left_out.append((it, "systemd would run it as root on its own"))
@@ -2331,18 +2348,44 @@ class Plan:
                     return True
         return False
 
+    def tree_links(self):
+        """[(output, tree, path, whether it leaves the store)] of the links in
+        the package's trees, the trees themselves included."""
+        if self._tree_links is None:
+            self._tree_links = found = []
+            for o in self.oti:
+                for tree in (*OUTSIDE_LINK_TREES, "libexec"):
+                    top = os.path.join(self.orig[o], tree)
+                    if os.path.islink(top):
+                        found.append((o, tree, top, _leaves_store(top)))
+                    for p, leaves in _walk_inside(top):
+                        if leaves or os.path.islink(p):
+                            found.append((o, tree, p, leaves))
+        return self._tree_links
+
     def find_unwrapped_members(self):
-        """{store path: reason} of the packages in this one that stay
-        unsandboxed as a whole. Only a link leads to another package."""
-        owners = set()
-        for o in self.oti:
-            for tree in (*OUTSIDE_LINK_TREES, "libexec"):
-                top = os.path.join(self.orig[o], tree)
-                links = [p for p in (top, *_walk_tree(top)) if os.path.islink(p)]
-                owners.update(self.owner_of(p) for p in links)
+        """[{package, reason, files}] of the packages in this one that stay
+        unsandboxed as a whole, and which files of theirs systemd or a browser
+        starts (security-tradeoffs.md 5.8). Only a link leads to another
+        package. The package itself is one of them if its own app is passed
+        through and another member's is not."""
+        owners = {self.owner_of(p) for _o, _t, p, leaves in self.tree_links() if not leaves}
         passed = {o: g.passthrough for g in self.groups if g.passthrough for o in g.owners}
         found = {o: self.owner_excluded(o) or passed.get(o) for o in owners - {None, SELF}}
-        return {o: why for o, why in sorted(found.items()) if why}
+        if SELF in passed:
+            for o in self.oti:
+                found[store_root(os.path.realpath(self.orig[o]))] = passed[SELF]
+        files = {}
+        for it in self.member_files:
+            at = store_root(os.path.realpath(it.path))
+            if at is None:  # a link out of the store counts for the package it is in
+                at = store_root(os.path.realpath(os.path.dirname(it.path)))
+            files.setdefault(at, set()).add(it.rel)
+        return [
+            {"package": o, "reason": why, "files": sorted(files.get(o, ()))}
+            for o, why in sorted(found.items())
+            if why
+        ]
 
     def rehome_launchfiles(self):
         """classify attributes a launch file to the group whose program one
@@ -5951,7 +5994,7 @@ class Plan:
         base = self.orig[o]
         p = os.path.join(base, top)
         if os.path.isdir(p):
-            files = [q for q in _walk_tree(p) if not os.path.isdir(q)]
+            files = [q for q, leaves in _walk_inside(p) if leaves or not os.path.isdir(q)]
         else:
             files = [p]
         owners = {(self.owner_of(f) or SELF) for f in files} or {self.owner_of(p) or SELF}
@@ -6077,18 +6120,9 @@ class Plan:
         profile. Links of excluded and passthrough members stay."""
         if not any(not g.passthrough for g in self.groups):
             return
-        for o in self.oti:
-            base = self.orig[o]
-            for tree in OUTSIDE_LINK_TREES:
-                top = os.path.join(base, tree)
-                if _leaves_store(top):
-                    self._remove_outside_link(o, tree, top)
-                    continue
-                leaving = set()
-                for p in _walk_tree(top, leaving):
-                    if _leaves_store(p):
-                        leaving.add(p)
-                        self._remove_outside_link(o, os.path.relpath(p, base), p)
+        for o, tree, p, leaves in self.tree_links():
+            if leaves and tree in OUTSIDE_LINK_TREES:
+                self._remove_outside_link(o, os.path.relpath(p, self.orig[o]), p)
 
     def _unsandboxed_owner(self, owner):
         """True for an excluded owner and a passthrough group's member."""
@@ -6627,9 +6661,9 @@ class Plan:
             "groups": groups,
             "unwrappedBins": self.unwrapped_bins,
             # packages in this one that stay as they are, with every file
-            "unwrappedMembers": [
-                {"package": o, "reason": why} for o, why in self.unwrapped_members.items()
-            ],
+            "unwrappedMembers": (
+                self.find_unwrapped_members() if self.decision == "wrapped" else []
+            ),
             # security-tradeoffs.md 5.8 (the report's CHECK and NOTE)
             "systemUnits": sorted({it.rel for it in self.system_units}),
             "leftOut": [

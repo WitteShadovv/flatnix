@@ -1621,12 +1621,16 @@ These files are left out and listed in `leftOut` (wrap.py
 `classify_system_files`):
 
 * a unit that starts one of the group's programs, by path or by name. Without
-  `extraPackagesToWrap` such a package is a system component (§5.1 rule 3).
+  `extraPackagesToWrap` a package with a unit that names any of its files is a
+  system component (§5.1 rule 3).
 * `.wants/`, `.requires/` and `.upholds/` links, and drop-ins for a unit that
   the package does not ship, as for user units
 * the programs in `lib/systemd/system-generators`,
   `system-environment-generators`, `system-sleep` and `system-shutdown`, which
   systemd runs as root on its own
+
+The files of an excluded or passthrough member stay and are listed with it in
+`unwrappedMembers`.
 
 [security-tradeoffs.md 5.8](security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package)
 has the reasons.

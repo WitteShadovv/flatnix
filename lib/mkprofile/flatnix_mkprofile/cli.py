@@ -42,6 +42,7 @@ from .wrap import (
     Plan,
     nix_attr_name,
     source_types,
+    store_name,
     store_root,
     write_outputs,
     write_profile_only,
@@ -1318,6 +1319,19 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             "    (NOTE: left out of the wrapper: native messaging hosts {}. A browser would"
             " start their programs outside the sandbox)".format(", ".join(hosts))
         )
+    for m in r.get("unwrappedMembers") or []:
+        why = m["reason"]
+        component = why.startswith("system-component:")
+        # The other reasons have a line of their own. A flatnix wrapper is
+        # sandboxed by its own files.
+        if why == "already-wrapped" or not (m["files"] or component or why == "excluded"):
+            continue
+        line = "{}: {} stays UNSANDBOXED ({})".format(
+            "NOTE" if why in ("excluded", "disabled") else "CHECK", store_name(m["package"]), why
+        )
+        if m["files"]:
+            line += ". systemd or a browser can start these files of it: " + ", ".join(m["files"])
+        out.append(f"    ({line}{'. exclude acknowledges it' if component else ''})")
     for c in r.get("desktopComponents") or []:
         if r["reason"] == "desktop-component" and c["owner"] == r["package"]:
             out.append(

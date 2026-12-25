@@ -75,7 +75,8 @@ fields of each entry.
 
 - **What.** flatnix does not sandbox a package that ships a session file, a
   portal backend, a system D-Bus service or a polkit action. The same goes for
-  a system unit that starts the package's own programs.
+  a system unit that starts the package's own programs or names any other file
+  of the package.
 - **Why.** These packages are compositors, desktop shells, portal backends and
   privileged tools. They can't work inside a Flatpak-style sandbox.
 - **Risk.** As in 5.1, the package author controls the signal. A package can
@@ -556,7 +557,7 @@ fields of each entry.
 
   | Files | In the wrapper |
   |---|---|
-  | System units that start another package's program or `/bin/sh` | They stay as they are and run outside the sandbox. The report lists them as `CHECK`. |
+  | System units that start another package's program or `/bin/sh` and name no file of the app's package | They stay as they are and run outside the sandbox. The report lists them as `CHECK`. |
   | System units that start the app itself, with `extraPackagesToWrap` | left out |
   | `.wants`, `.requires` and `.upholds` links in `lib/systemd/system`, and drop-ins for units the package does not ship | left out |
   | `lib/systemd/system-generators`, `system-environment-generators`, `system-sleep` and `system-shutdown` | left out |
@@ -564,8 +565,17 @@ fields of each entry.
   | Other native messaging hosts there | left out |
 
   The report and the build log name each file that is left out. A package whose
-  system unit starts its own program is a system component (5.2). It is not
-  sandboxed at all, unless `extraPackagesToWrap` lists it.
+  system unit starts its own program or names any of its files is a system
+  component (5.2). `ExecStart=<other>/bin/x --config <app>/share/x.conf` is
+  enough. The package is not sandboxed at all, unless `extraPackagesToWrap`
+  lists it.
+
+  A package that you joined from several others can have a member that stays
+  unsandboxed. It may be in `exclude`, be a system component or have
+  `enable = false`. The files of this member stay as they are, with its units,
+  boot hooks and browser hosts. The report has a line for it, such as
+  `CHECK: foo-1.0 stays UNSANDBOXED (system-component:lib/systemd/system)`, and
+  names these files. For your own `exclude` or `enable = false` it is a `NOTE`.
 - **Why.** The launcher needs a user's session. A system service has none, so
   a system unit cannot start through it. If you put a package into
   `systemd.packages` for its service, that service should keep working. A
@@ -587,9 +597,10 @@ fields of each entry.
   `systemd.packages`. It does not read `system-sleep` and
   `system-environment-generators` from packages. flatnix leaves them out too, in
   case your configuration links them.
-- **How to decide.** Look for `system units` and `left out of the wrapper` in
-  the report. If you need a generator, take it from the original package. The app
-  stays sandboxed:
+- **How to decide.** Look for `system units`, `left out of the wrapper` and
+  `stays UNSANDBOXED` in the report. To accept a member that is a system
+  component, list it in `exclude`. If you need a generator, take it from the
+  original package. The app stays sandboxed:
 
   ```nix
   systemd.packages = [
@@ -603,6 +614,21 @@ fields of each entry.
   If you need a native messaging host, install its package on its own. In a
   package that you joined yourself, list the host's package in `exclude`. Its
   files then stay as they are.
+
+  The host can also be a helper inside the app's own package, such as
+  `lib/foo/host`. Then make a small package that links only the manifest from
+  the original. The app stays sandboxed. The helper runs outside the sandbox:
+
+  ```nix
+  pkgs.runCommand "foo-browser-host" { } ''
+    mkdir -p $out/lib/mozilla/native-messaging-hosts
+    ln -s ${pkgs.foo}/lib/mozilla/native-messaging-hosts/foo.json \
+      $out/lib/mozilla/native-messaging-hosts/
+  ''
+  ```
+
+  With the app in `exclude` the host works too, but then the app is not
+  sandboxed.
 - **Recommended.** Keep a sandboxed app out of `systemd.packages` if you do not
   need its units.
 - **Evidence.** [architecture.md
