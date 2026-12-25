@@ -26,7 +26,8 @@ pub struct Monitor {
 
 impl Monitor {
     /// Creates `dir` with the first copy. A missing `src`, or a link to a
-    /// missing file, is no error: the copy appears with the file.
+    /// missing file, is no error: the copy appears with the file. The file's
+    /// directory has to exist already, a new one is not noticed.
     pub fn new(src: &str, dir: &str) -> std::io::Result<Monitor> {
         std::fs::create_dir(dir)?;
         // SAFETY: plain syscall; the fd is checked and owned here.
