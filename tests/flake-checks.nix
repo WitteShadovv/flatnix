@@ -3109,7 +3109,7 @@ in
       "flatnix-flatpak-portal) is not installed"
       "flatnix apps that start processes through Spawn"
       "The flatnix report marks each app that sets"
-      "real Flatpak apps are"
+      "Real Flatpak apps are"
       "security.flatnix.spawn.interceptFlatpakPortal = true;"
       "passes the Spawn calls of real Flatpak apps on to"
       "security.flatnix.spawn.enable = false;"
