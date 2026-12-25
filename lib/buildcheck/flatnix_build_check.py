@@ -14,8 +14,10 @@
 # a file that this program cannot parse.
 
 import json
+import mmap
 import os
 import re
+import signal
 import stat
 import sys
 
@@ -37,6 +39,14 @@ UNIT_HARMLESS = re.compile(r"(/run/current-system/sw/bin/|/usr/bin/|/bin/)?(kill
 # A word of a systemd command line as written, quotes and escapes included.
 UNIT_WORD = re.compile(r"""(?:[^ \t"'\\]|\\.|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')+""")
 MAX_FILES = 500_000
+# No launch file is larger, and none is read further.
+MAX_READ = 16 * 1024 * 1024
+MAX_CPU_SECONDS = 600
+
+
+def printable(text):
+    """`text` on one line. A file name can hold every byte but "/" and NUL."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
 
 
 def shell_words(line, by_shell=True):
@@ -53,11 +63,11 @@ def shell_words(line, by_shell=True):
                 words.append(word)
             word = None
             continue
-        if by_shell and (c in ";&|<>()`" or (c == "#" and word is None)):
+        if by_shell and (c in "\n;&|<>()`" or (c == "#" and word is None)):
             raise ValueError(f"unquoted {c!r} in a command line")
         word = word or ""
         if c == "'":
-            end = line.index("'", i) if "'" in line[i:] else -1
+            end = line.find("'", i)
             if end < 0:
                 raise ValueError("unfinished quote")
             word += line[i:end]
@@ -92,7 +102,7 @@ def key_file(text):
         if not s or s.startswith("#") or re.fullmatch(r"\[[^\[\]]+\]", s):
             continue
         key, eq, value = s.partition("=")
-        m = re.fullmatch(r"([A-Za-z0-9 _.:/-]+?)(\[[A-Za-z0-9_.@-]+\])?[ \t]*", key)
+        m = re.fullmatch(r"([A-Za-z0-9 _.:/-]+?)(\[[A-Za-z0-9_.@-]+\])?", key.rstrip(" \t"))
         if not eq or not m:
             raise ValueError(f"cannot parse the line {s[:80]!r}")
         yield m[1], value.lstrip(" \t")
@@ -112,15 +122,14 @@ def unit_file(text):
     Settings of X- sections are left out, as systemd does."""
     if re.search(r"[\r\0\ufeff]", text):
         raise ValueError("unusual line end or byte order mark")
-    section, joined = "", ""
+    section, joined = "", []
     for line in [*text.split("\n"), ""]:
         if line.lstrip(" \t")[:1] in ("#", ";"):
             continue  # also in the middle of a continued line
-        joined += line
-        if (len(joined) - len(joined.rstrip("\\"))) % 2:
-            joined = joined[:-1] + " "
+        if (len(line) - len(line.rstrip("\\"))) % 2:
+            joined.append(line[:-1] + " ")
             continue
-        s, joined = joined.strip(" \t"), ""
+        s, joined = "".join([*joined, line]).strip(" \t"), []
         if s.startswith("[") and s.endswith("]"):
             section = s[1:-1]
         elif s:
@@ -240,6 +249,8 @@ class Check:
 
     @staticmethod
     def read(path):
+        if os.path.getsize(path) > MAX_READ or not os.path.isfile(path):
+            raise ValueError(f"not a regular file of at most {MAX_READ} bytes")
         with open(path, encoding="utf-8", newline="") as f:
             return f.read()
 
@@ -292,13 +303,14 @@ class Check:
         if real in self.listed or store_root(real) in self.listed_packages:
             self.starts.append((self.where, "program", "unsandboxed, on the list"))
             return
-        with open(path, "rb") as f:
-            lines = f.read(1 << 16).decode("utf-8", "replace").split("\n")
-        if len(lines) != 3 or lines[0] != "#!" + self.shell or lines[2] or lines[1][:5] != "exec ":
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+            text = f.read(1 << 16)
+        head = f"#!{self.shell}\nexec "
+        if not text.startswith(head) or text[-1] != "\n" or len(text) == 1 << 16:
             self.starts.append((self.where, "program", "NOT SANDBOXED"))
             self.finding("is a program outside the sandbox, and no list names it")
             return
-        self.start(shell_words(lines[1][5:]), "program")
+        self.start(shell_words(text[len(head) : -1]), "program")
         self.wrapped.add(real)
 
     def check_key_file(self, path, by_shell=True):
@@ -407,20 +419,20 @@ class Check:
     def has_exec(name, path):
         """Whether a file has an Exec line: thumbnailers, service menus,
         sessions and formats still to come."""
-        with open(path, "rb") as f:
-            data = f.read()
-        # An app's archive. GLib reads no file that does not start with a
-        # group. KDE does, but only *.desktop. The search takes seconds in
-        # a large file, so this comes first.
-        if (
-            b"\0" in data
-            and not name.endswith(".desktop")
-            and not re.match(rb"(?:[ \t\r]*(?:#[^\n]*)?\n)*[ \t\r]*\[", data)
-        ):
+        if not os.path.getsize(path):  # a device has none either
             return False
-        return b"exec" in data.lower() and bool(
-            re.search(rb"(?mi)^[ \t]*(Try)?Exec(\[.*\])?[ \t]*=", data)
-        )
+        # mapped, so that a package's large data takes no memory
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            # An app's archive. GLib reads no file that does not start with a
+            # group. KDE does, but only *.desktop. The search takes seconds in
+            # a large file, so this comes first.
+            if (
+                data.find(b"\0") >= 0
+                and not name.endswith(".desktop")
+                and not re.match(rb"(?:[ \t\r]*(?:#[^\n]*)?\n)*[ \t\r]*\[", data)
+            ):
+                return False
+            return bool(re.search(rb"(?mi)^[ \t]*(Try)?Exec(\[.*\])?[ \t]*=", data))
 
     def real_target(self, target):
         """os.path.realpath of an absolute path, which resolves the directory
@@ -446,8 +458,8 @@ class Check:
     def guarded(self, check, *args):
         try:
             check(*args)
-        except (OSError, ValueError, RecursionError) as e:
-            self.finding(f"cannot be checked: {e}")
+        except Exception as e:  # the other files still have to be checked
+            self.finding(f"cannot be checked: {e or type(e).__name__}")
 
     def run(self):
         for o in self.outs:
@@ -505,9 +517,9 @@ def main(argv):
         starts, findings = [], [f"the check itself failed: {type(e).__name__}: {e}"]
     if "--list" in opts:
         for where, what, verdict in starts:
-            print(f"{where}: {what}: {verdict}")
+            print(printable(f"{where}: {what}: {verdict}"))
     for f in findings:
-        print(f"flatnix-build-check: warning: {name}: {f}", file=sys.stderr)
+        print(printable(f"flatnix-build-check: warning: {name}: {f}"), file=sys.stderr)
     print(
         f"flatnix-build-check: {name}: {len(starts)} ways to start, {len(findings)} findings",
         file=sys.stderr,
@@ -516,4 +528,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    # ends this program, and checked-wrap.sh says so
+    signal.setitimer(signal.ITIMER_PROF, MAX_CPU_SECONDS)
     sys.exit(main(sys.argv[1:]))

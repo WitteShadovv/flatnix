@@ -13,8 +13,10 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
 
@@ -178,7 +180,9 @@ class ChangedOutput(Build):
     def test_programs(self):
         good = f'#!{self.shell}\nexec {self.launched()} "$@"\n'
         self.reports("bin/b", good, None, 0o755)
-        self.reports("bin/b", good + "\nevil\n", "outside the sandbox", 0o755)
+        self.reports("bin/b", good + "\nevil\n", "cannot be checked", 0o755)
+        self.reports("bin/b", good[:-1], "outside the sandbox", 0o755)
+        self.reports("bin/b", good[:-1] + " " * (1 << 16) + "\n", "outside the sandbox", 0o755)
         self.reports("bin/b", "#!/bin/sh\nevil\n", None)  # cannot be started
         for d in ("bin", "sbin", "libexec", "bin/sub"):
             self.reports(d + "/b", f"-> {self.pkg}/bin/app", "outside the sandbox")
@@ -673,6 +677,247 @@ class BuilderOutput(Build):
                     self.assertTrue(self.check(), f"seed {seed}: {path}:\n{new}")
                 self.put(path, text, mode)
         self.assertEqual(self.check(), [], "the changes were not undone")
+
+
+class AnyBytes(Build):
+    """A file name can hold every byte but "/" and NUL, and a file can hold
+    every byte. No package stops its own build, the report or the check."""
+
+    NAMES = (
+        b"caf\xe9",
+        b"x\ny",
+        b"\x1b[2J",
+        "\u2028".encode(),
+        b"x) (NOTE: y",
+        b'"',
+        b"\\",
+        b"a,b",
+    )
+    PLACES = (
+        "share/applications/{}.desktop",
+        "etc/xdg/autostart/{}.desktop",
+        "share/dbus-1/services/{}.service",
+        "lib/systemd/user/{}.service",
+        "lib/systemd/user/{}.service.d/{}.conf",
+        SYSTEM + "/{}.service",
+        SYSTEM + "/{}.wants/x.service",
+        "lib/systemd/system-shutdown/{}",
+        "lib/mozilla/native-messaging-hosts/{}.json",
+        "bin/{}",
+        "sbin/{}",
+        "libexec/{}",
+        "share/kio/servicemenus/{}.desktop",
+        "share/metainfo/{}.xml",
+        "share/mime/packages/{}.xml",
+        "share/{}/x",
+        "lib/{}/x",
+    )
+
+    def entry(self, exe):
+        """One text that is a desktop entry, a D-Bus service and a unit."""
+        head = b"Type=Application\nName=org.example.App\n"
+        groups = (b"Desktop Entry", b"D-BUS Service", b"Service")
+        return b"".join(b"[%s]\n%sExec=%s\nExecStart=%s\n" % (g, head, exe, exe) for g in groups)
+
+    def put_bytes(self, rel, data, root=None):
+        path = os.path.join(root or self.pkg, os.fsdecode(rel))
+        self.put(path, "", 0o755)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def report(self):
+        """(report.txt, report.json) of the package, both valid UTF-8."""
+        out = tempfile.mkdtemp(dir=self.tmp) + "/report"
+        entry = {"name": "app-1.0", "pname": "app", "spec": self.attrs["flatnix"]}
+        attrs = {**self.attrs, "outputs": {"out": out}, "flatnix": {"report": [entry]}}
+        path = self.put(self.tmp + "/report.json", json.dumps(attrs))
+        with (
+            mock.patch.dict(os.environ, {"NIX_ATTRS_JSON_FILE": path}),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(builder.main(["report"]), 0)
+        with open(out + "/report.txt", encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual([c for c in text if c != "\n" and not c.isprintable()], [])
+        return text, self.valid_json(out + "/report.json")
+
+    def valid_json(self, path):
+        with open(path, encoding="utf-8") as f:
+            value = json.load(f)
+        json.dumps(value, ensure_ascii=False).encode()  # no half of a surrogate pair
+        return value
+
+    def everything(self, **spec):
+        """Build, check, list and report. Returns report.txt."""
+        self.build(**spec)
+        found = self.check()
+        for top in ("share/flatnix", "nix-support"):
+            for d, _dirs, names in os.walk(f"{self.out}/{top}"):
+                for n in names:
+                    if n.endswith(".json"):
+                        self.valid_json(f"{d}/{n}")
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()) as log:
+            B.main([self.tmp + "/attrs.json", self.tmp + "/manifest.json", "--list"])
+            stdout.flush()
+        self.assertEqual(len(log.getvalue().splitlines()), len(found) + 1, log.getvalue())
+        lines = stdout.buffer.getvalue().decode().split("\n")[:-1]
+        self.assertEqual(len(lines), len(self.starts))
+        return found, self.report()[0]
+
+    def test_names(self):
+        for name in self.NAMES:
+            for own in (True, False):
+                self.fresh()
+                for place in self.PLACES:
+                    rel = place.replace("{}", os.fsdecode(name))
+                    text = b"#!/bin/sh\n" if "bin/" in place else self.entry(b"/bin/sh")
+                    real = self.put_bytes(rel, text, None if own else self.tool)
+                    if not own:
+                        self.link(f"{self.pkg}/{rel}", real)
+                with self.subTest(name=name, own=own):
+                    # a unit of the app would make it a system component
+                    self.assertEqual(self.everything(force=True)[0], [])
+
+    def test_a_name_cannot_pose_as_the_report(self):
+        for name, shown in (
+            ("x) (NOTE: y", '"lib/systemd/system-shutdown/x) (NOTE: y"'),
+            ("x)\n    (NOTE: y", '"lib/systemd/system-shutdown/x)\\n (NOTE: y"'),
+            ("\udce9", "lib/systemd/system-shutdown/\\udce9"),
+        ):
+            self.fresh()
+            self.put(f"{self.pkg}/lib/systemd/system-shutdown/{name}", "", 0o755)
+            text = " ".join(self.everything()[1].split())
+            self.assertIn(f"(CHECK: left out of the wrapper: {shown}. systemd", text)
+
+    def test_contents(self):
+        app = (self.pkg + "/bin/app").encode()
+        values = [app + b"\0", app + b"\0/x", b"app\0", app + b"/\0", b"\0", app + b" \xff"]
+        values += [app[:-4] + b"\xff", app + b" \xed\xa0\x80", b"env \0=x app", app + b"\\"]
+        values.append(self.pkg.encode() + b"\x1b/bin/app")  # not a store path
+        texts = [self.entry(v) for v in values]
+        for v in ("\\u0000", "\\ud800", "/\\u0000", "x\\udce9", "\0", "/x" * 5000):
+            texts.append(b'{"path": "%s%s"}' % (app, v.encode()))
+            texts.append(b'{"path": "%s", "x": "%s"}' % (app, v.encode()))
+        texts += [b"[" * 100_000, b'{"path":' * 50_000, b'{"path": %s}' % (b"9" * 5000)]
+        places = [p.replace("{}", "n") for p in self.PLACES if "bin/" not in p]
+        places.append("nix-support/flatnix-manifest.json")
+        places.append("nix-support/propagated-user-env-packages")
+        for text in texts:
+            self.fresh()
+            for rel in places:
+                self.put_bytes(rel, text)
+            self.put_bytes("bin/script", b"#!/bin/sh\nexec " + text)
+            with self.subTest(text=text[:200]):
+                for f in self.everything(force=True)[0]:
+                    self.assertIn("cannot be checked", f)
+
+    def test_large_files(self):
+        """No file is read as a whole if it is larger than what a launch file
+        can be. A launch file that is larger does not stay."""
+        size = 48 << 20
+        big = {
+            "share/applications/b.desktop": self.entry(b"app"),
+            "share/dbus-1/services/b.service": self.entry(b"app"),
+            "lib/systemd/user/b.service": self.entry(b"app"),
+            SYSTEM + "/b.service": self.entry(b"/bin/sh"),
+            "lib/mozilla/native-messaging-hosts/b.json": b"{",
+            "nix-support/flatnix-manifest.json": b"{",
+        }
+        for rel, text in big.items():
+            path = self.put_bytes(rel, text)
+            os.truncate(path, size)
+            os.chmod(path, 0o644)
+        self.put_bytes("share/game/text", b"some text\n" * (size // 10), self.tool)
+        self.link(f"{self.pkg}/share/game", f"{self.tool}/share/game")
+        self.link(self.pkg + "/share/thumbnailers/b.thumbnailer", "/dev/zero")
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.build()
+        self.assertLess(tracemalloc.get_traced_memory()[1], size)
+        tracemalloc.reset_peak()
+        self.assertEqual(self.check(), [])
+        self.assertLess(tracemalloc.get_traced_memory()[1], size)
+        for rel in big:
+            self.assertFalse(os.path.islink(f"{self.out}/{rel}"), rel)
+        self.put_bytes("share/x/b.desktop", b"[X]\nExec=x\n", self.out)
+        os.truncate(self.out + "/share/x/b.desktop", size)
+        found = self.check()
+        self.assertEqual(len(found), 1)
+        self.assertIn("share/x/b.desktop: cannot be checked: ", found[0])
+
+
+class NeverStopsABuild(Build):
+    """The check with --findings warning, whatever happens to it."""
+
+    def test_one_file_that_cannot_be_checked(self):
+        """The others still are."""
+        self.build()
+        self.link(self.out + "/bin/b", self.pkg + "/bin/app")
+        self.put(self.out + "/share/applications/b.desktop", "[Desktop Entry]\nExec=x\n")
+        for error in (MemoryError(), RuntimeError("x")):
+            with mock.patch.object(B, "key_file", side_effect=error):
+                found = self.check()
+            self.assertTrue(any(f.startswith("bin/b: ") for f in found), found)
+            self.assertTrue(any("b.desktop: cannot be checked" in f for f in found), found)
+
+    def test_long_lines(self):
+        """The time grows with the size of a file, not with its square."""
+        n = 200_000
+        self.build()
+        for text in (
+            "a" + " " * n + "!=x",
+            "Exec=" + "'a'" * n,
+            "[Service]\nExecStart=a" + "\\\n" * n,
+        ):
+            code = (
+                "import sys, flatnix_build_check as B\n"
+                "text = sys.stdin.read()\n"
+                "for f in (B.key_file, B.unit_file, lambda t: B.shell_words(t[5:])):\n"
+                "    try: list(f(text))\n"
+                "    except ValueError: pass\n"
+            )
+            subprocess.run(
+                [sys.executable, "-B", "-c", code],
+                input=text,
+                text=True,
+                env={"PYTHONPATH": BUILDCHECK},
+                check=True,
+                timeout=10,
+            )
+
+    def test_the_script(self):
+        """The builder of every wrapper: the builder's own failure stops the
+        build, the check's only with "error"."""
+        wrap = self.put(self.tmp + "/wrap", "#!/bin/sh\nexit $WRAP\n", 0o755)
+        check = self.put(self.tmp + "/check", "#!/bin/sh\necho said >&2\neval $CHECK\n", 0o755)
+        for wraps, checks, warning, error, says in (
+            (0, "exit 0", 0, 0, ""),
+            (3, "exit 0", 3, 3, None),
+            (0, "exit 1", 0, 1, "status 1"),
+            (0, "exit 2", 0, 1, "status 2"),
+            (0, "kill -9 $$", 0, 1, "status 137"),
+        ):
+            for how, want in (("warning", warning), ("error", error)):
+                r = subprocess.run(
+                    ["bash", "-e", BUILDCHECK + "/checked-wrap.sh", wrap, how],
+                    env={**os.environ, "check": check, "WRAP": str(wraps), "CHECK": checks},
+                    cwd=self.tmp,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r.returncode, want, (checks, how, r.stderr))
+                lines = r.stderr.splitlines()
+                if says is None:
+                    self.assertEqual(lines, [])
+                    continue
+                self.assertEqual(lines.pop(0), "said")
+                if not says or (how, checks) == ("error", "exit 1"):  # it printed its findings
+                    self.assertEqual(lines, [])
+                    continue
+                self.assertEqual(len(lines), 1, lines)
+                self.assertIn(says, lines[0])
 
 
 if __name__ == "__main__":

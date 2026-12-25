@@ -69,11 +69,11 @@ current numbers.
 | D-Bus proxy | 3 | about 1,700 |
 | Spawn and shim | 16 | about 4,200 |
 | Seccomp | 3 | about 900 |
-| Builder | 13 | about 10,100 |
+| Builder | 14 | about 11,200 |
 | Curated data | 6 | about 900 |
 | Module guards | 8 | about 5,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 82 | about 42,400 |
+| **Total** | 83 | about 43,000 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -229,6 +229,7 @@ Invariants: I8, and these:
 | `lib/mkprofile/flatnix_mkprofile/narrowing.py` | which broad Flathub grants `strictness = "narrowed"` replaces (off by default) |
 | `lib/mkprofile/flatnix_mkprofile/exports.py` | the export rules for desktop files, D-Bus services, units and other launch points |
 | `lib/mkprofile/flatnix_mkprofile/keyfile.py` | how the exported key files are read and rewritten |
+| `lib/mkprofile/flatnix_mkprofile/untrusted.py` | how files, file names and strings from a package are read, resolved and printed, whatever bytes they hold |
 | `lib/mkprofile/flatnix_mkprofile/component.py` | desktop-component detection, which leaves a package unsandboxed |
 | `lib/mkprofile/flatnix_mkprofile/engine.py` | Chromium, Electron and Gecko detection, which sets the Chromium sandbox handling |
 | `lib/mkprofile/flatnix_mkprofile/wrapcli.py` | a CLI sandbox's profile and the build-time refusal of its binds |
@@ -348,7 +349,8 @@ It looks at these ways to start something:
 - lists of default applications, which may name only the wrapper's own entries
 - packages that a profile installs along with this one
 
-A file that it cannot parse is a finding too. Two things are allowed besides
+A file that it cannot parse is a finding too. So is a launch file over 16 MiB.
+The check still looks at all other files. Two things are allowed besides
 the statement. A unit may run the host's `kill`, `true` or `false`. A
 `TryExec` may name a program without a path, because nothing runs it.
 
@@ -372,6 +374,11 @@ It assumes:
 
 A finding is a warning in the build log for now. `buildCheckFindings` in
 `lib/wrapPackage.nix` turns it into a build error.
+
+If the check itself ends early, the build log says `the check ended early`. This
+happens when the system runs out of memory, for example. The check also ends
+after ten minutes of CPU time. The build goes on as long as findings are
+warnings.
 
 ## 4. Outside the core
 
@@ -407,7 +414,8 @@ bug in them does not widen a sandbox by itself.
 | `launcher/src/run/notice.rs` | first-start and failed-start notices on the host, grants nothing |
 | `lib/default.nix` | the library's entry point, passes options to `wrapPackage.nix` and `wrapCli.nix`. It also exports `strictContext`, the documented strict context (IPC, Wayland with fallback X11, DRI), as a plain value. Nothing in flatnix applies it, but a configuration that passes it on grants what it lists. |
 | `lib/buildcheck/flatnix_build_check.py` | checks a finished wrapper ([§3.10](#310-the-check-of-a-finished-wrapper)). It reports and changes nothing. |
-| `lib/buildcheck/package.nix` | packaging of that check, and the script that runs it after the builder |
+| `lib/buildcheck/checked-wrap.sh` | runs that check after the builder. If the check itself fails, the build goes on with a warning. |
+| `lib/buildcheck/package.nix` | packaging of that check and the script |
 | `lib/data/flatpak-proxy-rules.json` | Flatpak's fixed D-Bus proxy rules, which the app matrix compares its proxy logs with. Neither the builder nor the launcher reads it. |
 | `lib/mkprofile/package.nix` | packaging of the builder |
 | `lib/mkprofile/flatnix_mkprofile/__init__.py` | the version string |

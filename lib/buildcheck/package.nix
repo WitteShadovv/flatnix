@@ -25,12 +25,8 @@ runCommand "flatnix-build-check"
     mkdir -p $out/bin
     { echo "#!${python3}/bin/python3 -IB"; cat ${./flatnix_build_check.py}; } > $out/bin/flatnix-build-check
     chmod 555 $out/bin/flatnix-build-check
-    cat > $out/bin/flatnix-checked-wrap <<EOF
-    #!${runtimeShell} -e
-    # usage: flatnix-checked-wrap <flatnix-mkprofile> warning|error
-    "\$1" wrap --manifest manifest.json
-    $out/bin/flatnix-build-check "\$NIX_ATTRS_JSON_FILE" manifest.json --findings "\$2"
-    EOF
+    { echo "#!${runtimeShell} -e"; echo "check=$out/bin/flatnix-build-check"; cat ${./checked-wrap.sh}; } \
+      > $out/bin/flatnix-checked-wrap
     chmod 555 $out/bin/flatnix-checked-wrap
     # a syntax error fails here, not in every wrapper
     ${python3}/bin/python3 -IB -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' $out/bin/flatnix-build-check
