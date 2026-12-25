@@ -350,7 +350,7 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
     let own_dir = (!ephemeral).then_some(app_id_dir.as_str());
     writable_binds(profile, h, &mut ex);
     let mut ctx = ctx.clone();
-    limit_grants(&mut ctx, h, &special, true);
+    limit_grants(&mut ctx, profile, h, &special, true);
     export_context(&ctx, &mut ex, h, &special, own_dir, &previous, false, false);
     Ok(match exposed_mode(&ex, profile, h, &target) {
         FsMode::None => "hidden",

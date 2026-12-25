@@ -1154,7 +1154,9 @@ fields of each entry.
   - A grant of your whole home stays read-write, and the launcher prints a
     warning. An app with that access can already change what runs outside the
     sandbox (6.3), and many apps do not start without it. A second grant outside
-    your home that holds such a link becomes read-only.
+    your home that holds such a link becomes read-only. A grant such as
+    `xdg-music` never counts as your whole home, even if `user-dirs.dirs` says
+    that your music is there.
   - If the directory is on another disk, use a bind mount and no link. Then it
     is hidden from every app:
 
@@ -1185,5 +1187,6 @@ fields of each entry.
   `a_linked_hidden_directory_is_not_left_to_the_app`,
   `a_link_in_a_directory_without_write_permission_is_not_left_to_the_app`,
   `a_whole_home_grant_does_not_keep_the_others_writable`,
+  `a_grant_that_does_not_share_the_home_keeps_nothing_writable`,
   `both_flatpak_directories_are_hidden`), `vm-sandbox` for `filesystems=host`
   and `vm-cli-grants` for cli `binds`.
