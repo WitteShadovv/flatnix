@@ -370,6 +370,15 @@ destination. They hold the runtime directory's `.flatpak` and `.dbus-proxy`
 directories, which a bind does not mask. Use `--filesystem=host`, which
 masks them, or bind the directories the app needs.
 
+A bind of a directory above `~/.local/share/flatpak`, such as
+`~/.local/share`, shows that directory empty. It holds the portal permissions
+of all apps. If an app such as a Flatpak front end needs it, bind
+`~/.local/share/flatpak` itself and list it after the bind of the directory
+above it. If the directory is a symbolic link, a read-write bind above it is
+refused. Use a bind mount instead of the link. Filesystem grants follow the same
+rule
+([security-tradeoffs.md 6.12](security-tradeoffs/06-host-exposure.md#612-flatpaks-directory-is-hidden-below-broader-grants)).
+
 ### Confirming an app ID
 
 flatnix takes an app's Flathub identity from what the package says about

@@ -578,6 +578,15 @@ pub fn access_rx(path: &str) -> bool {
     }
 }
 
+/// Whether this process may create or rename entries in directory `path`.
+pub fn access_w(path: &str) -> bool {
+    match CString::new(path) {
+        // SAFETY: valid C string.
+        Ok(c) => unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 },
+        Err(_) => false,
+    }
+}
+
 /// mkdir -p with mode for newly created components.
 pub fn mkdir_p(path: &str, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;

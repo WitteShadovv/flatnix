@@ -205,38 +205,53 @@ fn extra_bind_destinations_and_modes() {
 /// The arguments `mask_hidden_below` adds after a bind of `src` at `dest`.
 fn masks(h: &Host, src: &str, dest: &str, writable: bool) -> Vec<String> {
     let mut bw = Bwrap::new(true);
-    mask_hidden_below(&mut bw, h, src, dest, writable);
+    mask_hidden_below(&mut bw, h, src, dest, writable).unwrap();
     bw.render_dry()
 }
 
-/// A bind of a parent of a hidden directory (the runtime override directory)
-/// gets a tmpfs over it, at the destination. Nothing else does.
+/// A bind of a parent of a hidden directory (the runtime override directory,
+/// Flatpak's user directory) gets a tmpfs over it, at the destination.
+/// Nothing else does.
 #[test]
 fn hidden_dirs_masked_below_parent_binds() {
+    if std::env::var_os("FLATPAK_USER_DIR").is_some() {
+        crate::test_skip("FLATPAK_USER_DIR is set: the test needs the default directory");
+        return;
+    }
     let d = tmp("mask");
     let d = d.0.as_str();
     let h = host(d);
     let share = format!("{}/home/.local/share", d);
     symlink(&share, format!("{}/share-link", d)).unwrap();
     std::fs::create_dir_all(format!("{}/home/Documents", d)).unwrap();
+    // Flatpak's directory does not exist: the app cannot create it below a
+    // read-only bind
     assert_eq!(
         masks(&h, &share, &share, false),
         ["--tmpfs", &format!("{}/flatnix/overrides", share)]
     );
+    std::fs::create_dir_all(format!("{}/home/.local/share/flatpak", d)).unwrap();
     assert_eq!(
         masks(&h, &format!("{}/share-link", d), "/srv/share/", false),
-        ["--tmpfs", "/srv/share/flatnix/overrides"]
+        [
+            "--tmpfs",
+            "/srv/share/flatnix/overrides",
+            "--tmpfs",
+            "/srv/share/flatpak"
+        ]
     );
     assert_eq!(
         masks(&h, &format!("{}/flatnix", share), "/x", false),
         ["--tmpfs", "/x/overrides"]
     );
     let none: [&str; 0] = [];
-    // the directory itself: check_extra_bind refuses it
+    // the directory itself: check_extra_bind refuses the override directory,
+    // a bind of Flatpak's is the user's choice
     for src in [
         format!("{}/home/Documents", d),
         format!("{}/missing", d),
         format!("{}/flatnix/overrides", share),
+        format!("{}/flatpak", share),
     ] {
         assert_eq!(masks(&h, &src, "/x", true), none, "{}", src);
     }
@@ -247,6 +262,10 @@ fn hidden_dirs_masked_below_parent_binds() {
 /// fresh directory on the host. Every pin comes before the first mask.
 #[test]
 fn hidden_dir_parents_pinned_below_parent_binds() {
+    if std::env::var_os("FLATPAK_USER_DIR").is_some() {
+        crate::test_skip("FLATPAK_USER_DIR is set: the test needs the default directory");
+        return;
+    }
     let d = tmp("pin");
     let d = d.0.as_str();
     let h = host(d);
@@ -268,6 +287,9 @@ fn hidden_dir_parents_pinned_below_parent_binds() {
             "/srv/h/.local/share/flatnix",
             "--tmpfs",
             "/srv/h/.local/share/flatnix/overrides",
+            // missing, but a real launch creates it
+            "--tmpfs",
+            "/srv/h/.local/share/flatpak",
         ]
     );
     assert_eq!(
@@ -276,6 +298,29 @@ fn hidden_dir_parents_pinned_below_parent_binds() {
     );
     // the bind is the directory's parent: nothing between them
     assert_eq!(masks(&h, &flatnix, "/x", true), ["--tmpfs", "/x/overrides"]);
+}
+
+/// Below a writable bind a missing hidden directory is created before it is
+/// masked, below a read-only one it is not.
+#[test]
+fn missing_hidden_dir_created_below_writable_parent_binds() {
+    if std::env::var_os("FLATPAK_USER_DIR").is_some() {
+        crate::test_skip("FLATPAK_USER_DIR is set: the test needs the default directory");
+        return;
+    }
+    let d = tmp("mask-create");
+    let h = host(&d.0);
+    let share = format!("{}/home/.local/share", d.0);
+    let flatpak = format!("{}/flatpak", share);
+    for writable in [false, true] {
+        assert_eq!(
+            hidden_below(&h, &share, writable, false)
+                .unwrap()
+                .contains(&"flatpak".to_string()),
+            writable
+        );
+        assert_eq!(util::is_dir(&flatpak), writable);
+    }
 }
 
 /// The persist-path walk: creates each level below the directory, never

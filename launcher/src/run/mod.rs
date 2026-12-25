@@ -947,16 +947,17 @@ fn user_override_dirs(h: &Host) -> Vec<String> {
     crate::overrides::default_dirs(user_overrides_dir(h).as_deref())
 }
 
-/// [+] Flatpak's user directories that host services read (the permission
-/// store's database, Flatpak's override files and installation): this
-/// launch's `$FLATPAK_USER_DIR` or `$XDG_DATA_HOME/flatpak`, and the
-/// default below the passwd home, which a session with another
-/// environment uses. Each is hidden in every launch (export_context).
+/// [+] Flatpak's user directories that host services read. The permission
+/// store's database is always in `$XDG_DATA_HOME/flatpak`, Flatpak's override
+/// files and installation in `$FLATPAK_USER_DIR` when it is set. A session
+/// with another environment uses the default below the passwd home. Each is
+/// hidden in every launch (export_context).
 fn user_flatpak_dirs(h: &Host) -> Vec<String> {
-    let mut v = vec![std::env::var("FLATPAK_USER_DIR").unwrap_or_else(|_| format!("{}/flatpak", h.data_home))];
-    if h.pw_home.starts_with('/') {
-        let d = format!("{}/.local/share/flatpak", h.pw_home.trim_end_matches('/'));
-        if !v.iter().any(|x| same_path(x, &d)) {
+    let mut v = vec![format!("{}/flatpak", h.data_home)];
+    let named = std::env::var("FLATPAK_USER_DIR").ok();
+    let default = format!("{}/.local/share/flatpak", h.pw_home.trim_end_matches('/'));
+    for d in named.into_iter().chain([default]) {
+        if d.starts_with('/') && !v.iter().any(|x| same_path(x, &d)) {
             v.push(d);
         }
     }
@@ -1009,11 +1010,131 @@ fn user_overrides_real(h: &Host) -> Option<String> {
     util::realpath(&masked_overrides_dir(h))
 }
 
-/// [+] The host directories no bind of a parent shows: the runtime override
-/// directory, which every launch creates and hides (export_context).
-/// Resolved as far as it exists.
+/// [+] The host directories every launch hides (export_context) that a bind
+/// may hold: the runtime override directory and Flatpak's user directories.
+/// Resolved as far as they exist.
 fn hidden_dirs(h: &Host) -> Vec<String> {
-    vec![realpath_existing_prefix(&masked_overrides_dir(h))]
+    let mut v: Vec<String> = std::iter::once(masked_overrides_dir(h))
+        .chain(user_flatpak_dirs(h))
+        .map(|p| realpath_existing_prefix(&p))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// [+] Why the directories every launch hides cannot all be hidden from a
+/// sandbox that can write below `dir` (a real path), or `None` when they
+/// can. A mask covers a directory. A link on the way to it stays a link,
+/// which the sandbox could rename, and a missing directory is one it could
+/// create, each with its own content for the host to read. A missing one is
+/// created here, unless `dry`.
+fn cannot_hide(h: &Host, dir: &str, dry: bool) -> Option<String> {
+    std::iter::once((masked_overrides_dir(h), 0o700))
+        .chain(user_flatpak_dirs(h).into_iter().map(|d| (d, 0o755)))
+        .find_map(|(path, mode)| cannot_hide_path(&path, mode, dir, dry))
+}
+
+/// [`cannot_hide`] for one directory `path`, created with `mode`.
+fn cannot_hide_path(path: &str, mode: u32, dir: &str, dry: bool) -> Option<String> {
+    // the path as the kernel walks it, last part first
+    let parts = |p: &str| -> Vec<String> { p.split('/').rev().map(str::to_string).collect() };
+    let mut todo = parts(&util::canonicalize_filename(path));
+    let mut done = "/".to_string();
+    let mut links = 0;
+    while let Some(part) = todo.pop() {
+        match part.as_str() {
+            "" | "." => continue,
+            ".." => {
+                done = util::dirname(&done);
+                continue;
+            }
+            _ => {}
+        }
+        let at = util::build_filename(&done, &part);
+        let theirs = util::has_path_prefix(&done, dir) && util::access_w(&done);
+        let why = match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() => {
+                done = at;
+                continue;
+            }
+            Ok(m) if m.file_type().is_symlink() => {
+                let to = util::readlink(&at)?;
+                links += 1;
+                if !theirs && links <= 40 {
+                    if to.starts_with('/') {
+                        done = "/".to_string();
+                    }
+                    todo.extend(parts(&to));
+                    continue;
+                }
+                match util::realpath(&at) {
+                    Some(to) => format!(
+                        "is a symbolic link. Make it a directory and show {} there with a bind mount",
+                        to
+                    ),
+                    None => "is a symbolic link that leads nowhere. Remove it".to_string(),
+                }
+            }
+            Ok(_) => "is not a directory. Move it away".to_string(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && theirs => {
+                let rest: Vec<&str> = todo.iter().rev().map(String::as_str).collect();
+                let all = util::build_filename(&at, &rest.join("/"));
+                if dry {
+                    return None;
+                }
+                match util::mkdir_p(&all, mode) {
+                    Ok(()) => return None,
+                    Err(e) => format!("cannot be created ({})", e),
+                }
+            }
+            // nothing the sandbox could put there either
+            Err(_) => return None,
+        };
+        return theirs.then(|| {
+            format!(
+                "flatnix hides {} from apps, but {} {}",
+                util::canonicalize_filename(path),
+                at,
+                why
+            )
+        });
+    }
+    None
+}
+
+/// [+] Read-write filesystem grants that hold a directory flatnix cannot
+/// hide (cannot_hide) become read-only. One of the whole home directory
+/// stays, with a warning: an app with that access can already change what
+/// runs outside the sandbox (docs/security-tradeoffs.md 6.3), and many apps
+/// do not start without it. Returns the warnings.
+fn limit_grants(ctx: &mut Context, h: &Host, special: &BTreeMap<String, String>, dry: bool) -> Vec<String> {
+    let real = |p: &str| realpath_existing_prefix(&util::canonicalize_filename(p));
+    let held: Vec<(usize, String, String)> = ctx
+        .filesystems
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, m))| *m >= FsMode::ReadWrite)
+        .filter_map(|(i, (fs, _))| {
+            let dir = real(&grant_path(fs, h, special, true)?);
+            let why = cannot_hide(h, &dir, dry)?;
+            Some((i, dir, why))
+        })
+        .collect();
+    let home = real(&h.home);
+    if let Some((i, _, why)) = held.iter().find(|(_, dir, _)| util::has_path_prefix(&home, dir)) {
+        return vec![format!(
+            "{}. Until then this app could replace it, because it can write \"{}\"",
+            why, ctx.filesystems[*i].0
+        )];
+    }
+    held.into_iter()
+        .map(|(i, _, why)| {
+            let (fs, mode) = &mut ctx.filesystems[i];
+            *mode = FsMode::ReadOnly;
+            format!("Sharing \"{}\" read-only: {}", fs, why)
+        })
+        .collect()
 }
 
 /// `path` relative to `dir`, when it is below it (both real paths).
@@ -1031,17 +1152,27 @@ fn dirs_between(dir: &str, path: &str) -> Vec<String> {
 
 /// [+] The hidden directories (hidden_dirs) below `src`, the source of an
 /// extraBinds or a cli `binds` entry, relative to it. A bind of
-/// `~/.local/share` must not show them.
-fn hidden_below(h: &Host, src: &str) -> Vec<String> {
+/// `~/.local/share` must not show them. Below a writable bind a missing one
+/// is created, and the bind is refused when one cannot be hidden
+/// (cannot_hide): the app could otherwise create it with its own content.
+fn hidden_below(h: &Host, src: &str, writable: bool, dry: bool) -> std::result::Result<Vec<String>, String> {
     let Some(src_real) = util::realpath(src) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    hidden_dirs(h)
-        .iter()
-        .filter(|dir| util::is_dir(dir))
-        .filter_map(|dir| relative_below(dir, &src_real))
-        .map(str::to_string)
-        .collect()
+    // only a writable bind may create a missing one
+    if let Some(why) = writable.then(|| cannot_hide(h, &src_real, dry)).flatten() {
+        return Err(format!("{}. A read-only bind (mode = \"ro\") works as it is", why));
+    }
+    let mut out = Vec::new();
+    for dir in hidden_dirs(h) {
+        let Some(rel) = relative_below(&dir, &src_real) else {
+            continue;
+        };
+        if util::is_dir(&dir) || (writable && dry && !util::exists(&dir)) {
+            out.push(rel.to_string());
+        }
+    }
+    Ok(out)
 }
 
 /// [+] After a bind of `src` at `dest` (an extraBinds or a cli `binds`
@@ -1050,10 +1181,16 @@ fn hidden_below(h: &Host, src: &str) -> Vec<String> {
 /// directories above it are pinned first, each over itself
 /// (Exports::add_path_hidden): else the app could rename one of them and
 /// create a fresh directory on the host.
-fn mask_hidden_below(bw: &mut Bwrap, h: &Host, src: &str, dest: &str, writable: bool) {
-    let hidden = hidden_below(h, src);
+fn mask_hidden_below(
+    bw: &mut Bwrap,
+    h: &Host,
+    src: &str,
+    dest: &str,
+    writable: bool,
+) -> std::result::Result<(), String> {
+    let hidden = hidden_below(h, src, writable, bw.dry)?;
     if hidden.is_empty() {
-        return;
+        return Ok(());
     }
     let base = util::realpath(src).unwrap_or_else(|| src.to_string());
     let at = |dir: &str, rel: &str| format!("{}/{}", dir.trim_end_matches('/'), rel);
@@ -1069,6 +1206,7 @@ fn mask_hidden_below(bw: &mut Bwrap, h: &Host, src: &str, dest: &str, writable: 
         }
     }
     mask_dirs(bw, &hidden, dest);
+    Ok(())
 }
 
 /// A tmpfs over each of `hidden` (relative to `dest`).
@@ -1138,11 +1276,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     // opened once: the checks and bwrap's mount see the same directory
     let root_fd = cli::open_root(&project.root).map_err(Error::usage)?;
     // [+] judged by where they are or would be created
-    let hidden: Vec<String> = std::iter::once(masked_overrides_dir(h))
-        .chain(user_flatpak_dirs(h))
-        .map(|p| realpath_existing_prefix(&p))
-        .collect();
-    let refused = cli::refuse_root(&project.root, &homes, &h.real_rt, &hidden)
+    let refused = cli::refuse_root(&project.root, &homes, &h.real_rt, &hidden_dirs(h))
         .or_else(|| cli::refuse_shared_root(&root_fd, &project.root));
     if let Some(why) = refused {
         let hint = if homes.contains(&project.root) && !c.project.root_markers.is_empty() {
@@ -1155,6 +1289,10 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
             "refusing project root {}: it is {}{}",
             project.root, why, hint
         )));
+    }
+    // a missing directory there is refused above
+    if let Some(why) = cannot_hide(h, &project.root, true) {
+        return Err(Error::usage(format!("refusing project root {}: {}", project.root, why)));
     }
     if let Some(n) = &project.notice {
         crate::error(n);
@@ -1351,6 +1489,10 @@ fn prepare_full(
         }
     }
     apply_overrides(&mut ctx, &profile, &h)?;
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    for w in limit_grants(&mut ctx, &h, &special, dry) {
+        crate::warn(&w);
+    }
 
     #[cfg(feature = "probe-hook")]
     let probe = {
@@ -2373,7 +2515,6 @@ fn prepare_full(
 
     // exports (flatpak_context_get_exports_full)
     let mut ex = Exports::new(export_guard(&h));
-    let special = host::user_special_dirs(&h.config_home, &h.home);
     // what the sandbox can write other than through an export
     writable_binds(&profile, &h, &mut ex);
     if let Some(c) = &cli_st {
@@ -3037,7 +3178,8 @@ fn prepare_full(
         } else {
             source.bind(&mut bw, opt, &dest);
         }
-        mask_hidden_below(&mut bw, &h, &real, &dest, b.mode != "ro");
+        mask_hidden_below(&mut bw, &h, &real, &dest, b.mode != "ro")
+            .map_err(|e| Error::usage(format!("extraBinds: source {}: {}", src, e)))?;
     }
     if let Some(pd) = &probe {
         bw.add(&["--ro-bind", pd, pd]);
@@ -3173,7 +3315,8 @@ fn prepare_full(
             check_extra_bind(src, dest, if ro { "ro" } else { "rw" }, &h, &closure)?;
             // what the launcher hides in it, its readOnly paths and the
             // project's protected paths where it shows them again
-            let hidden = hidden_below(&h, src);
+            let hidden =
+                hidden_below(&h, src, !ro, dry).map_err(|e| Error::usage(format!("binds: source {}: {}", b.src, e)))?;
             let mut mounts = cli::bind_read_only(b, src, dest).map_err(Error::usage)?;
             if !ro {
                 mounts = cli::bind_mounts(mounts, &c.mounts, &c.project.root, &hidden, src, dest);
@@ -4900,29 +5043,35 @@ fn default_user_dir(key: &str, h: &Host) -> String {
 /// spelled (`Exports::settle`). `user_dirs`: also those that user-dirs.dirs
 /// names.
 fn writable_grants(ctx: &Context, h: &Host, special: &BTreeMap<String, String>, user_dirs: bool) -> Vec<String> {
-    let mut v = Vec::new();
-    for (fs, _) in ctx.filesystems.iter().filter(|(_, m)| *m >= FsMode::ReadWrite) {
-        let path = match fs.as_str() {
-            // host-root is a bind of /, and host implies it
-            "host" | "host-root" => Some("/".to_string()),
-            "host-etc" => Some("/etc".to_string()),
-            "home" => Some(h.home.clone()),
-            f if SPECIAL_FILESYSTEMS.contains(&f) => None,
-            f if f.starts_with("xdg-") => xdg_user_dir_prefix(f).and_then(|(prefix, rest)| {
-                let (base, key) = xdg_base(prefix, h, special);
-                base.filter(|b| {
-                    user_dirs || !key.is_some_and(|k| *b != util::canonicalize_filename(&default_user_dir(k, h)))
-                })
-                .map(|b| util::build_filename(&b, rest))
-            }),
-            f => match f.strip_prefix("~/") {
-                Some(r) => Some(util::build_filename(&h.home, r)),
-                None => f.starts_with('/').then(|| f.to_string()),
-            },
-        };
-        v.extend(path);
+    ctx.filesystems
+        .iter()
+        .filter(|(_, m)| *m >= FsMode::ReadWrite)
+        .filter_map(|(fs, _)| grant_path(fs, h, special, user_dirs))
+        .collect()
+}
+
+/// The host path of filesystem grant `fs`. `user_dirs` as in
+/// [`writable_grants`].
+fn grant_path(fs: &str, h: &Host, special: &BTreeMap<String, String>, user_dirs: bool) -> Option<String> {
+    match fs {
+        // host-root is a bind of /, and host implies it
+        "host" | "host-root" => Some("/".to_string()),
+        "host-etc" => Some("/etc".to_string()),
+        "home" => Some(h.home.clone()),
+        f if SPECIAL_FILESYSTEMS.contains(&f) => None,
+        f if f.starts_with("xdg-") => {
+            let (prefix, rest) = xdg_user_dir_prefix(f)?;
+            let (base, key) = xdg_base(prefix, h, special);
+            base.filter(|b| {
+                user_dirs || !key.is_some_and(|k| *b != util::canonicalize_filename(&default_user_dir(k, h)))
+            })
+            .map(|b| util::build_filename(&b, rest))
+        }
+        f => match f.strip_prefix("~/") {
+            Some(r) => Some(util::build_filename(&h.home, r)),
+            None => f.starts_with('/').then(|| f.to_string()),
+        },
     }
-    v
 }
 
 /// `flatpak_context_export` + the default dirs of

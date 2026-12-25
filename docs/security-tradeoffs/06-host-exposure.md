@@ -1125,3 +1125,58 @@ fields of each entry.
   `launcher/tests/run_refusals_cli.rs`, `vm-sandbox` and `vm-spawn`. The VM
   tests do not cover impermanence, automounts and directories that ignore
   case.
+
+## 6.12 Flatpak's directory is hidden below broader grants
+
+- **What.** `~/.local/share/flatpak` holds the portal permissions of all your
+  apps, such as camera and location access. It also holds Flatpak's override
+  files. An app that can access a directory above it, such as
+  `~/.local/share`, sees it empty. This applies to filesystem grants,
+  `extraBinds` and cli `binds`. The app also cannot rename the directories
+  above it.
+- **Why.** An app that can write there can give itself and other apps the
+  camera or the location without asking you.
+- **Risk.** An app that gets the directory by name can do that. With read-only
+  access it can only see which permissions you gave. Programs outside a
+  sandbox can write the directory as before.
+- **Default.** Hidden, with the limits below. An app gets the directory only if
+  you name it.
+- **Limits.**
+  - Only a directory can be hidden. An app could replace a symbolic link with a
+    directory of its own. This matters if `~/.local/share/flatpak` or a directory
+    above it is a link. A read-write bind that holds the link is refused. A
+    read-write filesystem grant such as `xdg-data` becomes read-only. The message
+    names the link. The same holds for `~/.local/share/flatnix/overrides`.
+  - A grant of your whole home stays read-write, and the launcher prints a
+    warning. An app with that access can already change what runs outside the
+    sandbox (6.3), and many apps do not start without it.
+  - If the directory is on another disk, use a bind mount and no link. Then it
+    is hidden from every app:
+
+    ```nix
+    fileSystems."/home/alice/.local/share/flatpak" = {
+      device = "/mnt/disk/flatpak";
+      options = [ "bind" ];
+    };
+    ```
+
+  - Only the usual path is hidden. The other end of a bind mount, such as
+    `/mnt/disk/flatpak` here or a path in `/persist`, is a normal directory. Do
+    not share it with an app.
+  - A file or directory that you pick in the file chooser is shared with the
+    app, wherever it is.
+- **Who is affected.** Flatpak front ends and tools that manage portal
+  permissions. flatnix also leaves out this grant when it comes from Flathub
+  (4.3).
+- **How to decide.** Name the directory only for a program that manages Flatpak
+  apps or their permissions. Leave out `:ro` only if it has to change them.
+- **Recommended.**
+  `apps.<name>.permissions = [ "--filesystem=~/.local/share/flatpak:ro" ]`.
+  In `extraBinds` and cli `binds` use `~/.local/share/flatpak` as `src`. List it
+  after a bind of a directory above it, because a later bind covers an earlier
+  one. `extraBinds` come after all filesystem grants.
+- **Evidence.** `launcher/tests/run_refusals_cli.rs`
+  (`a_bind_of_a_parent_masks_flatpaks_user_directory`,
+  `a_linked_hidden_directory_is_not_left_to_the_app`,
+  `both_flatpak_directories_are_hidden`), `vm-sandbox` for `filesystems=host`
+  and `vm-cli-grants` for cli `binds`.
