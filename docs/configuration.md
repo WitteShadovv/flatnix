@@ -1106,10 +1106,11 @@ $ flatnix run --app-id org.gnome.TextEditor nixpkgs#gnome-text-editor
 ```
 
 It builds the flake's package with the builder and the global settings of
-your configuration (the X11 policy, Landlock, `hardening.*`, Spawn's
-default access, `chromiumSandbox`, host theming and the others), then
-starts the program that `nix run` would start (`meta.mainProgram`, else the
-package name) inside the sandbox. Arguments after `--` go to the program.
+your configuration (the X11 policy, Landlock, `hardening.*`,
+`strictness`, Spawn's default access, `chromiumSandbox`, host theming and
+the others), then starts the program that `nix run` would start
+(`meta.mainProgram`, else the package name) inside the sandbox. Arguments
+after `--` go to the program.
 
 What the run gets:
 
