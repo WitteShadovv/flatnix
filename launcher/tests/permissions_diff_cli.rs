@@ -24,12 +24,16 @@ impl Drop for Tmp {
 }
 
 fn profile(dir: &Path, app: &str, pkg: &str, shared: &[&str]) {
+    profile_with(dir, app, pkg, shared, serde_json::json!({}));
+}
+
+fn profile_with(dir: &Path, app: &str, pkg: &str, shared: &[&str], options: serde_json::Value) {
     std::fs::create_dir_all(dir.join("share/flatnix")).unwrap();
     let p = serde_json::json!({
         "appId": app,
         "match": {"source": "flathub", "method": "metainfo", "layers": [], "package": {"name": pkg}},
         "permissions": {"context": {"shared": shared}},
-        "options": {}
+        "options": options
     });
     std::fs::write(dir.join(format!("share/flatnix/{}.profile.json", app)), p.to_string()).unwrap();
 }
@@ -96,6 +100,22 @@ fn compares_generations() {
 
     let o = Command::new(BIN).arg(&g1).arg(&g1).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stdout).contains("no sandbox permission changes"));
+}
+
+#[test]
+fn exit_code_sees_a_relaxed_option() {
+    let t = Tmp::new("opt");
+    let (w1, w2) = (t.0.join("w1"), t.0.join("w2"));
+    let shared = ["network"];
+    profile_with(&w1, "org.a.A", "a-1", &shared, serde_json::json!({"network": "no-lan"}));
+    profile(&w2, "org.a.A", "a-1", &shared);
+    let (g1, g2) = (generation(&t.0, "g1", &w1), generation(&t.0, "g2", &w2));
+    for (old, new, code, label) in [(&g1, &g2, 1, "WIDENED"), (&g2, &g1, 0, "narrowed")] {
+        let o = Command::new(BIN).arg("--exit-code").arg(old).arg(new).output().unwrap();
+        let s = String::from_utf8_lossy(&o.stdout);
+        assert!(s.contains(label), "{}", s);
+        assert_eq!(o.status.code(), Some(code), "{}", s);
+    }
 }
 
 #[test]

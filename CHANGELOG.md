@@ -7,6 +7,68 @@ git history has the details.
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-25
+
+Update: this release closes security holes in 0.1.0 to 0.3.5. Restart your apps
+and your user services afterwards.
+
+### Fixed
+
+- `flatnix-permissions-diff`, the activation summary and the
+  `permissions-diff` GitHub Action now count more relaxed settings as widened.
+  These are `network`, `audio`, `dynamicLauncher`, `ephemeral`, `limits`, the
+  app's `dconf` paths and some CLI sandbox settings. In 0.1.0 to 0.3.5 they
+  showed only as changed, so `--exit-code` and `fail-on-widen` passed. A change
+  that flatnix cannot judge counts as widened too
+  ([docs/updates.md 2.2](docs/updates.md#22-on-activation-and-on-demand)).
+
+### Security
+
+- A package that is only a link to another package now runs in the sandbox. An
+  overlay that runs `ln -s ${pkgs.firefox} $out` makes one. In 0.1.0 to 0.3.5
+  such an app ran without a sandbox, and flatnix gave no warning. If the link
+  leads to nothing in the Nix store, the build now stops and says so.
+- Every command of a sandboxed package's systemd user unit now runs in the
+  sandbox. A unit can hold several commands in one `Exec` line, separated by
+  `;`. In 0.1.0 to 0.3.5 only the first one ran in the sandbox. The others ran
+  on the host when the unit was started. A unit file that is a link could run on
+  the host as a whole.
+- The paths of `protectHostExecuted` and `projectReadOnly` now stay read-only
+  wherever a CLI sandbox shows the project. In 0.1.0 to 0.3.5 a read-write
+  `binds` entry or `--filesystem` grant that held the project made them writable.
+  An example is `~/src` for a tool started in `~/src/proj`. The tool could then
+  change the git hooks that git runs on the host. Check the hooks of projects you
+  used this way.
+- The `readOnly` paths of a CLI bind stay read-only next to flatnix's override
+  directory. In 0.3.0 to 0.3.5 a bind of `~/.local` left its `readOnly` paths
+  below `share` writable.
+- flatnix refuses your home directory and the app data in `~/.var` as the source
+  of a bind and as a CLI project. It now does so also when `$HOME` is another
+  directory. 0.1.0 to 0.3.5 checked only `$HOME`.
+- An `extraBinds` or CLI `binds` entry for a directory above
+  `~/.local/share/flatpak`, such as `~/.local/share`, now shows that directory
+  empty. In 0.1.0 to 0.3.5 an app with such a read-write bind could change the
+  portal permissions of all your apps. If an app needs the directory, bind
+  `~/.local/share/flatpak` itself.
+- flatnix can only hide a directory, and not a symbolic link. This matters if
+  `~/.local/share/flatpak` or a directory above it is a link. A read-write bind
+  or a CLI project that holds the link is now refused, and a read-write
+  filesystem grant becomes read-only. The message says what to do, usually to
+  use a bind mount instead of the link. A grant of your whole home stays
+  read-write with a warning. The same holds for
+  `~/.local/share/flatnix/overrides`.
+- The Flatpak directory in `$XDG_DATA_HOME` stays hidden when
+  `$FLATPAK_USER_DIR` names another one.
+- `flatnix run --app-id` now follows the global `strictness = "narrowed"`. In
+  0.1.0 to 0.3.5 the app got its broad Flathub grants, such as `home`, without a
+  message. You are affected if you use that setting together with
+  `imperativeRun.enable`.
+- Runtime override files can no longer grant names on the accessibility bus.
+  Flatpak ignores the `[Accessibility Bus Policy]` section in override files too.
+  0.1.0 to 0.3.5 are affected, but only with `runtimeOverrides = true`. To give an
+  app a name on that bus, add `--a11y-own-name=<name>` to
+  `apps.<name>.permissions`.
+
 ## [0.3.5] - 2026-12-25
 
 ### Security

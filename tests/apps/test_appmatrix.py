@@ -1099,6 +1099,10 @@ def fake_wrapper(root: str, app_id: str, source: str = "flathub", fs=None, eol=N
     return w
 
 
+# a Flathub database with one entry
+DB = os.path.join(HERE, "testdata", "flathub-db.json")
+
+
 class FakeTools:
     """flatnix-run --check-profile and flatnix-permissions-diff, recorded."""
 
@@ -1151,9 +1155,7 @@ class ProfileCheckTest(unittest.TestCase):
     def job(self, w, app_id="org.example.App", hints=None, tools=None):
         res = R.new({"appId": app_id})
         tools = tools or FakeTools()
-        job = prepare.job_app(
-            {"appId": app_id, "hints": hints or {}}, w, "/db.json", res, run=tools
-        )
+        job = prepare.job_app({"appId": app_id, "hints": hints or {}}, w, DB, res, run=tools)
         return job, res, tools
 
     def test_ok(self):
@@ -1184,16 +1186,27 @@ class ProfileCheckTest(unittest.TestCase):
         # P4 ran the real tool on the wrapper, against its Flathub entry
         self.assertEqual(tools.manifest_roots, [w])
         self.assertIn("--db", tools.calls[1])
-        self.assertEqual(tools.calls[1][tools.calls[1].index("--db") + 1], "/db.json")
+        self.assertEqual(tools.calls[1][tools.calls[1].index("--db") + 1], DB)
         self.assertEqual(
             tools.old["apps"]["org.example.App"]["permissions"],
-            {"context": {"sockets": ["wayland", "x11"]}},
+            {
+                "context": {"sockets": ["wayland", "x11"]},
+                "dconf": {"migrate-path": "/org/example/app/"},
+            },
         )
         self.assertEqual(
             tools.old["apps"]["org.example.App"]["options"],
             tools.new["apps"]["org.example.App"]["options"],
         )
         self.assertTrue(all(c[0].startswith("/nix/store/r-flatnix-run/bin/") for c in tools.calls))
+
+    def test_flathub_side_has_the_entrys_dconf_paths(self):
+        """the manifest's copy of the Flathub entry has none: they would
+        look like something flatnix adds"""
+        for arch, path in (("x86_64", "/org/example/app/"), ("aarch64", "/org/example/arm/")):
+            got = profilecheck.flathub_dconf(DB, "org.example.App", arch)
+            self.assertEqual(got, {"migrate-path": path})
+        self.assertEqual(profilecheck.flathub_dconf(DB, "org.example.Other", "x86_64"), {})
 
     def test_wider_than_flathub_warns(self):
         w = fake_wrapper(self.tmp.name, "org.example.App")
@@ -2843,9 +2856,7 @@ class RealiseTest(unittest.TestCase):
 
     def realise(self, builds):
         nx = FakeNix(builds=builds)
-        out = quiet(
-            cli.realise, self.APP, self.roots, nx, "/db.json", None, "repack", run=FakeTools()
-        )
+        out = quiet(cli.realise, self.APP, self.roots, nx, DB, None, "repack", run=FakeTools())
         return out, nx
 
     def test_ok(self):
@@ -2877,7 +2888,7 @@ class RealiseTest(unittest.TestCase):
             app,
             self.roots,
             FakeNix(builds={"aaaa-app": (124, [], "", 600.0)}),
-            "/db.json",
+            DB,
             None,
             "repack",
             run=FakeTools(),
@@ -2905,7 +2916,7 @@ class RealiseTest(unittest.TestCase):
         nx.logs = {
             "/nix/store/cccc-app-1.drv": "flatnix-mkprofile: app-1: passthrough (no-gui-entry)\n"
         }
-        r = quiet(cli.realise, self.APP, self.roots, nx, "/db.json", None, "repack")
+        r = quiet(cli.realise, self.APP, self.roots, nx, DB, None, "repack")
         self.assertEqual((r["final"]["status"], r["final"]["category"]), ("skip", "not-sandboxed"))
         self.assertEqual(
             r["final"]["reasons"],

@@ -269,6 +269,24 @@ mod tests {
         assert!(c.filesystem_mode("~/Docs").is_some());
     }
 
+    /// Flatpak never reads `[Accessibility Bus Policy]` from an override
+    /// file. A runtime override must not grant more there.
+    #[test]
+    fn accessibility_bus_names_are_not_granted() {
+        let d = tmp("a11y");
+        put(
+            &d,
+            "org.example.App",
+            "[Accessibility Bus Policy]\norg.a11y.atspi.Registry=talk\n\
+             [Session Bus Policy]\norg.example.Bus=talk\n",
+            0o644,
+        );
+        let mut c = Context::new();
+        apply(&mut c, "org.example.App", std::slice::from_ref(&*d), uid()).unwrap();
+        assert!(c.a11y_bus.is_empty(), "{:?}", c.a11y_bus);
+        assert!(c.session_bus.contains_key("org.example.Bus"));
+    }
+
     #[test]
     fn missing_dirs_are_fine() {
         let mut c = Context::new();

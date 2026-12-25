@@ -653,7 +653,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         }),
         None => None,
     };
-    let fin = bw.finish(&bwrap_path)?;
+    let fin = bw.finish(&bwrap_path, None)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
     argv.push(s.command.clone());
