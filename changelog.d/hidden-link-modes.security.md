@@ -8,3 +8,7 @@
   next to it, and an app could replace a link at `~/.local/share/flatpak`.
 - Flatpak's directory is now also hidden if a link to it has `..` in its target
   and passes another link before that. In 0.3.6 such a directory stayed visible.
+- The same limits now apply if Flatpak's directory is missing and flatnix cannot
+  create it. They also apply if the app could replace a directory above it that
+  belongs to another user, or one that a link leaves again with `..`. The
+  message says what to do.
