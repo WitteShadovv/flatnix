@@ -226,15 +226,7 @@ impl Env {
 
     /// The bwrap arguments of a dry run that must succeed.
     fn args(&self, cmd: &[&str]) -> Vec<String> {
-        let o = self.dry(cmd);
-        assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
-        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-        v["bwrap"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a.as_str().unwrap().to_string())
-            .collect()
+        bwrap_args(&self.dry(cmd))
     }
 
     fn access(&self, target: &str) -> String {
@@ -246,6 +238,18 @@ impl Env {
         assert!(o.status.success(), "{}", stderr(&o));
         stdout(&o).trim_end().to_string()
     }
+}
+
+/// The bwrap arguments that the dry run `o` printed.
+fn bwrap_args(o: &Output) -> Vec<String> {
+    assert!(o.status.success(), "{:?}: {}", o.status, stderr(o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    v["bwrap"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_string())
+        .collect()
 }
 
 fn stdout(o: &Output) -> String {
@@ -615,6 +619,88 @@ fn a_whole_home_grant_does_not_keep_the_others_writable() {
     assert!(err.contains(&format!("Sharing \"{}\" read-only", disk)), "{}", err);
 }
 
+/// A mount in the namespace of `mounted`.
+enum Mount {
+    /// A directory over itself.
+    Rw(String),
+    ReadOnly(String),
+    /// The user's directory `.1` over the store path `.0`, whose
+    /// subdirectories belong to another user.
+    Over(String, String),
+}
+
+/// Give `c` a user and mount namespace of its own with `mounts`. A test
+/// calls `can_mount` first.
+fn mounted(c: &mut Command, mounts: &[Mount]) {
+    use std::ffi::CString;
+    use std::os::unix::process::CommandExt;
+    let text = |s: &str| CString::new(s).unwrap();
+    // SAFETY: no preconditions.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let ids = [
+        (text("/proc/self/setgroups"), "deny".to_string()),
+        (text("/proc/self/uid_map"), format!("{0} {0} 1", uid)),
+        (text("/proc/self/gid_map"), format!("{0} {0} 1", gid)),
+    ];
+    // (directory, overlay options, read-only)
+    let mounts: Vec<(CString, Option<CString>, bool)> = mounts
+        .iter()
+        .map(|m| match m {
+            Mount::Rw(d) => (text(d), None, false),
+            Mount::ReadOnly(d) => (text(d), None, true),
+            Mount::Over(lower, d) => {
+                let work = format!("{}-work", d);
+                std::fs::create_dir_all(&work).unwrap();
+                let options = format!("lowerdir={},upperdir={},workdir={}", lower, d, work);
+                (text(d), Some(text(&options)), false)
+            }
+        })
+        .collect();
+    let check = |failed: bool| match failed {
+        true => Err(std::io::Error::last_os_error()),
+        false => Ok(()),
+    };
+    // SAFETY: only async-signal-safe calls between fork and exec, on memory
+    // prepared before it.
+    unsafe {
+        c.pre_exec(move || {
+            check(libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0)?;
+            for (file, line) in &ids {
+                let fd = libc::open(file.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                check(libc::write(fd, line.as_ptr().cast(), line.len()) < 0)?;
+                libc::close(fd);
+            }
+            for (dir, overlay, read_only) in &mounts {
+                let (dir, none) = (dir.as_ptr(), std::ptr::null());
+                check(
+                    match overlay {
+                        Some(o) => libc::mount(c"overlay".as_ptr(), dir, c"overlay".as_ptr(), 0, o.as_ptr().cast()),
+                        None => libc::mount(dir, dir, none, libc::MS_BIND | libc::MS_REC, none.cast()),
+                    } != 0,
+                )?;
+                if *read_only {
+                    // a struct mount_attr that sets MOUNT_ATTR_RDONLY, and
+                    // not on the mounts below
+                    let attr = [1u64, 0, 0, 0];
+                    let size = std::mem::size_of_val(&attr);
+                    let set = libc::SYS_mount_setattr;
+                    check(libc::syscall(set, libc::AT_FDCWD, dir, 0, attr.as_ptr(), size) != 0)?;
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Whether `mounted` works here, reported as a skip if not.
+fn can_mount() -> bool {
+    let probe = flatnix::doctor::probe_userns();
+    if let Err(why) = &probe {
+        common::skip(&format!("mounts need a user namespace: {}", why));
+    }
+    probe.is_ok()
+}
+
 /// The lines of `o` about a directory that flatnix cannot hide.
 fn cannot_hide(o: &Output) -> Vec<String> {
     let err = stderr(o);
@@ -622,6 +708,25 @@ fn cannot_hide(o: &Output) -> Vec<String> {
         .filter(|l| l.contains("flatnix hides"))
         .map(str::to_string)
         .collect()
+}
+
+/// What a test changes in a profile (`Env::profile`).
+type Change<'a> = &'a dyn Fn(&mut Value);
+
+/// A launch of `profile.json` as `f` sets it, with a bwrap that does nothing.
+fn launch(e: &Env, mounts: &[Mount], f: Change) -> Output {
+    let stub = e.p("bwrap");
+    std::fs::write(&stub, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    e.profile(|v| {
+        f(v);
+        v["tools"]["bwrap"] = json!(stub);
+    });
+    let mut c = e.cmd(&["--profile", &e.p("profile.json")]);
+    if !mounts.is_empty() {
+        mounted(&mut c, mounts);
+    }
+    c.output().unwrap()
 }
 
 /// Only a grant that shares the home keeps the grants inside it read-write.
@@ -684,6 +789,162 @@ fn a_grant_that_does_not_share_the_home_keeps_nothing_writable() {
     assert_eq!(access, "read-only", "{}", err);
 }
 
+/// On a read-only mount the owner of a directory cannot make it writable, so
+/// nothing there has to be limited.
+#[test]
+fn a_read_only_mount_needs_no_limit() {
+    let Some(e) = Env::new("read-only-mount") else { return };
+    if !can_mount() {
+        return; // skip-ok: can_mount says so
+    }
+    let share = e.p("home/.local/share");
+    std::fs::create_dir_all(format!("{}/mine", share)).unwrap();
+    std::fs::create_dir_all(e.p("home/data")).unwrap();
+    let grants: [Change; 3] = [
+        &|v| v["permissions"]["context"]["filesystems"] = json!(["xdg-data"]),
+        &|v| v["permissions"]["extraBinds"] = json!([{ "src": "~/.local/share", "dest": "/srv/x", "mode": "rw" }]),
+        &|v| v["permissions"]["context"]["filesystems"] = json!(["home"]),
+    ];
+    let free = |what: &str, mounts: &[Mount], grants: &[Change]| {
+        for (i, grant) in grants.iter().enumerate() {
+            let o = launch(&e, mounts, grant);
+            assert_eq!(o.status.code(), Some(0), "{} {}: {}", what, i, stderr(&o));
+            assert_eq!(cannot_hide(&o), [""; 0], "{} {}", what, i);
+        }
+    };
+    // all of the home but some directories in it
+    let home = [
+        Mount::Rw(e.p("home/.var")),
+        Mount::Rw(format!("{}/mine", share)),
+        Mount::ReadOnly(e.home()),
+    ];
+    free("missing", &home, &grants);
+    symlink(e.p("home/data"), format!("{}/flatpak", share)).unwrap();
+    free("link", &home, &grants);
+    // one directory in a writable one
+    std::fs::remove_file(format!("{}/flatpak", share)).unwrap();
+    std::fs::remove_dir(format!("{}/flatnix/overrides", share)).unwrap();
+    let flatnix = [Mount::ReadOnly(format!("{}/flatnix", share))];
+    free("one directory", &flatnix, &grants[..2]);
+}
+
+/// The app can replace everything in a directory that it can remove or
+/// rename. It does not matter who owns what is inside.
+#[test]
+fn a_directory_of_another_user_in_a_writable_one_is_not_left_to_the_app() {
+    let Some(e) = Env::new("replaceable-owner") else { return };
+    if !can_mount() {
+        return; // skip-ok: can_mount says so
+    }
+    // `bin` of a store path, and no flatpak in it
+    let disk = e.p("disk");
+    let data = e.p("disk/bin");
+    std::fs::create_dir_all(&disk).unwrap();
+    let mounts = [Mount::Over(e.s.a.clone(), disk.clone())];
+    let run = |args: &[&str]| {
+        let mut c = e.cmd(args);
+        c.env("XDG_DATA_HOME", &data);
+        mounted(&mut c, &mounts);
+        let o = c.output();
+        // the kernel makes a directory of mode 0 there, which `Env` could
+        // not remove
+        let work = format!("{}-work/work", disk);
+        let _ = std::fs::set_permissions(work, std::fs::Permissions::from_mode(0o755));
+        o
+    };
+    let prof = e.p("profile.json");
+    let dry = ["--profile", &prof, "--print-bwrap-args=json"];
+    let probe = run(&dry);
+    if let Err(why) = probe {
+        common::skip(&format!("no overlay mount in a user namespace: {}", why));
+        return;
+    }
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!([disk]));
+    let o = run(&dry).unwrap();
+    let said = cannot_hide(&o).join("\n");
+    assert!(
+        said.contains(&format!("Sharing \"{}\" read-only", disk)),
+        "{}",
+        stderr(&o)
+    );
+    assert!(said.contains(&format!("{}/flatpak", data)), "{}", said);
+    let o = run(&["--profile", &prof, "--file-access", &data]).unwrap();
+    assert_eq!(stdout(&o).trim_end(), "read-only", "{}", stderr(&o));
+    // a grant of the directory itself gives nothing away
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!([data]));
+    let o = run(&dry).unwrap();
+    assert_eq!(cannot_hide(&o), [""; 0]);
+}
+
+/// A link to `dir/../flatpak` leads elsewhere once the app has put a link in
+/// the place of `dir`.
+#[test]
+fn a_link_through_a_directory_of_the_app_is_not_left_to_the_app() {
+    let Some(e) = Env::new("replaceable-dotdot") else {
+        return;
+    };
+    let (disk, own) = (e.p("disk"), e.p("own"));
+    for d in ["disk/setup", "disk/flatpak", "disk/x", "own/setup"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    let at = e.p("home/.local/share/flatpak");
+    symlink(format!("{}/setup/../flatpak", disk), &at).unwrap();
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!([disk]));
+    let o = e.dry(&[]);
+    let said = cannot_hide(&o).join("\n");
+    assert!(said.contains(&format!("{}/setup is ", disk)), "{}", stderr(&o));
+    assert_eq!(e.access(&format!("{}/x", disk)), "read-only", "{}", said);
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": disk, "dest": "/srv/x", "mode": "rw" }]);
+    });
+    refused(&e.dry(&[]), 125, &format!("{}/setup is ", disk), "bind");
+    // the same if the launch would have to create the directory first
+    std::fs::remove_dir(e.p("disk/setup")).unwrap();
+    let grant: Change = &|v| v["permissions"]["context"]["filesystems"] = json!([disk]);
+    let o = launch(&e, &[], grant);
+    let said = cannot_hide(&o).join("\n");
+    assert!(said.contains(&format!("{}/setup is ", disk)), "{}", stderr(&o));
+    assert!(!std::path::Path::new(&e.p("disk/setup")).exists());
+    std::fs::create_dir(e.p("disk/setup")).unwrap();
+    // a directory that the app cannot reach may be on the way
+    std::fs::remove_file(&at).unwrap();
+    symlink(format!("{}/setup/../../disk/flatpak", own), &at).unwrap();
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!([disk]));
+    assert_eq!(cannot_hide(&e.dry(&[])), [""; 0]);
+    assert_eq!(e.access(&format!("{}/x", disk)), "read-write");
+    assert_eq!(e.access(&format!("{}/flatpak", disk)), "hidden");
+}
+
+/// A directory that the launcher cannot look into says nothing about what
+/// is in it. The app can change its mode.
+#[test]
+fn a_directory_without_search_permission_is_not_left_to_the_app() {
+    let Some(e) = Env::new("replaceable-search") else {
+        return;
+    };
+    let share = e.p("home/.local/share");
+    let flatnix = format!("{}/flatnix", share);
+    std::fs::create_dir_all(format!("{}/other", share)).unwrap();
+    let mode = |m: u32| std::fs::set_permissions(&flatnix, std::fs::Permissions::from_mode(m)).unwrap();
+    for m in [0o000, 0o600] {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = json!(["xdg-data"]));
+        mode(m);
+        let grant = e.dry(&[]);
+        let access = e.access(&format!("{}/other", share));
+        mode(0o755);
+        let said = cannot_hide(&grant).join("\n");
+        assert!(said.contains("cannot be read"), "{:o}: {}", m, stderr(&grant));
+        assert_eq!(access, "read-only", "{:o}: {}", m, said);
+        e.profile(|v| {
+            v["permissions"]["extraBinds"] = json!([{ "src": "~/.local/share", "dest": "/srv/x", "mode": "rw" }]);
+        });
+        mode(m);
+        let bind = e.dry(&[]);
+        mode(0o755);
+        refused(&bind, 125, "cannot be read", "bind");
+    }
+}
+
 /// The mask is on the directory that the kernel finds. A link to
 /// `dir/../flatpak` leads elsewhere than its text says if `dir` is a link.
 #[test]
@@ -724,6 +985,70 @@ fn a_mask_is_where_the_link_leads() {
             }
         }
         std::fs::create_dir(&missing).unwrap();
+    }
+}
+
+/// A dry run and `--file-access` answer what the launch does when it cannot
+/// create a missing directory, and the message says what to do.
+#[test]
+fn a_dry_run_says_what_the_launch_cannot_create() {
+    let Some(e) = Env::new("dry-create") else { return };
+    let share = e.p("home/.local/share");
+    std::fs::create_dir_all(format!("{}/other", share)).unwrap();
+    let mode = |m: u32| std::fs::set_permissions(&share, std::fs::Permissions::from_mode(m)).unwrap();
+    let grants: [(i32, &str, Change); 3] = [
+        (0, "read-only", &|v| {
+            v["permissions"]["context"]["filesystems"] = json!(["xdg-data"])
+        }),
+        (0, "read-write", &|v| {
+            v["permissions"]["context"]["filesystems"] = json!(["home"])
+        }),
+        (125, "", &|v| {
+            v["permissions"]["extraBinds"] = json!([{ "src": "~/.local/share", "dest": "/srv/x", "mode": "rw" }])
+        }),
+    ];
+    for (code, access, grant) in grants {
+        mode(0o555);
+        let launched = launch(&e, &[], grant);
+        let dry = e.dry(&[]);
+        let shown = (code == 0).then(|| e.access(&format!("{}/other", share)));
+        mode(0o755);
+        for o in [&launched, &dry] {
+            assert_eq!(o.status.code(), Some(code), "{}", stderr(o));
+        }
+        let said = cannot_hide(&launched);
+        assert_eq!(cannot_hide(&dry), said);
+        assert_eq!(said.len(), 1, "{}", stderr(&launched));
+        let why = format!(
+            "{}/flatpak does not exist and cannot be created (Permission denied",
+            share
+        );
+        assert!(said[0].contains(&why), "{}", said[0]);
+        assert!(said[0].contains("Create it"), "{}", said[0]);
+        assert_eq!(shown.unwrap_or_default(), access);
+        assert!(!std::path::Path::new(&share).join("flatpak").exists());
+    }
+}
+
+/// A dry run shows a mask on a missing directory only if the launch would
+/// create the directory.
+#[test]
+fn a_dry_run_masks_only_what_the_launch_creates() {
+    let Some(e) = Env::new("dry-mask") else { return };
+    if !can_mount() {
+        return; // skip-ok: can_mount says so
+    }
+    let flatnix = e.p("home/.local/share/flatnix");
+    std::fs::remove_dir(format!("{}/overrides", flatnix)).unwrap();
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.local/share", "dest": "/srv/x", "mode": "rw" }]);
+    });
+    for (mounts, masked) in [(vec![], true), (vec![Mount::ReadOnly(flatnix)], false)] {
+        let mut c = e.cmd(&["--profile", &e.p("profile.json"), "--print-bwrap-args=json"]);
+        mounted(&mut c, &mounts);
+        let a = bwrap_args(&c.output().unwrap());
+        let mask = find(&a, &["--tmpfs", "/srv/x/flatnix/overrides"]);
+        assert_eq!(mask.is_some(), masked, "{:?}", a);
     }
 }
 

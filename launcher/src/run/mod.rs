@@ -1039,12 +1039,19 @@ fn cannot_hide(h: &Host, dir: &str, dry: bool) -> Option<String> {
 fn cannot_hide_path(path: &str, mode: u32, dir: &str, dry: bool) -> Option<String> {
     // the path as the kernel walks it, last part first
     let parts = |p: &str| -> Vec<String> { p.split('/').rev().map(str::to_string).collect() };
-    let mut todo = parts(&util::canonicalize_filename(path));
+    let path = util::canonicalize_filename(path);
+    let say = |at: &str, why: &str| Some(format!("flatnix hides {} from apps, but {} {}", path, at, why));
+    let dotdot = "is on the way there and the app could put a link in its place. Use a link without \"..\"";
+    let mut todo = parts(&path);
     let mut done = "/".to_string();
+    // whether the app could put something else in the place of `done`, and
+    // so of everything in it, whoever owns that
+    let mut theirs = false;
     let mut links = 0;
     while let Some(part) = todo.pop() {
         match part.as_str() {
             "" | "." => continue,
+            ".." if theirs => return say(&done, dotdot),
             ".." => {
                 done = util::dirname(&done);
                 continue;
@@ -1052,16 +1059,17 @@ fn cannot_hide_path(path: &str, mode: u32, dir: &str, dry: bool) -> Option<Strin
             _ => {}
         }
         let at = util::build_filename(&done, &part);
-        let theirs = util::has_path_prefix(&done, dir) && util::can_become_writable(&done);
+        theirs = theirs
+            || (util::has_path_prefix(&done, dir) && util::can_become_writable(&done) && !util::is_mount_point(&at));
         let why = match std::fs::symlink_metadata(&at) {
             Ok(m) if m.is_dir() => {
                 done = at;
                 continue;
             }
             Ok(m) if m.file_type().is_symlink() => {
-                let to = util::readlink(&at)?;
                 links += 1;
                 if !theirs && links <= 40 {
+                    let to = util::readlink(&at)?;
                     if to.starts_with('/') {
                         done = "/".to_string();
                     }
@@ -1079,26 +1087,24 @@ fn cannot_hide_path(path: &str, mode: u32, dir: &str, dry: bool) -> Option<Strin
             Ok(_) => "is not a directory. Move it away".to_string(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && theirs => {
                 let rest: Vec<&str> = todo.iter().rev().map(String::as_str).collect();
+                if rest.contains(&"..") {
+                    return say(&at, dotdot);
+                }
                 let all = util::build_filename(&at, &rest.join("/"));
-                if dry {
-                    return None;
-                }
-                match util::mkdir_p(&all, mode) {
-                    Ok(()) => return None,
-                    Err(e) => format!("cannot be created ({})", e),
-                }
+                let made = match dry {
+                    true => util::may_write(&done),
+                    false => util::mkdir_p(&all, mode),
+                };
+                let e = made.err()?;
+                return say(
+                    &all,
+                    &format!("does not exist and cannot be created ({}). Create it", e),
+                );
             }
-            // nothing the sandbox could put there either
-            Err(_) => return None,
+            Err(e) => format!("cannot be read ({}). Give yourself access to {}", e, done),
         };
-        return theirs.then(|| {
-            format!(
-                "flatnix hides {} from apps, but {} {}",
-                util::canonicalize_filename(path),
-                at,
-                why
-            )
-        });
+        // what the app cannot replace, it cannot add to either
+        return if theirs { say(&at, &why) } else { None };
     }
     None
 }
@@ -1204,12 +1210,14 @@ fn hidden_below(h: &Host, src: &str, writable: bool, dry: bool) -> std::result::
     if let Some(why) = writable.then(|| cannot_hide(h, &src_real, dry)).flatten() {
         return Err(format!("{}. A read-only bind (mode = \"ro\") works as it is", why));
     }
+    // in a dry run also a missing one that the launch has created above
+    let created = |dir: &str| writable && dry && !util::exists(dir) && util::may_write(&existing_parent(dir)).is_ok();
     let mut out = Vec::new();
     for dir in hidden_dirs(h) {
         let Some(rel) = relative_below(&dir, &src_real) else {
             continue;
         };
-        if util::is_dir(&dir) || (writable && dry && !util::exists(&dir)) {
+        if util::is_dir(&dir) || created(&dir) {
             out.push(rel.to_string());
         }
     }
@@ -4972,14 +4980,16 @@ fn can_create_on_host(ex: &Exports, path: &str) -> bool {
     if ex.host_root == FsMode::ReadWrite as i32 {
         return true;
     }
+    ex.path_get_mode(&existing_parent(path)) == FsMode::ReadWrite
+}
+
+/// `path` or the nearest directory above it that exists.
+fn existing_parent(path: &str) -> String {
     let mut p = util::canonicalize_filename(path);
-    while !util::exists(&p) {
-        match p.rfind('/') {
-            Some(0) | None => return false,
-            Some(i) => p.truncate(i),
-        }
+    while p != "/" && !util::exists(&p) {
+        p = util::dirname(&p);
     }
-    ex.path_get_mode(&p) == FsMode::ReadWrite
+    p
 }
 
 /// `realpath` of the longest existing ancestor of `path`, with the

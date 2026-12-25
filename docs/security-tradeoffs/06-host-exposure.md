@@ -1146,11 +1146,16 @@ fields of each entry.
     directory of its own. This matters if `~/.local/share/flatpak` or a directory
     above it is a link. A read-write bind that holds the link is refused. A
     read-write filesystem grant such as `xdg-data` becomes read-only. The message
-    names the link. The same holds for `~/.local/share/flatnix/overrides`.
+    names the link. The same happens if the directory is missing and flatnix
+    cannot create it, or if flatnix cannot read a directory above it. It also
+    happens if a link leads through `..` out of a directory that the app could
+    replace. All of this also holds for `~/.local/share/flatnix/overrides`.
     Home Manager makes such a link if `xdg.dataFile` has a directory as its
     `source`. Set `recursive = true` there, then only the files in it are links.
   - A directory that belongs to you counts as writable even if its mode says
-    otherwise, because the app could change the mode.
+    otherwise, because the app could change the mode. This does not apply on a
+    read-only mount. In a writable directory the app can also replace the
+    directories of other users.
   - A grant of your whole home stays read-write, and the launcher prints a
     warning. An app with that access can already change what runs outside the
     sandbox (6.3), and many apps do not start without it. A second grant outside
@@ -1188,6 +1193,12 @@ fields of each entry.
   `a_link_in_a_directory_without_write_permission_is_not_left_to_the_app`,
   `a_whole_home_grant_does_not_keep_the_others_writable`,
   `a_grant_that_does_not_share_the_home_keeps_nothing_writable`,
+  `a_read_only_mount_needs_no_limit`,
+  `a_directory_of_another_user_in_a_writable_one_is_not_left_to_the_app`,
+  `a_link_through_a_directory_of_the_app_is_not_left_to_the_app`,
+  `a_directory_without_search_permission_is_not_left_to_the_app`,
   `a_mask_is_where_the_link_leads`,
+  `a_dry_run_says_what_the_launch_cannot_create`,
+  `a_dry_run_masks_only_what_the_launch_creates`,
   `both_flatpak_directories_are_hidden`), `vm-sandbox` for `filesystems=host`
   and `vm-cli-grants` for cli `binds`.
