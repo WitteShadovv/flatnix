@@ -79,8 +79,24 @@ class MigrateError(Exception):
     pass
 
 
+def shown(text):
+    """`text` as one printable line: control characters and bytes that are
+    not text, which a file name can hold, become \\x1b, \\n, \\xe9, ..."""
+    out = []
+    for c in text:
+        if "\udc80" <= c <= "\udcff":  # os.fsdecode's form of an undecodable byte
+            out.append(f"\\x{ord(c) - 0xDC00:02x}")
+        else:
+            out.append(c if c.isprintable() else ascii(c)[1:-1])
+    return "".join(out)
+
+
+def say(line):
+    print(shown(line))
+
+
 def warn(msg):
-    print(f"flatnix-migrate: {msg}", file=sys.stderr)
+    print(shown(f"flatnix-migrate: {msg}"), file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -181,7 +197,16 @@ class App:
         return any(fs.get(k, "none") != "none" for k in ("home", "host"))
 
     def persistent(self):
-        return [p for p in self.context.get("persistent") or [] if isinstance(p, str)]
+        """The persisted paths relative to the home directory, as the
+        launcher reads them: "" is all of it (--persist=.)."""
+        out = []
+        for p in self.context.get("persistent") or []:
+            if not isinstance(p, str):
+                continue
+            parts = [c for c in p.split("/") if c not in ("", ".")]
+            if ".." not in parts:
+                out.append("/".join(parts))
+        return out
 
 
 def resolve_app(name, config, home):
@@ -250,7 +275,7 @@ def list_apps(config):
     for app_id, path in sorted(apps.items()):
         prof = load_profile(path, app_id, store) if path else None
         names = profile_names(prof) if prof else ["(ambiguous)" if path is None else "(unreadable)"]
-        print(f"{app_id:<40} {' '.join(names)}")
+        say(f"{app_id:<40} {' '.join(names)}")
 
 
 # ---------------------------------------------------------------------------
@@ -329,7 +354,13 @@ def destination(src, app, home, env, to):
                 f"{app.app_id} has access to your home directory: it uses ~/{rel} itself."
                 " Nothing to copy"
             )
-        if not any(is_below(rel, p) for p in app.persistent()):
+        for fs, mode in app.filesystems().items():
+            if mode != "none" and fs.startswith("~/") and is_below(rel, fs[2:].rstrip("/")):
+                raise MigrateError(
+                    f"{app.app_id} is granted {fs}: it uses the host's directory itself;"
+                    " nothing to copy"
+                )
+        if not any(p == "" or is_below(rel, p) for p in app.persistent()):
             raise MigrateError(
                 f"{app.app_id} does not see ~/{rel}: it is not in an XDG base directory and"
                 " the app's profile does not persist it (--persist). Choose the destination"
@@ -644,27 +675,27 @@ def from_app_id_jobs(old_id, app, home):
 
 
 def print_plan(app, jobs, plans, home):
-    print(f"flatnix-migrate: {app.app_id}")
+    say(f"flatnix-migrate: {app.app_id}")
     for job, c in zip(jobs, plans, strict=True):
-        print(f"  copy {tilde(job.src, home)}")
-        print(f"    -> ~/.var/app/{app.app_id}/{job.dest_rel}")
-        print(
+        say(f"  copy {tilde(job.src, home)}")
+        say(f"    -> ~/.var/app/{app.app_id}/{job.dest_rel}")
+        say(
             f"       ({c.files} files, {c.dirs} directories, {c.links} symbolic links,"
             f" {human(c.size)})"
         )
         for p in c.conflicts:
-            print(f"  EXISTS: {p} (--force replaces it)")
+            say(f"  EXISTS: {p} (--force replaces it)")
         for p in c.replaced:
-            print(f"  replace: {p} (--force)")
+            say(f"  replace: {p} (--force)")
         for p in c.blocked:
-            print(f"  BLOCKED: {p} is a directory where the source has a file or link")
+            say(f"  BLOCKED: {p} is a directory where the source has a file or link")
         for p, t in c.outside_links:
-            print(
+            say(
                 f"  note: {tilde(p, home)} -> {t} points outside what is copied."
                 " Copied as a link, not followed (the app may not see its target)"
             )
         for p in c.skipped:
-            print(f"  skipped: {tilde(p, home)}")
+            say(f"  skipped: {tilde(p, home)}")
 
 
 class ArgParser(argparse.ArgumentParser):

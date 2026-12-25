@@ -617,7 +617,7 @@ pub fn launch_origins(dirs: &EntryDirs) -> Vec<String> {
     let cgroup = read_small("/proc/self/cgroup", MAX_INFO_SIZE).unwrap_or_default();
     if let Some(id) = autostart_unit_id(&cgroup) {
         // a unit whose entry cannot be found: the entry is checked as
-        // missing (refused), not skipped
+        // missing (check_launch), not skipped
         v.push(
             autostart_entry(&id, dirs.config_home.as_deref(), &dirs.config_dirs).unwrap_or_else(|| {
                 format!(
@@ -686,14 +686,26 @@ pub fn origin_app(entry: &str) -> Result<Option<(String, &'static str)>, String>
         .map_err(|e| format!("started from the desktop entry {}, which {}. Refused", entry, e))
 }
 
+/// Whether nothing is at `entry` (a link to nothing counts as nothing).
+fn entry_missing(entry: &str) -> bool {
+    std::fs::metadata(entry).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// An invocation started from desktop entries (`launch_origins`): each
 /// entry that names an app allows only `run` of that app, whatever the
 /// shim would do with it next (a flatnix app, the real flatpak, another
 /// subcommand, `hostFlatpak = "yield"`). Returns whether an entry named
 /// the app; if none did, `check_portal_line` decides.
-pub fn check_launch(origins: &[String], inv: &Invocation) -> Result<bool, String> {
+///
+/// A terminal's children keep the origin after its entry was removed, so a
+/// missing entry refuses only a line of the portals' form (`argv`,
+/// `portal_shaped`): no portal writes the others.
+pub fn check_launch(origins: &[String], argv: &[OsString], inv: &Invocation) -> Result<bool, String> {
     let mut bound = false;
     for entry in origins {
+        if !portal_shaped(argv) && entry_missing(entry) {
+            continue;
+        }
         let app = origin_app(entry)?;
         match (inv, app) {
             (_, None) => {}
@@ -1109,11 +1121,12 @@ mod tests {
     /// What `check_launch` decides for `flatpak run <app_id>` started from
     /// the one desktop entry `entry`: the app it is for (`X-Flatpak`,
     /// `X-XDP-Autostart`) must be `app_id`; an entry that names no app
-    /// binds nothing; an entry that cannot be read is refused.
+    /// binds nothing; an entry that is there but cannot be read is refused.
     fn check_origin(entry: &str, app_id: &str) -> Result<(), String> {
-        let inv = classify(&os(&["run", app_id]));
+        let argv = os(&["run", app_id]);
+        let inv = classify(&argv);
         assert!(matches!(inv, Invocation::Run(_)), "not a run: {}", app_id);
-        check_launch(&[entry.to_string()], &inv).map(|_| ())
+        check_launch(&[entry.to_string()], &argv, &inv).map(|_| ())
     }
 
     fn os(a: &[&str]) -> Vec<OsString> {
@@ -1509,8 +1522,9 @@ mod tests {
         std::os::unix::fs::symlink(&dl, &link).unwrap();
         assert!(check_origin(link.to_str().unwrap(), "org.b.App").is_err());
         assert!(check_origin(link.to_str().unwrap(), "org.a.App").is_ok());
-        // missing, a directory, too large: refused
-        assert!(check_origin(t.0.join("missing.desktop").to_str().unwrap(), "org.a.App").is_err());
+        // missing: no portal writes this line, so it binds nothing (launch_checks)
+        assert!(check_origin(t.0.join("missing.desktop").to_str().unwrap(), "org.a.App").is_ok());
+        // a directory, too large: refused
         assert!(check_origin(t.0.to_str().unwrap(), "org.a.App").is_err());
         let big = w("big.desktop", &"#".repeat(MAX_ENTRY_SIZE as usize + 1));
         assert!(check_origin(&big, "org.a.App").is_err());
@@ -1530,8 +1544,9 @@ mod tests {
         );
         let term = w("term.desktop", "[Desktop Entry]\nExec=xterm\nTerminal=false\n");
         let inv = |a: &[&str]| classify(&os(a));
-        let ok =
-            |o: &[&String], a: &[&str]| check_launch(&o.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &inv(a));
+        let ok = |o: &[&String], a: &[&str]| {
+            check_launch(&o.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &os(a), &inv(a))
+        };
         // no origin, or one naming no app: anything
         for a in [&["run", "org.example.Target"][..], &["install", "x"], &["ps"]] {
             assert!(ok(&[], a).is_ok());
@@ -1588,7 +1603,22 @@ mod tests {
         assert!(ok(&[&two], &["run", "org.example.Caller"]).is_err());
         assert!(ok(&[&two], &["run", "org.example.Target"]).is_err());
         let gone = t.0.join("gone.desktop").to_str().unwrap().to_string();
-        assert!(ok(&[&gone], &["ps"]).is_err());
+        // a missing one refuses only a line that has the portals' form
+        for a in [&["ps"][..], &["list"], &["run", "org.example.Target"]] {
+            assert_eq!(ok(&[&gone], a), Ok(false), "{:?}", a);
+            // ... an entry that is there but no regular file, any line
+            assert!(ok(&[&t.0.to_str().unwrap().to_string()], a).is_err(), "{:?}", a);
+            // ... and another entry still binds
+            assert!(ok(&[&gone, &two], a).is_err(), "{:?}", a);
+        }
+        assert!(ok(&[&gone, &own], &["ps"]).is_err());
+        for a in [
+            &["run", "--command=x", "org.example.Target"][..],
+            &["run", "--command=x"],
+        ] {
+            let e = ok(&[&gone], a).unwrap_err();
+            assert!(e.contains("gone.desktop") && e.contains("Refused"), "{}", e);
+        }
         assert_eq!(origin_app(&own).unwrap().unwrap().0, "org.example.Caller");
         // whether an entry named the app (else the line itself is checked)
         assert_eq!(ok(&[&own], &["run", "org.example.Caller"]), Ok(true));
@@ -1668,11 +1698,8 @@ mod tests {
                 ),
             );
             assert!(check_origin(&forge, "org.example.Target").is_err());
-            assert!(check_launch(
-                std::slice::from_ref(&forge),
-                &classify(&os(&["run", "--command=x", "org.example.Target"]))
-            )
-            .is_err());
+            let argv = os(&["run", "--command=x", "org.example.Target"]);
+            assert!(check_launch(std::slice::from_ref(&forge), &argv, &classify(&argv)).is_err());
         }
     }
 

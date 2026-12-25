@@ -27,6 +27,7 @@ pub mod instance;
 pub mod landlock;
 pub mod linktrust;
 pub mod messages;
+pub mod monitor;
 pub mod netns;
 pub mod nixdaemon;
 pub mod notice;
@@ -1397,6 +1398,13 @@ pub struct Launch {
     pub argv: Vec<Vec<u8>>,
     pub inherit: Vec<OwnedFd>,
     pub noinherit: Vec<OwnedFd>,
+    /// The locks on the instance's and the app's `.ref`, held until the
+    /// sandbox has exited: bwrap takes its own only once it has mounted
+    /// everything.
+    pub locks: Vec<OwnedFd>,
+    /// [+] The sandbox's copy of `/etc/resolv.conf`, kept up to date while
+    /// it runs (monitor.rs).
+    pub monitor: Option<monitor::Monitor>,
     pub pid_file: Option<String>,
     /// `--instance-id-fd` (Spawn's NOTIFY_START): the instance id is
     /// written to this fd, which is then closed, right after the pid file
@@ -1442,7 +1450,7 @@ pub struct DryRun {
 }
 
 pub enum Outcome {
-    Exec(Launch),
+    Exec(Box<Launch>),
     Printed(DryRun),
 }
 
@@ -2251,15 +2259,26 @@ fn prepare_full(
     bw.add_data("timezone", format!("{}\n", tz).as_bytes(), "/etc/timezone");
     seccomp.add_to(&mut bw);
     // monitor
+    // A file the profile binds itself is no link here: bwrap cannot mount
+    // over one. An optional bind without its source is not mounted.
+    let bound = |f: &str| {
+        profile.permissions.extra_binds.iter().any(|b| {
+            let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), &h, true);
+            let skipped = b.optional && !util::exists(&expand_bind_path(&b.src, &h, false));
+            !skipped && util::canonicalize_filename(&dest) == f
+        })
+    };
+    let mut follow_resolv_conf = false;
     match portal::request_session(&mut session).map(|sd| portal::checked_session_data(sd, &h.real_rt, h.uid)) {
         Some(sd) => {
             if let Some(mp) = &sd.monitor_path {
                 bw.add(&["--ro-bind", mp, "/run/host/monitor"]);
                 for f in ["resolv.conf", "host.conf", "hosts", "gai.conf"] {
-                    if f == "resolv.conf" && private_net {
+                    let dest = format!("/etc/{}", f);
+                    if (f == "resolv.conf" && private_net) || bound(&dest) {
                         continue;
                     }
-                    bw.add(&["--symlink", &format!("/run/host/monitor/{}", f), &format!("/etc/{}", f)]);
+                    bw.add(&["--symlink", &format!("/run/host/monitor/{}", f), &dest]);
                 }
             }
             if let Some(p11) = &sd.pkcs11_socket {
@@ -2275,7 +2294,9 @@ fn prepare_full(
         }
         None => {
             for f in ["/etc/resolv.conf", "/etc/host.conf", "/etc/hosts", "/etc/gai.conf"] {
-                if f == "/etc/resolv.conf" && private_net {
+                if f == monitor::RESOLV_CONF && (private_net || !bound(f)) {
+                    // [+] followed while the sandbox runs (step D)
+                    follow_resolv_conf = !private_net;
                     continue;
                 }
                 if util::exists(f) {
@@ -2316,6 +2337,11 @@ fn prepare_full(
         &format!("{}/.ref", sandbox_inst),
     ]);
     bw.add_runtime_dir_member(".flatpak");
+    let resolv_monitor = if follow_resolv_conf {
+        add_resolv_conf(&mut bw, &instance_dir)
+    } else {
+        None
+    };
 
     let mut kf = KeyFile::new();
     kf.set_string("Application", "name", &app_id);
@@ -2393,9 +2419,6 @@ fn prepare_full(
     } else {
         (FdSource::Dry, FdSource::Dry, FdSource::Dry, FdSource::Dry)
     };
-    if let Some(l) = owned_inst_lock {
-        bw.add_noinherit(l);
-    }
     bw.add(&["--perms", "0600"]);
     bw.add_fd_arg("--file", "flatpak-info-file", info_fd1, Some("/.flatpak-info"));
     bw.add_fd_arg("--ro-bind-data", "flatpak-info-data", info_fd2, Some("/.flatpak-info"));
@@ -2720,19 +2743,11 @@ fn prepare_full(
                 },
                 None => FdSource::Dry,
             };
-            // flatpak_bwrap_add_bind_arg: realpath of the destination's parent
-            let parent = util::dirname(&dest);
-            let dest_real = match util::realpath(&parent) {
-                Some(r) => util::build_filename(&r, &util::basename(&dest)),
-                None if dry => dest.clone(),
-                None => {
-                    crate::warn(&format!(
-                        "Unable to resolve bind mount destination parent directory {}, skipping mount",
-                        parent
-                    ));
-                    continue;
-                }
-            };
+            // flatpak_bwrap_add_bind_arg: realpath of the destination's
+            // parent. [+] The host need not have that directory: bwrap
+            // creates it in the sandbox's own home.
+            let dest_real =
+                util::build_filename(&realpath_existing_prefix(&util::dirname(&dest)), &util::basename(&dest));
             bw.add_fd_arg("--bind-fd", &format!("persist:{}", persist), src, Some(&dest_real));
         }
     }
@@ -3639,10 +3654,7 @@ fn prepare_full(
         }),
         None => None,
     };
-    let mut noinherit_extra = Vec::new();
-    if let Some(pa) = per_app {
-        noinherit_extra.push(pa.lock);
-    }
+    let locks: Vec<OwnedFd> = owned_inst_lock.into_iter().chain(per_app.map(|pa| pa.lock)).collect();
     // [+] for the advice after a failed start (advice.rs): the displays
     // the sandbox has, as match_session_type sees them
     let advice_facts = advice::Facts {
@@ -3672,8 +3684,7 @@ fn prepare_full(
         None => argv.push(command0.into_bytes()),
     }
     argv.extend(rest);
-    let mut noinherit = fin.noinherit;
-    noinherit.extend(noinherit_extra);
+    check_arg_count(fin.n_args, &argv, (!whole_store).then_some(closure.len()), is_cli)?;
     if let Some(fd) = app_dir_fd {
         drop(fd);
     }
@@ -3702,10 +3713,12 @@ fn prepare_full(
         crate::debug(&messages::exec_line(&argv));
         eph_guard.disarm();
         return Ok((
-            Outcome::Exec(Launch {
+            Outcome::Exec(Box::new(Launch {
                 argv,
                 inherit: fin.inherit,
-                noinherit,
+                noinherit: fin.noinherit,
+                locks,
+                monitor: resolv_monitor,
                 pid_file: Some(format!("{}/pid", instance_dir)),
                 notify: r.notify_fd.take().map(|fd| (fd, instance_id.clone())),
                 cleanup: eph_dir.iter().map(|e| e.backing.clone()).collect(),
@@ -3721,7 +3734,7 @@ fn prepare_full(
                 // a relaunched cli profile is checked at exit as well
                 watch: cli_st.as_mut().and_then(|c| c.watch.take()),
                 advice: None,
-            }),
+            })),
             Some(rec),
         ));
     }
@@ -3736,10 +3749,12 @@ fn prepare_full(
     }
     crate::debug(&messages::exec_line(&argv));
     Ok((
-        Outcome::Exec(Launch {
+        Outcome::Exec(Box::new(Launch {
             argv,
             inherit: fin.inherit,
-            noinherit,
+            noinherit: fin.noinherit,
+            locks,
+            monitor: resolv_monitor,
             pid_file: Some(format!("{}/pid", instance_dir)),
             notify: None,
             cleanup,
@@ -3751,7 +3766,7 @@ fn prepare_full(
             audit: audit_pending,
             watch: cli_st.as_mut().and_then(|c| c.watch.take()),
             advice: Some(Box::new(advice_facts)),
-        }),
+        })),
         None,
     ))
 }
@@ -4822,6 +4837,59 @@ fn add_store_bind(bw: &mut Bwrap, p: &str, all: &BTreeSet<String>) {
         return;
     }
     bw.add(&["--ro-bind", p, p]);
+}
+
+/// [+] `/etc/resolv.conf` without flatpak-session-helper: a link to a copy
+/// that the launcher updates while the sandbox runs (monitor.rs). Without
+/// the monitor it is the file itself.
+fn add_resolv_conf(bw: &mut Bwrap, instance_dir: &str) -> Option<monitor::Monitor> {
+    let dir = format!("{}-private/{}", instance_dir, monitor::DIR_NAME);
+    let m = (!bw.dry).then(|| monitor::Monitor::new(monitor::RESOLV_CONF, &dir));
+    let m = match m.transpose() {
+        Ok(m) => m,
+        Err(e) => {
+            crate::warn(&format!(
+                "the app will not see later changes of {}: {}: {}",
+                monitor::RESOLV_CONF,
+                dir,
+                e
+            ));
+            if util::exists(monitor::RESOLV_CONF) {
+                bw.add(&["--ro-bind", monitor::RESOLV_CONF, monitor::RESOLV_CONF]);
+            }
+            return None;
+        }
+    };
+    bw.add(&["--ro-bind", &dir, "/run/host/monitor"]);
+    bw.add(&["--symlink", "/run/host/monitor/resolv.conf", monitor::RESOLV_CONF]);
+    m
+}
+
+/// Refuse a command line that bwrap would refuse (bwrap::MAX_ARGS), and
+/// name what makes it long. `n` arguments are in the `--args` file; `argv` is
+/// bwrap's own command line with the app's. `closure` is the number of store
+/// paths, or None when the whole store is bound.
+fn check_arg_count(n: usize, argv: &[Vec<u8>], closure: Option<usize>, is_cli: bool) -> Result<()> {
+    let total = n + argv.len() - 1;
+    if total <= bwrap::MAX_ARGS {
+        return Ok(());
+    }
+    let mut msg = format!(
+        "Unable to start app: its sandbox needs {} bwrap arguments and bwrap takes at most {}. \
+         The command line has {} arguments",
+        total,
+        bwrap::MAX_ARGS,
+        argv.len()
+    );
+    if let Some(c) = closure {
+        msg += &format!(", the package's closure {} store paths of 3 arguments each", c);
+    }
+    msg += match (closure, is_cli) {
+        (Some(_), true) => ". For a large closure set nixStore = \"all\" for this tool. Otherwise pass fewer arguments",
+        (Some(_), false) => ". Use a package with fewer dependencies or pass fewer arguments",
+        (None, _) => ". Pass fewer arguments",
+    };
+    Err(Error::setup(msg))
 }
 
 /// `realpath("/nix/store") == "/nix/store"`, computed once.

@@ -834,7 +834,7 @@ Abbreviations in the Evidence column:
 | `persist`, symlink-swap protection (CVE-2024-42472 class) | `--persist` | HAVE | `O_PATH` and `O_NOFOLLOW`. | `run/exports.rs:389`, `vm-sandbox` |
 | filesystem tokens | host, host-root, home, xdg-*, host-os, host-etc, `:create`, `host:reset` | HAVE, stricter | Also refuses `/nix`, the store, the daemon socket and the runtime-directory guard. | `run/exports.rs:430-475`, arch §6.11 |
 | `/.flatpak-info` | `--file`, read-only | HAVE | `--ro-bind-data`. Some keys (app-path, runtime-path, commits, extra-args, sandbox, devel) are omitted. | `run/mod.rs:868-870`, arch §6.2 |
-| network monitor, p11-kit | session helper | HAVE / PARTIAL | Fallback binds for the monitor files. p11-kit only with a running session helper. | `run/mod.rs:755-772` |
+| network monitor, p11-kit | session helper | HAVE / PARTIAL | Without it flatnix binds the monitor files itself and keeps a copy of `resolv.conf` up to date. p11-kit only with a running session helper. | `run/mod.rs:755-772` |
 | dconf `[X-DConf]` | dconf binds | HAVE, opt-in | `dconf.enable` (off by default). A `paths` key's user value is copied only below the checked `migrate-path`. Values not in normal form are skipped. | `dconf.rs`, `vm-dconf`, [trade-off 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path) |
 | parental controls (malcontent) | checked at `flatpak run` | MISSING | | `FP:common/flatpak-run.c:3051,3340` |
 
@@ -928,7 +928,7 @@ Abbreviations in the Evidence column:
 | testing | 42 shell tests, C unit tests, ASAN | HAVE (different shape) | Cargo, Python and Nix checks, plus 31 NixOS VM tests on x86_64. aarch64 is build-only. The seccomp comparison runs in CI on x86_64 and aarch64. The probe parity run is manual. CI does not enforce freedom from import-from-derivation. | `.github/workflows/ci.yml`, `tests/vm/default.nix`, [`tests/vm/README.md`](../tests/vm/README.md) |
 | differential testing | not applicable | BETTER (flatnix only) | `tests/probe` diffs flatnix against Flatpak 1.18.6. | PARITY |
 | fuzzing, sanitizers, audits | ASAN/LSAN, many external reporters | PARTIAL | cargo-fuzz targets cover the key-file, profile, override, finish-args, D-Bus, Spawn-request, shim, X11, PulseAudio, Qt plugin and permissions-manifest parsers. They run weekly and briefly in every pull request that changes the launcher. The seccomp generator runs under sanitizers (`seccomp-sanitizers`). The GVariant decoder of the database scraper and mkprofile's ELF and metainfo readers are mutation-tested. There is no third-party review. | `launcher/fuzz/`, `.github/workflows/fuzz.yml`, `db/tests/test_units.py:135-160`, `lib/tests/test_mkprofile.py` (`PackageReaderProperties`) |
-| security policy | supported-versions table, private list, CVE history | PARTIAL | [`SECURITY.md`](../SECURITY.md) with private advisories. `main` and the newest release line get fixes. | `SECURITY.md` |
+| security policy | supported-versions table, private list, CVE history | PARTIAL | [`SECURITY.md`](../SECURITY.md) with private reports. `main` and the newest release line get fixes. | `SECURITY.md` |
 | documentation | about 51 man pages, docs.flatpak.org | PARTIAL | The README, the user guides and the design documents in [`docs/`](README.md). No man pages, no tutorial. | `docs/` |
 | shell completion, i18n | yes | MISSING | | |
 | governance | organisation, code of conduct, stable branch | PARTIAL (one maintainer) | | `CONTRIBUTING.md` |

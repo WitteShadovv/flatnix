@@ -319,6 +319,36 @@ fn refused(o: &Output, code: i32, msg: &str, what: &str) {
     assert!(o.stdout.is_empty(), "{}: printed {}", what, stdout(o));
 }
 
+/// Without flatpak-session-helper `/etc/resolv.conf` is a link to the
+/// launcher's copy. bwrap cannot mount over a link, so a profile that binds
+/// that path itself gets no link.
+#[test]
+fn extra_bind_over_resolv_conf() {
+    let Some(e) = Env::new("resolv") else { return };
+    let link = ["--symlink", "/run/host/monitor/resolv.conf", "/etc/resolv.conf"];
+    e.profile(|_| {});
+    let a = e.args(&[]);
+    assert!(find(&a, &link).is_some(), "{:?}", a);
+    let src = e.p("home/resolv.conf");
+    std::fs::write(&src, "nameserver 192.0.2.1\n").unwrap();
+    for dest in ["/etc/resolv.conf", "/etc/./resolv.conf"] {
+        e.profile(|v| {
+            v["permissions"]["extraBinds"] = json!([{ "src": src, "dest": dest, "mode": "ro" }]);
+        });
+        let a = e.args(&[]);
+        assert!(find(&a, &link).is_none(), "{:?}", a);
+        assert!(find(&a, &["--ro-bind", &src, dest]).is_some(), "{:?}", a);
+    }
+    // an optional entry without its source binds nothing
+    let src = e.p("home/none");
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] =
+            json!([{ "src": src, "dest": "/etc/resolv.conf", "mode": "ro", "optional": true }]);
+    });
+    let a = e.args(&[]);
+    assert!(find(&a, &link).is_some(), "{:?}", a);
+}
+
 /// An extraBinds entry of a parent of the runtime override directory gets
 /// a tmpfs over it after the bind, so the app cannot write its own
 /// permissions; --file-access says so.

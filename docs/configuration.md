@@ -1579,14 +1579,15 @@ Each path goes where the app looks for it, below `~/.var/app/<appId>`:
 | `$XDG_STATE_HOME/<x>` | `.local/state/<x>` |
 
 Another path in your home directory (`~/.<x>`) is accepted only if the
-app's permissions persist it (`--persist=.<x>`, which keeps it in
-`~/.var/app/<appId>/.<x>`). `--to <dir>` chooses the destination below
-`~/.var/app/<appId>` yourself, for one path at a time.
+app's permissions persist it. `--persist=.<x>` keeps it in
+`~/.var/app/<appId>/.<x>`, and `--persist=.` keeps every path. With
+`--to <dir>` you choose the destination below `~/.var/app/<appId>`
+yourself, for one path at a time.
 
 `flatnix-migrate` refuses paths that the app does not read from its own
 directory:
 
-- a path covered by an `xdg-config/<x>`, `xdg-data` or `xdg-cache` grant.
+- a path covered by an `xdg-config/<x>`, `xdg-data`, `xdg-cache` or `~/<x>` grant.
   The grant binds the host's directory over the app's own.
 - a persisted path of an app with `home` or `host` access. The app sees the
   host's file itself.

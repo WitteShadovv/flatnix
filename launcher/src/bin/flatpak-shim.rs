@@ -148,7 +148,7 @@ fn main() {
     for entry in &origins {
         flatnix::debug(&format!("shim: started from {}", entry));
     }
-    match shim::check_launch(&origins, &inv) {
+    match shim::check_launch(&origins, argv, &inv) {
         Ok(true) => {}
         Ok(false) => {
             if let Err(e) = shim::check_portal_line(argv, &inv, &dirs) {

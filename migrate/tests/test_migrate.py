@@ -238,6 +238,46 @@ class Mapping(Env):
         with self.assertRaisesRegex(M.MigrateError, "access to your home"):
             self.dest(self.h(".h"), app="homeapp")
 
+    def test_persist_spellings(self):
+        """What the launcher binds for --persist=., ./x and x/."""
+        for persist, src, want in (
+            (".", ".steam-like/a", ".steam-like/a"),
+            ("./", "Games/x", "Games/x"),
+            ("./.kept", ".kept/a", ".kept/a"),
+            (".kept/", ".kept", ".kept"),
+            (".kept//sub", ".kept/sub/a", ".kept/sub/a"),
+        ):
+            with self.subTest(persist):
+                app = M.App("org.example.A", profile("org.example.A", "a", persistent=[persist]))
+                got = M.destination(self.h(src), app, self.home, os.environ, None)
+                self.assertEqual(got, want)
+        for persist in (".kept/..", "..", ".kept"):
+            with self.subTest(persist), self.assertRaisesRegex(M.MigrateError, "persist"):
+                app = M.App("org.example.A", profile("org.example.A", "a", persistent=[persist]))
+                M.destination(self.h("other"), app, self.home, os.environ, None)
+
+    def test_persisted_home_with_a_granted_directory(self):
+        """A home directory that is granted is the host's, also below a
+        persisted one."""
+        app = M.App(
+            "org.example.A",
+            profile(
+                "org.example.A",
+                "a",
+                filesystems=["~/Games/a:create", "!~/other"],
+                persistent=["."],
+            ),
+        )
+
+        def dest(rel):
+            return M.destination(self.h(rel), app, self.home, os.environ, None)
+
+        for rel in ("Games/a", "Games/a/b"):
+            with self.assertRaisesRegex(M.MigrateError, "nothing to copy"):
+                dest(rel)
+        self.assertEqual(dest("Games/ab"), "Games/ab")
+        self.assertEqual(dest("other"), "other")
+
     def test_to(self):
         self.assertEqual(self.dest("/etc/editor", to="config/editor"), "config/editor")
         for bad in ("/abs", "../x", "a/../b", "a//b", ""):
@@ -288,6 +328,37 @@ class Copy(Env):
             self.assertEqual(stat.S_IMODE(os.stat(self.app_dir() + sub).st_mode), 0o755)
         # the host copy is untouched (copied, not moved)
         self.assertEqual(self.read(".config/editor/settings.ini"), "[a]\nb=1\n")
+
+    def test_names_a_terminal_or_the_locale_cannot_show(self):
+        """The plan and the messages escape control characters and bytes
+        that are not text."""
+        src = self.h(".config/editor")
+        os.makedirs(src, exist_ok=True)
+        old = self.app_dir() + "/config/editor"
+        os.makedirs(old, exist_ok=True)
+        for name in (b"caf\xe9", b"a\x1b[2Kb", b"c\rd\ne"):
+            for d in (src, old):
+                with open(os.path.join(os.fsencode(d), name), "w"):
+                    pass
+        os.symlink("/x\x1b]0;t\x07", src + "/link")
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8:strict"}
+        for args in (["-n"], ["-y"]):
+            r = subprocess.run(
+                [sys.executable, "-B", SCRIPT, "--config", self.config_file, *args, "editor", src],
+                env=env,
+                capture_output=True,
+            )
+            out = r.stdout.decode()
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertNotIn(b"Traceback", r.stderr)
+            for want in (r"caf\xe9 (--force", r"a\x1b[2Kb (--force", r"c\rd\ne (--force"):
+                self.assertIn(want, out)
+            self.assertIn(r"-> /x\x1b]0;t\x07 points outside", out)
+            self.assertNotRegex(out, r"[\x00-\x09\x0b-\x1f\x7f]")
+        self.assertEqual(M.shown("a b/\u00e9\u4e2d"), "a b/\u00e9\u4e2d")
+        rc, _out, err = self.run_main("-n", "editor", self.h("no\x1bne"))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("\x1b", err)
 
     def test_existing_files_need_force(self):
         self.mk(".var/app/org.example.Editor/config/editor/settings.ini", "app's own")

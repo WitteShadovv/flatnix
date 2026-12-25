@@ -2226,10 +2226,11 @@ and the portal must agree on `XDG_RUNTIME_DIR`. On NixOS both are
 2. **Allocate.** The ID is `getrandom u32` as decimal. The launcher calls
    `mkdir(base/id, 0755)`, retries on `EEXIST` and fails on anything else. It
    creates `id/.ref` (O_CREAT, 0644, empty) and takes `F_SETLK F_RDLCK` on it,
-   held on an fd that is `O_CLOEXEC`. It releases the lock once `bwrap` has
-   exec'd (§6.12), because the forked child does not inherit fcntl locks.
-   `bwrap`'s `--lock-file` takes it again. The 3-second mtime grace in step 1
-   covers the gap, and Flatpak relies on it too. With numeric IDs, the
+   held on an fd that is `O_CLOEXEC`. The launcher keeps the lock until the
+   sandbox has exited (§6.12), like the per-app lock of item 7. `bwrap`'s
+   `--lock-file` takes a second read lock, but only after all mounts. On a
+   loaded machine that can be later than the 3-second mtime grace in step 1,
+   which Flatpak relies on. With numeric IDs, the
    portal, the Background portal, `flatpak ps` and Flatpak's GC cannot tell
    flatnix instances from Flatpak's.
 3. `id-private/` (0700) holds `run-environ` (0400, the caller's environ,
@@ -2331,7 +2332,11 @@ B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)
             (a directory), pkcs11 socket = <runtime dir>/.flatpak-helper/pkcs11-flatpak-<pid> (a socket),
             both lstat-checked, owned by the user, no symlinks; any other path in the reply is ignored
             with a warning (whoever owns the name must not choose host paths to mount)
-            else --ro-bind /etc/{resolv.conf,host.conf,hosts,gai.conf} (each if exists)
+            else --ro-bind /etc/{host.conf,hosts,gai.conf} (each if exists) and, after D,
+            [+] --ro-bind <base>/<id>-private/monitor /run/host/monitor --symlink /run/host/monitor/resolv.conf
+            /etc/resolv.conf: a copy the launcher updates while the sandbox runs (run/monitor.rs). A bind
+            of the file would stay on the old one when a network manager renames a new one over it.
+            With an extraBinds entry for /etc/resolv.conf it is a plain --ro-bind below that entry
 C  (ld.so.conf / ld.so.cache)                                                              [−] not needed with Nix RPATHs
 D  --ro-bind <base>/<id> /run/flatpak/.flatpak/<id> --lock-file /run/flatpak/.flatpak/<id>/.ref  [=]
    --perms 0600 --file <fd1> /.flatpak-info --ro-bind-data <fd2> /.flatpak-info             [=]
@@ -3306,20 +3311,58 @@ expects:
 So flatnix-run keeps the caller's process group and supervises `bwrap`
 (`launcher/src/run/supervise.rs`):
 
-1. **Process group.** The child execs `bwrap` in a new process group. The
-   launcher and its callers are outside it, so the CVE mitigation is kept. If
-   the launcher was in its controlling terminal's foreground group, the new
-   group becomes the foreground group (`tcsetpgrp`). A TUI app then reads and
-   receives ^C, ^\ and ^Z directly. The terminal is handed back when the
-   sandbox exits. `bwrap` runs without `--new-session`, so the app keeps its
-   controlling terminal.
+1. **Process group and terminal.** The child execs `bwrap` in a new process
+   group. The launcher and its callers are outside it, so the CVE mitigation is
+   kept. `bwrap` runs without `--new-session`, so the app keeps its controlling
+   terminal. Two rules say when the sandbox's group gets that terminal
+   (`tcsetpgrp`). Both apply only while the launcher's own group has it:
+
+   * At the start and after `fg`, if stdin is a terminal or a file and stdout
+     is not a pipe. A TUI app then reads and receives ^C, ^\ and ^Z directly.
+     A file does not count if SIGINT is ignored. Shells start `app <file &` in
+     a script like that, and the script may read the terminal next to it.
+   * When the app uses it. The kernel stops the sandbox with SIGTTIN or
+     SIGTTOU, and the launcher hands the terminal over and continues it. Some
+     apps catch the signal, clean up and then stop themselves. The launcher
+     waits up to a second for that.
+
+   The launcher takes the terminal back when the sandbox stops or exits. Until
+   the sandbox has it, ^C and ^Z reach the app through item 2. The cases:
+
+   | Command | Who has the terminal |
+   |---|---|
+   | `app`, `app <in >out` | the app, from the start |
+   | `app \| less`, `x=$(app \| fzf)` | the pager or chooser, until the app uses the terminal |
+   | `x=$(app)`, `seq 9 \| app` | the app, once it uses the terminal |
+   | `app1 \| app2`, both sandboxed | whichever app uses it first, until it exits |
+   | `app \| cat &` | the shell. After `fg` the app, once it uses the terminal |
+   | `app & read x`, `app <file & read x` in a script | the script, until the app uses the terminal |
+
+   An app keeps the terminal until it exits. So in `app | less` the pager stays
+   stopped if the app asked for a password first. If `app1` and `app2` ask at
+   the same time, the second one stays stopped until `fg`, and in a script it
+   hangs.
+
+   The second rule needs an app that stops. One that handles SIGTTIN or
+   SIGTTOU itself and goes on gets an error from the terminal, for example at
+   the password prompt of `openssl`. Such a prompt works in `openssl ...` and
+   `openssl ... <in >out`. It fails in a pipe, in `$(...)` and with /dev/null
+   as stdin.
+
+   In a PID namespace the launcher may not see its own process group
+   (`getpgrp()` is 0). The rules still hold, because the kernel tells whether
+   the group has the terminal: with SIGTTIN blocked, a read of 0 bytes fails
+   in the background. The launcher cannot give the terminal back to such a
+   group. A shell with job control takes it back itself.
 2. **Signals.** SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM,
    SIGWINCH and SIGTSTP sent to the launcher are forwarded to the sandbox's
-   process group. SIGCONT is too, after handing the terminal back if the
-   launcher is in the foreground. A signal the caller left ignored stays
-   ignored and is inherited, as it would be across exec. SIGKILL cannot be
-   forwarded and leaves the app running, like SIGKILL to `flatpak run`'s
-   `bwrap`.
+   process group. SIGCONT is too, after the first rule of item 1. A signal the
+   caller left ignored stays ignored and is inherited, as it would be across
+   exec. SIGTTIN and SIGTTOU are the exception: if the launcher keeps a
+   terminal it could hand over, the sandbox starts with their default action.
+   Interactive bash ignores both in `$(...)`, and the second rule needs them.
+   SIGKILL cannot be forwarded and leaves the app running, like SIGKILL to
+   `flatpak run`'s `bwrap`.
 3. **Outliving `bwrap`.** A signal kills the outer `bwrap`, but the app may
    handle it (or ignore ^C). The launcher is a child subreaper
    (`PR_SET_CHILD_SUBREAPER`), so the sandbox's pid 1 is reparented to it. It
@@ -3331,11 +3374,12 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    restored for `bwrap`. Sandbox processes that double-fork stay inside the pid
    namespace and die with its pid 1.
 4. **Job control.** `bwrap` can stop with a job-control signal (^Z or SIGTSTP
-   to the sandbox's group, SIGTTIN, SIGTTOU). The launcher then takes the
-   terminal back and stops itself with SIGSTOP, so the shell sees a stopped
-   job. `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
+   to the sandbox's group, or SIGTTIN and SIGTTOU in a background job). The
+   launcher then takes the terminal back and stops itself with SIGSTOP, so the
+   shell sees a stopped job. `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
    sandbox's group is not mirrored, so a tool that later continues only
-   the sandbox does not leave the launcher stopped.
+   the sandbox does not leave the launcher stopped. In `app | cat`, ^Z typed
+   while the app has the terminal does not reach `cat`. A second ^Z stops it.
 5. **Exit status.** This is `bwrap`'s exit status (the app's code, or 128+N if
    the app died of signal N). If `bwrap` itself was killed, it is the exit code
    of the reparented sandbox pid 1, which `bwrap` would have reported. If that
@@ -3350,9 +3394,9 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    still reaches the sandbox's own group.
 7. **Descriptors.** `bwrap`'s exec is reported over a CLOEXEC pipe. An
    `execve` failure is still exit 126. After the exec the launcher closes
-   every fd it passed to `bwrap` and the per-app lock. So the D-Bus proxy,
-   whose sync fd the sandbox holds, exits with the sandbox and not with the
-   launcher.
+   every fd it passed to `bwrap`. So the D-Bus proxy, whose sync fd the
+   sandbox holds, exits with the sandbox and not with the launcher. The
+   launcher keeps the locks on the instance's and the app's `.ref` (§6.1).
 8. **D-Bus proxy.** [+] The launcher keeps a pidfd of the proxy's `bwrap`,
    taken when the proxy starts (§6.7). It polls it together with a signalfd of
    the signals it waits for. When the proxy's `bwrap` exits and the sandbox is
@@ -3763,8 +3807,10 @@ launcher splits it into words.
   the invocation must be `flatpak run` of that app, else 125. This is decided
   before anything else. It applies when the requested app is not a flatnix app,
   for other subcommands and with `hostFlatpak = "yield"` too. An entry that
-  cannot be read, or whose keys name two apps, is refused. Entries without
-  either key (the user's own, a terminal's) bind nothing.
+  cannot be read, or whose keys name two apps, is refused. An entry can be gone
+  because it was removed while its terminal stayed open. Then only lines of the
+  form below (`run --command=`) are refused. Entries without either key (the
+  user's own, a terminal's) bind nothing.
 * It reads entries exactly as GLib does (`KeyFile::parse_strict`, checked
   against `g_key_file_load_from_data` with random files). Only GLib's ASCII
   whitespace (` \t\n\f\r`) is stripped. A group header is `[name]` followed by
