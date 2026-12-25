@@ -1,0 +1,17 @@
+{
+  "org.example.App": {
+    "archOverrides": {
+      "aarch64": {
+        "dconf": {
+          "migrate-path": "/org/example/arm/"
+        }
+      }
+    },
+    "context": {
+      "sockets": ["wayland", "x11"]
+    },
+    "dconf": {
+      "migrate-path": "/org/example/app/"
+    }
+  }
+}

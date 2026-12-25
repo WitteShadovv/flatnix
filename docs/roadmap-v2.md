@@ -387,7 +387,10 @@ profile's already merged permissions and before anything else runs. The
 profile's `permissions` are the launcher's only permission input, so the
 whole pipeline after it sees the final context. The order matches
 Flatpak's: base, global, app, user. The files use Flatpak's key-file
-format, so Flatpak's documentation and any key-file editor apply.
+format, so Flatpak's documentation and any key-file editor apply. As in
+Flatpak, a section `[Accessibility Bus Policy]` in these files is ignored.
+To give an app a name on that bus, set `--a11y-own-name=` in
+`apps.<name>.permissions`.
 
 - **Trust and fail-closed rules.** An override file must be a regular file
   (no symlink: `O_NOFOLLOW` after `lstat`), owned by the user or root, not
@@ -434,8 +437,11 @@ format, so Flatpak's documentation and any key-file editor apply.
   launcher also creates the Flatpak user directory, `~/.var/app` and
   `~/.var/cli` when one is missing and the sandbox could create it, so
   that the mask has something to cover. A read-write `extraBinds` entry or
-  cli `binds` entry of a parent gets the same binds and mask at its
-  destination. A cli project root at, in or above the override directory
+  cli `binds` entry of a parent gets the same binds and masks at its
+  destination, for the override directory and for Flatpak's user directory.
+  An app sees Flatpak's user directory only if a grant or bind names it or
+  something in it ([6.11](security-tradeoffs/06-host-exposure.md#611-flatpaks-directory-is-hidden-below-broader-grants)).
+  A cli project root at, in or above the override directory
   or Flatpak's user directory is refused, because the root is bound
   read-write after the masks. One visible effect: an app with read-write
   `home` can no longer rename or remove `~/.local`, `~/.local/share`,
@@ -445,24 +451,20 @@ format, so Flatpak's documentation and any key-file editor apply.
   there too, and where that bind is writable their parents are pinned the
   same way.
 - **Limit of the mask.** Pinning works on directories. If a component of
-  `~/.local/share/flatnix/overrides` is a symbolic link inside a directory
-  the app can write (for example, a user who made
-  `~/.local/share/flatnix` a link), the app can replace the link with a
-  real directory. The mask follows the link's target, and the launcher
-  would then read the new directory. Keep these components real
-  directories. An `extraBinds` or cli `binds` entry that covers Flatpak's
-  user directory is not masked (it is the admin's choice, and Flatpak
-  front ends may need it), and when that directory is missing the
-  launcher does not create it for such a bind. The mask only covers
-  flatnix sandboxes. A real Flatpak app
+  `~/.local/share/flatnix/overrides` is a symbolic link, an app with read-write
+  access to the whole home can replace it with a real directory. The launcher
+  would then read the new directory. It prints a warning for such an app. Any
+  other read-write grant that holds the link becomes read-only, and such a bind
+  is refused. The mask only covers flatnix sandboxes. A real Flatpak app
   with `home` or `xdg-data` access (Flatpak does not know this directory)
   and any unsandboxed program can write it. Both can already reach host
   code execution through `~/.bashrc` or `~/.local/share/systemd/user`, so
   this is not a new escape. An app with read-write `home` can do the same,
   so the risk in
   [4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)
-  stays. The mask follows the launch's `$XDG_DATA_HOME`: a launch with a
-  different value masks a different directory.
+  stays. A Flatpak user directory below a `$XDG_DATA_HOME` that only other
+  programs have is not masked. The one in `~/.local/share`, the one below the
+  launch's `$XDG_DATA_HOME` and the one that `$FLATPAK_USER_DIR` names are.
 - **The reader checks the directory.** The override directory must be
   owned by the user or root and must not be writable by group or others,
   like the files in it. Each file is checked again after it is opened

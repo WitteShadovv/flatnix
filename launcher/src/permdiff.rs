@@ -283,10 +283,21 @@ pub fn load(path: &str) -> Result<Option<(String, Value)>, String> {
 pub enum Dir {
     /// More access (a grant added, a bus name raised, a restriction removed).
     Widen,
+    /// Not known here (a setting or a value of another flatnix version, or
+    /// another project directory): counts as widening, so that a relaxed
+    /// setting never passes as a mere change.
+    Unknown,
     /// Less access.
     Narrow,
-    /// Neither, or not decidable (environment, provenance, cli settings).
+    /// Neither (environment, provenance, the shell of a cli sandbox).
     Other,
+}
+
+impl Dir {
+    /// More access, or possibly more.
+    pub fn widens(self) -> bool {
+        matches!(self, Dir::Widen | Dir::Unknown)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -318,7 +329,7 @@ pub struct AppDiff {
 
 impl AppDiff {
     pub fn widened(&self) -> bool {
-        self.kind == Kind::Unsandboxed || self.changes.iter().any(|c| c.dir == Dir::Widen)
+        self.kind == Kind::Unsandboxed || self.changes.iter().any(|c| c.dir.widens())
     }
     pub fn narrowed(&self) -> bool {
         self.changes.iter().any(|c| c.dir == Dir::Narrow)
@@ -338,7 +349,10 @@ impl AppDiff {
     }
 }
 
-fn change(dir: Dir, text: String) -> Change {
+fn change(dir: Dir, mut text: String) -> Change {
+    if dir == Dir::Unknown {
+        text.push_str(" (direction unknown, counted as widened)");
+    }
     Change { dir, text }
 }
 
@@ -401,6 +415,9 @@ fn is_negation(key: &str, item: &str) -> bool {
     key == "filesystems" && (item.starts_with('!') || item == "host-reset")
 }
 
+/// The `context` keys of the profile schema: lists of grants.
+const CONTEXT_KEYS: [&str; 6] = ["shared", "sockets", "devices", "features", "filesystems", "persistent"];
+
 fn diff_context(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
     let keys: BTreeSet<String> = [old, new]
         .iter()
@@ -410,12 +427,21 @@ fn diff_context(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>)
     for k in keys {
         let a = str_set(old.and_then(|o| o.get(&k)));
         let b = str_set(new.and_then(|o| o.get(&k)));
+        let known = CONTEXT_KEYS.contains(&k.as_str());
         for x in b.difference(&a) {
-            let d = if is_negation(&k, x) { Dir::Narrow } else { Dir::Widen };
+            let d = match (known, is_negation(&k, x)) {
+                (false, _) => Dir::Unknown,
+                (true, true) => Dir::Narrow,
+                (true, false) => Dir::Widen,
+            };
             out.push(change(d, format!("+ {}={}", k, x)));
         }
         for x in a.difference(&b) {
-            let d = if is_negation(&k, x) { Dir::Widen } else { Dir::Narrow };
+            let d = match (known, is_negation(&k, x)) {
+                (false, _) => Dir::Unknown,
+                (true, true) => Dir::Widen,
+                (true, false) => Dir::Narrow,
+            };
             out.push(change(d, format!("- {}={}", k, x)));
         }
     }
@@ -423,14 +449,8 @@ fn diff_context(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>)
 
 /// see < talk < own (Flatpak's FlatpakPolicy; "none" never appears after
 /// the merge, an absent name is no access).
-fn bus_level(v: Option<&Value>) -> i32 {
-    match v.and_then(Value::as_str) {
-        None | Some("none") => 0,
-        Some("see") => 1,
-        Some("talk") => 2,
-        Some("own") => 3,
-        Some(_) => 1,
-    }
+fn bus_level(v: Option<&Value>) -> Option<i32> {
+    str_rank(v, "none", &["none", "see", "talk", "own"])
 }
 
 fn diff_bus(what: &str, old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
@@ -444,12 +464,7 @@ fn diff_bus(what: &str, old: Option<&Value>, new: Option<&Value>, out: &mut Vec<
         if a == b {
             continue;
         }
-        let (la, lb) = (bus_level(a), bus_level(b));
-        let d = match lb.cmp(&la) {
-            std::cmp::Ordering::Greater => Dir::Widen,
-            std::cmp::Ordering::Less => Dir::Narrow,
-            std::cmp::Ordering::Equal => Dir::Other,
-        };
+        let d = rank_dir(bus_level(a), bus_level(b));
         let sign = match (a, b) {
             (None, _) => "+",
             (_, None) => "-",
@@ -487,8 +502,9 @@ fn flatten(prefix: &str, v: &Value, out: &mut BTreeSet<String>) {
 }
 
 /// Leaf-wise difference; `added` says which way an added leaf moves the
-/// sandbox (a removed one moves it the other way), `None`: neither.
-fn diff_leaves(prefix: &str, old: Option<&Value>, new: Option<&Value>, added: Option<Dir>, out: &mut Vec<Change>) {
+/// sandbox. A removed one moves it the other way; `Unknown` and `Other`
+/// hold for both.
+fn diff_leaves(prefix: &str, old: Option<&Value>, new: Option<&Value>, added: Dir, out: &mut Vec<Change>) {
     let (mut a, mut b) = (BTreeSet::new(), BTreeSet::new());
     if let Some(v) = old {
         flatten(prefix, v, &mut a);
@@ -496,16 +512,16 @@ fn diff_leaves(prefix: &str, old: Option<&Value>, new: Option<&Value>, added: Op
     if let Some(v) = new {
         flatten(prefix, v, &mut b);
     }
-    let (plus, minus) = match added {
-        Some(Dir::Widen) => (Dir::Widen, Dir::Narrow),
-        Some(Dir::Narrow) => (Dir::Narrow, Dir::Widen),
-        _ => (Dir::Other, Dir::Other),
+    let removed = match added {
+        Dir::Widen => Dir::Narrow,
+        Dir::Narrow => Dir::Widen,
+        Dir::Unknown | Dir::Other => added,
     };
     for x in b.difference(&a) {
-        out.push(change(plus, format!("+ {}", x)));
+        out.push(change(added, format!("+ {}", x)));
     }
     for x in a.difference(&b) {
-        out.push(change(minus, format!("- {}", x)));
+        out.push(change(removed, format!("- {}", x)));
     }
 }
 
@@ -550,14 +566,14 @@ fn diff_permissions(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Chan
                     "usb.enumerable-devices",
                     part(a, enumerable).as_ref(),
                     part(b, enumerable).as_ref(),
-                    Some(Dir::Widen),
+                    Dir::Widen,
                     out,
                 );
                 diff_leaves(
                     "usb.hidden-devices",
                     part(a, hidden).as_ref(),
                     part(b, hidden).as_ref(),
-                    Some(Dir::Narrow),
+                    Dir::Narrow,
                     out,
                 );
                 let rest = |v: Option<&Value>| {
@@ -570,90 +586,164 @@ fn diff_permissions(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Chan
                         )
                     })
                 };
-                diff_leaves("usb", rest(a).as_ref(), rest(b).as_ref(), None, out);
+                diff_leaves("usb", rest(a).as_ref(), rest(b).as_ref(), Dir::Unknown, out);
             }
-            "policies" | "extraBinds" => diff_leaves(&k, a, b, Some(Dir::Widen), out),
-            _ => diff_leaves(&k, a, b, None, out),
+            // dconf: the paths whose host settings the app gets
+            "policies" | "extraBinds" | "dconf" => diff_leaves(&k, a, b, Dir::Widen, out),
+            _ => diff_leaves(&k, a, b, Dir::Unknown, out),
         }
     }
 }
 
-/// The order of the flatnix options whose values are strictly wider or
-/// narrower than each other (the profile schema; absent = its default).
-fn option_rank(key: &str, v: Option<&Value>) -> Option<i32> {
-    let s = v.and_then(Value::as_str);
-    let b = v.and_then(Value::as_bool);
-    match key {
-        "spawn" => match s.unwrap_or("none") {
-            "none" => Some(0),
-            "sandbox" => Some(1),
-            "all" => Some(2),
-            _ => None,
+/// An absent or `null` value: both mean the default.
+fn absent(v: Option<&Value>) -> bool {
+    matches!(v, None | Some(Value::Null))
+}
+
+/// The rank of an enumerated setting: its place in `order`, narrowest
+/// first. None for a value that is not in `order`.
+fn str_rank(v: Option<&Value>, default: &str, order: &[&str]) -> Option<i32> {
+    let s = if absent(v) { default } else { v?.as_str()? };
+    order.iter().position(|o| *o == s).and_then(|i| i32::try_from(i).ok())
+}
+
+/// The rank of a switch; `wide` is the value that gives the app more.
+fn bool_rank(v: Option<&Value>, default: bool, wide: bool) -> Option<i32> {
+    let b = if absent(v) { default } else { v?.as_bool()? };
+    Some(i32::from(b == wide))
+}
+
+/// Which way a ranked setting moved; [`Dir::Unknown`] when a side has no rank.
+fn rank_dir<T: Ord>(old: Option<T>, new: Option<T>) -> Dir {
+    match (old, new) {
+        (Some(x), Some(y)) => match y.cmp(&x) {
+            std::cmp::Ordering::Greater => Dir::Widen,
+            std::cmp::Ordering::Less => Dir::Narrow,
+            // the same setting spelled two ways
+            std::cmp::Ordering::Equal => Dir::Other,
         },
-        "x11" => match s.unwrap_or("flatpak") {
-            "deny" => Some(0),
-            "wayland-preferred" => Some(1),
-            "flatpak" => Some(2),
-            _ => None,
-        },
-        "landlock" | "waylandSecurityContext" => match s.unwrap_or("auto") {
-            "require" => Some(0),
-            "auto" => Some(1),
-            "off" => Some(2),
-            _ => None,
-        },
-        // a read-only root is narrower
-        "readOnlyRoot" => Some(if b.unwrap_or(true) { 0 } else { 1 }),
-        "runtimeOverrides" => Some(if b.unwrap_or(false) { 1 } else { 0 }),
-        "hostTheming" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
-        "a11yBus" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
-        "documentPortal" => Some(if b.unwrap_or(true) { 1 } else { 0 }),
-        // security.flatnix.dconf.enable (absent = false): host settings
-        // copied in is wider
-        "dconf" => Some(if b.unwrap_or(false) { 1 } else { 0 }),
-        // apps.<name>.allowUserNamespaces (absent = false)
-        "userNamespaces" => Some(if b.unwrap_or(false) { 1 } else { 0 }),
-        // hardening.ioUring (absent = allow): denied is narrower
-        "ioUring" => match s.unwrap_or("allow") {
-            "deny" => Some(0),
-            "allow" => Some(1),
-            _ => None,
-        },
-        _ => None,
+        _ => Dir::Unknown,
     }
 }
 
-/// The order of the `cli` settings whose values are strictly wider or
-/// narrower than each other (docs/cli-sandbox.md 6.2).
-fn cli_rank(key: &str, v: Option<&Value>) -> Option<i32> {
+/// Which way a change of the flatnix option `key` moves the sandbox (the
+/// profile schema; absent = its default). Every option of the schema is
+/// named here (test `every_option_has_a_direction`): an unknown one, or an
+/// unknown value, counts as widening.
+fn option_dir(key: &str, old: Option<&Value>, new: Option<&Value>) -> Dir {
+    if absent(old) && absent(new) {
+        return Dir::Other;
+    }
+    let strs = |default, order: &[&str]| rank_dir(str_rank(old, default, order), str_rank(new, default, order));
+    let bools = |default, wide| rank_dir(bool_rank(old, default, wide), bool_rank(new, default, wide));
+    match key {
+        "spawn" => strs("none", &["none", "sandbox", "all"]),
+        "x11" => strs("flatpak", &["deny", "wayland-preferred", "flatpak"]),
+        "landlock" | "waylandSecurityContext" => strs("auto", &["require", "auto", "off"]),
+        // hardening.ioUring (absent = allow): denied is narrower
+        "ioUring" => strs("allow", &["deny", "allow"]),
+        // apps.<name>.network, cli.<name>.networkMode (absent, here "": the
+        // host's network namespace)
+        "network" => strs("", &["no-lan", "no-loopback", ""]),
+        // apps.<name>.audio (absent, here "": the profile's sound access)
+        "audio" => strs("", &["playback-only", ""]),
+        // a read-only root is narrower
+        "readOnlyRoot" => bools(true, false),
+        // the app's data is deleted when it exits
+        "ephemeral" => bools(false, false),
+        "hostTheming" | "a11yBus" | "documentPortal" => bools(true, true),
+        // dconf: security.flatnix.dconf.enable, host settings copied in;
+        // userNamespaces: apps.<name>.allowUserNamespaces
+        "runtimeOverrides" | "dynamicLauncher" | "dconf" | "userNamespaces" => bools(false, true),
+        // neither gives the app anything: a scope around it, a notice to the user
+        "systemdScope" | "notifyBlocked" => Dir::Other,
+        _ => Dir::Unknown,
+    }
+}
+
+/// `options.limits`, field by field: a higher or removed limit widens.
+fn diff_limits(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
+    let is_limits = |v: Option<&Value>| absent(v) || v.is_some_and(Value::is_object);
+    if !is_limits(old) || !is_limits(new) {
+        out.push(change(
+            Dir::Unknown,
+            format!("~ option limits: {} -> {}", show(old), show(new)),
+        ));
+        return;
+    }
+    let keys: BTreeSet<String> = [old, new]
+        .iter()
+        .filter_map(|v| v.and_then(Value::as_object))
+        .flat_map(|o| o.keys().cloned())
+        .collect();
+    for k in keys {
+        let (a, b) = (old.and_then(|o| o.get(&k)), new.and_then(|o| o.get(&k)));
+        if a == b {
+            continue;
+        }
+        // what an absent field leaves in place: no limit, or systemd's weight
+        let default = match k.as_str() {
+            "memoryMax" | "cpuQuota" | "tasksMax" => Some(u64::MAX),
+            "ioWeight" => Some(100),
+            _ => None,
+        };
+        let rank = |v: Option<&Value>| if absent(v) { default } else { default.and(v?.as_u64()) };
+        out.push(change(
+            rank_dir(rank(a), rank(b)),
+            format!("~ option limits.{}: {} -> {}", k, show(a), show(b)),
+        ));
+    }
+}
+
+/// Which way a change of the `cli` setting `key` moves the sandbox
+/// (docs/cli-sandbox.md 6.2); an unknown one counts as widening.
+fn cli_dir(key: &str, old: Option<&Value>, new: Option<&Value>) -> Dir {
+    if absent(old) && absent(new) {
+        return Dir::Other;
+    }
+    let strs = |default, order: &[&str]| rank_dir(str_rank(old, default, order), str_rank(new, default, order));
     match key {
         "sessionBus" | "nixDaemon" | "userNamespaces" | "inheritPath" => {
-            Some(if v.and_then(Value::as_bool).unwrap_or(false) {
-                1
-            } else {
-                0
-            })
+            rank_dir(bool_rank(old, false, true), bool_rank(new, false, true))
         }
-        "nixStore" => match v.and_then(Value::as_str).unwrap_or("closure") {
-            "closure" => Some(0),
-            "all" => Some(1),
-            _ => None,
-        },
+        "nixStore" => strs("closure", &["closure", "all"]),
         // the daemon as an untrusted client is narrower than with the
         // user's own trust (absent: inherit)
-        "nixDaemonTrust" => match v.and_then(Value::as_str).unwrap_or("inherit") {
-            "untrusted" => Some(0),
-            "inherit" => Some(1),
-            _ => None,
-        },
+        "nixDaemonTrust" => strs("inherit", &["untrusted", "inherit"]),
         // an untrusted proxy is narrower than the socket itself
-        "nixDaemonProxy" => Some(if v.is_some_and(|x| !x.is_null()) { 0 } else { 1 }),
-        _ => None,
+        "nixDaemonProxy" => rank_dir(Some(absent(old)), Some(absent(new))),
+        // the entry's name and the shell inside
+        "name" | "shell" => Dir::Other,
+        _ => Dir::Unknown,
+    }
+}
+
+/// `cli.project`: read-only paths added narrow. Another project directory
+/// is another set of writable files, so that counts as widening, and so do
+/// root markers (they move the root up), unless the last one is removed.
+fn diff_project(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
+    let keys: BTreeSet<String> = [old, new]
+        .iter()
+        .filter_map(|v| v.and_then(Value::as_object))
+        .flat_map(|o| o.keys().cloned())
+        .collect();
+    for k in keys {
+        let (a, b) = (old.and_then(|o| o.get(&k)), new.and_then(|o| o.get(&k)));
+        if a == b || (absent(a) && absent(b)) {
+            continue;
+        }
+        let empty = |v: Option<&Value>| absent(v) || v.and_then(Value::as_array).is_some_and(Vec::is_empty);
+        let added = match k.as_str() {
+            "readOnly" | "readOnlyIfPresent" => Dir::Narrow,
+            "rootMarkers" if empty(a) || empty(b) => Dir::Widen,
+            _ => Dir::Unknown,
+        };
+        diff_leaves(&format!("cli.project.{}", k), a, b, added, out);
     }
 }
 
 /// The difference of two `cli` sections: binds added widen, read-only
-/// project paths added narrow, the switches of [`cli_rank`] by their order.
+/// project paths added narrow, the other settings as [`cli_dir`] says.
 fn diff_cli(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
     let keys: BTreeSet<String> = [old, new]
         .iter()
@@ -666,43 +756,24 @@ fn diff_cli(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>) {
             continue;
         }
         match k.as_str() {
-            "binds" => diff_leaves("cli.binds", a, b, Some(Dir::Widen), out),
-            "project" => {
-                let part = |v: Option<&Value>, key: &str| v.and_then(|p| p.get(key)).cloned();
-                let ro = ["readOnly", "readOnlyIfPresent"];
-                for key in ro {
-                    diff_leaves(
-                        &format!("cli.project.{}", key),
-                        part(a, key).as_ref(),
-                        part(b, key).as_ref(),
-                        Some(Dir::Narrow),
-                        out,
-                    );
-                }
-                let rest = |v: Option<&Value>| {
-                    v.and_then(Value::as_object).map(|o| {
-                        Value::Object(
-                            o.iter()
-                                .filter(|(k, _)| !ro.contains(&k.as_str()))
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect(),
-                        )
-                    })
+            "binds" => diff_leaves("cli.binds", a, b, Dir::Widen, out),
+            "project" => diff_project(a, b, out),
+            "home" => {
+                // one home per project is narrower than one for all
+                let split = |v: Option<&Value>| {
+                    let mut rest = v.and_then(Value::as_object).cloned().unwrap_or_default();
+                    (rest.remove("perProject"), rest)
                 };
-                diff_leaves("cli.project", rest(a).as_ref(), rest(b).as_ref(), None, out);
+                let ((x, rest_a), (y, rest_b)) = (split(a), split(b));
+                let d = rank_dir(bool_rank(x.as_ref(), false, false), bool_rank(y.as_ref(), false, false));
+                // a field this version does not know
+                let d = if rest_a == rest_b { d } else { Dir::Unknown };
+                out.push(change(d, format!("~ cli home: {} -> {}", show(a), show(b))));
             }
-            _ => match (cli_rank(&k, a), cli_rank(&k, b)) {
-                (Some(x), Some(y)) => {
-                    // equal ranks: the same setting spelled two ways
-                    let d = match y.cmp(&x) {
-                        std::cmp::Ordering::Greater => Dir::Widen,
-                        std::cmp::Ordering::Less => Dir::Narrow,
-                        std::cmp::Ordering::Equal => Dir::Other,
-                    };
-                    out.push(change(d, format!("~ cli {}: {} -> {}", k, show(a), show(b))));
-                }
-                _ => diff_leaves(&format!("cli.{}", k), a, b, None, out),
-            },
+            _ => out.push(change(
+                cli_dir(&k, a, b),
+                format!("~ cli {}: {} -> {}", k, show(a), show(b)),
+            )),
         }
     }
 }
@@ -718,16 +789,14 @@ fn diff_options(old: Option<&Value>, new: Option<&Value>, out: &mut Vec<Change>)
         if a == b {
             continue;
         }
-        if k == "extraEnvPassthrough" {
-            diff_leaves("options.extraEnvPassthrough", a, b, Some(Dir::Widen), out);
-            continue;
+        match k.as_str() {
+            "extraEnvPassthrough" => diff_leaves("options.extraEnvPassthrough", a, b, Dir::Widen, out),
+            "limits" => diff_limits(a, b, out),
+            _ => out.push(change(
+                option_dir(&k, a, b),
+                format!("~ option {}: {} -> {}", k, show(a), show(b)),
+            )),
         }
-        let d = match (option_rank(&k, a), option_rank(&k, b)) {
-            (Some(x), Some(y)) if y > x => Dir::Widen,
-            (Some(x), Some(y)) if y < x => Dir::Narrow,
-            _ => Dir::Other,
-        };
-        out.push(change(d, format!("~ option {}: {} -> {}", k, show(a), show(b))));
     }
 }
 
@@ -919,7 +988,7 @@ pub fn to_json(diffs: &[AppDiff]) -> Value {
                     "newPackage": d.new_package,
                     "renamedFrom": d.renamed_from,
                     "changes": d.changes.iter().map(|c| json!({
-                        "direction": match c.dir { Dir::Widen => "widen", Dir::Narrow => "narrow", Dir::Other => "other" },
+                        "direction": match c.dir { Dir::Widen | Dir::Unknown => "widen", Dir::Narrow => "narrow", Dir::Other => "other" },
                         "change": c.text,
                     })).collect::<Vec<_>>(),
                 })
@@ -1111,6 +1180,168 @@ mod tests {
                 Dir::Widen
             ]
         );
+    }
+
+    /// The options of the profile whose relaxation was only "changed", so
+    /// that `--exit-code` and `fail-on-widen` did not see it.
+    #[test]
+    fn relaxed_options_widen() {
+        let none = json!({});
+        for (narrow, wide) in [
+            (json!({"network": "no-lan"}), none.clone()),
+            (json!({"network": "no-loopback"}), none.clone()),
+            (json!({"network": "no-lan"}), json!({"network": "no-loopback"})),
+            (json!({"audio": "playback-only"}), none.clone()),
+            (none.clone(), json!({"dynamicLauncher": true})),
+            (json!({"ephemeral": true}), none.clone()),
+            (json!({"limits": {"memoryMax": 1 << 30}}), none.clone()),
+            (
+                json!({"limits": {"tasksMax": 10, "cpuQuota": 50}}),
+                json!({"limits": {"tasksMax": 20, "cpuQuota": 50}}),
+            ),
+            (json!({"limits": {"ioWeight": 50}}), json!({"limits": {}})),
+        ] {
+            for (old, new, dir, status) in [
+                (&narrow, &wide, Dir::Widen, "widened"),
+                (&wide, &narrow, Dir::Narrow, "narrowed"),
+            ] {
+                let d = diff(
+                    &manifest(json!({"org.a.A": entry("a-1", json!({}), old.clone())})),
+                    &manifest(json!({"org.a.A": entry("a-1", json!({}), new.clone())})),
+                );
+                assert_eq!(d.len(), 1, "{} -> {}", old, new);
+                assert_eq!(d[0].changes.len(), 1, "{:?}", d[0].changes);
+                assert_eq!(d[0].changes[0].dir, dir, "{} -> {}", old, new);
+                assert_eq!(to_json(&d)[0]["status"], status, "{} -> {}", old, new);
+            }
+        }
+    }
+
+    /// A setting or a value this version does not know counts as widened,
+    /// in both directions.
+    #[test]
+    fn unknown_changes_widen() {
+        let e =
+            |perms: Value, options: Value, cli: Value| json!({"permissions": perms, "options": options, "cli": cli});
+        let base = e(json!({}), json!({}), json!({}));
+        for other in [
+            e(json!({}), json!({"brandNew": true}), json!({})),
+            e(json!({}), json!({"network": "no-such-mode"}), json!({})),
+            e(json!({}), json!({"dynamicLauncher": "yes"}), json!({})),
+            e(json!({}), json!({"limits": {"brandNew": 1}}), json!({})),
+            e(json!({}), json!({"limits": 1}), json!({})),
+            e(json!({"brandNew": {"a": ["b"]}}), json!({}), json!({})),
+            e(json!({"context": {"brandNew": ["b"]}}), json!({}), json!({})),
+            e(json!({"sessionBus": {"org.x": "brandNew"}}), json!({}), json!({})),
+            e(json!({"usb": {"brandNew": ["b"]}}), json!({}), json!({})),
+            e(json!({}), json!({}), json!({"brandNew": true})),
+            e(json!({}), json!({}), json!({"nixStore": "brandNew"})),
+            e(json!({}), json!({}), json!({"project": {"brandNew": true}})),
+        ] {
+            for (old, new) in [(&base, &other), (&other, &base)] {
+                let d = diff(
+                    &manifest(json!({"org.a.A": old.clone()})),
+                    &manifest(json!({"org.a.A": new.clone()})),
+                );
+                assert_eq!(d.len(), 1, "{} -> {}", old, new);
+                assert!(
+                    d[0].widened() && !d[0].narrowed(),
+                    "{} -> {}: {:?}",
+                    old,
+                    new,
+                    d[0].changes
+                );
+                let j = to_json(&d);
+                assert_eq!(j[0]["changes"][0]["direction"], "widen");
+                assert!(
+                    d[0].changes[0].text.contains("counted as widened"),
+                    "{:?}",
+                    d[0].changes
+                );
+            }
+        }
+    }
+
+    /// Every option and cli setting of the profile schema has a direction
+    /// of its own: a new one must be ranked here, not fall back to unknown.
+    #[test]
+    fn every_option_has_a_direction() {
+        let schema: Value = serde_json::from_str(include_str!("../profile.schema.json")).unwrap();
+        // the object a node describes, through `$ref`, `anyOf` and `oneOf`
+        fn props<'a>(schema: &'a Value, node: &'a Value) -> Option<&'a Map<String, Value>> {
+            if let Some(r) = node.get("$ref").and_then(Value::as_str) {
+                return props(schema, schema.pointer(r.trim_start_matches('#'))?);
+            }
+            if let Some(p) = node.get("properties").and_then(Value::as_object) {
+                return Some(p);
+            }
+            ["anyOf", "oneOf", "allOf"]
+                .iter()
+                .filter_map(|k| node.get(*k).and_then(Value::as_array))
+                .flatten()
+                .find_map(|n| props(schema, n))
+        }
+        let section = |name: &str| props(&schema, &schema["properties"][name]).unwrap();
+        // a value no setting has: unknown for a ranked setting, so tell the
+        // settings that no arm names by their being unknown for a default
+        let known_option = |k: &str| {
+            ["extraEnvPassthrough", "limits"].contains(&k)
+                || [
+                    json!(false),
+                    json!("auto"),
+                    json!("deny"),
+                    json!("none"),
+                    json!("no-lan"),
+                    json!("playback-only"),
+                ]
+                .iter()
+                .any(|v| option_dir(k, None, Some(v)) != Dir::Unknown)
+        };
+        for k in section("options").keys() {
+            assert!(known_option(k), "options.{} has no direction", k);
+        }
+        let known_cli = |k: &str| {
+            ["binds", "project", "home"].contains(&k)
+                || [json!(false), json!("closure"), json!("inherit"), json!("/x")]
+                    .iter()
+                    .any(|v| cli_dir(k, None, Some(v)) != Dir::Unknown)
+        };
+        for k in section("cli").keys() {
+            assert!(known_cli(k), "cli.{} has no direction", k);
+        }
+        let ctx = props(&schema, &section("permissions")["context"]).unwrap();
+        assert!(
+            ctx.keys().all(|k| CONTEXT_KEYS.contains(&k.as_str())),
+            "{:?}",
+            ctx.keys()
+        );
+    }
+
+    #[test]
+    fn cli_home_and_project_directions() {
+        let dirs = |old: Value, new: Value| -> Vec<Dir> {
+            let mut out = Vec::new();
+            diff_cli(Some(&old), Some(&new), &mut out);
+            out.iter().map(|c| c.dir).collect()
+        };
+        let (per, one) = (
+            json!({"home": {"perProject": true}}),
+            json!({"home": {"perProject": false}}),
+        );
+        assert_eq!(dirs(per.clone(), one.clone()), [Dir::Widen]);
+        assert_eq!(dirs(one, per), [Dir::Narrow]);
+        // another directory is writable: the old one is not known to hold it
+        let cwd = json!({"project": {"mode": "cwd", "path": null, "rootMarkers": []}});
+        let path = json!({"project": {"mode": "path", "path": "/src", "rootMarkers": []}});
+        assert!(dirs(cwd.clone(), path.clone()).iter().all(|d| d.widens()));
+        assert!(dirs(path, cwd.clone()).iter().all(|d| d.widens()));
+        // a first marker moves the root up; between two sets it is not known
+        let git = json!({"project": {"mode": "cwd", "path": null, "rootMarkers": [".git"]}});
+        let two = json!({"project": {"mode": "cwd", "path": null, "rootMarkers": [".git", ".hg"]}});
+        assert_eq!(dirs(cwd.clone(), git.clone()), [Dir::Widen]);
+        assert_eq!(dirs(git.clone(), cwd), [Dir::Narrow]);
+        assert_eq!(dirs(two.clone(), git.clone()), [Dir::Unknown]);
+        assert_eq!(dirs(git, two), [Dir::Unknown]);
     }
 
     #[test]

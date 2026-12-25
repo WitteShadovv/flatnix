@@ -262,6 +262,46 @@ fn find(args: &[String], want: &[&str]) -> Option<usize> {
         .position(|w| w.iter().zip(want).all(|(x, y)| x == y))
 }
 
+/// The mounts of `args`, in order: (option, destination).
+fn mounts(args: &[String]) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let operands = match args[i].as_str() {
+            "--bind" | "--bind-try" | "--ro-bind" | "--ro-bind-try" | "--dev-bind" | "--dev-bind-try" | "--bind-fd"
+            | "--ro-bind-fd" => 2,
+            "--tmpfs" | "--remount-ro" => 1,
+            _ => 0,
+        };
+        if operands > 0 {
+            out.push((args[i].as_str(), args[i + operands].as_str()));
+        }
+        i += operands + 1;
+    }
+    out
+}
+
+/// The mount that decides what the sandbox sees at `path`: the last one at
+/// or above it, for a later mount covers an earlier one. (`--remount-ro`
+/// changes only the mount at its own path.)
+fn seen<'a>(args: &'a [String], path: &str) -> (&'a str, &'a str) {
+    let at_or_above = |d: &str| {
+        path.strip_prefix(d.trim_end_matches('/'))
+            .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    };
+    mounts(args)
+        .into_iter()
+        .rev()
+        .find(|(o, d)| {
+            if *o == "--remount-ro" {
+                *d == path
+            } else {
+                at_or_above(d)
+            }
+        })
+        .unwrap_or_else(|| panic!("nothing is mounted at or above {}: {:?}", path, args))
+}
+
 /// `p` is hidden: a tmpfs over it where an export shows it, else an empty
 /// directory on the sandbox's own (tmpfs) home.
 fn hides(args: &[String], p: &str) -> bool {
@@ -326,6 +366,226 @@ fn extra_bind_of_a_parent_masks_the_override_dir() {
     );
 }
 
+/// Flatpak's user directory below a bind of a parent is hidden as below a
+/// filesystem grant, for an extraBinds and a cli `binds` entry: else the app
+/// could change the portal permissions of every app. The directories above
+/// it cannot be renamed.
+#[test]
+fn a_bind_of_a_parent_masks_flatpaks_user_directory() {
+    let Some(e) = Env::new("mask-flatpak") else { return };
+    let share = e.p("home/.local/share");
+    let fp = format!("{}/flatpak", share);
+    std::fs::create_dir_all(format!("{}/db", fp)).unwrap();
+    let masked = |a: &[String], what: &str| {
+        for hidden in ["/srv/l/share/flatpak", "/srv/l/share/flatnix/overrides"] {
+            assert_eq!(seen(a, hidden), ("--tmpfs", hidden), "{}: {:?}", what, a);
+        }
+        for pin in ["/srv/l/share", "/srv/l/share/flatnix"] {
+            assert_eq!(seen(a, pin).1, pin, "{}: {:?}", what, a);
+        }
+    };
+    let bind = json!([{ "src": "~/.local", "dest": "/srv/l", "mode": "rw" }]);
+    e.profile(|v| v["permissions"]["extraBinds"] = bind.clone());
+    masked(&e.args(&[]), "extraBinds");
+    // a missing one is created and masked: the app must not create it
+    std::fs::remove_dir_all(&fp).unwrap();
+    masked(&e.args(&[]), "extraBinds, missing");
+    // read-only: the app cannot create it, and there is nothing to hide
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.local", "dest": "/srv/l", "mode": "ro" }]);
+    });
+    assert!(find(&e.args(&[]), &["--tmpfs", "/srv/l/share/flatpak"]).is_none());
+    std::fs::create_dir_all(format!("{}/db", fp)).unwrap();
+    assert!(find(&e.args(&[]), &["--tmpfs", "/srv/l/share/flatpak"]).is_some());
+    // --file-access says the same
+    for (src, access) in [("~/.local", "hidden"), ("~/.local/share/flatpak", "read-write")] {
+        e.profile(|v| {
+            v["permissions"]["extraBinds"] = json!([{ "src": src, "dest": src, "mode": "rw" }]);
+        });
+        assert_eq!(e.access(&format!("{}/db/devices", fp)), access, "{}", src);
+    }
+    // a filesystem grant follows the same rule: only one that names it
+    for (grants, access) in [
+        (json!(["home"]), "hidden"),
+        (json!(["home", "~/.local/share/flatpak:ro"]), "read-only"),
+        (json!(["~/.local/share/flatpak"]), "read-write"),
+    ] {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = grants.clone());
+        assert_eq!(e.access(&format!("{}/db", fp)), access, "{}", grants);
+        let a = e.args(&[]);
+        let (option, at) = seen(&a, &format!("{}/db", fp));
+        assert_eq!(at, fp, "{}: {:?}", grants, a);
+        assert_eq!(option == "--tmpfs", access == "hidden", "{}: {:?}", grants, a);
+        assert_eq!(
+            option.starts_with("--ro-bind"),
+            access == "read-only",
+            "{}: {:?}",
+            grants,
+            a
+        );
+    }
+    let project = e.p("home/Documents");
+    e.cli_profile(|v| v["cli"]["binds"] = bind.clone());
+    masked(
+        &cli_dry(&e, &project).unwrap_or_else(|o| panic!("cli: {}", stderr(&o))),
+        "cli binds",
+    );
+}
+
+/// Only a directory can be hidden. A link on the way to one that flatnix
+/// hides stays a link, which a sandbox that can write next to it could
+/// rename to put its own directory there. So a writable bind that holds the
+/// link is refused, a filesystem grant becomes read-only, and only one of
+/// the whole home directory keeps its access, with a warning.
+#[test]
+fn a_linked_hidden_directory_is_not_left_to_the_app() {
+    let Some(e) = Env::new("hidden-link") else { return };
+    let share = e.p("home/.local/share");
+    let data = e.p("home/data");
+    let project = e.p("home/Documents");
+    // `path` becomes a link to `to` (what it held moves there), a file, or a
+    // directory again
+    let link = |path: &str, to: &str| {
+        if std::path::Path::new(path).is_dir() {
+            std::fs::rename(path, to).unwrap();
+        }
+        std::os::unix::fs::symlink(to, path).unwrap();
+    };
+    let dir = |path: &str, from: &str| {
+        std::fs::remove_file(path).unwrap();
+        if std::path::Path::new(from).is_dir() {
+            std::fs::rename(from, path).unwrap();
+        }
+    };
+    let binds = |src: &str, mode: &str| {
+        let bind = json!([{ "src": src, "dest": "/srv/x", "mode": mode }]);
+        e.profile(|v| v["permissions"]["extraBinds"] = bind.clone());
+        let extra = e.dry(&[]);
+        e.cli_profile(|v| v["cli"]["binds"] = bind);
+        [extra, cli_dry(&e, &project).err().unwrap_or(extra_ok())]
+    };
+    let grant = |fs: &str| {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = json!([fs]));
+        let o = e.dry(&[]);
+        assert!(o.status.success(), "{}: {}", fs, stderr(&o));
+        (stderr(&o), e.access(&format!("{}/other", share)))
+    };
+    let refused = |src: &str, at: &str, why: &str| {
+        for o in binds(src, "rw") {
+            let err = stderr(&o);
+            assert_eq!(o.status.code(), Some(125), "{}: {}", src, err);
+            assert!(
+                err.contains(&format!("source {}", src)) || err.contains(&share),
+                "{}",
+                err
+            );
+            assert!(err.contains(&format!("{} {}", at, why)), "{}: {}", src, err);
+        }
+        for o in binds(src, "ro") {
+            assert!(o.status.success(), "{} read-only: {}", src, stderr(&o));
+        }
+    };
+    std::fs::create_dir_all(format!("{}/other", share)).unwrap();
+    for hidden in ["flatpak", "flatnix"] {
+        let at = format!("{}/{}", share, hidden);
+        std::fs::create_dir_all(&at).unwrap();
+        for target in [data.clone(), e.p("home/missing/dir")] {
+            if target != data {
+                std::fs::remove_dir_all(&at).unwrap();
+            }
+            link(&at, &target);
+            refused("~/.local/share", &at, "is a symbolic link");
+            for fs in ["xdg-data", "~/.local"] {
+                let (err, access) = grant(fs);
+                assert_eq!(access, "read-only", "{} {}: {}", hidden, fs, err);
+                assert!(err.contains(&format!("{} is a symbolic link", at)), "{}", err);
+                assert!(err.contains("bind mount") == (target == data), "{}", err);
+            }
+            let (err, access) = grant("home");
+            assert_eq!(access, "read-write", "{}", err);
+            assert!(err.contains(&format!("{} is a symbolic link", at)), "{}", err);
+            // a grant that does not hold the link has nothing to protect
+            assert!(!grant("~/Documents").0.contains("symbolic link"));
+            dir(&at, &target);
+            std::fs::create_dir_all(&at).unwrap();
+        }
+        // a file in its place
+        std::fs::remove_dir_all(&at).unwrap();
+        std::fs::write(&at, "").unwrap();
+        refused("~/.local/share", &at, "is not a directory");
+        assert_eq!(grant("xdg-data").1, "read-only");
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir_all(&at).unwrap();
+    }
+    // the directory above is the link: only what holds the link is limited
+    link(&share, &data);
+    refused("~/.local", &share, "is a symbolic link");
+    assert_eq!(grant("~/.local").1, "hidden");
+    for src in ["~/.local/share", "~/data"] {
+        for o in binds(src, "rw") {
+            assert!(o.status.success(), "{}: {}", src, stderr(&o));
+        }
+    }
+    let (err, access) = grant("xdg-data");
+    assert_eq!(access, "read-write", "{}", err);
+    assert_eq!(e.access(&format!("{}/flatpak/x", share)), "hidden");
+    // the project of a cli sandbox is writable too
+    e.cli_profile(|_| {});
+    let o = cli_dry(&e, &e.p("home/.local")).expect_err("project");
+    assert!(stderr(&o).contains("is a symbolic link"), "{}", stderr(&o));
+    dir(&share, &data);
+}
+
+/// An output of a launch that starts, for the cases above.
+fn extra_ok() -> Output {
+    Command::new("true").output().unwrap()
+}
+
+/// Flatpak's directory below $XDG_DATA_HOME is hidden when $FLATPAK_USER_DIR
+/// names another one: the permission store is always in the first.
+#[test]
+fn both_flatpak_directories_are_hidden() {
+    let Some(e) = Env::new("two-flatpak-dirs") else { return };
+    let dirs = ["home/d/data/flatpak", "home/d/fp", "home/.local/share/flatpak"].map(|d| e.p(d));
+    for d in &dirs {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let binds = |mode: &str| json!([{ "src": "~/d", "dest": "/srv/h", "mode": mode }]);
+    for (binds, grants) in [
+        (binds("rw"), json!([])),
+        (binds("ro"), json!([])),
+        (json!([]), json!(["home"])),
+    ] {
+        e.profile(|v| {
+            v["permissions"]["extraBinds"] = binds.clone();
+            v["permissions"]["context"]["filesystems"] = grants.clone();
+        });
+        let o = e
+            .cmd(&["--profile", &e.p("profile.json"), "--print-bwrap-args=json"])
+            .env("XDG_DATA_HOME", e.p("home/d/data"))
+            .env("FLATPAK_USER_DIR", &dirs[1])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{} {}: {}", binds, grants, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let a: Vec<String> = v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        let home = binds == json!([]);
+        for d in dirs.iter().filter(|d| home || d.contains("/d/")) {
+            let at = if home {
+                d.clone()
+            } else {
+                d.replacen(&e.p("home/d"), "/srv/h", 1)
+            };
+            assert_eq!(seen(&a, &at), ("--tmpfs", at.as_str()), "{} {}: {:?}", binds, grants, a);
+        }
+    }
+}
+
 /// The bwrap arguments of a cli dry run from `dir`, or its output when it
 /// fails.
 fn cli_dry(e: &Env, dir: &str) -> Result<Vec<String>, Output> {
@@ -357,7 +617,6 @@ fn cli_bind_of_a_parent_masks_the_override_dir() {
     let proj = e.p("home/proj");
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(e.p("home/.local/share/keep")).unwrap();
-    let share = e.p("home/.local/share");
     for (bind, pinned) in [
         (
             json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "rw" }),
@@ -374,19 +633,191 @@ fn cli_bind_of_a_parent_masks_the_override_dir() {
     ] {
         e.cli_profile(|v| v["cli"]["binds"] = json!([bind.clone()]));
         let a = cli_dry(&e, &proj).unwrap_or_else(|o| panic!("{}: {}", bind, stderr(&o)));
-        let bound = a
-            .iter()
-            .rposition(|x| x == "/srv/share")
-            .unwrap_or_else(|| panic!("{}: no bind: {:?}", bind, a));
-        let mask = find(&a, &["--tmpfs", "/srv/share/flatnix/overrides"])
-            .unwrap_or_else(|| panic!("{}: no mask: {:?}", bind, a));
-        assert!(mask > bound, "{}: {:?}", bind, a);
-        let pin = find(&a, &["--bind", &format!("{}/flatnix", share), "/srv/share/flatnix"]);
-        assert_eq!(pin.is_some(), pinned, "{}: {:?}", bind, a);
-        if let Some(p) = pin {
-            assert!(bound < p && p < mask, "{}: {:?}", bind, a);
+        let ov = "/srv/share/flatnix/overrides";
+        assert_eq!(seen(&a, ov), ("--tmpfs", ov), "{}: {:?}", bind, a);
+        let pin = seen(&a, "/srv/share/flatnix").1 == "/srv/share/flatnix";
+        assert_eq!(pin, pinned, "{}: {:?}", bind, a);
+        if bind["readOnly"].is_array() {
+            let keep = "/srv/share/keep";
+            assert_eq!(seen(&a, keep), ("--ro-bind-fd", keep), "{}: {:?}", bind, a);
         }
     }
+}
+
+/// The directories pinned above a hidden one are writable binds. They come
+/// before the bind's readOnly paths: a pin over one of these would make it
+/// writable again.
+#[test]
+fn cli_bind_pins_do_not_cover_read_only_paths() {
+    let Some(e) = Env::new("clipins") else { return };
+    let proj = e.p("home/proj");
+    for d in ["home/proj", "home/.local/share/keep", "home/.local/share/flatnix/keep"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    for (keep, pins) in [
+        ("share/keep", vec!["share", "share/flatnix"]),
+        ("share/flatnix/keep", vec!["share", "share/flatnix"]),
+        // the read-only path holds the hidden directory: nothing to pin in it
+        ("share", vec!["share"]),
+    ] {
+        let bind = json!({ "src": "~/.local", "dest": "/srv/l", "mode": "rw", "readOnly": [keep] });
+        e.cli_profile(|v| v["cli"]["binds"] = json!([bind.clone()]));
+        let a = cli_dry(&e, &proj).unwrap_or_else(|o| panic!("{}: {}", bind, stderr(&o)));
+        let keep = format!("/srv/l/{}", keep);
+        assert_eq!(seen(&a, &keep), ("--ro-bind-fd", keep.as_str()), "{:?}", a);
+        for p in pins {
+            let p = format!("/srv/l/{}", p);
+            assert_eq!(seen(&a, &p).1, p, "{} can be renamed: {:?}", p, a);
+        }
+        for hidden in ["flatnix/overrides", "flatpak"] {
+            let hidden = format!("/srv/l/share/{}", hidden);
+            assert_eq!(seen(&a, &hidden), ("--tmpfs", hidden.as_str()), "{:?}", a);
+        }
+    }
+}
+
+/// The project's protected paths stay read-only wherever a read-write
+/// `binds` entry or filesystem grant shows the project again, and the
+/// directories above them cannot be renamed.
+#[test]
+fn cli_project_stays_protected_in_every_writable_mount() {
+    let Some(e) = Env::new("cliparent") else { return };
+    // in a plain directory, next to a hidden one, and in ~/.config, whose
+    // grants are mounted a second time in the private home
+    let plain = "src/g/proj";
+    let beside = ".local/share/g/proj";
+    let config = ".config/g/proj";
+    for p in [plain, beside, config] {
+        e.put(&format!("home/{}/.git/config", p), "[core]\n");
+        e.put(&format!("home/{}/.envrc", p), "x\n");
+    }
+    let private = e.p("home/.var/cli/my-agent");
+    let bind = |src: &str, dest: &str| json!({ "binds": [{ "src": src, "dest": dest, "mode": "rw" }] });
+    let grant = |fs: &str| json!({ "grant": fs });
+    // the setting, the project, where it is shown, and the directories
+    // above it that the setting makes writable
+    let cases = [
+        (
+            bind(&e.p("home/src"), &e.p("home/src")),
+            plain,
+            e.p("home/src/g/proj"),
+            vec![e.p("home/src/g")],
+        ),
+        (
+            bind("~/src", "/srv/x"),
+            plain,
+            "/srv/x/g/proj".into(),
+            vec!["/srv/x/g".into()],
+        ),
+        (bind("~/src/g/proj", "/srv/x"), plain, "/srv/x".into(), vec![]),
+        (
+            bind("~/.local", "/srv/x"),
+            beside,
+            "/srv/x/share/g/proj".into(),
+            ["share", "share/g", "share/flatnix"]
+                .map(|d| format!("/srv/x/{}", d))
+                .to_vec(),
+        ),
+        (grant("~/src"), plain, e.p("home/src/g/proj"), vec![e.p("home/src/g")]),
+        (
+            grant("home"),
+            plain,
+            e.p("home/src/g/proj"),
+            vec![e.p("home/src"), e.p("home/src/g")],
+        ),
+        (grant("xdg-config/g"), config, e.p("home/.config/g/proj"), vec![]),
+        (
+            grant("xdg-config/g"),
+            config,
+            format!("{}/.config/g/proj", private),
+            vec![],
+        ),
+    ];
+    for (set, project, shown, above) in cases {
+        e.cli_profile(|v| {
+            v["cli"]["project"]["readOnly"] = json!(["masked"]);
+            if let Some(b) = set.get("binds") {
+                v["cli"]["binds"] = b.clone();
+            }
+            if let Some(g) = set.get("grant") {
+                v["permissions"]["context"]["filesystems"] = json!([g]);
+            }
+        });
+        let a = cli_dry(&e, &e.p(&format!("home/{}", project))).unwrap_or_else(|o| panic!("{}: {}", set, stderr(&o)));
+        for (rel, opt) in [
+            (".envrc", "--ro-bind-fd"),
+            (".git/config", "--ro-bind-fd"),
+            ("masked", "--remount-ro"),
+        ] {
+            let p = format!("{}/{}", shown, rel);
+            assert_eq!(seen(&a, &p), (opt, p.as_str()), "{} in {}: {:?}", rel, set, a);
+        }
+        // mount points, so that they cannot be renamed
+        for d in above.into_iter().chain([format!("{}/.git", shown), shown]) {
+            assert_eq!(seen(&a, &d).1, d, "{} can be renamed in {}: {:?}", d, set, a);
+        }
+    }
+    // read-only, or beside the project: bound as before
+    std::fs::create_dir_all(e.p("home/other")).unwrap();
+    for (from, mode) in [("~/src", "ro"), ("~/other", "rw")] {
+        e.cli_profile(|v| v["cli"]["binds"] = json!([{ "src": from, "dest": "/srv/src", "mode": mode }]));
+        let a = cli_dry(&e, &e.p("home/src/g/proj")).unwrap_or_else(|o| panic!("{}", stderr(&o)));
+        assert!(!a.iter().any(|x| x.starts_with("/srv/src/")), "{:?}", a);
+    }
+}
+
+/// When `$HOME` is not the home of the user database, the rules for the home
+/// directory and the sandboxes' data hold for both: the other launches keep
+/// their data below the second. For an extraBinds entry, a cli `binds` entry
+/// and the project.
+#[test]
+fn the_passwd_home_is_a_home_too() {
+    let Some(e) = Env::new("pwhome") else { return };
+    let home2 = e.p("home2");
+    for d in ["home2", "home/proj", "home/.var/cli/x"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    let prof = e.p("profile.json");
+    let run = |dir: &str| {
+        e.cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .env("HOME", &home2)
+            .env("XDG_DATA_HOME", format!("{}/.local/share", home2))
+            .env("XDG_CONFIG_HOME", format!("{}/.config", home2))
+            .env("XDG_CACHE_HOME", format!("{}/.cache", home2))
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    };
+    let bind = |src: &str| json!([{ "src": e.p(src), "dest": "/srv/x", "mode": "rw" }]);
+    for (src, ok) in [
+        ("home", false),
+        ("home/.var", false),
+        ("home/.var/app", false),
+        ("home/Documents", true),
+    ] {
+        e.profile(|v| v["permissions"]["extraBinds"] = bind(src));
+        let o = run(&home2);
+        if ok {
+            assert!(o.status.success(), "{}: {}", src, stderr(&o));
+        } else {
+            refused(&o, 125, "never bound", src);
+        }
+    }
+    for (src, why) in [
+        ("home", Some("your home directory")),
+        ("home/.var/cli/x", Some("sandbox data")),
+        ("home/Documents", None),
+    ] {
+        e.cli_profile(|v| v["cli"]["binds"] = bind(src));
+        let o = run(&e.p("home/proj"));
+        match why {
+            Some(why) => refused(&o, 125, why, src),
+            None => assert!(o.status.success(), "{}: {}", src, stderr(&o)),
+        }
+    }
+    e.cli_profile(|_| {});
+    refused(&run(&e.home()), 125, "refusing project root", "the passwd home");
+    refused(&run(&e.p("home/.var/cli/x")), 125, "sandbox data", "its sandbox data");
 }
 
 /// A cli project root at, in or above a directory every sandbox hides
@@ -1721,4 +2152,54 @@ fn cli_binds_through_project_links_are_refused() {
     symlink("shared", e.p("home/link")).unwrap();
     let o = run("~/link");
     assert!(o.status.success(), "{}", stderr(&o));
+}
+
+/// Each protected path is an open file until bwrap has mounted it. A launch
+/// can need more of them than the soft limit allows. bwrap, and so the app,
+/// still gets the limit that the launch was started with, and numbers below
+/// it for its own files.
+#[test]
+fn many_protected_paths_leave_the_app_its_file_limit() {
+    use std::os::unix::process::CommandExt;
+    const LIMIT: libc::rlim_t = 128;
+    let Some(e) = Env::new("file-limit") else { return };
+    for i in 0..30 {
+        e.put(&format!("home/src/r{}/.git/config", i), "[core]\n");
+    }
+    // in place of bwrap: opens a file, as bwrap does, and shows its limits
+    let stub = e.p("bwrap");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nwhile read -r l; do echo \"$l\"; done < /proc/self/limits\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    e.cli_profile(|v| {
+        v["options"]["systemdScope"] = json!(false);
+        v["tools"]["bwrap"] = json!(stub);
+        v["cli"]["binds"] = ["/srv/x", "/srv/y", "/srv/z"]
+            .iter()
+            .map(|d| json!({ "src": "~/src", "dest": d, "mode": "rw" }))
+            .collect();
+    });
+    let mut c = e.cmd(&["--profile", &e.p("profile.json")]);
+    c.current_dir(e.p("home/src"));
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        c.pre_exec(|| {
+            let mut l: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut l);
+            l.rlim_cur = LIMIT;
+            match libc::setrlimit(libc::RLIMIT_NOFILE, &l) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    };
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+    let limits = String::from_utf8_lossy(&o.stdout).into_owned();
+    let line = limits.lines().find(|l| l.starts_with("Max open files"));
+    let soft = line.and_then(|l| l.split_whitespace().nth(3));
+    assert_eq!(soft, Some("128"), "{}", limits);
 }
