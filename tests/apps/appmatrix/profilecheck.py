@@ -309,6 +309,15 @@ def identity_replacements(d: dict[str, list[str]], group: dict[str, Any]) -> Non
     d["wider"] = keep
 
 
+def flathub_dconf(db_path: str, app_id: str, arch: str) -> dict[str, Any]:
+    """The dconf paths of a Flathub entry. The manifest's `flathub` leaves
+    them out (FLATHUB_KEYS in launcher/src/permdiff.rs)."""
+    with open(db_path, encoding="utf-8") as f:
+        entry = json.load(f).get(app_id) or {}
+    override = (entry.get("archOverrides") or {}).get(arch) or {}
+    return (override["dconf"] if "dconf" in override else entry.get("dconf")) or {}
+
+
 def flathub_comparison(
     wrapper: str, app_id: str, launcher: str, db_path: str, arch: str, run: Run
 ) -> tuple[dict[str, list[str]] | None, str, dict[str, Any] | None]:
@@ -344,7 +353,14 @@ def flathub_comparison(
             return None, f"the manifest has no Flathub permissions for {app_id}", None
         mine = {**entry}
         mine.pop("flathub")
-        theirs = {**mine, "permissions": entry["flathub"]}
+        try:
+            dconf = flathub_dconf(db_path, app_id, arch)
+        except (OSError, ValueError) as e:
+            return None, f"unreadable Flathub database ({e.__class__.__name__})", None
+        theirs = {
+            **mine,
+            "permissions": {**entry["flathub"], **({"dconf": dconf} if dconf else {})},
+        }
         for path, e in ((new, mine), (old, theirs)):
             with open(path, "w", encoding="utf-8") as f:
                 json.dump({**manifest, "apps": {app_id: e}}, f)
