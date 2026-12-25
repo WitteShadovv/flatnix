@@ -568,6 +568,9 @@ let
       printf '[Desktop Entry]\nType=Service\nActions=x\n[Desktop Action x]\nName=X\nExec=%s/bin/extra %%F\n' $out > $out/share/kio/servicemenus/extra.desktop
       printf '{"name":"x","path":"%s/bin/extra","type":"stdio"}' $out > $out/lib/mozilla/native-messaging-hosts/x.json
       printf '{"name":"y","path":"%s/libexec/host","type":"stdio"}' $out > $out/lib/mozilla/native-messaging-hosts/y.json
+      printf '{"name":"z","path":"${pkgs.runtimeShell}","type":"stdio"}' > $out/lib/mozilla/native-messaging-hosts/z.json
+      mkdir -p $out/lib/systemd/system-{generators,shutdown,sleep}
+      for d in $out/lib/systemd/system-*; do ln -s ${payload} $d/hook; done
       printf '[Thumbnailer Entry]\nExec=%s/bin/extra -t %%i %%o\nMimeType=x/y;\n' $out > $out/share/thumbnailers/extra.thumbnailer
       printf '[Thumbnailer Entry]\nExec=extra -t %%i %%o\nMimeType=x/z;\n' > $out/share/thumbnailers/bare.thumbnailer
       printf '[Plugin]\nExec=%s/bin/extra --plugin\n' $out > $out/share/foo/plugin.conf
@@ -4544,7 +4547,32 @@ let
         "share/thumbnailers/bare.thumbnailer"
         "share/foo/plugin.conf"
         "lib/mozilla/native-messaging-hosts/y.json"
+        "lib/mozilla/native-messaging-hosts/z.json"
+        "lib/systemd/system-generators"
+        "lib/systemd/system-shutdown"
+        "lib/systemd/system-sleep"
       ];
+      manifest.leftOut =
+        map
+          (d: {
+            file = "lib/${d}";
+            reason = "a browser would start its program outside the sandbox";
+          })
+          [
+            "mozilla/native-messaging-hosts/y.json"
+            "mozilla/native-messaging-hosts/z.json"
+          ]
+        ++
+          map
+            (d: {
+              file = "lib/systemd/system-${d}/hook";
+              reason = "systemd would run it as root on its own";
+            })
+            [
+              "generators"
+              "shutdown"
+              "sleep"
+            ];
       fileContains = {
         "share/kio/servicemenus/extra.desktop" = "--file-forwarding -- ${fakeExtra}/bin/extra @@ %F @@";
         "lib/mozilla/native-messaging-hosts/x.json" = "/bin/extra\"";
@@ -4811,9 +4839,9 @@ let
         "lib/systemd/system/unused.service"
         "share/xsessions/unused.desktop"
       ];
-      buildFindings = [
-        "lib/systemd/system/unused.service: ExecStart starts '${pkgs.coreutils}/bin/true' outside the sandbox, and no list names it"
-      ];
+      # it stays for the system's owner, and the report lists it
+      manifest.systemUnits = [ "lib/systemd/system/unused.service" ];
+      mustExist = [ "lib/systemd/system/unused.service" ];
     };
 
     # Another app's desktop ID without its program gets neither its identity nor

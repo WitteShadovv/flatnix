@@ -234,6 +234,15 @@ app with two tray icons also needs `-2-2`. Do not grant
 `--own-name=org.freedesktop.*`. It covers the portals, the notification
 service and systemd.
 
+### A browser extension no longer finds its program
+
+An extension can talk to a program through a native messaging host. If the
+host's file comes from a sandboxed package and starts a program that is not the
+app, the wrapper leaves it out. The report says
+`NOTE: left out of the wrapper: native messaging hosts ...`. Install the host's
+package on its own
+([security-tradeoffs.md 5.8](security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package)).
+
 ### An app cannot reach a service it links
 
 Some apps use a desktop service that comes from a library they link. An

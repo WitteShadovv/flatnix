@@ -95,20 +95,35 @@ SPAWN_ACCESS = ("none", "sandbox", "all")
 STORE = "/nix/store"
 SELF = "SELF"
 SYNTH = "SYNTH"
-SYSTEM_MARKERS = [
-    "share/wayland-sessions",
-    "share/xsessions",
-    "share/xdg-desktop-portal/portals",
-    "share/dbus-1/system-services",
-    "share/polkit-1/actions",
-    "lib/systemd/system",
-]
 # Every directory of a package that the user manager searches for units
 # (NixOS links share/systemd/user and etc/xdg/systemd/user of every profile).
 UNIT_DIRS = ["lib/systemd/user", "share/systemd/user", "etc/xdg/systemd/user"]
 # <unit>.wants/ etc. inside a package unit dir enable units without any
 # user action (the user manager follows them at login).
 UNIT_DEP_DIR_SUFFIXES = (".wants", ".requires", ".upholds")
+# Units of the system manager. NixOS takes them from systemd.packages. The
+# launcher runs in a user's session, so they cannot go through it
+# (plan_system_files, security-tradeoffs.md 5.8).
+SYSTEM_UNIT_DIR = "lib/systemd/system"
+SYSTEM_MARKERS = [
+    "share/wayland-sessions",
+    "share/xsessions",
+    "share/xdg-desktop-portal/portals",
+    "share/dbus-1/system-services",
+    "share/polkit-1/actions",
+    SYSTEM_UNIT_DIR,
+]
+# Programs that the system manager runs as root without being asked. They are
+# in HOST_LOADED_TREES too, which removes them.
+SYSTEM_HOOK_DIRS = (
+    "lib/systemd/system-generators",
+    "lib/systemd/system-environment-generators",
+    "lib/systemd/system-sleep",
+    "lib/systemd/system-shutdown",
+)
+# Browsers read manifests of programs that extensions may start from
+# lib/<x>/native-messaging-hosts (and one directory deeper).
+NATIVE_HOSTS_DIR = "native-messaging-hosts"
 # Commands a sandboxed group's unit may keep unwrapped: host programs that
 # cannot run app code (absolute host paths or bare names; never store paths,
 # whose names a package chooses).
@@ -120,7 +135,7 @@ UNIT_WHITESPACE = " \t\n\r"
 # Code that unsandboxed host programs load or source from every profile:
 # shell start-up and completion scripts, toolkit/media/audio plugin
 # directories, desktop-shell extensions, PKCS#11 modules, input-method
-# components, systemd user generators, Vulkan layers and drivers (the
+# components, systemd generators and hooks, Vulkan layers and drivers (the
 # Vulkan loader reads their manifests from XDG_DATA_DIRS and
 # XDG_CONFIG_DIRS and loads the library they name into every Vulkan
 # program), the same for OpenXR API layers, KWin scripts and effects,
@@ -166,6 +181,7 @@ HOST_LOADED_TREES = (
     "share/ibus/component",
     "lib/systemd/user-generators",
     "lib/systemd/user-environment-generators",
+    *SYSTEM_HOOK_DIRS,
     "lib/environment.d",
     "share/environment.d",
     "share/vulkan/implicit_layer.d",
@@ -1209,8 +1225,20 @@ def unit_template_of(name):
     return m.group(1) + "@" + m.group(2) if m else None
 
 
+def unit_named(name, names):
+    """`name` (or its template) is one of the units `names`: a drop-in
+    directory `<name>.d` applies to no other unit."""
+    if "." not in name or name.rsplit(".", 1)[0].endswith("-"):
+        # a prefix drop-in directory (foo-.service.d) also applies to
+        # every unit foo-*.service of the host; a type one (service.d)
+        # to every service
+        return False
+    return name in names or unit_template_of(name) in names
+
+
 class Item:
-    """A file found in the package (desktop, autostart, service, unit, bin, metainfo)."""
+    """A file found in the package (desktop, autostart, service, unit, bin,
+    metainfo, sysunit, syshook, nativehost)."""
 
     def __init__(self, kind, output, rel, root):
         self.kind = kind
@@ -1361,6 +1389,12 @@ class Plan:
         self.groups = []
         self.items = []
         self.unwrapped_bins = []
+        self.unwrapped_members = {}
+        # system units that stay in the wrapper and run outside the sandbox,
+        # and files that systemd or a browser would start there and that are
+        # left out: [(Item, reason)] (classify_system_files)
+        self.system_units = []
+        self.left_out = []
         self.dropped_propagated = []
         self.writes = {}  # output -> list of (rel, content|None for symlink-keep, mode)
         self.removes = {}
@@ -1580,6 +1614,7 @@ class Plan:
                     and not os.path.isdir(p)
                 ):
                     self.items.append(Item("launchfile", o, rel, root))
+            self.scan_system_files(o, unit_dirs)
             for md in ("share/metainfo", "share/appdata"):
                 for fn in self._listdir(os.path.join(root, md)):
                     if fn.endswith(".xml"):
@@ -1609,6 +1644,22 @@ class Plan:
                     self.markers.setdefault(ow, []).append(m)
         for it in self.items:
             it.owner = self.owner_of(it.path)
+
+    def scan_system_files(self, o, unit_dirs):
+        """What the system manager and browsers start from lib/, at any depth
+        and through links. `unit_dirs`: the places of the user units, which
+        a link may give another name."""
+        root = self.orig[o]
+        dirs = [("syshook", d) for d in SYSTEM_HOOK_DIRS]
+        if self.out_place(o, SYSTEM_UNIT_DIR) not in unit_dirs:
+            dirs.append(("sysunit", SYSTEM_UNIT_DIR))
+        lib = [f"lib/{a}" for a in self._listdir(os.path.join(root, "lib"))]
+        lib += [f"{a}/{b}" for a in lib for b in self._listdir(os.path.join(root, a))]
+        dirs += [("nativehost", f"{a}/{NATIVE_HOSTS_DIR}") for a in lib]
+        for kind, d in dirs:
+            for p in _walk_tree(os.path.join(root, d)):
+                if not os.path.isdir(p):
+                    self.items.append(Item(kind, o, os.path.relpath(p, root), root))
 
     def out_place(self, o, rel, last=True):
         """Where `rel` of output `o` leads in the finished output, as a path
@@ -1938,7 +1989,8 @@ class Plan:
                         )
             elif it.kind == "unit":
                 try:
-                    with open(it.path, encoding="utf-8", errors="surrogateescape") as f:
+                    # newline="": a "\r" counts as a change (rewrite_unit)
+                    with open(it.path, encoding="utf-8", errors="surrogateescape", newline="") as f:
                         it.text = f.read()
                 except OSError:
                     it.text = ""
@@ -2193,6 +2245,8 @@ class Plan:
             reasons = sorted({g.passthrough for g in self.groups}) or ["no-gui-entry"]
             return self._passthrough(reasons[0])
         self.decision = "wrapped"
+        self.unwrapped_members = self.find_unwrapped_members()
+        self.classify_system_files()
         self.detect_chromium()
         for g in live:
             if g.res and g.res["method"] in UNKNOWN_METHODS and self.policy == "strict":
@@ -2201,6 +2255,94 @@ class Plan:
                     " profile applies (no network, no bus names, no host files)"
                 )
         return self
+
+    def classify_system_files(self):
+        """What happens to the files of scan_system_files that sandboxed
+        groups own (an unclaimed owner's count as the package's own).
+
+        - A system unit cannot start through the launcher. The owner of the
+          system may have the package in systemd.packages for its service, so
+          a unit stays as it is and the report lists it. It is left out if it
+          starts a sandboxed program (extraPackagesToWrap, or the package
+          would be a system component), if it cannot be read, and if it acts
+          on units that the package does not ship or enables one, as for user
+          units.
+        - What systemd runs as root on its own is left out.
+        - A native messaging host is left out unless it can be pointed at a
+          launch script."""
+        units = []
+        for it in self.items:
+            if it.kind not in ("sysunit", "syshook", "nativehost"):
+                continue
+            it.group = self._sandboxed_owner_group(it.owner or SELF)
+            if it.group is None:
+                continue
+            if it.kind == "syshook":
+                self.left_out.append((it, "systemd would run it as root on its own"))
+            elif it.kind == "nativehost":
+                if self.native_host(it) is None:
+                    why = "a browser would start its program outside the sandbox"
+                    self.left_out.append((it, why))
+            else:
+                units.append(it)
+        names = set()  # of the units that stay
+        # drop-ins last, they follow their unit
+        for it in sorted(units, key=lambda x: "/" in x.rel[len(SYSTEM_UNIT_DIR) + 1 :]):
+            d, _sep, rest = it.rel[len(SYSTEM_UNIT_DIR) + 1 :].partition("/")
+            it.text = None
+            if os.path.isfile(it.path):
+                with open(it.path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+                    it.text = f.read()
+            if it.text is None:
+                why = "it cannot be read"
+            elif rest and d.endswith(UNIT_DEP_DIR_SUFFIXES):
+                why = "unit auto-enablement link removed"
+            elif rest and d.endswith(".d") and not unit_named(d[:-2], names):
+                why = f"drop-in for {d[:-2]}, which is not a unit that stays in the wrapper"
+            elif self._starts_sandboxed(it.text):
+                why = "it would start a sandboxed program outside the sandbox"
+            else:
+                if not rest:
+                    names.add(d)
+                self.system_units.append(it)
+                continue
+            self.left_out.append((it, why))
+
+    def _starts_sandboxed(self, text):
+        """True if a command of unit file `text` is a program of a sandboxed
+        group, or names one of its store paths."""
+        live = [g for g in self.groups if not g.passthrough]
+        roots = set().union(*(self.group_roots(g) for g in live))
+        bins = {b.name for g in live for b in g.bins}
+        for line in unit_lines(text):
+            k, _eq, v = line.partition("=")
+            if k.strip(UNIT_WHITESPACE) not in EXEC_KEYS:
+                continue
+            if mentions(v, roots):
+                return True
+            try:
+                progs = [words[0] for words in unit_commands(v)]
+            except BuildError:
+                progs = v.split()
+            for prog in progs:
+                prog = prog.replace('"', "").replace("'", "")
+                prog = prog[len(unit_exec_prefix(prog)) :]
+                if prog in bins or "\\" in prog:  # an escape can spell any name
+                    return True
+        return False
+
+    def find_unwrapped_members(self):
+        """{store path: reason} of the packages in this one that stay
+        unsandboxed as a whole. Only a link leads to another package."""
+        owners = set()
+        for o in self.oti:
+            for tree in (*OUTSIDE_LINK_TREES, "libexec"):
+                top = os.path.join(self.orig[o], tree)
+                links = [p for p in (top, *_walk_tree(top)) if os.path.islink(p)]
+                owners.update(self.owner_of(p) for p in links)
+        passed = {o: g.passthrough for g in self.groups if g.passthrough for o in g.owners}
+        found = {o: self.owner_excluded(o) or passed.get(o) for o in owners - {None, SELF}}
+        return {o: why for o, why in sorted(found.items()) if why}
 
     def rehome_launchfiles(self):
         """classify attributes a launch file to the group whose program one
@@ -4903,6 +5045,7 @@ class Plan:
         self.plan_exports()
         self.plan_unit_dep_links()
         self.plan_unit_dropin_aliases()
+        self.plan_system_files()
         self.plan_host_loaded()
         self.plan_export_allowlist()
         self.sweep()
@@ -5079,6 +5222,9 @@ class Plan:
         started = 0
         removed = []
         for grp in kf.group_names():
+            # a bare name may be a host program, a path is the package's
+            if "/" in (kf.get(grp, "TryExec") or ""):
+                self.rewrite_tryexec(g, it, kf, grp)
             if grp == main:
                 if not spec["main_exec"]:
                     continue
@@ -5098,9 +5244,6 @@ class Plan:
                 removed.append(grp)
                 continue
             kf.set(grp, "Exec", join_exec(self.launcher_argv(g, argv)))
-            te = kf.get(grp, "TryExec")
-            if te is not None and (mentions(te, roots) or store_root(te.strip()) in roots):
-                kf.remove(grp, "TryExec")
             started += 1
         for grp in removed:
             kf.remove_group(grp)
@@ -5124,6 +5267,21 @@ class Plan:
                 raise BuildError(f"[{grp}] Exec does not start the launcher after rewriting")
         return kf
 
+    def rewrite_tryexec(self, g, it, kf, grp):
+        """TryExec= of `grp` names the wrapper's program, or is removed."""
+        te = kf.get(grp, "TryExec")
+        if te is None:
+            return
+        wb = (
+            self.wrapper_bin(g, it.output, os.path.basename(te))
+            if ("/" not in te or self._is_group_bin_path(g, te))
+            else None
+        )
+        if wb:
+            kf.set(grp, "TryExec", wb)
+        else:
+            kf.remove(grp, "TryExec")
+
     def rewrite_desktop(self, g, it, exported_names):
         # Flatpak's key allowlist first (architecture.md 5.4.1); TryExec is
         # set to the wrapper below or removed
@@ -5140,18 +5298,7 @@ class Plan:
                 continue
             new = self.launcher_argv(g, parse_exec(ex))
             kf.set(grp, "Exec", join_exec(new))
-        te = kf.get(de, "TryExec")
-        if te is not None:
-            name = os.path.basename(te)
-            wb = (
-                self.wrapper_bin(g, it.output, name)
-                if ("/" not in te or self._is_group_bin_path(g, te))
-                else None
-            )
-            if wb:
-                kf.set(de, "TryExec", wb)
-            else:
-                kf.remove(de, "TryExec")
+        self.rewrite_tryexec(g, it, kf, de)
         if kf.get_bool(de, "DBusActivatable"):
             stem = it.desktop_id[:-8] if it.desktop_id.endswith(".desktop") else it.desktop_id
             if stem not in exported_names:
@@ -5465,20 +5612,14 @@ class Plan:
             self._export_note(g, o, rel, notes)
 
     def _is_group_bin_path(self, g, path):
-        for it in g.bins:
-            if path in (it.path, g.binaries.get(it.name)):
-                return True
-        return False
+        """`path` is one of the group's programs, by any path that leads to it
+        (a joined package holds links to its members' programs)."""
+        real = os.path.realpath(path) if path.startswith("/") else None
+        return any(real == it.real for it in g.bins)
 
     def _unit_of_group(self, g, name):
         """`name` (or its template) is one of the group's own units."""
-        names = {u.name for u in g.units if u.dropin_of is None}
-        if "." not in name or name.rsplit(".", 1)[0].endswith("-"):
-            # a prefix drop-in directory (foo-.service.d) also applies to
-            # every unit foo-*.service of the host; a type one (service.d)
-            # to every service
-            return False
-        return name in names or unit_template_of(name) in names
+        return unit_named(name, {u.name for u in g.units if u.dropin_of is None})
 
     def _unit_command(self, g, words, bin_names, roots):
         """One command of a unit's Exec*= line (its raw words, unit_commands)
@@ -5742,6 +5883,37 @@ class Plan:
                     text = f.read()
             if text is None or not self._unit_launched(text, None if ours else g):
                 yield rel, g
+
+    def plan_system_files(self):
+        """Write what classify_system_files decided."""
+        for it in self.system_units:
+            if self.out_place(it.output, it.rel) != self.out_place(it.output, it.rel, last=False):
+                # a link to a file of the wrapper that may go away
+                self.add_write(it.output, it.rel, it.text)
+            log(f"{it.rel}: a system unit, it runs outside the sandbox")
+        for it, why in self.left_out:
+            if it.kind == "syshook":
+                continue  # plan_host_loaded removes the directory
+            g = it.group
+            log(f"{it.rel}: removing it: {why}")
+            self.add_remove(it.output, it.rel)
+            kind = "systemd-unit" if it.kind == "sysunit" else "other"
+            g.dropped.append({"kind": kind, "value": it.rel, "reason": "removed: " + why})
+            self.swept.append(
+                {"output": it.output, "file": it.rel, "action": "removed", "appId": g.app_id}
+            )
+        out = {id(it) for it, _why in self.left_out}
+        for it in self.items:
+            if it.kind == "nativehost" and it.group is not None and id(it) not in out:
+                self.add_write(it.output, it.rel, self.native_host(it))
+                self.swept.append(
+                    {
+                        "output": it.output,
+                        "file": it.rel,
+                        "action": "rewritten",
+                        "appId": it.group.app_id,
+                    }
+                )
 
     def plan_host_loaded(self):
         """Remove HOST_LOADED_TREES (and lib/qt-*) of sandboxed groups."""
@@ -6124,19 +6296,33 @@ class Plan:
         g.dropped.append({"kind": "other", "value": rel, "reason": "removed: " + why})
         self.swept.append({"output": o, "file": rel, "action": "removed", "appId": g.app_id})
 
+    def native_host(self, it):
+        """The text of a native messaging host's manifest that starts the
+        launch script of a sandboxed group's program, or None."""
+        try:
+            with open(it.path, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError):
+            return None
+        for g in self.groups:
+            new = None if g.passthrough else self._rewrite_native_host(g, it.output, text)
+            if new is not None:
+                return new
+        return None
+
     def _rewrite_native_host(self, g, o, text):
         """Browser native-messaging host manifest: point "path" at the
         group's wrapper script (runs in the app's sandbox, stdio is kept)."""
         try:
             doc = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if not isinstance(doc, dict) or not isinstance(doc.get("path"), str):
             return None
         path = doc["path"]
         name = os.path.basename(path)
         wb = None
-        if name in g.binaries and (path in (g.binaries[name],) or self._is_group_bin_path(g, path)):
+        if self._is_group_bin_path(g, path):
             wb = self.wrapper_bin(g, o, name)
         if not wb:
             return None
@@ -6440,6 +6626,16 @@ class Plan:
             "reason": self.reason,
             "groups": groups,
             "unwrappedBins": self.unwrapped_bins,
+            # packages in this one that stay as they are, with every file
+            "unwrappedMembers": [
+                {"package": o, "reason": why} for o, why in self.unwrapped_members.items()
+            ],
+            # security-tradeoffs.md 5.8 (the report's CHECK and NOTE)
+            "systemUnits": sorted({it.rel for it in self.system_units}),
+            "leftOut": [
+                {"file": rel, "reason": why}
+                for rel, why in sorted({it.rel: why for it, why in self.left_out}.items())
+            ],
             "droppedPropagated": self.dropped_propagated,
             "swept": self.swept,
             "exports": self.exports,

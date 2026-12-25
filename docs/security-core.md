@@ -357,8 +357,9 @@ It assumes:
 - **The launcher and the profile are right.** The check does not read what a
   profile grants or what `flatnix-run` does with it.
 - **The builder's manifest is what the report shows.** Both come from the same
-  code. The lists are `unwrappedBins` and the groups with `passthrough` in
-  `report.json`. The check does not ask whether a package belongs on them.
+  code. The lists are `unwrappedBins`, `unwrappedMembers`, `systemUnits` and the
+  groups with `passthrough` in `report.json`. The check does not ask whether a
+  package or a unit belongs on them.
 - **It splits lines as the real readers do.** The rules were written after
   systemd, GLib, libdbus and KDE. No test compares them with those programs.
 - **Nothing else starts a program.** It does not look at udev rules, polkit

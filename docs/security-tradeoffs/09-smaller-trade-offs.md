@@ -80,7 +80,9 @@ The package then runs unsandboxed. Some entries name a narrower way.
     DSSI, VST, VST3, LXVST, CLAP)
   - Mozilla plugins and PKCS#11 modules, p11-kit modules
   - Nautilus and GNOME Shell extensions, IBus components
-  - systemd user generators and `environment.d`, Plasma `env` and `shutdown`
+  - systemd generators, sleep and shutdown hooks
+    ([5.8](05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package)),
+    `environment.d`, Plasma `env` and `shutdown`
     scripts
   - Vulkan layers and drivers
     (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,

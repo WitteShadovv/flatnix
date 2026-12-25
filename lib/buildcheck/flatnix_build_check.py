@@ -184,23 +184,26 @@ class Check:
         # file of that name in the package.
         self.profiles = {p for o in self.outs for p in self.written(o, ".profile.json")}
         self.roots = set(self.outs)
-        # What the report lists as unsandboxed: single programs and entries, and
-        # packages that are left alone as a whole (excluded, for example).
+        # What the report lists as unsandboxed: single programs, entries and
+        # system units, and packages that are left alone as a whole (excluded,
+        # for example).
         if manifest["decision"] not in ("wrapped", "passthrough"):
             raise ValueError(f"unknown decision {manifest['decision']!r}")
         self.whole = manifest["decision"] == "passthrough"
-        self.listed, self.listed_entries, self.listed_packages = set(), set(), set()
+        self.listed, self.listed_entries = set(), set()
+        self.listed_units = set(manifest["systemUnits"])
+        self.listed_packages = {m["package"] for m in manifest["unwrappedMembers"]}
         for b in manifest["unwrappedBins"]:
-            self.add_listed(b["bin"], not b["reason"].startswith("foreign-owner:"))
+            self.add_listed(b["bin"])
         for g in manifest["groups"]:
             if g.get("passthrough"):
                 for b in g["bins"]:
-                    self.add_listed("bin/" + b, False)
-                    self.add_listed("sbin/" + b, False)
+                    self.add_listed("bin/" + b)
+                    self.add_listed("sbin/" + b)
                 self.listed_entries.update(("applications", i) for i in g["desktopFiles"])
                 self.listed_entries.update(("autostart", i) for i in g["autostart"])
         originals = [os.path.realpath(o) for o in spec["package"]["outputs"].values()]
-        self.listed_packages -= {None, *(store_root(o) for o in originals)}
+        self.listed_packages -= {store_root(o) for o in originals}
         for o in (*self.outs, *self.listed_packages):
             for p in self.written(o, ".closure"):
                 self.roots.update(self.read(p).split())
@@ -213,14 +216,12 @@ class Check:
         paths = [f"{d}/{n}" for n in (os.listdir(d) if os.path.isdir(d) else ())]
         return [p for p in paths if p.endswith(suffix) and os.path.realpath(p) == p]
 
-    def add_listed(self, rel, whole_package):
+    def add_listed(self, rel):
         for o in self.outs:
             if os.path.exists(f"{o}/{rel}"):
                 real = os.path.realpath(f"{o}/{rel}")
                 self.listed.add(real)
                 self.roots.add(store_root(real))
-                if whole_package:
-                    self.listed_packages.add(store_root(real))
 
     @staticmethod
     def read(path):
@@ -352,7 +353,10 @@ class Check:
         if NATIVE_HOST.match(rel):
             self.check_native_host(path)
         elif m := SYSTEMD.match(rel):
-            if m[1] in ("user", "system"):
+            if rel in self.listed_units:
+                self.starts.append((self.where, "system unit", "unsandboxed, on the list"))
+                self.roots.add(store_root(os.path.realpath(path)))
+            elif m[1] in ("user", "system"):
                 self.check_unit(path)
             elif m[1].endswith("-generators") or m[1] in ("system-sleep", "system-shutdown"):
                 self.check_program(path)

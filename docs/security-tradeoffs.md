@@ -82,6 +82,7 @@ Each numbered section is a page of its own.
   - [5.5 Imperative installs and raw store paths bypass flatnix](security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)
   - [5.6 Package attributes that skip wrapping](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping)
   - [5.7 `flatnix run` sandboxes the program, not the evaluation](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation)
+  - [5.8 System units, boot hooks and browser hosts of a sandboxed package](security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package)
 - [6. Host exposure](security-tradeoffs/06-host-exposure.md#6-host-exposure)
   - [6.1 Host theming](security-tradeoffs/06-host-exposure.md#61-host-theming)
   - [6.2 `filesystems=host` and `host-root`](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)
@@ -151,6 +152,8 @@ Options are under `security.flatnix`.
 | packages that opt out (`passthru.flatnixSkip`) | honoured, with a warning | `exclude` (acknowledge), `extraPackagesToWrap` (sandbox) | [5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping) |
 | packages with the shape of a flatnix wrapper that this configuration did not make | passed through, with a `CHECK` | `exclude` (acknowledge), `extraPackagesToWrap` (wrap) | [5.6](security-tradeoffs/05-what-stays-unsandboxed.md#56-package-attributes-that-skip-wrapping) |
 | `flatnix run` for flake packages | off. When on, a strict profile and `org.flatnix.run.<pname>`. | `imperativeRun.enable`, `flatnix run --app-id` | [5.7](security-tradeoffs/05-what-stays-unsandboxed.md#57-flatnix-run-sandboxes-the-program-not-the-evaluation) |
+| system units of a sandboxed package | they run outside the sandbox, with a `CHECK`. Generators and boot hooks are left out. | none | [5.8](security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package) |
+| native messaging hosts of a sandboxed package that start another program | left out, with a `NOTE` | install the host's package on its own | [5.8](security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package) |
 | host theming | on | `hostTheming`, `apps.<name>.hostTheming` | [6.1](security-tradeoffs/06-host-exposure.md#61-host-theming) |
 | network control (private namespace through pasta) | off: the host's network namespace | `apps.<name>.network` | [6.5](security-tradeoffs/06-host-exposure.md#65-network-control-a-private-namespace-through-pasta) |
 | loopback services of the host, for apps with the network (CUPS on `localhost:631`, local databases, development servers) | reachable, as under Flatpak | `apps.<name>.network = "no-loopback"`, `--unshare=network` | [6.6](security-tradeoffs/06-host-exposure.md#66-apps-with-the-network-reach-services-on-the-hosts-loopback) |

@@ -27,7 +27,8 @@ from flatnix_mkprofile import cli as builder  # noqa: E402
 from flatnix_mkprofile import wrap as W  # noqa: E402
 
 UNITS = ("lib/systemd/user", "share/systemd/user", "etc/xdg/systemd/user")
-SEEDS = range(60)
+SYSTEM = "lib/systemd/system"
+SEEDS = range(80)
 
 
 class Build(unittest.TestCase):
@@ -319,7 +320,7 @@ class ChangedOutput(Build):
             ("ExecStart", cannot),
             (f"ExecStart={run}\nEnvironment=LD_PRELOAD=/x", "applies to the launcher"),
         ):
-            for d in (*UNITS, "lib/systemd/system"):
+            for d in (*UNITS, SYSTEM):
                 for rel in (f"{d}/b.service", f"{d}/b.service.d/x.conf"):
                     self.reports(rel, f"[Service]\n{text}\n", want)
         self.reports("lib/systemd/user/b.service", "ExecStart=evil\n", cannot)
@@ -423,11 +424,12 @@ class BuilderOutput(Build):
         self.assertEqual(self.check(), [])
         self.assertIn(("bin/tool", "program", "unsandboxed, on the list"), self.starts)
         self.assertEqual([b["bin"] for b in self.manifest["unwrappedBins"]], ["bin/tool"])
+        self.assertEqual([m["package"] for m in self.manifest["unwrappedMembers"]], [self.tool])
         # one listed program does not stand for its whole package
         entry = self.out + "/share/applications/b.desktop"
         self.put(entry, f"[Desktop Entry]\nExec={self.tool}/bin/tool\n")
         self.assertEqual(self.check(), [])
-        self.manifest["unwrappedBins"][0]["reason"] = "foreign-owner:" + self.tool
+        self.manifest["unwrappedMembers"] = []
         found = self.check()
         self.assertEqual([f.split(":")[0] for f in found], ["share/systemd/user/t.service"])
         os.unlink(entry)
@@ -435,6 +437,18 @@ class BuilderOutput(Build):
         found = self.check()
         for rel in ("bin/tool", "share/systemd/user/t.service"):
             self.assertTrue(any(f.startswith(rel) and "outside" in f for f in found), found)
+
+    def test_system_units_on_the_list(self):
+        """A system unit that does not start the app stays and is listed. Each
+        of the others is a finding."""
+        for name in ("u", "v"):
+            self.put(f"{self.pkg}/{SYSTEM}/{name}.service", "[Service]\nExecStart=/bin/sh\n")
+        self.build()
+        self.assertEqual(self.check(), [])
+        rel = SYSTEM + "/v.service"
+        self.assertIn((rel, "system unit", "unsandboxed, on the list"), self.starts)
+        self.manifest["systemUnits"].remove(rel)
+        self.assertEqual([f.split(":")[0] for f in self.check()], [rel])
 
     def test_a_package_left_alone(self):
         os.unlink(self.pkg + "/share/applications/org.example.App.desktop")
@@ -488,32 +502,41 @@ class BuilderOutput(Build):
         text = f"[D-BUS Service]\nName={name}\nExec={self.words(r)}\n"
         return text + r.choice(["", "SystemdService=u0.service\n", "SystemdService=no.service\n"])
 
+    def host(self, r):
+        """A native messaging host's manifest."""
+        own = self.pkg + "/bin/app"
+        path = r.choice([own, own, self.pkg + "/lib/x", self.dep + "/bin/x", "/bin/sh", "app"])
+        text = json.dumps({"name": "h", "path": path})
+        return r.choice([text, text, text.replace("/", "\\/"), text + "\0", "{", "{}"])
+
     def random_package(self, r):
         """Launch files of every kind, some as links, in one package."""
         self.fresh()
         files = [("bin/helper", "#!/bin/sh\n")]
         for i in range(r.randrange(4)):
-            d = r.choice([*UNITS, UNITS[0], "lib/systemd/system-x"])
+            d = r.choice([*UNITS, UNITS[0], SYSTEM, SYSTEM])
             files.append((f"{d}/u{i}.service", self.unit(r)))
             files.append((f"{d}/{r.choice(['u0', 'u1', 'dbus'])}.service.d/x.conf", self.unit(r)))
+            if r.random() < 0.3:
+                files.append((f"{d}/dbus.service.{r.choice(['wants', 'requires'])}/u.service", ""))
         for i in range(r.randrange(3)):
             files.append(
                 (f"share/applications/{r.choice(['', 'kde/'])}e{i}.desktop", self.entry(r))
             )
             files.append((f"etc/xdg/autostart/a{i}.desktop", self.entry(r)))
             files.append((f"share/dbus-1/services/s{i}.service", self.service(r)))
-        host = json.dumps({"path": r.choice([self.pkg + "/bin/app", self.pkg + "/lib/x"])})
         extra = [
-            ("lib/mozilla/native-messaging-hosts/h.json", host),
-            ("etc/chromium/native-messaging-hosts/h.json", host),
+            (f"{d}/native-messaging-hosts/h.json", self.host(r))
+            for d in ("lib/mozilla", "lib/a/b", "etc/chromium")
+        ]
+        extra += [
+            (f"lib/systemd/{d}/g", "#!/bin/sh\n")
+            for d in ("system-generators", "system-sleep", "system-shutdown", "user-generators")
+        ]
+        extra += [
             ("share/thumbnailers/t.thumbnailer", f"[Thumbnailer Entry]\nExec={self.words(r)}\n"),
-            # the builder leaves a TryExec there, which nothing runs
-            (
-                "share/kio/servicemenus/m.desktop",
-                self.entry(r).replace(f"TryExec={self.pkg}/bin/app\n", ""),
-            ),
+            ("share/kio/servicemenus/m.desktop", self.entry(r)),
             ("share/applications/mimeapps.list", "[Default Applications]\na/b=x.desktop\n"),
-            ("lib/systemd/user-generators/g", "#!/bin/sh\n"),
             ("libexec/helper", "#!/bin/sh\n"),
         ]
         files += r.sample(extra, r.randrange(len(extra)))
@@ -524,7 +547,7 @@ class BuilderOutput(Build):
                 self.put(f"{self.pkg}/{rel}", text, mode)
                 continue
             root = {"dep": self.dep, "tool": self.tool}.get(how, self.pkg)
-            if how == "tool":  # the list names a package by its programs
+            if how == "tool" and r.random() < 0.5:
                 self.link(self.pkg + "/bin/tool", self.tool + "/bin/tool")
             real = self.put(f"{root}/lib/edge/{rel}", text, mode)
             if how == "relative":
@@ -544,14 +567,24 @@ class BuilderOutput(Build):
         for seed in SEEDS:
             r = random.Random(seed)
             self.random_package(r)
-            self.build()
+            # without `force` a system unit that starts the app leaves the
+            # whole package alone
+            if self.build(force=r.random() < 0.7)["decision"] == "passthrough":
+                self.assertTrue(self.manifest["reason"].startswith("system-component"))
+                self.assertEqual(self.check(), [], f"seed {seed}")
+                continue
             found = self.check()
             self.assertEqual(found, [], f"seed {seed}")
             kinds.update((w.split("/")[0], v) for w, _what, v in self.starts)
+            kinds.update((what, v) for _w, what, v in self.starts)
+            kinds.update(("left out", x["file"]) for x in self.manifest["leftOut"])
             self.mutate(r, seed)
         # the packages had something to check in every place
         for top in ("bin", "etc", "lib", "share"):
             self.assertIn((top, "sandboxed"), kinds)
+        self.assertIn(("system unit", "unsandboxed, on the list"), kinds)
+        for rel in ("mozilla/native-messaging-hosts/h.json", "systemd/system-sleep/g"):
+            self.assertIn(("left out", "lib/" + rel), kinds)
 
     def mutate(self, r, seed):
         """Undo one step of the builder in each launch file, one at a time:
@@ -560,6 +593,8 @@ class BuilderOutput(Build):
             for path in (os.path.join(d, n) for n in names):
                 if os.path.islink(path) or "/share/flatnix/" in path or "/nix-support/" in path:
                     continue
+                if os.path.relpath(path, self.out) in self.manifest["systemUnits"]:
+                    continue  # on the list, whatever it starts
                 with open(path, encoding="utf-8") as f:
                     text = f.read()
                 changes = [
