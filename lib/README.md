@@ -35,6 +35,7 @@ only python3.
 |---|---|
 | `context.py` | a port of Flatpak's permission code (`flatpak-context.c` and `flatpak-usb.c` at 7f83d9ed): finish-args parsing, metadata loading, layer merge and serialisation. The unit tests include Flatpak's own permission test vectors |
 | `appid.py` | app ID resolution against the Flathub database (architecture.md 5.2) |
+| `untrusted.py` | reads, resolves and prints files, names and strings from packages, whatever bytes they hold |
 | `keyfile.py` | a GKeyFile-compatible editor that keeps comments, order and translations, and Exec parsing and quoting (`g_shell_parse_argv` rules) |
 | `wrap.py` | classification, grouping, permission merge, profiles, closures, rewriting, output mirroring (`cp -rs` semantics) |
 | `component.py` | desktop-component detection (architecture.md 5.1.1) |

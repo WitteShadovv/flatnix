@@ -512,6 +512,10 @@ the fields of each entry.
   boot hooks and browser hosts. The report has a line for it, such as
   `CHECK: foo-1.0 stays UNSANDBOXED (system-component:lib/systemd/system)`, and
   names these files. For your own `exclude` or `enable = false` it is a `NOTE`.
+
+  A member can also be a flatnix wrapper itself. Its programs and browser hosts
+  start in its own sandbox. Its system units do not, so the report lists them
+  as `CHECK: systemd can start these files of the flatnix wrapper`.
 - **Why.** The launcher needs a user's session. A system service has none, so
   a system unit cannot start through it. If you put a package into
   `systemd.packages` for its service, that service should keep working. A
@@ -533,8 +537,8 @@ the fields of each entry.
   `systemd.packages`. It does not read `system-sleep` and
   `system-environment-generators` from packages. flatnix leaves them out too, in
   case your configuration links them.
-- **How to decide.** Look for `system units`, `left out of the wrapper` and
-  `stays UNSANDBOXED` in the report. To accept a member that is a system
+- **How to decide.** Look for `system units`, `left out of the wrapper`,
+  `systemd can start` and `stays UNSANDBOXED` in the report. To accept a member that is a system
   component, list it in `exclude`. If you need a generator, take it from the
   original package. The app stays sandboxed:
 

@@ -60,15 +60,15 @@ numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 30 | about 16,000 |
+| Launcher | 30 | about 16,400 |
 | D-Bus proxy | 3 | about 1,700 |
 | Spawn and shim | 16 | about 4,200 |
 | Seccomp | 3 | about 900 |
-| Builder | 13 | about 10,100 |
+| Builder | 14 | about 11,100 |
 | Curated data | 6 | about 900 |
 | Module guards | 8 | about 5,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 82 | about 42,100 |
+| **Total** | 83 | about 42,400 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -219,6 +219,7 @@ starts nothing on the host except the app's own wrapper.
 | `lib/mkprofile/flatnix_mkprofile/narrowing.py` | which broad Flathub grants `strictness = "narrowed"` replaces (off by default) |
 | `lib/mkprofile/flatnix_mkprofile/exports.py` | the export rules for desktop files, D-Bus services, units and other launch points |
 | `lib/mkprofile/flatnix_mkprofile/keyfile.py` | how the exported key files are read and rewritten |
+| `lib/mkprofile/flatnix_mkprofile/untrusted.py` | how files, file names and strings from a package are read, resolved and printed, whatever bytes they hold |
 | `lib/mkprofile/flatnix_mkprofile/component.py` | desktop-component detection, which leaves a package unsandboxed |
 | `lib/mkprofile/flatnix_mkprofile/engine.py` | Chromium, Electron and Gecko detection, which sets the Chromium sandbox handling |
 | `lib/mkprofile/flatnix_mkprofile/wrapcli.py` | a CLI sandbox's profile and the build-time refusal of its binds |

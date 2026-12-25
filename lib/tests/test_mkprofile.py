@@ -10214,6 +10214,7 @@ class ExportPlan(unittest.TestCase):
         p.self_roots = {self.pkg}
         p.oti = ["out"]
         p.orig = p.given = {"out": self.pkg}
+        p.link_dirs = {}
         p.markers, p.components, p.excludes = {}, {}, {}
         p.user_excludes = set()
         p._verified = {(self.other,): (False, set())}
@@ -11440,6 +11441,11 @@ class SystemFiles(OnePackage):
             "sh.json": self.host("/bin/sh"),
             "escaped.json": self.host(own).replace("/", "\\/") + "\n",
             "nul.json": self.host(helper) + "\0",
+            "nul-path.json": self.host("/x\0"),
+            "nul-own.json": self.host(own + "\0"),
+            "surrogate.json": self.host("/x\ud800"),
+            "number.json": '{"path": %s}' % ("9" * 5000),
+            "deep.json": '{"path":' * 100_000,
             "big.json": self.host(helper, description="x" * W.SWEEP_MAX),
             "broken.json": "{",
             "list.json": "[]",
@@ -11462,7 +11468,7 @@ class SystemFiles(OnePackage):
                     self.assertEqual(json.load(f)["path"], out + "/bin/app")
         self.assertEqual(os.listdir(out + "/lib/chromium/native-messaging-hosts"), [])
         left = self.left_out(p)
-        self.assertEqual(len(left), 2 * 6 + 3)
+        self.assertEqual(len(left), 2 * 11 + 3)
         self.assertIn("browser", left[self.NMH + "sh.json"])
         self.assertIn(self.NMH + "sh.json", {d["value"] for d in g.dropped})
         self.assertIn(self.NMH + "sh.json", {x["file"] for x in p.swept})
@@ -11640,21 +11646,78 @@ class SystemFiles(OnePackage):
             self.assertTrue(os.path.exists(f"{out}/{f}"), f)
         self.assertIn("NOTE: app-1.0 stays UNSANDBOXED (disabled). systemd", self.report(p))
 
-    def test_members_that_the_report_names_already(self):
-        def text(*members):
+    def test_the_line_of_a_member(self):
+        """Each member that stays unsandboxed has a line. Only a desktop
+        component and an app with its own sandbox have another one."""
+
+        def lines(*members):
             from flatnix_mkprofile.cli import report_text
 
             row = {"package": "app-1.0", "decision": "wrapped", "reason": None, "groups": []}
             row["unwrappedMembers"] = [
                 {"package": self.tool, "reason": why, "files": files} for why, files in members
             ]
-            return report_text([row])
+            return " ".join(report_text([row]).partition("\napp-1.0 ")[2].split())
 
-        plain = text()
-        for why in ("already-wrapped", "desktop-component", "disabled", "unmatched"):
-            self.assertEqual(text((why, [])), plain)
-        self.assertEqual(text(("already-wrapped", ["lib/x"])), plain)
-        self.assertIn("(CHECK: tool-1.0 stays UNSANDBOXED", text(("desktop-component", ["lib/x"])))
+        plain = lines()
+        for why, level in (
+            ("disabled", "NOTE"),
+            ("unmatched", "NOTE"),
+            ("excluded", "NOTE"),
+            ("system-component:share/xsessions", "CHECK"),
+            ("desktop-component", ""),
+            ("chromium-own-sandbox", ""),
+        ):
+            line = f"({level}: tool-1.0 stays UNSANDBOXED ({why})"
+            self.assertEqual(
+                lines((why, []))[len(plain) :].strip()[: len(line)], line * bool(level)
+            )
+            text = f"{level or 'CHECK'}: tool-1.0 stays UNSANDBOXED ({why}). systemd or a browser"
+            self.assertIn(text, lines((why, ["lib/x"])))
+        # the inner wrapper has pointed its browser hosts at its launch script
+        self.assertEqual(lines(("already-wrapped", [self.NMH + "h.json"])), plain)
+        self.assertIn(
+            "(CHECK: systemd can start these files of the flatnix wrapper tool-1.0 outside the"
+            " sandbox: lib/x)",
+            lines(("already-wrapped", ["lib/x", self.NMH + "h.json"])),
+        )
+
+    def test_units_of_no_member(self):
+        """The package's own app is off, and another member's is not. A unit
+        that belongs to neither starts through the launcher or goes, and so
+        does what the sandboxed member changes in the unit of the other."""
+        rel = "share/applications/org.example.Other.desktop"
+        self.put("bin/other", "#!/bin/sh\n", root=self.dep, mode=0o755)
+        text = "[Desktop Entry]\nType=Application\nName=O\nExec=other\n"
+        self.link(rel, self.put(rel, text, root=self.dep))
+        self.link("bin/other", self.dep + "/bin/other")
+        units = "lib/systemd/user/"
+        own = f"[Service]\nExecStart={self.pkg}/bin/app\n"
+        self.put(units + "own.service", own)
+        unit = "[Service]\nExecStart=/bin/sh -c x\n"
+        self.link(units + "b.service", self.put(units + "b.service", unit, root=self.tool))
+        for name in ("own.service.d/x.conf", "own.service.d/y.conf"):
+            root = self.dep if "x" in name else self.tool
+            self.link(units + name, self.put(units + name, unit, root=root))
+        _p, _g, out = self.built(overrides={"app": {"enable": False}})
+        with open(f"{out}/{units}b.service") as f:
+            self.assertIn("ExecStart=/run/flatnix-run --profile ", f.read())
+        with open(f"{out}/{units}own.service") as f:
+            self.assertEqual(f.read(), own)
+        self.assertEqual(os.listdir(f"{out}/{units}own.service.d"), [])
+
+    def test_many_links(self):
+        """The directory that many links lead to is resolved once, and the
+        members are looked for once."""
+        for i in range(500):
+            self.link(f"lib/data/{i}", f"{self.dep}/lib/data/{i}")
+        real = os.path.realpath
+        with mock.patch.object(os.path, "realpath", side_effect=real) as resolved:
+            p, _g = self.plan()
+            p.spec["profileDefaults"] = {}
+            first = p.manifest()["unwrappedMembers"]
+            self.assertIs(p.manifest()["unwrappedMembers"], first)
+        self.assertLess(resolved.call_count, 200)
 
     def test_nothing_outside_the_store_is_read(self):
         """A link out of the store goes away. What is behind it at build time
@@ -13514,7 +13577,8 @@ class PackageReaderProperties(unittest.TestCase):
             decl = b'<?xml version="1.0" encoding="' + enc + b'"?>'
             with self.subTest(enc=enc):
                 body = self.METAINFO.encode().split(b"?>", 1)[1]
-                self.assertEqual(A.parse_metainfo(io.BytesIO(decl + body)), ([], []))
+                with mock.patch.object(A, "read_file", return_value=decl + body):
+                    self.assertEqual(A.parse_metainfo("x"), ([], []))
                 with self.assertRaises(X.ExportError):
                     X.rewrite_mime_xml(decl + b'<mime-info xmlns="' + X.MIME_NS.encode() + b'"/>')
 
@@ -13568,7 +13632,8 @@ class PackageReaderProperties(unittest.TestCase):
 
         rng = random.Random(615)
         bases = [self.METAINFO.encode(), self.COMPONENTS.encode()]
-        cands, launchables = A.parse_metainfo(io.BytesIO(bases[0]))
+        with mock.patch.object(A, "read_file", return_value=bases[0]):
+            cands, launchables = A.parse_metainfo("x")
         self.assertEqual(
             cands,
             [

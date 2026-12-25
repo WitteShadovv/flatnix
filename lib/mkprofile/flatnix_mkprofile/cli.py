@@ -31,6 +31,7 @@ from .context import (
     parse_finish_args,
     x11_policy_conflict,
 )
+from .untrusted import printable, shown, to_json
 from .wrap import (
     BINARY_SOURCE_TYPES,
     FHS_GLIBC_ETC_MAX,
@@ -40,6 +41,7 @@ from .wrap import (
     BroadGrantsError,
     BuildError,
     Plan,
+    log,
     nix_attr_name,
     source_types,
     store_name,
@@ -47,6 +49,11 @@ from .wrap import (
     write_outputs,
     write_profile_only,
 )
+
+
+def names(files, sep=", "):
+    """File names in a message."""
+    return sep.join(map(shown, files))
 
 
 def _attrs(path=None):
@@ -98,20 +105,20 @@ def cmd_wrap(argv):
             plan.build()
         write_outputs(plan)
     m = plan.manifest()
-    sys.stderr.write(
-        "flatnix-mkprofile: {}: {}{}\n".format(
+    log(
+        "{}: {}{}".format(
             spec["package"]["name"],
             m["decision"],
             (" ({})".format(m["reason"])) if m["reason"] else "",
         )
     )
     for g in m["groups"]:
-        sys.stderr.write(
-            "  group {} method={} source={} desktop={} bins={:d}{}\n".format(
+        log(
+            "  group {} method={} source={} desktop={} bins={:d}{}".format(
                 g["appId"],
                 g["method"],
                 g["source"],
-                ",".join(g["desktopFiles"]),
+                names(g["desktopFiles"], ","),
                 len(g["bins"]),
                 (" passthrough=" + g["passthrough"]) if g.get("passthrough") else "",
             )
@@ -126,9 +133,9 @@ def cmd_wrap_cli(argv):
 
     r = run(_attrs())
     m = r["manifest"]
-    sys.stderr.write(
-        "flatnix-mkprofile: cli {}: programs={} grants={}\n".format(
-            m["appId"], ",".join(m["programs"]) or "-", ",".join(m["grants"]) or "-"
+    log(
+        "cli {}: programs={} grants={}".format(
+            m["appId"], names(m["programs"], ",") or "-", ",".join(m["grants"]) or "-"
         )
     )
     return 0
@@ -148,7 +155,7 @@ def cmd_cli_report(argv):
     with open(os.path.join(out, "report.txt"), "w", encoding="utf-8") as f:
         f.write(txt)
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
-        f.write(json.dumps(js, indent=2, ensure_ascii=False) + "\n")
+        f.write(to_json(js))
     with open(attrs["outputs"]["txt"], "w", encoding="utf-8") as f:
         f.write(txt)
     return 0
@@ -308,7 +315,7 @@ def cmd_check_profile(argv):
     for p in argv:
         for e in check_profile(p, schema):
             bad += 1
-            print(f"{p}: {e}")
+            print(printable(f"{p}: {e}"))
     return 1 if bad else 0
 
 
@@ -1293,45 +1300,53 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
     if r.get("unsandboxedGui") and r["reason"] != "desktop-component":
         out.append(
             "    (CHECK: system component; desktop entries {} stay UNSANDBOXED;"
-            " extraPackagesToWrap forces wrapping)".format(",".join(r["unsandboxedGui"]))
+            " extraPackagesToWrap forces wrapping)".format(names(r["unsandboxedGui"], ","))
         )
     # security-tradeoffs.md 5.8
     if r.get("systemUnits"):
         out.append(
             "    (CHECK: system units {} run outside the sandbox if this package is in"
-            " systemd.packages)".format(", ".join(r["systemUnits"]))
+            " systemd.packages)".format(names(r["systemUnits"]))
         )
     left = [x["file"] for x in r.get("leftOut") or []]
     hosts = [f for f in left if "/native-messaging-hosts/" in f]
     if len(left) > len(hosts):
+        others = names(f for f in left if f not in hosts)
         out.append(
-            "    (CHECK: left out of the wrapper: {}. systemd would run them outside the"
-            " sandbox)".format(", ".join(f for f in left if f not in hosts))
+            f"    (CHECK: left out of the wrapper: {others}. systemd would run them outside"
+            " the sandbox)"
         )
     if hosts:
         out.append(
-            "    (NOTE: left out of the wrapper: native messaging hosts {}. A browser would"
-            " start their programs outside the sandbox)".format(", ".join(hosts))
+            f"    (NOTE: left out of the wrapper: native messaging hosts {names(hosts)}. A"
+            " browser would start their programs outside the sandbox)"
         )
     for m in r.get("unwrappedMembers") or []:
-        why = m["reason"]
-        component = why.startswith("system-component:")
-        # The other reasons have a line of their own. A flatnix wrapper is
-        # sandboxed by its own files.
-        if why == "already-wrapped" or not (m["files"] or component or why == "excluded"):
+        why, name, files = m["reason"], store_name(m["package"]), m["files"]
+        if why == "already-wrapped":
+            # its programs and browser hosts start in its own sandbox
+            files = [f for f in files if "/native-messaging-hosts/" not in f]
+            if files:
+                out.append(
+                    f"    (CHECK: systemd can start these files of the flatnix wrapper {name}"
+                    f" outside the sandbox: {names(files)})"
+                )
             continue
-        line = "{}: {} stays UNSANDBOXED ({})".format(
-            "NOTE" if why in ("excluded", "disabled") else "CHECK", store_name(m["package"]), why
-        )
-        if m["files"]:
-            line += ". systemd or a browser can start these files of it: " + ", ".join(m["files"])
-        out.append(f"    ({line}{'. exclude acknowledges it' if component else ''})")
+        if not files and why in ("desktop-component", "chromium-own-sandbox"):
+            continue  # these have a line of their own
+        own_choice = why in ("excluded", "disabled", "unmatched")
+        line = f"{'NOTE' if own_choice else 'CHECK'}: {name} stays UNSANDBOXED ({why})"
+        if files:
+            line += ". systemd or a browser can start these files of it: " + names(files)
+        if why.startswith("system-component:"):
+            line += ". exclude acknowledges it"
+        out.append(f"    ({line})")
     for c in r.get("desktopComponents") or []:
         if r["reason"] == "desktop-component" and c["owner"] == r["package"]:
             out.append(
                 "    (UNSANDBOXED desktop component{}: {}; desktopComponents ="
                 ' "sandboxed" or extraPackagesToWrap sandboxes it)'.format(
-                    " with desktop entries " + ",".join(r["unsandboxedGui"])
+                    " with desktop entries " + names(r["unsandboxedGui"], ",")
                     if r.get("unsandboxedGui")
                     else "",
                     "; ".join(c["evidence"]),
@@ -1388,7 +1403,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         if g.get("passthrough") == "launcher:already-wrapped" and g.get("launcher"):
             out.append(
                 "    launcher entries {} start an already sandboxed app: {}".format(
-                    ",".join(g.get("desktopFiles") or []), "; ".join(g.get("evidence") or [])
+                    names(g.get("desktopFiles") or [], ","), "; ".join(g.get("evidence") or [])
                 )
             )
             continue
@@ -1401,7 +1416,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             out.append(
                 "    {}launcher entries {} stay UNSANDBOXED ({}): {}".format(
                     "CHECK: " if loud else "",
-                    ",".join(g.get("desktopFiles") or []),
+                    names(g.get("desktopFiles") or [], ","),
                     g["passthrough"],
                     "; ".join(g.get("evidence") or []),
                 )
@@ -1763,30 +1778,30 @@ def cmd_report(argv):
             rep, txt = None, f"(cannot read {sec['path']}: {ex})\n"
         included.append((sec["label"], rep, txt))
     os.makedirs(out)
-    with open(os.path.join(out, "report.json"), "w") as f:
-        json.dump(
-            {
-                "schemaVersion": 1,
-                "spawn": spawn,
-                "host": host,
-                "flatpakShim": shim,
-                "cves": cves,
-                "database": database_json(database),
-                "runtimeOverrides": runtime_overrides,
-                "packages": rows,
-                "broadGrants": broad,
-                "userHomeGrants": user_home,
-                "runtimeDirGrants": runtime_dir,
-                "unsandboxedComponents": components,
-                "sandboxedComponents": sandboxed_components,
-                "unsandboxedLaunchers": launchers,
-                "sharedAppIds": shared,
-                "sections": [{"label": lbl, "report": rep} for lbl, rep, _t in included],
-            },
-            f,
-            indent=2,
+    with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
+        f.write(
+            to_json(
+                {
+                    "schemaVersion": 1,
+                    "spawn": spawn,
+                    "host": host,
+                    "flatpakShim": shim,
+                    "cves": cves,
+                    "database": database_json(database),
+                    "runtimeOverrides": runtime_overrides,
+                    "packages": rows,
+                    "broadGrants": broad,
+                    "userHomeGrants": user_home,
+                    "runtimeDirGrants": runtime_dir,
+                    "unsandboxedComponents": components,
+                    "sandboxedComponents": sandboxed_components,
+                    "unsandboxedLaunchers": launchers,
+                    "sharedAppIds": shared,
+                    "sections": [{"label": lbl, "report": rep} for lbl, rep, _t in included],
+                }
+            )
         )
-    with open(os.path.join(out, "report.txt"), "w") as f:
+    with open(os.path.join(out, "report.txt"), "w", encoding="utf-8") as f:
         f.write(
             report_text(
                 rows,
@@ -2052,7 +2067,7 @@ def report_text(
                     if c["owner"] == c["package"]
                     else "{} ({} {})".format(
                         c["owner"],
-                        "started by launcher entries {} of".format(",".join(c["desktopFiles"]))
+                        "started by launcher entries {} of".format(names(c["desktopFiles"], ","))
                         if c.get("desktopFiles")
                         else "in",
                         c["package"],
@@ -2068,14 +2083,14 @@ def report_text(
         for x in launchers:
             out.append(
                 "    {!s:<40} {}: {}".format(
-                    ",".join(x["desktopFiles"]), x["reason"], "; ".join(x["evidence"])
+                    names(x["desktopFiles"], ","), x["reason"], "; ".join(x["evidence"])
                 )
             )
-    text = "".join(w + "\n" for x in out for w in wrap_line(x))
+    text = "".join(w + "\n" for x in out for w in wrap_line(printable(x)))
     legend = "".join(x + "\n" for x in REPORT_LEGEND) + "\n"
     for label, txt in included:
         # another report as it is (already wrapped), without a second legend
-        text += "".join(x + "\n" for x in _section(label))
+        text += "".join(printable(x) + "\n" for x in _section(label))
         txt = txt.replace(legend, "", 1)
         text += txt if txt.endswith("\n") or not txt else txt + "\n"
     return text
@@ -2098,11 +2113,7 @@ def cmd_fhs_launchers(argv):
     res = fhs_mod.write_launchers(a.out, a.outputs, a.rootfs, a.init, a.shell, a.given_init)
     for e in res["errors"]:
         # wrap.py fails the wrapper build with these
-        sys.stderr.write(
-            "flatnix-mkprofile: FHS launcher {} ({}): {}\n".format(
-                " ".join(e["entries"]), e["path"], e["reason"]
-            )
-        )
+        log("FHS launcher {} ({}): {}".format(names(e["entries"], " "), e["path"], e["reason"]))
     return 0
 
 
@@ -2164,7 +2175,7 @@ def main(argv=None):
     try:
         return COMMANDS[argv[0]](argv[1:])
     except BuildError as e:
-        sys.stderr.write(f"flatnix-mkprofile: error: {e}\n")
+        log(f"error: {e}")
         return 1
 
 

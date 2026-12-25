@@ -15,3 +15,6 @@
   `extraPackagesToWrap`, so are units that start the app by its bare name.
   [Security trade-offs 5.8](docs/security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package)
   has the details.
+- If you turn off the main app of a combined package with `enable = false`, the
+  systemd user units of its helper packages no longer run outside the sandbox.
+  They start in the sandbox of another app in the package.
