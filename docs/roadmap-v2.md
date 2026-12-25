@@ -387,7 +387,10 @@ profile's already merged permissions and before anything else runs. The
 profile's `permissions` are the launcher's only permission input, so the
 whole pipeline after it sees the final context. The order matches
 Flatpak's: base, global, app, user. The files use Flatpak's key-file
-format, so Flatpak's documentation and any key-file editor apply.
+format, so Flatpak's documentation and any key-file editor apply. As in
+Flatpak, a section `[Accessibility Bus Policy]` in these files is ignored.
+To give an app a name on that bus, set `--a11y-own-name=` in
+`apps.<name>.permissions`.
 
 - **Trust and fail-closed rules.** An override file must be a regular file
   (no symlink: `O_NOFOLLOW` after `lstat`), owned by the user or root, not

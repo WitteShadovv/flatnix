@@ -1365,7 +1365,9 @@ impl Context {
 
     /// `flatpak_context_load_metadata` (merge, not replace). Invalid
     /// filesystem tokens are skipped (`dropped` receives them) unless they
-    /// contain invalid characters.
+    /// contain invalid characters. As in Flatpak, `[Accessibility Bus Policy]`
+    /// is written (`save_metadata`) but never read: names on that bus come
+    /// only from the profile (`--a11y-own-name`).
     pub fn load_metadata(&mut self, kf: &KeyFile, dropped: &mut Vec<String>) -> Result<(), String> {
         const C: &str = "Context";
         if let Some(v) = required_list(kf, C, "shared")? {
@@ -1395,11 +1397,7 @@ impl Context {
                 self.set_persistent(&p)?;
             }
         }
-        for (group, target) in [
-            ("Session Bus Policy", 0),
-            ("System Bus Policy", 1),
-            ("Accessibility Bus Policy", 2),
-        ] {
+        for group in ["Session Bus Policy", "System Bus Policy"] {
             if kf.has_group(group) {
                 for key in kf.keys(group) {
                     if !verify_dbus_name(key) {
@@ -1407,15 +1405,17 @@ impl Context {
                     }
                     let val = kf.get_string(group, key).unwrap_or_default();
                     if let Some(p) = Policy::parse(&val) {
-                        let map = match target {
-                            0 => &mut self.session_bus,
-                            1 => &mut self.system_bus,
-                            _ => &mut self.a11y_bus,
+                        let map = match group {
+                            "Session Bus Policy" => &mut self.session_bus,
+                            _ => &mut self.system_bus,
                         };
                         map.insert(key.to_string(), p);
                     }
                 }
             }
+        }
+        if kf.has_group("Accessibility Bus Policy") {
+            dropped.push("[Accessibility Bus Policy]: not read from files".into());
         }
         if kf.has_group("Environment") {
             for key in kf.keys("Environment") {

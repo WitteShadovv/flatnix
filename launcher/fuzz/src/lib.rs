@@ -397,8 +397,10 @@ pub fn context_roundtrips(c: &Context) {
 
 /// What a key file gives back of the strings in `f`: GLib's format has no
 /// escape for a leading form feed, and the reader drops it
-/// (`glib::reads_back`; the same in Flatpak's metadata).
+/// (`glib::reads_back`; the same in Flatpak's metadata). The accessibility
+/// bus section is written and never read, as in Flatpak.
 fn in_keyfile(mut f: Flat) -> Flat {
+    f.a11y_bus.clear();
     for v in f.env.values_mut().flatten() {
         *v = glib::reads_back(v);
     }
