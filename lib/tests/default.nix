@@ -428,7 +428,7 @@ let
       mkdir -p $out/share/dbus-1/services $out/lib/systemd/user $out/etc/xdg/autostart
       printf '[D-BUS Service]\nName=org.example.Edge\nExec=%s/bin/edge --gapplication-service\nSystemdService=edge.service\n' $out > $out/share/dbus-1/services/org.example.Edge.service
       printf '[D-BUS Service]\nName=org.other.Daemon\nExec=%s/bin/edge-helper\n' $out > $out/share/dbus-1/services/org.other.Daemon.service
-      printf '[Unit]\nDescription=edge\n[Service]\nType=dbus\nBusName=org.example.Edge\nExecStart=-%s/bin/edge --daemon\nExecStartPre=@%s/bin/edge-helper argv0 pre\nExecStop=/run/current-system/sw/bin/true\n' $out $out > $out/lib/systemd/user/edge.service
+      printf '[Unit]\nDescription=edge\n[Service]\nType=dbus\nBusName=org.example.Edge\nExecStart=-%s/bin/edge --daemon\nExecStartPre=@%s/bin/edge-helper argv0 pre\nExecStop=/run/current-system/sw/bin/true ; %s/bin/edge-helper stop\n' $out $out $out > $out/lib/systemd/user/edge.service
       ln -s edge.service $out/lib/systemd/user/dbus-org.example.Edge.service
       printf '[Desktop Entry]\nType=Application\nName=Edge autostart\nExec=edge --autostart\nX-GNOME-Autostart-enabled=true\n' > $out/etc/xdg/autostart/edge-autostart.desktop
     ''
@@ -458,6 +458,29 @@ let
       printf '[Socket]\nListenStream=%%t/ssh-agent\nListenStream=@io.example.Units\n' > $d/e.socket
     ''
   );
+  # The same through links: a unit and a drop-in directory out of the unit
+  # directories, and an absolute link to the package's own unit.
+  fakeUnitLinks = pkgs.runCommand "fake-unit-links-1.0" { } (
+    script "linkapp"
+    + desktop {
+      id = "io.example.UnitLinks";
+      exec = "linkapp";
+    }
+    + ''
+      d=$out/lib/systemd/user
+      mkdir -p $d $out/share/systemd/user $out/lib/edge/units/d
+      printf '[Service]\nExecStart=%s/bin/linkapp --raw\n' $out > $out/lib/edge/units/raw.service
+      printf '[Service]\nExecStartPre=%s/bin/linkapp --pre\n' $out > $out/lib/edge/units/d/x.conf
+      printf '[Service]\nExecStart=%s/bin/linkapp --abs\n' $out > $d/abs.service
+      ln -s ../../edge/units/raw.service $d/raw.service
+      ln -s ../../../lib/edge/units/d $d/abs.service.d
+      ln -s $d/abs.service $out/share/systemd/user/abs.service
+    ''
+  );
+  # A package that is only a link to another one, as an overlay makes it.
+  fakeLink = pkgs.runCommand "fake-link-1.0" { } "ln -s ${fakeUnits} $out";
+  # ... and one that leads out of the store
+  fakeLinkNowhere = pkgs.runCommand "fake-link-nowhere-1.0" { } "ln -s /home/me/result $out";
   # Ships a flatnix marker without being a wrapper: must be wrapped anyway.
   fakeSpoof = pkgs.runCommand "fake-spoof-1.0" { } (
     script "spoof"
@@ -4392,6 +4415,43 @@ let
       fileLacks."lib/systemd/user/e.socket" = "ssh-agent";
     };
 
+    units-linked = check "units-linked" (w fakeUnitLinks) fakeUnitLinks {
+      decision = "wrapped";
+      groups."io.example.UnitLinks".method = "own-id";
+      fileContains = lib.genAttrs [
+        "lib/systemd/user/raw.service"
+        "lib/systemd/user/abs.service"
+        "lib/systemd/user/abs.service.d/x.conf"
+        "share/systemd/user/abs.service"
+      ] (_: "=${launcherPath} --profile ");
+      inertFiles = [
+        "lib/edge/units/raw.service"
+        "lib/edge/units/d/x.conf"
+      ];
+    };
+
+    linked-output = check "linked-output" (w fakeLink) fakeLink {
+      decision = "wrapped";
+      groups."io.example.Units" = {
+        method = "own-id";
+        closureIncludes = [ "${fakeUnits}" ];
+      };
+      fileContains = {
+        "bin/unitapp" = "exec ${launcherPath} --profile ";
+        "share/applications/io.example.Units.desktop" = "Exec=${launcherPath} --profile ";
+        "lib/systemd/user/c.service" = "ExecStart=${launcherPath} --profile ";
+      };
+    };
+    linked-output-nowhere =
+      let
+        f = expectBuildFailure (w fakeLinkNowhere);
+      in
+      pkgs.runCommand "flatnix-lib-linked-output-nowhere" { } ''
+        grep -F 'output out is a link to /home/me/result, which leads to nothing in the store' ${f}/testBuildFailure.log
+        grep -F 'exclude = [ "fake-link-nowhere" ]' ${f}/testBuildFailure.log
+        touch $out
+      '';
+
     marker-not-trusted = check "marker-not-trusted" (w fakeSpoof) fakeSpoof {
       decision = "wrapped";
       groups."io.example.Spoof" = {
@@ -4860,7 +4920,8 @@ let
           " -- ${fakeEdge}/bin/edge --daemon"
           "ExecStartPre=${launcherPath} --profile "
           " -- ${fakeEdge}/bin/edge-helper pre"
-          "ExecStop=/run/current-system/sw/bin/true"
+          "ExecStop=/run/current-system/sw/bin/true ; ${launcherPath} --profile "
+          " -- ${fakeEdge}/bin/edge-helper stop"
         ];
         "share/dbus-1/services/org.example.Edge.service" = [
           "SystemdService=edge.service"

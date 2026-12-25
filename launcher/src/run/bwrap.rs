@@ -202,8 +202,7 @@ impl Bwrap {
     }
 
     /// Materialize all fds and render the arguments with real fd numbers.
-    pub fn render_real(&mut self) -> Result<(Vec<String>, Vec<OwnedFd>)> {
-        let mut nums: Vec<RawFd> = Vec::with_capacity(self.fds.len());
+    fn render_real(&mut self, files: Option<&util::FileLimit>) -> Result<(Vec<String>, Vec<OwnedFd>)> {
         let mut keep: Vec<OwnedFd> = Vec::new();
         for slot in self.fds.drain(..) {
             let fd = match slot.src {
@@ -212,15 +211,18 @@ impl Bwrap {
                     .map_err(|e| Error::setup(format!("memfd for {}: {}", slot.role, e)))?,
                 FdSource::Dry => return Err(Error::setup("internal: dry fd in real run")),
             };
-            nums.push(fd.as_raw_fd());
             keep.push(fd);
+        }
+        if let Some(l) = files {
+            l.make_room(&mut keep)
+                .map_err(|e| Error::setup(format!("open files: {}", e)))?;
         }
         let argv = self
             .args
             .iter()
             .map(|a| match a {
                 Arg::S(s) => s.clone(),
-                Arg::Fd(i) => nums[*i].to_string(),
+                Arg::Fd(i) => keep[*i].as_raw_fd().to_string(),
             })
             .collect();
         self.sync_read = None;
@@ -229,8 +231,9 @@ impl Bwrap {
 
     /// `flatpak_bwrap_bundle_args(bwrap, 1, -1, FALSE)`: put every argument
     /// into a sealed memfd and return `[bwrap, --args, N]` plus fds.
-    pub fn finish(mut self, bwrap_path: &str) -> Result<Finished> {
-        let (args, mut inherit) = self.render_real()?;
+    /// `files`: the old limit, put back once every file is open.
+    pub fn finish(mut self, bwrap_path: &str, files: Option<util::FileLimit>) -> Result<Finished> {
+        let (args, mut inherit) = self.render_real(files.as_ref())?;
         let mut data = Vec::new();
         for a in &args {
             data.extend_from_slice(a.as_bytes());
@@ -243,6 +246,7 @@ impl Bwrap {
             memfd.as_raw_fd().to_string(),
         ];
         inherit.push(memfd);
+        drop(files);
         let mut noinherit = std::mem::take(&mut self.noinherit);
         if let Some(w) = self.sync_write.take() {
             noinherit.push(w);

@@ -179,24 +179,27 @@ pub fn resolve_project(
 }
 
 /// C1: why `root` (a realpath) cannot be a project root, if it cannot.
-/// `home` and `runtime_dir` are realpaths. `hidden` are the realpaths of
+/// `homes` (`$HOME`, and the home of the user database when it is another
+/// one) and `runtime_dir` are realpaths. `hidden` are the realpaths of
 /// the directories every sandbox hides (the runtime override directory,
 /// Flatpak's user directory): a root at, in or above one would show it
 /// read-write, below the exports that hide it.
-pub fn refuse_root(root: &str, home: &str, runtime_dir: &str, hidden: &[String]) -> Option<String> {
+pub fn refuse_root(root: &str, homes: &[String], runtime_dir: &str, hidden: &[String]) -> Option<String> {
     if root == "/" {
         return Some("the root directory".into());
     }
-    if util::has_path_prefix(home, root) {
-        return Some(if root == home {
-            "your home directory".into()
-        } else {
-            format!("an ancestor of your home directory {}", home)
-        });
-    }
-    let var = util::build_filename(home, ".var");
-    if util::has_path_prefix(root, &var) {
-        return Some(format!("inside {} (sandbox data)", var));
+    for home in homes {
+        if util::has_path_prefix(home, root) {
+            return Some(if root == home {
+                "your home directory".into()
+            } else {
+                format!("an ancestor of your home directory {}", home)
+            });
+        }
+        let var = util::build_filename(home, ".var");
+        if util::has_path_prefix(root, &var) {
+            return Some(format!("inside {} (sandbox data)", var));
+        }
     }
     if util::has_path_prefix(root, runtime_dir) {
         return Some(format!("inside the runtime directory {}", runtime_dir));
@@ -332,6 +335,12 @@ pub enum Mount {
 }
 
 impl Mount {
+    fn path(&self) -> &str {
+        match self {
+            Mount::At { path, .. } | Mount::EmptyRo { path } => path,
+        }
+    }
+
     /// The same mount with its destination below `dest` instead of `root`
     /// (a bind's source and its destination in the sandbox).
     fn rebased(self, root: &str, dest: &str) -> Mount {
@@ -880,10 +889,11 @@ enum Found {
 /// One `cli.binds` entry: `~/` in `src` is the real home, in `dest` the
 /// sandbox home. Returns (bwrap option, src, dest) or why it is refused.
 /// `None` in the Ok case: an optional source that does not exist. `create`
-/// makes the directory of a `create` entry.
+/// makes the directory of a `create` entry. `homes`: as in `refuse_root`.
 pub fn user_bind(
     b: &CliBind,
     home: &str,
+    homes: &[String],
     sandbox_home: &str,
     runtime_dir: &str,
     create: &dyn Fn(&str),
@@ -894,8 +904,7 @@ pub fn user_bind(
     };
     let src = exp(&b.src, home);
     let dest = util::canonicalize_filename(&exp(b.dest.as_deref().unwrap_or(&b.src), sandbox_home));
-    let home_real = util::realpath(home).unwrap_or_else(|| home.to_string());
-    let refuse = |real: &str| match refused_bind_source(real, &home_real, runtime_dir) {
+    let refuse = |real: &str| match refused_bind_source(real, homes, runtime_dir) {
         Some(why) => Err(format!("binds: source {} is {}", b.src, why)),
         None => Ok(()),
     };
@@ -940,14 +949,15 @@ pub fn user_bind(
 /// (docs/cli-sandbox.md 5.5): your home directory or above it; in or above
 /// `~/.var` (the data of the sandboxes) or the runtime directory; at, under
 /// or above a path of the extraBinds source rules (SYSTEM_SECRETS).
-pub fn refused_bind_source(real: &str, home_real: &str, runtime_dir: &str) -> Option<String> {
-    if util::has_path_prefix(home_real, real) {
-        return Some("your home directory or above it".into());
+/// `homes`: as in `refuse_root`.
+pub fn refused_bind_source(real: &str, homes: &[String], runtime_dir: &str) -> Option<String> {
+    let mut bad = vec![(runtime_dir.to_string(), "the runtime directory".to_string())];
+    for home in homes {
+        if util::has_path_prefix(home, real) {
+            return Some("your home directory or above it".into());
+        }
+        bad.push((util::build_filename(home, ".var"), "sandbox data".to_string()));
     }
-    let mut bad = vec![
-        (util::build_filename(home_real, ".var"), "sandbox data".to_string()),
-        (runtime_dir.to_string(), "the runtime directory".to_string()),
-    ];
     for s in super::SYSTEM_SECRETS {
         for p in std::iter::once(s.to_string()).chain(util::realpath(s)) {
             bad.push((p, "never bound".to_string()));
@@ -989,6 +999,73 @@ pub fn bind_read_only(b: &CliBind, real: &str, dest: &str) -> Result<Vec<Mount>,
         .into_iter()
         .map(|m| m.rebased(real, dest))
         .collect())
+}
+
+/// The mounts on top of a read-write mount of the directory `real` (a
+/// realpath) at `dest`, all in one order (docs/cli-sandbox.md 5.5):
+///
+/// * `own`: its `readOnly` paths (`bind_read_only`).
+/// * `project`: the protected paths of the project at `root`
+///   (`project_read_only`), where the mount shows them again because it
+///   holds the project or a directory in it. The directories from `real`
+///   down to the root become mount points too: the tool could otherwise
+///   move the project aside and put a directory of its own there.
+/// * The directories above each of `hidden`, the directories the launcher
+///   masks after these mounts (relative to `real`), as mount points for the
+///   same reason.
+///
+/// Every directory comes before what is below it, for a later mount covers
+/// an earlier one. For the same reason nothing is mounted at or below a
+/// read-only path again.
+pub fn bind_mounts(
+    own: Vec<Mount>,
+    project: &[Mount],
+    root: &str,
+    hidden: &[String],
+    real: &str,
+    dest: &str,
+) -> Vec<Mount> {
+    let at = |rel: &str, ro: bool| Mount::At {
+        path: util::build_filename(dest, rel),
+        rel: rel.to_string(),
+        ro,
+    };
+    let above = |rel: &str| -> Vec<Mount> { rel.match_indices('/').map(|(i, _)| at(&rel[..i], false)).collect() };
+    let mut all = own;
+    for rel in hidden {
+        all.extend(above(rel));
+    }
+    if let (false, Some(rel)) = (project.is_empty(), super::relative_below(root, real)) {
+        all.extend(above(rel));
+        all.push(at(rel, false));
+    }
+    all.extend(project.iter().filter_map(|m| {
+        let rel = super::relative_below(m.path(), real)?;
+        Some(match m {
+            Mount::At { ro, .. } => at(rel, *ro),
+            Mount::EmptyRo { .. } => Mount::EmptyRo {
+                path: util::build_filename(dest, rel),
+            },
+        })
+    }));
+    // component order, and for one path the read-only mount first
+    let writable = |m: &Mount| matches!(m, Mount::At { ro: false, .. });
+    all.sort_by(|a, b| {
+        a.path()
+            .split('/')
+            .cmp(b.path().split('/'))
+            .then(writable(a).cmp(&writable(b)))
+    });
+    let mut out: Vec<Mount> = Vec::new();
+    for m in all {
+        let covered = out
+            .iter()
+            .any(|o| m.path() == o.path() || (!writable(o) && util::has_path_prefix(m.path(), o.path())));
+        if !covered {
+            out.push(m);
+        }
+    }
+    out
 }
 
 /// `readOnly` of a `binds` entry (docs/cli-sandbox.md 5.5) protects its
@@ -1306,7 +1383,9 @@ mod tests {
 
     #[test]
     fn c1_refusals() {
-        let (h, rt) = ("/home/u", "/run/user/1000");
+        let rt = "/run/user/1000";
+        // $HOME, and the home of the user database when it is another one
+        let h = &["/home/u".to_string(), "/srv/pw/u".to_string()];
         for bad in [
             "/",
             "/home",
@@ -1314,6 +1393,9 @@ mod tests {
             "/home/u/.var",
             "/home/u/.var/cli/agent",
             "/home/u/.var/app/x/y",
+            "/srv/pw",
+            "/srv/pw/u",
+            "/srv/pw/u/.var/cli/agent",
             "/nix/store/abc",
             "/etc/nixos",
             "/run/user/1000/x",
@@ -1322,7 +1404,7 @@ mod tests {
         ] {
             assert!(refuse_root(bad, h, rt, &[]).is_some(), "{}", bad);
         }
-        for ok in ["/home/u/src/p", "/srv/p", "/tmp/p", "/home/u/.variable"] {
+        for ok in ["/home/u/src/p", "/srv/p", "/srv/pw/u/p", "/tmp/p", "/home/u/.variable"] {
             assert_eq!(refuse_root(ok, h, rt, &[]), None, "{}", ok);
         }
         // the hidden directories: at, in or above one is refused
@@ -2122,7 +2204,8 @@ mod tests {
         sandbox_home: &str,
         runtime_dir: &str,
     ) -> Result<Option<(String, String, String)>, String> {
-        super::user_bind(b, home, sandbox_home, runtime_dir, &|s| {
+        let homes = [util::realpath(home).unwrap()];
+        super::user_bind(b, home, &homes, sandbox_home, runtime_dir, &|s| {
             let _ = util::mkdir_p(s, 0o700);
         })
     }
@@ -2205,7 +2288,9 @@ mod tests {
         // systemd's sockets, Flatpak's state, /proc, Nix's state, the raw
         // X11 sockets) hold for cli binds too, at, under or above them,
         // judged on the resolved source
-        let (home, rt) = ("/home/u", "/run/user/1000");
+        let rt = "/run/user/1000";
+        // $HOME, and the home of the user database when it is another one
+        let homes = ["/home/u".to_string(), "/srv/pw/u".to_string()];
         for real in [
             "/run/dbus",
             "/run/dbus/system_bus_socket",
@@ -2221,11 +2306,15 @@ mod tests {
             "/home/u",
             "/home/u/.var",
             "/home/u/.var/cli/other",
+            "/srv/pw",
+            "/srv/pw/u",
+            "/srv/pw/u/.var",
+            "/srv/pw/u/.var/app/x",
             "/run",
             "/run/user/1000/bus",
             "/nix",
         ] {
-            assert!(refused_bind_source(real, home, rt).is_some(), "{}", real);
+            assert!(refused_bind_source(real, &homes, rt).is_some(), "{}", real);
         }
         for real in [
             "/tmp/work",
@@ -2234,8 +2323,9 @@ mod tests {
             "/home/u/.varx",
             "/run/media",
             "/home/u/x",
+            "/srv/pw/u/x",
         ] {
-            assert_eq!(refused_bind_source(real, home, rt), None, "{}", real);
+            assert_eq!(refused_bind_source(real, &homes, rt), None, "{}", real);
         }
     }
 
@@ -2339,6 +2429,75 @@ mod tests {
         open_bind_source(&src).unwrap();
         assert!(open_bind_source(&f).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mounts_on_a_bind() {
+        // the project's protected paths, in a read-write bind of a
+        // directory above the project, of the project, or in it
+        let root = "/h/src/g/proj";
+        let at = |dest: &str, rel: &str, ro| Mount::At {
+            rel: rel.into(),
+            path: format!("{}/{}", dest, rel),
+            ro,
+        };
+        let empty = |p: &str| Mount::EmptyRo { path: p.into() };
+        let project = vec![
+            at(root, ".envrc", true),
+            at(root, ".git", false),
+            at(root, ".git/config", true),
+            empty("/h/src/g/proj/hooks"),
+        ];
+        let none: Vec<Mount> = vec![];
+        for dest in ["/h/src", "/h/.var/cli/t/src"] {
+            assert_eq!(
+                bind_mounts(vec![], &project, root, &[], "/h/src", dest),
+                vec![
+                    // cannot be renamed, so nothing can take the project's place
+                    at(dest, "g", false),
+                    at(dest, "g/proj", false),
+                    at(dest, "g/proj/.envrc", true),
+                    at(dest, "g/proj/.git", false),
+                    at(dest, "g/proj/.git/config", true),
+                    empty(&format!("{}/g/proj/hooks", dest)),
+                ]
+            );
+        }
+        assert_eq!(
+            bind_mounts(vec![], &project, root, &[], root, "/x"),
+            vec![
+                at("/x", ".envrc", true),
+                at("/x", ".git", false),
+                at("/x", ".git/config", true),
+                empty("/x/hooks"),
+            ]
+        );
+        assert_eq!(
+            bind_mounts(vec![], &project, root, &[], "/h/src/g/proj/.git", "/x"),
+            vec![at("/x", "config", true)]
+        );
+        // beside the project, or a name that only starts like it: nothing
+        for real in ["/h/src/g/other", "/h/src/g/pro", "/h/src/g/proj2", "/h/src/g/proj/web"] {
+            assert_eq!(bind_mounts(vec![], &project, root, &[], real, real), none, "{}", real);
+        }
+        // a project without protected paths needs nothing
+        assert_eq!(bind_mounts(vec![], &[], root, &[], "/h/src", "/h/src"), none);
+        // together with the bind's own readOnly and a hidden directory: each
+        // directory once and before what is below it
+        let own = vec![at("/d", "g", false), at("/d", "g/a", true), at("/d", "ro", true)];
+        let hidden = ["g/hid/den".to_string(), "ro/hid/den".to_string()];
+        assert_eq!(
+            bind_mounts(own, &project[..1], root, &hidden, "/h/src", "/d"),
+            vec![
+                at("/d", "g", false),
+                at("/d", "g/a", true),
+                at("/d", "g/hid", false),
+                at("/d", "g/proj", false),
+                at("/d", "g/proj/.envrc", true),
+                // a pin below it would make that part writable again
+                at("/d", "ro", true),
+            ]
+        );
     }
 
     #[test]

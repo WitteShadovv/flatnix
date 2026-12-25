@@ -96,6 +96,10 @@ The strict profile must `--unshare-net` and `--tmpfs $HOME`. Also checks
 `/etc/flatnix/host.json` (roots only from §6.4 host paths or
 `extraHostClosureRoots`, which the test sets and which must be listed, and
 closure files equal `nix-store -qR`) and `system.build.flatnixReport`.
+
+A package's user unit with an inline command does not run on the host. A
+second unit has several commands in one `Exec*=` line. It is started, and each
+command must report that it runs in the sandbox.
 `hardening.ioUring = "deny"`
 ([security-tradeoffs.md 1.5](../../docs/security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring))
 is set for `gnome-text-editor` (its dry run stacks the second filter,
@@ -109,8 +113,8 @@ Escape and integration regressions:
 - A GUI package's user unit with an inline `/bin/sh -c` command and a
   `default.target.wants` link does not run at login, its command goes
   through `flatnix-run` (also the copy that `systemd.packages` puts in
-  `/etc/systemd/user`), and started by hand it runs sandboxed (host `/tmp`
-  untouched).
+  `/etc/systemd/user`), and started by hand it leaves the host's `/tmp`
+  untouched. The launcher refuses `/bin/sh`, which is outside the store.
 - Its fish `vendor_conf.d` script is not exported.
 - With `services.gnome.evolution-data-server` and `gnome-online-accounts`
   enabled their session services stay activatable and EDS activates.
@@ -1058,6 +1062,18 @@ new file reaches the host, the listed paths are `EROFS` and cannot be
 renamed, the missing `plugins` cannot be created, and a link at `hooks`
 refuses the launch. Started in the bind's source or its parent (the
 read-write project root would hold the `readOnly` paths) it exits 125.
+
+A read-write bind of `~/.local` shows Flatpak's user directory and flatnix's
+override directory empty. Writes there do not reach the host, and neither they
+nor their parent directories can be renamed. Its `readOnly` path is `EROFS`. If
+Flatpak's directory is a link, the launch exits 125.
+
+A read-write bind or grant of a directory that holds the project keeps the
+project's `.git/config`, hooks and `.envrc` `EROFS`, at its own path and in the
+private home. The directories above them cannot be renamed. With 30
+repositories in the project and a soft limit of 256 open files the launch still
+starts, and the tool gets the limit of 256.
+
 Portals (`portals = true`) are not covered (no portal stack in this VM).
 
 ### `vm-x11-policy`

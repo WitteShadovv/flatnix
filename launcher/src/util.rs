@@ -293,6 +293,61 @@ pub fn strerror(e: i32) -> String {
     io::Error::from_raw_os_error(e).to_string()
 }
 
+/// [+] The limit of open files a launch was started with, while a higher one
+/// is in force. Each path a sandbox protects is an open file until bwrap has
+/// mounted it, so a launch can need more than the usual 1024.
+pub struct FileLimit(libc::rlimit);
+
+impl FileLimit {
+    /// More than bwrap takes arguments for.
+    const ENOUGH: libc::rlim_t = 16384;
+
+    /// Raise the soft limit as far as a launch can need it. `None` if it is
+    /// that high or cannot be raised.
+    pub fn raise() -> Option<FileLimit> {
+        // SAFETY: plain syscalls on a local struct.
+        unsafe {
+            let mut old: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut old) != 0 {
+                return None;
+            }
+            let new = libc::rlimit {
+                rlim_cur: old.rlim_max.min(Self::ENOUGH),
+                rlim_max: old.rlim_max,
+            };
+            (new.rlim_cur > old.rlim_cur && libc::setrlimit(libc::RLIMIT_NOFILE, &new) == 0).then(|| FileLimit(old))
+        }
+    }
+
+    /// The program that inherits `fds` opens files of its own, below the
+    /// limit it gets back: when they would leave it few numbers there, move
+    /// them above it.
+    pub fn make_room(&self, fds: &mut [OwnedFd]) -> io::Result<()> {
+        const ROOM: libc::rlim_t = 128;
+        if fds.len() as libc::rlim_t + ROOM <= self.0.rlim_cur {
+            return Ok(());
+        }
+        for fd in fds {
+            // SAFETY: a new descriptor, owned here. The old one is closed.
+            *fd = unsafe {
+                match libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, self.0.rlim_cur as libc::c_int) {
+                    n if n >= 0 => OwnedFd::from_raw_fd(n),
+                    _ => return Err(io::Error::last_os_error()),
+                }
+            };
+        }
+        Ok(())
+    }
+}
+
+/// Puts the old limit back. Files above it stay open.
+impl Drop for FileLimit {
+    fn drop(&mut self) {
+        // SAFETY: plain syscall on a local struct.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &self.0) };
+    }
+}
+
 /// Write `data` into a sealed memfd (`flatpak_buffer_to_sealed_memfd_or_tmpfile`).
 /// The fd is O_CLOEXEC; callers clear that flag for fds that bwrap needs.
 pub fn sealed_memfd(name: &str, data: &[u8]) -> io::Result<OwnedFd> {
@@ -519,6 +574,15 @@ pub fn access_rx(path: &str) -> bool {
     match CString::new(path) {
         // SAFETY: valid C string.
         Ok(c) => unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::X_OK) == 0 },
+        Err(_) => false,
+    }
+}
+
+/// Whether this process may create or rename entries in directory `path`.
+pub fn access_w(path: &str) -> bool {
+    match CString::new(path) {
+        // SAFETY: valid C string.
+        Ok(c) => unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 },
         Err(_) => false,
     }
 }

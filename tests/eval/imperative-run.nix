@@ -24,6 +24,7 @@ let
       enable = true;
       imperativeRun.enable = true;
       x11 = "deny";
+      strictness = "narrowed";
     };
   };
   # enabled without the main switch: nothing
@@ -52,6 +53,33 @@ let
   withId = specOf { appId = "org.example.App"; };
   regular = (enabled.config.security.flatnix.wrapPackage pkgs.swayimg).flatnixSpec;
   wrapFile = (etc on)."flatnix/wrap.nix".source;
+  # the settings a run reads, and the spec of a run with them
+  runSettings = (builtins.fromJSON (builtins.unsafeDiscardStringContext wrapFile.settings.text)).wrap;
+  configured = specOf {
+    appId = "org.example.App";
+    settings = runSettings;
+  };
+  # the global settings that do not apply to a run
+  notForRuns = [
+    # which packages are wrapped, and how: a run always wraps, strictly
+    "desktopComponents"
+    "exclude"
+    "extraPackagesToWrap"
+    "policy"
+    "useBuiltinExcludes"
+    # per-app settings, and how messages name them
+    "origin"
+    "overrides"
+    # the configuration's other packages, launchers and paths
+    "homeManagerPaths"
+    "knownWrapFns"
+    "knownWrappers"
+    "userLaunchers"
+    # a build of the run's own (`packages.zypak`)
+    "zypak"
+    # only for `flatnix permissions`
+    "permissionOrigins"
+  ];
 in
 {
   eval-imperative-run =
@@ -90,5 +118,16 @@ in
       withId.appIdOverride == "org.example.App"
       && withId.overrides.swayimg.appId or null == "org.example.App"
     ) "eval-imperative-run: --app-id does not reach the spec";
+    assert lib.assertMsg (
+      configured.strictness or null == "narrowed"
+      && configured.profileDefaults.options.x11 == "deny"
+      && !(plain ? strictness)
+    ) "eval-imperative-run: the configuration's strictness does not reach the run";
+    # a new global setting has to reach the run or be listed above
+    assert lib.assertMsg
+      (lib.subtractLists (lib.attrNames runSettings ++ notForRuns) wrapFile.globalSettings == [ ])
+      "eval-imperative-run: global settings missing from a run: ${
+        json (lib.subtractLists (lib.attrNames runSettings ++ notForRuns) wrapFile.globalSettings)
+      }";
     evalCheck "eval-imperative-run" wrapFile.drvPath;
 }

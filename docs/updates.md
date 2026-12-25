@@ -150,13 +150,16 @@ The rules:
   (`see < talk < own`), or an option was relaxed. The options that count are
   listed below.
 - **Narrowed** is the opposite.
-- **Changed**: only environment variables, other options (such as
-  `systemdScope`), other CLI sandbox settings (the shell, the project mode)
-  or the base layer changed. A change of `meta.sourceProvenance` also counts
-  here (`~ sourceProvenance: fromSource -> binaryNativeCode`). A package that
-  drops the attribute shows `~ sourceProvenance: fromSource -> (unset)`. Only
-  `lib.sourceTypes` names are shown, and any other value is `(other)`. A
-  baseline from an older flatnix without this field compares as before.
+- **Not known**: a change flatnix cannot judge counts as widened. An example
+  is an option that only a newer flatnix has. Its line ends with
+  `(direction unknown, counted as widened)`.
+- **Changed**: only environment variables, `systemdScope`, `notifyBlocked`,
+  a CLI sandbox's shell or the base layer changed. A change of
+  `meta.sourceProvenance` also counts here (`~ sourceProvenance: fromSource
+  -> binaryNativeCode`). A package that drops the attribute shows `~
+  sourceProvenance: fromSource -> (unset)`. Only `lib.sourceTypes` names are
+  shown, and any other value is `(other)`. A baseline from an older flatnix
+  without this field compares as before.
 - **Sandbox removed** (`SANDBOX REMOVED`, `unsandboxed` in `--json`): an app
   lost its sandbox, but its package is still installed. It was added to
   `exclude`, an update made flatnix pass it through unwrapped, or flatnix
@@ -172,8 +175,14 @@ Relaxing one of these options widens a sandbox:
 - `spawn` (`none < sandbox < all`)
 - `landlock` and `waylandSecurityContext` (`require < auto < off`)
 - `ioUring` (`deny < allow`)
+- `network` (`no-lan < no-loopback <` unset), also `cli.<name>.networkMode`
+- `audio` (`playback-only <` unset)
+- `limits`, when one is raised or removed
+- `ephemeral`, when it is turned off
+- `extraEnvPassthrough`, when a variable is added
 - `readOnlyRoot`, `runtimeOverrides`, `hostTheming`, `a11yBus`,
-  `documentPortal` and `userNamespaces` (`apps.<name>.allowUserNamespaces`)
+  `documentPortal`, `dconf`, `dynamicLauncher` and `userNamespaces`
+  (`apps.<name>.allowUserNamespaces`)
 
 For CLI sandboxes these widen:
 
@@ -182,8 +191,11 @@ For CLI sandboxes these widen:
 - `sessionBus`, `nixDaemon`, `userNamespaces` or `inheritPath` turned on
 - `nixDaemonTrust` going from `untrusted` to `inherit`
 - `nixDaemonProxy` removed
+- one home per project turned off
+- another project directory, project mode or set of root markers
 
-A path added to `project.readOnly` or `project.readOnlyIfPresent` narrows.
+A path added to `project.readOnly` or `project.readOnlyIfPresent` narrows, and
+so does removing the last root marker.
 
 Added and removed apps are listed as such. An app that Flathub renamed
 (section 3) is compared with its entry under the old ID. A version bump alone

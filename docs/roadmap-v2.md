@@ -390,7 +390,9 @@ The layers are merged in that order with `Context::merge`, over the
 profile's permissions and before anything else runs. Everything after it
 sees the final context. The order is the same as in Flatpak: base, global,
 app, user. The files use Flatpak's key-file format, so Flatpak's
-documentation and any key-file editor work.
+documentation and any key-file editor work. As in Flatpak, a section
+`[Accessibility Bus Policy]` in these files is ignored. To give an app a name
+on that bus, set `--a11y-own-name=` in `apps.<name>.permissions`.
 
 - **Trust and fail-closed rules.** An override file must be a regular file
   of at most 64 KiB. Symlinks are refused (`O_NOFOLLOW` after `lstat`). It
@@ -439,7 +441,10 @@ documentation and any key-file editor work.
     store and Flatpak's override files. The launcher creates these three
     when one is missing and the sandbox could create it.
   - A read-write `extraBinds` or cli `binds` entry of a parent gets the
-    same binds and mask at its destination.
+    same binds and masks at its destination, for the override directory and
+    for Flatpak's user directory.
+  - An app sees Flatpak's user directory only if a grant or bind names it or
+    something in it ([6.12](security-tradeoffs/06-host-exposure.md#612-flatpaks-directory-is-hidden-below-broader-grants)).
   - A cli project root at, in or above the override directory or Flatpak's
     user directory is refused, because the root is bound read-write after
     the masks.
@@ -451,13 +456,10 @@ documentation and any key-file editor work.
   way.
 - **Limit of the mask.** These cases are not covered:
   - A component of `~/.local/share/flatnix/overrides` that is a symbolic
-    link inside a directory the app can write. The app can replace the link
-    with a real directory, and the launcher would then read that. Keep
-    these components real directories.
-  - An `extraBinds` or cli `binds` entry that covers Flatpak's user
-    directory. It is not masked, because it is the admin's choice and
-    Flatpak front ends may need it. When that directory is missing the
-    launcher does not create it for such a bind.
+    link, for an app with read-write access to the whole home. The app can
+    replace the link with a real directory, and the launcher would then read
+    that. The launcher prints a warning. Any other read-write grant that holds
+    the link becomes read-only, and such a bind is refused.
   - Programs outside flatnix. A real Flatpak app with `home` or `xdg-data`
     access and any unsandboxed program can write the directory. Both can
     already run code on the host through `~/.bashrc` or
@@ -465,8 +467,9 @@ documentation and any key-file editor work.
     do that too, so the risk in
     [4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)
     stays.
-  - Flatpak's user directory under another `$XDG_DATA_HOME`. The mask of
-    that directory follows the launch's value.
+  - A Flatpak user directory below a `$XDG_DATA_HOME` that only other
+    programs have. The one in `~/.local/share`, the one below the launch's
+    `$XDG_DATA_HOME` and the one that `$FLATPAK_USER_DIR` names are all masked.
 - **`.flatpak-info`** records the context with the overrides, because it is
   written from the merged context. `[Instance] extra-args` is not used for
   it, as in Flatpak.

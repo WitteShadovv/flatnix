@@ -658,7 +658,7 @@ fields of each entry.
   - `launcher/src/run/exports.rs`: `hidden_dirs_pin_their_writable_parents` and
     `hidden_dirs_stay_hidden_below_host_root`.
   - `launcher/src/run/refusal_tests.rs`:
-    `override_dir_parents_pinned_below_parent_binds`,
+    `hidden_dir_parents_pinned_below_parent_binds`,
     `missing_hidden_dirs_are_created_when_the_sandbox_could_create_them`,
     `override_and_flatpak_dirs_hidden_whatever_xdg_data_home`,
     `runtime_overrides_read_below_the_passwd_home_only` and

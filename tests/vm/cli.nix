@@ -36,8 +36,10 @@
 #     through the per-instance proxy, which ends with the sandbox; with
 #     nixDaemonTrust = "inherit" it is trusted and the launcher says so),
 #     allowUserNamespaces (with a nested
-#     bubblewrap), homePerProject, inheritPath, projectReadOnly, and the
-#     readOnly paths of a read-write bind.
+#     bubblewrap), homePerProject, inheritPath, projectReadOnly, the
+#     readOnly paths of a read-write bind, a read-write bind above the
+#     directories every sandbox hides, and read-write binds and grants that
+#     hold the project.
 {
   pkgs,
   flatnixModule,
@@ -234,6 +236,37 @@ in
                 ];
               }
             ];
+          };
+          # a read-write bind above the directories every sandbox hides
+          local = {
+            package = mkAgent "agent-local";
+            binds = [
+              {
+                src = "~/.local";
+                dest = "/srv/local";
+                mode = "rw";
+                readOnly = [ "share/keep" ];
+              }
+            ];
+          };
+          # read-write binds of the directory that holds the project, at its
+          # own path and in the private home, and a grant of it
+          tree = {
+            package = mkAgent "agent-tree";
+            binds = [
+              {
+                src = "/home/alice/tree";
+                mode = "rw";
+              }
+              {
+                src = "~/tree";
+                mode = "rw";
+              }
+            ];
+          };
+          grant = {
+            package = mkAgent "agent-grant";
+            permissions = [ "--filesystem=~/tree" ];
           };
         };
         cliShell.default = "agent";
@@ -745,7 +778,8 @@ in
               soft("=== cli sandboxes (security.flatnix.cli) ===" in txt, "no cli section in the report")
               sec = txt.split("=== cli sandboxes (security.flatnix.cli) ===", 1)[-1]
               lines = {ln.split()[0]: ln for ln in sec.splitlines() if ln.startswith("org.flatnix.cli.")}
-              names = ["agent", "offline", "open", "dev", "pt", "ssh", "nixd", "nixd-inherit", "userns", "pp", "inherit-path", "ro"]
+              names = ["agent", "offline", "open", "dev", "pt", "ssh", "nixd", "nixd-inherit", "userns", "pp", "inherit-path", "ro", "local",
+                       "tree", "grant"]
               soft(sorted(lines) == sorted(f"org.flatnix.cli.{n}" for n in names), f"report entries: {sorted(lines)}")
               want = {
                   "agent": ["network", "bind ~/.gitconfig ro", "home ~/.var/cli/agent"],
@@ -968,6 +1002,75 @@ in
                   soft(status == 125 and "also writable" in out and "project root" in out,
                        f"readOnly path writable through the project {cwd}: {status} {out!r}")
               soft(sh(f"md5sum {T}/hooks/pre.sh {T}/settings.json") == before, "readOnly files changed through the project")
+
+          with subtest("binds: a read-write bind above the hidden directories"):
+              L = f"{HOME}/.local/share"
+              LI = "/srv/local/share"
+              alice(f"mkdir -p {L}/flatpak/db {L}/flatnix/overrides {L}/keep && echo host > {L}/flatpak/db/devices")
+              r = ops("agent-local", P, [
+                  ["write", f"{LI}/new", "ok"],
+                  ["listdir", f"{LI}/flatpak"],
+                  ["listdir", f"{LI}/flatnix/overrides"],
+                  ["mkdir", f"{LI}/flatpak/db"],
+                  ["write", f"{LI}/flatpak/db/devices", "evil"],
+                  ["write", f"{LI}/flatnix/overrides/global", "evil"],
+                  ["run", "mv", f"{LI}/flatpak", f"{LI}/flatpak2"],
+                  ["run", "mv", f"{LI}/flatnix", f"{LI}/flatnix2"],
+                  ["run", "mv", LI, "/srv/local/share2"],
+                  ["write", f"{LI}/keep/new", "evil"],
+              ])
+              soft(r[0] == "OK" and sh(f"cat {L}/new") == "ok", f"the bind is not writable: {r[0]}")
+              soft(r[1] == [] and r[2] == [], f"hidden directories are visible: {r[1:3]}")
+              soft(all(x[0] != 0 for x in r[6:9]), f"hidden directories or their parents renamed: {r[6:9]}")
+              soft(r[9] == "ERR:EROFS", f"the bind's readOnly path is writable: {r[9]}")
+              soft(sh(f"cat {L}/flatpak/db/devices") == "host\n" and sh(f"ls -A {L}/flatnix/overrides") == "",
+                   f"hidden directories changed on the host: {sh(f'ls -lAR {L}/flatpak {L}/flatnix')}")
+              # a link cannot be hidden, so the bind is refused
+              alice(f"mv {L}/flatpak {HOME}/fp && ln -s {HOME}/fp {L}/flatpak")
+              rc, out = rc_of(f"cd {P} && agent-local ops '[]'")
+              soft(rc == 125 and f"{L}/flatpak is a symbolic link" in out, f"a linked directory: exit {rc}: {out}")
+              alice(f"rm {L}/flatpak && mv {HOME}/fp {L}/flatpak")
+
+          with subtest("binds and grants that hold the project"):
+              T = f"{HOME}/tree"
+              PT = f"{T}/group/proj"
+              alice(
+                  f"mkdir -p {PT} {T}/sibling && git init -q {PT} && echo x > {PT}/.envrc"
+                  f" && echo 'exit 0' > {PT}/.git/hooks/pre-commit"
+              )
+              files = f"{PT}/.git/config {PT}/.git/hooks/pre-commit {PT}/.envrc"
+              before = sh(f"md5sum {files}")
+              # the bind at its own path, the one in the private home, the grant
+              for tool, top in [("agent-tree", T), ("agent-tree", f"{PH}/tree/tree"), ("agent-grant", T)]:
+                  q = f"{top}/group/proj"
+                  r = ops(tool, PT, [
+                      ["write", f"{top}/sibling/new", "ok"],
+                      ["write", f"{q}/new", "ok"],
+                      ["write", f"{q}/.git/config", "evil"],
+                      ["write", f"{q}/.git/hooks/pre-commit", "evil"],
+                      ["write", f"{q}/.git/hooks/post-checkout", "evil"],
+                      ["write", f"{q}/.envrc", "evil"],
+                      ["run", "mv", f"{q}/.git", f"{q}/.git2"],
+                      ["run", "mv", q, f"{q}2"],
+                      ["run", "mv", f"{top}/group", f"{top}/group2"],
+                  ])
+                  what = f"{tool} {top}"
+                  soft(r[0] == "OK" and r[1] == "OK", f"{what}: not writable: {r[:2]}")
+                  soft(all(x == "ERR:EROFS" for x in r[2:6]), f"{what}: protected paths writable: {r[2:6]}")
+                  soft(all(x[0] != 0 for x in r[6:]), f"{what}: a directory above them was renamed: {r[6:]}")
+              soft(sh(f"md5sum {files}") == before, "protected files changed on the host")
+              soft(machine.execute(f"test -e {PT}/.git/hooks/post-checkout")[0] != 0, "a new hook reached the host")
+
+          with subtest("more protected paths than the limit of open files"):
+              M = f"{HOME}/tree/many"
+              alice(f"mkdir -p {M} && cd {M} && for i in $(seq 30); do git init -q r$i; done")
+              r = ops("agent-tree", M, [
+                  ["write", f"{M}/r30/new", "ok"],
+                  ["write", f"{M}/r30/.git/config", "evil"],
+                  ["run", "sh", "-c", "ulimit -Sn"],
+              ], env="ulimit -Sn 256;")
+              soft(r[0] == "OK" and r[1] == "ERR:EROFS", f"the project or its protection: {r[:2]}")
+              soft(r[2] == [0, "256\n"], f"the tool does not get the limit back: {r[2]}")
 
       check(failures == [], "cli sandbox:\n  " + "\n  ".join(failures))
     '';

@@ -320,8 +320,8 @@ is no worse than described, and by finding what is missing from this list.
   An outside review is one of the conditions for version 1.0.
 - **Findings.** Report a finding privately as described in
   [SECURITY.md](../SECURITY.md#reporting-a-vulnerability). The fix is developed
-  in a private advisory and then merged through `development` to `main`
+  in private and then merged through `development` to `main`
   ([releasing.md](releasing.md)). Where the risk is accepted, it gets an entry
   in [security-tradeoffs.md](security-tradeoffs.md).
-- **Report.** The report is published together with the advisories, once every
-  finding is fixed on `main` or has a trade-off entry.
+- **Report.** The report is published once every finding is fixed on `main` or
+  has a trade-off entry.

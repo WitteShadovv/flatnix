@@ -714,10 +714,10 @@ New invariants for cli profiles (profiles with a `cli` object):
 
 | # | Invariant |
 |---|---|
-| C1 | The project root is never `/`, `$HOME` or an ancestor of it, `$XDG_RUNTIME_DIR`, `~/.var` or anything below `~/.var`. It is never a directory under `/nix`, `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/boot`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/efi` or `/root`. It is never a directory at, in or above `~/.local/share/flatnix/overrides` or Flatpak's user directory. It is never a directory every user can write (`/tmp`, `/var/tmp`) or one that directly holds such a directory (`/var`). Other programs keep sockets there, and a socket works across the network namespace. The check runs on the realpath, and on the directory the launcher opened once and binds by fd. A violation is exit 125 with a message naming the option to use. The root is also never chosen through a symbolic link that is not owned by root and leads out of the directory that holds it. This applies to the working directory as `$PWD` names it and to `--project DIR`, and is exit 125 too. |
+| C1 | The project root is never `/`, `$HOME` or an ancestor of it, `$XDG_RUNTIME_DIR`, `~/.var` or anything below `~/.var`. If `$HOME` is not your home directory in the user database, the same holds for that one. It is never a directory under `/nix`, `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/boot`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/efi` or `/root`. It is never a directory at, in or above `~/.local/share/flatnix/overrides` or Flatpak's user directory. It is never a directory every user can write (`/tmp`, `/var/tmp`) or one that directly holds such a directory (`/var`). Other programs keep sockets there, and a socket works across the network namespace. The check runs on the realpath, and on the directory the launcher opened once and binds by fd. A violation is exit 125 with a message naming the option to use. The root is also never chosen through a symbolic link that is not owned by root and leads out of the directory that holds it. This applies to the working directory as `$PWD` names it and to `--project DIR`, and is exit 125 too. |
 | C2 | No session bus, system bus, a11y bus, Wayland, X11, PulseAudio, PipeWire, document portal, GPU device or host font or icon mount unless the profile grants it (`portals`, `permissions`). |
 | C3 | A private home is mounted only into the sandboxes of its own entry. `~/.var/cli` is hidden (an empty tmpfs) in every other flatnix sandbox, GUI or CLI, that can see the home directory, as `~/.var/app` is. |
-| C4 | Each `projectReadOnly` path is read-only, and so is each `protectHostExecuted` path that exists at launch. If a component on the way is not a directory, the first such component is read-only instead. A missing `projectReadOnly` path is an empty read-only directory, so the tool cannot create it. A missing `protectHostExecuted` path gets no mount. The directories above a protected path are mount points, so they cannot be renamed or replaced. Bind sources are opened below the project root without following a link. A symbolic link on the way is exit 125 for both options. Only listed paths are covered (§4.3). The `readOnly` paths of a read-write `binds` entry get the same treatment below the bind's source, which is opened once and bound by fd (§5.5). |
+| C4 | Each `projectReadOnly` path is read-only, and so is each `protectHostExecuted` path that exists at launch. If a component on the way is not a directory, the first such component is read-only instead. A missing `projectReadOnly` path is an empty read-only directory, so the tool cannot create it. A missing `protectHostExecuted` path gets no mount. The directories above a protected path are mount points, so they cannot be renamed or replaced. Bind sources are opened below the project root without following a link. A symbolic link on the way is exit 125 for both options. Only listed paths are covered (§4.3). The `readOnly` paths of a read-write `binds` entry get the same treatment below the bind's source, which is opened once and bound by fd (§5.5). A read-write bind or grant that shows the project again gets the project's read-only paths too (§5.5). |
 | C5 | The environment is the host allowlist of architecture.md §6.6 plus the terminal allowlist (§5.6) plus only the names the user lists. No `SSH_AUTH_SOCK`, `DBUS_*`, `DISPLAY`, `WAYLAND_DISPLAY`, `NIX_*` or `PATH` from the host unless granted. |
 
 ---------------------------------------------------------------------------
@@ -1081,11 +1081,20 @@ private home. A `src` is refused:
 * In the runtime directory, at the runtime directory itself or above it
   (`/run`, `/run/user`). That would show every host socket there and
   flatnix's own state. `/nix` is refused as well.
-* At or above `$HOME`, or in `~/.var` (the data of the sandboxes).
+* At or above `$HOME`, or in `~/.var` (the data of the sandboxes). If
+  `$HOME` is not your home directory in the user database, the same holds for
+  that one.
 * In `~/.local/share/flatnix/overrides`. A bind of a parent of it (such
   as `~/.local/share`) is allowed, but the directory is masked at the
   bind's destination. For a read-write bind the directories between are
-  pinned so that the tool cannot rename them (roadmap-v2.md §5).
+  pinned so that the tool cannot rename them (roadmap-v2.md §5). Flatpak's
+  user directory `~/.local/share/flatpak` is masked the same way. To give a
+  tool that directory, bind it by its own path, after the bind of a parent. A
+  later bind covers an earlier one.
+* Read-write, when one of these two directories or a directory above it is a
+  symbolic link in the bind. A link cannot be masked. Use a bind mount instead.
+  The other end of a bind mount, such as a path in `/persist`, is not masked
+  ([security-tradeoffs.md 6.12](security-tradeoffs/06-host-exposure.md#612-flatpaks-directory-is-hidden-below-broader-grants)).
 
 These rules apply in any spelling (`/var/run/dbus`, `//tmp/.X11-unix`).
 The module type and the builder check the path as written. They refuse
@@ -1154,6 +1163,27 @@ that is:
 * below a read-write `extraBinds` source or a read-write filesystem grant
 
 Start the tool elsewhere, or drop the overlapping grant.
+
+#### The project in a read-write bind or grant
+
+A read-write bind can show the project a second time. That happens when
+`src` holds the project (`~/src` for a tool started in `~/src/proj`), is the
+project or is a directory in it. A read-write `--filesystem` grant can do
+the same, and a grant of `xdg-config/<x>` also shows its directory in the
+private home. The launcher repeats the project's read-only paths (§5.4) in
+each of these places. The directories from the bind or grant down to the
+project become mount points too, so the tool cannot rename them.
+
+* Other repositories in such a directory are not protected. Name their paths
+  in the bind's `readOnly`, or bind only what the tool needs.
+* A bind whose `src` is itself a protected path, or lies in one, is writable
+  as you set it.
+* A read-write `host` or `host-root` grant shows the whole file system again
+  below `/run/host/root`, and the project's paths are writable there. A tool
+  with that grant can also write your shell's start-up files.
+* Each bind or grant that shows the project adds mounts for all its
+  repositories. bubblewrap takes at most 9000 arguments, which is enough for
+  about 30 repositories in ten binds. With more it stops with an error.
 
 #### `/etc`
 
@@ -1932,6 +1962,8 @@ the rewritten `TERMINFO_DIRS`.
 | `projectReadOnly = [ ".envrc" "missing-dir" "conf/run.sh" ]` | Writing them fails, and a missing one cannot be created. `conf` and `.envrc` cannot be renamed. `conf/other` is writable. A `.envrc` that is a symbolic link refuses the launch (125). |
 | `binds = [ { src = "~/.config/vmtool"; mode = "rw"; readOnly = [ "hooks" "settings.json" "plugins" ]; } ]` | A new file in the bind reaches the host. `settings.json`, an existing and a new hook are `EROFS`. The missing `plugins` cannot be created (an empty directory on the host). `hooks` and `settings.json` cannot be renamed. The host files are unchanged. |
 | the same entry, refusals | `hooks` as a symbolic link refuses the launch (125). So does starting the tool in `src` or in its parent, because the project root is read-write and would hold the `readOnly` paths (125). |
+| `binds` of `~/.local` read-write with `readOnly = [ "share/keep" ]` | Flatpak's user directory and the override directory are empty in it. Writes there do not reach the host. They and the directories above them cannot be renamed. `share/keep` is `EROFS`. |
+| `binds` of `~/tree` read-write at its own path and in the private home, or `permissions = [ "--filesystem=~/tree" ]`, started in `~/tree/group/proj` | Other files there and in the project are writable. The project's `.git/config`, hooks and `.envrc` are `EROFS` in both places. `.git`, `proj` and `group` cannot be renamed. The host files are unchanged. |
 
 `portals` has no VM test, because the test VM runs no portal stack (§9.7).
 

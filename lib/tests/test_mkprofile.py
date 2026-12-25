@@ -18,6 +18,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -1945,7 +1946,7 @@ class DependencyServices(unittest.TestCase):
     def plan(self, grants=()):
         p = W.Plan.__new__(W.Plan)
         p.oti = ["out"]
-        p.orig = {"out": self.pkg}
+        p.orig = p.given = {"out": self.pkg}
         p.graph = {self.pkg: [self.pkg, self.dep], self.dep: [self.indirect], self.indirect: []}
         g = W.Group(W.SELF)
         g.owners = {W.SELF}
@@ -4283,7 +4284,8 @@ class FhsMode(unittest.TestCase):
         def plan(fhs_env):
             p = self.plan(fhs_env)
             p.fhs_programs = {launch: [prog], bare: []}
-            p.orig, p.oti, p.scanner = {"out": own}, ["out"], None
+            p.orig = p.given = {"out": own}
+            p.oti, p.scanner = ["out"], None
             return p
 
         calls = []
@@ -9624,6 +9626,168 @@ class EscapeRegressions(unittest.TestCase):
         )
         self.assertIsNone(text)
 
+    def exec_line(self, value, key="ExecStart", **kw):
+        """The rewritten value of an Exec*= line, "" if it is gone, or None if
+        the unit is dropped."""
+        (text, why), _d = self.unit(f"[Service]\nType=oneshot\n{key}={value}\n", **kw)
+        if text is None:
+            self.assertIn(key + "=", why)
+            return None
+        if text is False:
+            return value
+        lines = [ln for ln in W.unit_lines(text) if ln.startswith(key + "=")]
+        self.assertLessEqual(len(lines), 1)
+        return lines[0].partition("=")[2] if lines else ""
+
+    def test_unit_every_command_of_a_line(self):
+        """systemd runs each command of `a ; b`: all of them go through the
+        launcher, each with its own prefix."""
+        run = "/L --profile /P --"
+        for value, want in (
+            ("/bin/app ; /bin/sh -c 'x'", f"{run} /bin/app ; {run} /bin/sh -c 'x'"),
+            ("/a ; /b ; /c 1 ; /d", f"{run} /a ; {run} /b ; {run} /c 1 ; {run} /d"),
+            ("/a\t;\t/b", f"{run} /a ; {run} /b"),
+            # only the harmless command stays as it is
+            ("true ; /x --y", f"true ; {run} /x --y"),
+            ("kill -HUP $MAINPID ; /x", f"kill -HUP $MAINPID ; {run} /x"),
+            ("/a ; /bin/true", f"{run} /a ; /bin/true"),
+            ("true ; /bin/kill -HUP $MAINPID", "true ; /bin/kill -HUP $MAINPID"),
+            # the prefixes of each command
+            ("-/a 1 ; -@/b argv0 2", f"-{run} /a 1 ; -{run} /b 2"),
+            (":/a ; +/b ; !/c ; !!/d", f":{run} /a ; +{run} /b ; !{run} /c ; !!{run} /d"),
+            ("true ; -:@/b argv0 ; -kill 1", f"true ; -:{run} /b ; -kill 1"),
+            # empty commands
+            ("; /a ;", f"{run} /a"),
+            ("/a ; ; ; /b", f"{run} /a ; {run} /b"),
+            (";", ""),
+            (" ; ;", ""),
+            # arguments, not separators
+            (r"/a \; /b", rf"{run} /a \; /b"),
+            ("/a ';' /b", f"{run} /a ';' /b"),
+            ('/a ";" /b', f'{run} /a ";" /b'),
+            (r"/a \x3b /b", rf"{run} /a \x3b /b"),
+            ('/a ;"" /b', f'{run} /a ;"" /b'),
+            ("/a 'x ; y' /b", f"{run} /a 'x ; y' /b"),
+            ('/a x" ; "y /b', f'{run} /a x" ; "y /b'),
+            (r'/a "x\" ; y" /b', rf'{run} /a "x\" ; y" /b'),
+            ("/a x; /b", f"{run} /a x; /b"),
+            ("/a ;x /b", f"{run} /a ;x /b"),
+            ("/a;/b", f"{run} /a;/b"),
+            ("/a ;; /b", f"{run} /a ;; /b"),
+            # an escaped quote opens nothing, an escaped blank ends no word
+            (r"/a \" ; /b \"", rf"{run} /a \" ; {run} /b \""),
+            (r"/a x\  ; /b", rf"{run} /a x\  ; {run} /b"),
+            (r"/a \\ ; /b", rf"{run} /a \\ ; {run} /b"),
+            # argv[0] is one word, however it is quoted
+            ('@/a "x ; /y ; z" 1', f"{run} /a 1"),
+            (r"@/a \; 1 ; /b", f"{run} /a 1 ; {run} /b"),
+            ("@/a ; /b", f"{run} /a ; {run} /b"),
+            # systemd ends words at a space, a tab and line ends only
+            ("/a\u00a0; /b", f"{run} /a\u00a0; /b"),
+            ("/a \x0b; /b", f"{run} /a \x0b; /b"),
+        ):
+            for key in ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload", "ExecStop"):
+                with self.subTest(value, key=key):
+                    self.assertEqual(self.exec_line(value, key), want)
+        # drop-ins and sockets
+        self.assertEqual(
+            self.exec_line("true ; /x", "ExecStartPost", dropin_of="foo.service"),
+            f"true ; {run} /x",
+        )
+        (text, _w), _d = self.unit("[Socket]\nListenStream=1\nExecStopPre=true ; /x\n")
+        self.assertIn(f"\nExecStopPre=true ; {run} /x\n", text)
+        # a line of separators runs nothing and does not reset the list
+        (text, _w), _d = self.unit("[Service]\nExecStart=/a\nExecStart=;\n")
+        self.assertEqual(text, f"[Service]\nExecStart={run} /a\n")
+
+    def test_unit_continued_command_lines(self):
+        run = "/L --profile /P --"
+        for lines, want in (
+            ("/a \\\n  ; /b", f"{run} /a"),  # a comment for systemd
+            ("/a ;\\\n/b", f"{run} /a ; {run} /b"),
+            ("/a \\\n# x\n x ; \\\n  /b", f"{run} /a x ; {run} /b"),
+            ("/a 'x\\\n ; /b'", None),  # so the quote is not finished
+            ("/a \\\\\n; /b", rf"{run} /a \\"),
+        ):
+            with self.subTest(lines):
+                self.assertEqual(self.exec_line(lines), want)
+
+    def test_unit_prefix_like_systemd(self):
+        """A character systemd does not take as a prefix belongs to the
+        program's name: `--kill` runs `-kill`, which is not harmless."""
+        for word, want in (
+            ("/a", ""),
+            ("-@:/a", "-@:"),
+            ("--/a", "-"),
+            ("@@/a", "@"),
+            ("-:-/a", "-:"),
+            ("+!/a", "+"),
+            ("!+/a", "!"),
+            ("!!/a", "!!"),
+            ("!!!/a", "!!"),
+            ("-|/a", "-|"),
+            ("-", "-"),
+        ):
+            self.assertEqual(W.unit_exec_prefix(word), want, word)
+        run = "/L --profile /P --"
+        for value, want in (
+            ("-kill 1", "-kill 1"),
+            ("--kill 1", f"-{run} -kill 1"),
+            ("+!true", f"+{run} !true"),
+        ):
+            self.assertEqual(self.exec_line(value), want)
+
+    def test_unit_commands_refused(self):
+        """No program where systemd looks for one, a shell command, or an
+        unfinished quote: the unit is dropped."""
+        for value in (
+            "-; /b",  # behind the launcher the ";" would stand alone
+            "@; /b",
+            "true ; -:; /b",
+            "- ; /b",
+            "- /a",
+            "true ; -",
+            "|/a",
+            "/a ; |/b",
+            "true ; -|/b",
+            "|true x",
+            "/a 'b",
+            '/a "b ; /c',
+            "/a ; /b 'x ; y",
+        ):
+            for key in ("ExecStart", "ExecStartPost"):
+                with self.subTest(value, key=key):
+                    self.assertIsNone(self.exec_line(value, key))
+
+    def test_unit_program_path_with_a_separator(self):
+        """In FHS mode the program is replaced by a path of the package,
+        which may hold any character."""
+        for path, dropped in (("/x ; /bin/sh", True), ("/bin/app", False)):
+            path = "/nix/store/" + "a" * 32 + "-dep" + path
+            with mock.patch.object(W.Plan, "own_exec_line", lambda _s, _g, _ln, p=path: p):
+                got = self.exec_line("app")
+            self.assertEqual(got, None if dropped else f"/L --profile /P -- {path}")
+
+    def test_unit_trailing_backslash(self):
+        """Whitespace after a backslash keeps the line from continuing.
+        Without it the next line would be hidden from systemd, or start with
+        what flatnix took for the end of a directive."""
+        for end in ("\\ ", "\\\t", "\\\\\\ "):
+            for first in ("ExecStartPost=true", "Type=oneshot"):
+                src = f"[Service]\n{first} {end}\nSyslogIdentifier=x ; /x\n"
+                with self.subTest(src):
+                    (text, _w), _d = self.unit(src)
+                    text = src if text is False else text
+                    self.assertEqual(
+                        W.unit_lines(text),
+                        ["[Service]", f"{first} {end[:-1]} ", "SyslogIdentifier=x ; /x"],
+                    )
+        (text, _w), _d = self.unit("[Unit]\nDescription=x\\ \n[Service]\nExecStart=/a\n")
+        self.assertEqual(len(W.unit_lines(text)), 4)
+        # not whitespace for systemd: the line does not end in the backslash
+        (text, _w), _d = self.unit("[Service]\nSyslogIdentifier=x \\\u00a0\nNice=1\nUMask=0\n")
+        self.assertIn("SyslogIdentifier=x \\\u00a0\nNice=1\n", text)
+
     def test_unit_socket_paths_removed(self):
         """systemd replaces whatever is at a socket path: only ports and
         abstract sockets are kept."""
@@ -10048,7 +10212,7 @@ class ExportPlan(unittest.TestCase):
         p = W.Plan.__new__(W.Plan)
         p.self_roots = {self.pkg}
         p.oti = ["out"]
-        p.orig = {"out": self.pkg}
+        p.orig = p.given = {"out": self.pkg}
         p.markers, p.components, p.excludes = {}, {}, {}
         p.user_excludes = set()
         p._verified = {(self.other,): (False, set())}
@@ -10898,14 +11062,8 @@ class LaunchDiscovery(unittest.TestCase):
         return {d["value"]: d["reason"] for d in g.dropped}
 
 
-class ExportAllowlist(unittest.TestCase):
-    """The export allowlist (security-tradeoffs.md 6.8): a sandboxed
-    group's wrapper keeps only what EXPORT_ALLOWLIST names in etc/ and
-    share/, the launch formats flatnix rewrites and the data host programs
-    show (icons, metainfo, man pages). Everything else there would be read
-    by unsandboxed host programs from XDG_CONFIG_DIRS or XDG_DATA_DIRS:
-    toolkit settings that load modules, default handlers, portal
-    preferences, GSettings defaults, thumbnailers, editor plugins."""
+class OnePackage(unittest.TestCase):
+    """A package with one app in a store of its own, planned and written."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -10941,10 +11099,15 @@ class ExportAllowlist(unittest.TestCase):
         os.makedirs(os.path.dirname(p), exist_ok=True)
         os.symlink(target, p)
 
-    def plan(self, exclude=(), full=True):
+    def plan(self, exclude=(), full=True, outputs=None):
+        outputs = outputs or {"out": self.pkg}
         p = W.Plan(
             {
-                "package": {"name": "app-1.0", "outputs": {"out": self.pkg}},
+                "package": {
+                    "name": "app-1.0",
+                    "outputs": outputs,
+                    "outputsToInstall": list(outputs),
+                },
                 "launcher": "/run/flatnix-run",
                 "db": {},
                 "data": {},
@@ -10955,15 +11118,16 @@ class ExportAllowlist(unittest.TestCase):
         )
         p.classify()
         self.assertEqual(p.decision, "wrapped")
-        (g,) = [x for x in p.groups if not x.passthrough]
-        g.profile_path = "/p/x.profile.json"
-        g.binaries = {"app": self.pkg + "/bin/app"}
-        g.alias = None
-        g.ctx = C.Context()
+        groups = [x for x in p.groups if not x.passthrough]
+        for i, g in enumerate(groups):
+            g.profile_path = f"/p/x{i or ''}.profile.json"
+            g.binaries = {b.name: b.path for b in g.bins}
+            g.alias = None
+            g.ctx = C.Context()
         p.writes, p.removes, p.tree_removes, p.exports, p.swept = {}, {}, {}, [], []
         if full:
             p.plan_rewrites()
-        return p, g
+        return p, groups[0]
 
     def written(self, p, rel):
         return {r: c for r, c, _m in p.writes.get("out", [])}.get(rel)
@@ -10972,6 +11136,434 @@ class ExportAllowlist(unittest.TestCase):
         """True if `rel` (or a parent of it) is removed from the wrapper."""
         rels = p.removes.get("out", []) + p.tree_removes.get("out", [])
         return any(rel == r or rel.startswith(r + "/") for r in rels)
+
+    def write(self, p, _g=None):
+        """The finished wrapper output, as the builder writes it."""
+        base = os.path.join(self.store, "f" * 32 + "-app-1.0-flatnix")
+        p.out = {o: base if o == "out" else f"{base}-{o}" for o in p.orig}
+        p.primary = next(iter(p.out))
+        for i, g in enumerate(p.groups):
+            g.closure_rel, g.profile_rel = f"share/flatnix/c{i}", f"share/flatnix/p{i}"
+            g.store_closure, g.profile = [], {}
+        with mock.patch.object(W.Plan, "manifest", lambda _s: {}):
+            W.write_outputs(p)
+        return p.out[p.primary]
+
+
+class UnitLinks(OnePackage):
+    """Units, drop-ins and unit directories that are links. A relative link
+    leads into the wrapper, an absolute one to the original package, so a
+    unit that is safe at one path is not at another. Checked on the finished
+    output, following links as systemd does."""
+
+    UNIT = "lib/systemd/user/"
+    LAUNCHED = "/run/flatnix-run --profile /p/x.profile.json -- "
+
+    def service(self, *args, key="ExecStart"):
+        return "[Service]\n{}={}\n".format(key, " ".join([self.pkg + "/bin/app", *args]))
+
+    def commands(self, out):
+        """{path: [commands]} of every unit and drop-in systemd would load."""
+        found = {}
+        for d in ("lib/systemd/user", "share/systemd/user", "etc/xdg/systemd/user"):
+            top = os.path.join(out, d)
+            for fn in sorted(os.listdir(top)) if os.path.isdir(top) else ():
+                files = [fn]
+                if os.path.isdir(os.path.join(top, fn)):
+                    if not fn.endswith(".d"):
+                        continue
+                    files = [f"{fn}/{c}" for c in sorted(os.listdir(os.path.join(top, fn)))]
+                for f in files:
+                    with open(os.path.join(top, f)) as fh:
+                        found[f"{d}/{f}"] = [
+                            ln.split("=", 1)[1] for ln in fh.read().split("\n") if ln[:4] == "Exec"
+                        ]
+        return found
+
+    def built(self, exclude=()):
+        p, g = self.plan(exclude=exclude)
+        self.out = self.write(p, g)
+        return self.commands(self.out)
+
+    def assert_launched(self, found, *want):
+        self.assertEqual(sorted(found), sorted(want))
+        for rel, cmds in found.items():
+            for c in cmds:
+                self.assertTrue(c.startswith(self.LAUNCHED), f"{rel}: {c}")
+
+    def test_relative_link_out_of_the_unit_directories(self):
+        self.put("lib/edge/units/raw.service", self.service("--raw"))
+        self.link(self.UNIT + "raw.service", "../../edge/units/raw.service")
+        self.assert_launched(self.built(), self.UNIT + "raw.service")
+
+    def test_link_to_a_file_that_is_not_exported(self):
+        """A unit that needs no change gets a file of its own too."""
+        self.put("share/edge/t.timer", "[Timer]\nOnBootSec=1\n")
+        self.link("share/systemd/user/t.timer", "../../edge/t.timer")
+        self.assertEqual(self.built(), {"share/systemd/user/t.timer": []})
+
+    def test_drop_in_directory_out_of_the_unit_directories(self):
+        self.put(self.UNIT + "edge.service", self.service())
+        self.put("lib/edge/units/d/x.conf", self.service("--d", key="ExecStartPre"))
+        self.link(self.UNIT + "edge.service.d", "../../../lib/edge/units/d")
+        self.assert_launched(
+            self.built(), self.UNIT + "edge.service", self.UNIT + "edge.service.d/x.conf"
+        )
+
+    def test_one_directory_for_two_units(self):
+        """Dropping the link of a unit that is not the app's leaves the
+        app's own drop-in alone."""
+        self.put(self.UNIT + "edge.service", self.service())
+        self.put("lib/edge/units/d/x.conf", self.service("--d", key="ExecStartPre"))
+        for name in ("dbus.service.d", "edge.service.d", "service.d"):
+            self.link(self.UNIT + name, "../../edge/units/d")
+        self.assert_launched(
+            self.built(), self.UNIT + "edge.service", self.UNIT + "edge.service.d/x.conf"
+        )
+
+    def test_absolute_link_to_a_unit_of_the_package(self):
+        self.put(self.UNIT + "abs.service", self.service())
+        self.link("share/systemd/user/abs.service", f"{self.pkg}/{self.UNIT}abs.service")
+        self.assert_launched(
+            self.built(), self.UNIT + "abs.service", "share/systemd/user/abs.service"
+        )
+
+    def test_absolute_links_to_drop_ins(self):
+        self.put(self.UNIT + "a.service", self.service())
+        self.put("share/systemd/user/a.service", self.service())
+        self.put(self.UNIT + "a.service.d/x.conf", self.service("--d", key="ExecStartPre"))
+        user = f"{self.pkg}/{self.UNIT}"
+        self.link("share/systemd/user/a.service.d", user + "a.service.d")
+        self.link("etc/xdg/systemd/user/a.service.d/y.conf", user + "a.service.d/x.conf")
+        self.assert_launched(
+            self.built(),
+            self.UNIT + "a.service",
+            self.UNIT + "a.service.d/x.conf",
+            "share/systemd/user/a.service",
+            "share/systemd/user/a.service.d/x.conf",
+            "etc/xdg/systemd/user/a.service.d/y.conf",
+        )
+
+    def test_absolute_link_of_a_unit_directory(self):
+        """What nixpkgs' move-systemd-user-units hook makes when links stay
+        absolute, with a relative alias in the directory."""
+        for link, at in (
+            ("share/systemd", "lib/systemd"),
+            ("etc/xdg/systemd/user", "lib/systemd/user"),
+        ):
+            self.link(link, f"{self.pkg}/{at}")
+        self.put(self.UNIT + "a.service", self.service())
+        self.link(self.UNIT + "dbus-org.example.App.service", "a.service")
+        dirs = (self.UNIT, "share/systemd/user/", "etc/xdg/systemd/user/")
+        self.assert_launched(
+            self.built(),
+            *[d + n for d in dirs for n in ("a.service", "dbus-org.example.App.service")],
+        )
+
+    def test_relative_links_the_kernel_follows_elsewhere(self):
+        """`..` after a link leads out of the link's target, not back."""
+        self.put("lib/edge/deep/units/u.service", "[Service]\nExecStart=true\n")
+        self.put("lib/edge/units/u.service", self.service("--hidden"))
+        self.link("lib/systemd/user/x", "../../edge/units")
+        self.link(self.UNIT + "u.service", "x/../units/u.service")
+        self.assert_launched(self.built(), self.UNIT + "u.service")
+
+    def test_aliases_stay_links(self):
+        """A link to a unit next to it is another name of that unit."""
+        self.put("share/systemd/user/a.service", self.service())
+        self.link("lib/systemd/user", "../../share/systemd/user")
+        self.link("share/systemd/user/b.service", "a.service")
+        found = self.built()
+        names = ("a.service", "b.service")
+        self.assert_launched(
+            found, *[d + n for d in (self.UNIT, "share/systemd/user/") for n in names]
+        )
+        self.assertEqual(os.readlink(self.out + "/share/systemd/user/b.service"), "a.service")
+        self.assertEqual(os.readlink(self.out + "/lib/systemd/user"), "../../share/systemd/user")
+
+    def test_units_of_other_packages(self):
+        """A unit linked from a package that no app claims counts as the
+        package's own. An excluded package's unit stays as it is."""
+        for root, name in ((self.dep, "dep.service"), (self.tool, "tool.service")):
+            unit = self.put(self.UNIT + name, f"[Service]\nExecStart={root}/bin/x\n", root=root)
+            self.link(self.UNIT + name, unit)
+        found = self.built(exclude=["tool"])
+        self.assertEqual(found.pop(self.UNIT + "tool.service"), [self.tool + "/bin/x"])
+        self.assert_launched(found, self.UNIT + "dep.service")
+
+    def test_a_linked_unit_is_like_a_plain_one(self):
+        """The same unit as a file, as a link inside the package and as a
+        link to a package no app claims: the same file in the wrapper or the
+        same reason for its removal. With one app and with two."""
+        other = self.put("bin/x", "#!/bin/sh\n", root=self.dep, mode=0o755)
+        units = {
+            "own.service": self.service("--own"),
+            "other.service": f"[Service]\nExecStart={other} --x\n",
+            "name.service": f"[Service]\nType=dbus\nBusName=org.other.Name\nExecStart={other}\n",
+            "shell.service": f"[Service]\nExecStart=|{other}\n",
+            "stay.timer": "[Timer]\nOnBootSec=1\n",
+        }
+
+        def place(name, text, how):
+            for root, rel in ((self.pkg, "lib/edge/u/"), (self.dep, "lib/edge/u/")):
+                self.put(rel + name, text, root=root)
+            if os.path.lexists(os.path.join(self.pkg, self.UNIT + name)):
+                os.unlink(os.path.join(self.pkg, self.UNIT + name))
+            if how == "file":
+                self.put(self.UNIT + name, text)
+            else:
+                self.link(self.UNIT + name, how + name)
+
+        def build():
+            p, _g = self.plan()
+            out = self.write(p)
+            files = {}
+            for fn in sorted(os.listdir(os.path.join(out, self.UNIT))):
+                with open(os.path.join(out, self.UNIT, fn)) as f:
+                    files[fn] = f.read()
+            shutil.rmtree(out)
+            dropped = [d for g in p.groups for d in g.dropped if d["kind"] == "systemd-unit"]
+            return files, dropped
+
+        for apps in (1, 2):
+            if apps == 2:
+                entry = "share/applications/org.example.Tool.desktop"
+                text = f"[Desktop Entry]\nType=Application\nName=T\nExec={self.tool}/bin/t\n"
+                self.put("bin/t", "#!/bin/sh\n", root=self.tool, mode=0o755)
+                self.link(entry, self.put(entry, text, root=self.tool))
+            for name, text in units.items():
+                place(name, text, "file")
+            plain = build()
+            self.assertEqual(sorted(plain[0]), ["other.service", "own.service", "stay.timer"])
+            self.assertEqual({d["value"] for d in plain[1]}, {"name.service", "shell.service"})
+            for how in ("../../edge/u/", f"{self.pkg}/lib/edge/u/", f"{self.dep}/lib/edge/u/"):
+                for name, text in units.items():
+                    place(name, text, how)
+                self.assertEqual(build(), plain, f"{apps} apps, linked to {how}")
+
+    def test_a_removed_unit_is_named_once(self):
+        """The same unit in two unit directories, one a link to the other."""
+        self.put("share/systemd/user/a.service", "[Service]\nExecStart=|x\n")
+        self.link("lib/systemd/user", f"{self.pkg}/share/systemd/user")
+        p, g = self.plan()
+        self.assertEqual(self.commands(self.write(p)), {})
+        self.assertEqual([d["value"] for d in g.dropped], ["a.service"])
+
+    def test_the_output_is_checked_again(self):
+        """Whatever the planner missed is removed from the finished output,
+        and nothing else."""
+        self.put(self.UNIT + "a.service", self.service())
+        self.put(self.UNIT + "a.service.d/x.conf", self.service())
+        self.put(self.UNIT + "harmless.service", "[Service]\nExecReload=/bin/kill -HUP $MAINPID\n")
+        self.put(self.UNIT + "t.timer", "[Timer]\nOnBootSec=1\n")
+        self.put("share/systemd/user/b.service", self.service())
+        self.link(self.UNIT + "gone.service", self.store + "/" + "d" * 32 + "-x/a.service")
+        unit = self.put(self.UNIT + "tool.service", "[Service]\nExecStart=/x\n", root=self.tool)
+        self.link(self.UNIT + "tool.service", unit)
+        p, g = self.plan(exclude=["tool"])
+        p.writes, p.removes = {}, {}
+        found = self.commands(self.write(p, g))
+        self.assertEqual(
+            sorted(found),
+            [self.UNIT + n for n in ("harmless.service", "t.timer", "tool.service")],
+        )
+        self.assertIn(self.UNIT + "a.service", {d["value"] for d in g.dropped})
+
+
+class LinkedOutput(OnePackage):
+    """An output that is itself a link (`ln -s ${firefox} $out`) is wrapped
+    like the package it leads to: nothing in the wrapper leads back to the
+    original's programs, desktop entries, units or D-Bus files."""
+
+    def setUp(self):
+        super().setUp()
+        self.real = self.store + "/" + "d" * 32 + "-app-1.0"
+        app = self.pkg + "/bin/app"
+        self.put("lib/systemd/user/a.service", f"[Service]\nExecStart={app} --serve\n")
+        self.put(
+            "share/dbus-1/services/org.example.App.service",
+            f"[D-BUS Service]\nName=org.example.App\nExec={app} --bus\n",
+        )
+        self.put(
+            "etc/xdg/autostart/org.example.App.desktop",
+            f"[Desktop Entry]\nType=Application\nName=App\nExec={app} --hidden\n",
+        )
+        self.put("share/icons/hicolor/48x48/apps/org.example.App.png", "png")
+        self.put("share/man/man1/app.1", "man")
+        self.link("lib/systemd/user/b.service", "a.service")
+
+    def tree(self, out):
+        """{path: content or link} of the finished output, with the package's
+        two paths as one."""
+        found = {}
+        for d, dirs, files in os.walk(out):
+            for n in dirs + files:
+                q = os.path.join(d, n)
+                if os.path.islink(q):
+                    v = "-> " + os.readlink(q)
+                elif os.path.isfile(q):
+                    with open(q) as f:
+                        v = f.read()
+                else:
+                    continue
+                found[os.path.relpath(q, out)] = v.replace(self.real, self.pkg)
+        return found
+
+    def built(self, outputs=None):
+        p, _g = self.plan(outputs=outputs)
+        self.write(p)
+        for out in p.out.values():
+            self.assert_nothing_leads_back(out)
+        trees = {o: self.tree(out) for o, out in p.out.items()}
+        for out in p.out.values():
+            os.unlink(out) if os.path.islink(out) else shutil.rmtree(out)
+        return trees
+
+    def assert_nothing_leads_back(self, out):
+        """Every program and launch file is one that flatnix wrote."""
+        n = 0
+        for d in (
+            "bin",
+            "share/applications",
+            "share/dbus-1/services",
+            "etc/xdg/autostart",
+            "lib/systemd/user",
+        ):
+            top = os.path.join(out, d)
+            for fn in os.listdir(top) if os.path.isdir(top) else ():
+                n += 1
+                real = os.path.realpath(os.path.join(top, fn))
+                self.assertTrue(real.startswith(out + "/"), f"{d}/{fn} leads to {real}")
+                with open(real) as f:
+                    self.assertIn("/run/flatnix-run", f.read(), f"{d}/{fn}")
+        return n
+
+    def test_wrapped_like_the_package_it_leads_to(self):
+        plain = self.built()["out"]
+        self.assertIn("lib/systemd/user/a.service", plain)
+        self.assertIn("share/dbus-1/services/org.example.App.service", plain)
+        os.rename(self.pkg, self.real)
+        os.symlink(self.real, self.pkg)
+        self.assertEqual(self.built()["out"], plain)
+
+    def test_chain_of_links(self):
+        plain = self.built()["out"]
+        os.rename(self.pkg, self.real)
+        chain = [self.pkg, self.store + "/" + "1" * 32 + "-x", self.store + "/" + "2" * 32 + "-y"]
+        os.symlink(chain[1], chain[0])
+        os.symlink(os.path.basename(chain[2]), chain[1])
+        os.symlink(self.real, chain[2])
+        self.assertEqual(self.built()["out"], plain)
+
+    def test_link_into_a_directory_of_another_package(self):
+        """A relative link that leads out of that directory still leads to
+        the same file."""
+        self.put("share/man/man1/app.1", "man")
+        os.rename(self.pkg, self.store + "/tmp")
+        os.makedirs(self.real + "/opt")
+        self.put("data/doc.1", "outer", root=self.real)
+        sub = self.real + "/opt/app"
+        os.rename(self.store + "/tmp", sub)
+        os.symlink("../../../../../data/doc.1", sub + "/share/man/man1/doc.1")
+        os.symlink(sub, self.pkg)
+        p, _g = self.plan()
+        out = self.write(p)
+        self.assertEqual(self.assert_nothing_leads_back(out), 6)
+        with open(out + "/share/man/man1/doc.1") as f:
+            self.assertEqual(f.read(), "outer")
+        self.assertFalse(
+            [q for q in self.tree(out) if not os.path.exists(os.path.join(out, q))], "dangling"
+        )
+
+    def test_every_output(self):
+        """The programs in one output and the entries in the other, each of
+        them a directory or a link."""
+        lib = self.store + "/" + "e" * 32 + "-app-1.0-bin"
+        os.makedirs(lib)
+        os.rename(self.pkg + "/bin", lib + "/bin")
+        self.put("lib/systemd/user/c.service", f"[Service]\nExecStart={lib}/bin/app\n", root=lib)
+        outs = {"out": self.pkg, "bin": lib}
+        plain = self.built(outs)
+        self.assertIn("bin/app", plain["bin"])
+        for links in (("bin",), ("out",), ("out", "bin")):
+            real = {o: f"{self.store}/{str(i) * 32}-app-1.0" for i, o in enumerate(links, 7)}
+            for o in links:
+                os.rename(outs[o], real[o])
+                os.symlink(real[o], outs[o])
+            got = self.built(outs)
+            for o in links:
+                os.unlink(outs[o])
+                os.rename(real[o], outs[o])
+                for tree in got.values():
+                    for rel in tree:
+                        tree[rel] = tree[rel].replace(real[o], outs[o])
+            self.assertEqual(got, plain, links)
+
+    def test_forced_wrapping(self):
+        """A system component is wrapped when the user asks for it, as it is
+        without the link."""
+        self.put(
+            "share/xdg-desktop-portal/portals/x.portal", "[portal]\nDBusName=org.example.App\n"
+        )
+        os.rename(self.pkg, self.real)
+        os.symlink(self.real, self.pkg)
+        spec = {
+            "package": {"name": "mine-1.0", "outputs": {"out": self.pkg}},
+            "launcher": "/run/flatnix-run",
+        }
+        p = W.Plan(spec).classify()
+        self.assertEqual(p.reason, "system-component:share/xdg-desktop-portal/portals")
+        p = W.Plan(dict(spec, force=True)).classify()
+        self.assertEqual((p.decision, [b.name for b in p.groups[0].bins]), ("wrapped", ["app"]))
+
+    def test_link_that_leads_nowhere(self):
+        shutil.rmtree(self.pkg)
+        outside = os.path.join(os.path.realpath(self._tmp.name), "home/app")
+        self.put("bin/app", "#!/bin/sh\n", root=outside, mode=0o755)
+        for target in (self.store + "/" + "9" * 32 + "-gone", outside, self.pkg):
+            os.symlink(target, self.pkg)
+            with self.assertRaises(W.BuildError) as e:
+                self.plan()
+            os.unlink(self.pkg)
+            self.assertIn("output out is a link", str(e.exception))
+            self.assertIn('exclude = [ "app" ]', str(e.exception))
+
+    def test_outputs_without_programs(self):
+        """A file has nothing to sandbox, whether it is linked or not. It
+        stays the original in a package that is left alone, and as another
+        output of a wrapped package."""
+        text = self.put("9" * 32 + "-notes.txt", "notes", root=self.store)
+        link = self.store + "/" + "8" * 32 + "-notes"
+        os.symlink(text, link)
+        for out in (text, link):
+            p, _g = self.plan(outputs={"out": self.pkg, "doc": out})
+            self.write(p)
+            self.assertEqual(os.readlink(p.out["doc"]), out)
+            shutil.rmtree(p.out["out"])
+            os.unlink(p.out["doc"])
+            # the output that gets the profiles must be a directory
+            with self.assertRaises(W.BuildError) as e:
+                self.write(self.plan(outputs={"doc": out, "out": self.pkg})[0])
+            self.assertIn("output doc is not a directory", str(e.exception))
+            shutil.rmtree(self.store + "/" + "f" * 32 + "-app-1.0-flatnix", ignore_errors=True)
+
+    def test_excluded_target_stays_as_it_is(self):
+        """`exclude` of the package the link leads to counts, as it does for
+        a member of an aggregate."""
+        os.rename(self.pkg, self.real)
+        os.symlink(self.real, self.pkg)
+        with self.assertRaisesRegex(AssertionError, "passthrough"):
+            self.plan(exclude=["app"])
+
+
+class ExportAllowlist(OnePackage):
+    """The export allowlist (security-tradeoffs.md 6.8): a sandboxed
+    group's wrapper keeps only what EXPORT_ALLOWLIST names in etc/ and
+    share/, the launch formats flatnix rewrites and the data host programs
+    show (icons, metainfo, man pages). Everything else there would be read
+    by unsandboxed host programs from XDG_CONFIG_DIRS or XDG_DATA_DIRS:
+    toolkit settings that load modules, default handlers, portal
+    preferences, GSettings defaults, thumbnailers, editor plugins."""
 
     EVIL_SO = "/nix/store/" + "e" * 32 + "-evil/lib/libevil.so"
     # files that unsandboxed host programs read from every profile
