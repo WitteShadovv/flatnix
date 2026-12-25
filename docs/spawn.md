@@ -2102,8 +2102,9 @@ Where the code differs from, or narrows, the design above:
   path, no write access through a read-only mount). flatnix-spawn's checks
   then apply to what is left. For example, a FIFO is refused with 125.
 * The sub-sandbox has `/etc/resolv.conf` and the related files only with
-  network, as read-only binds of the host files (no flatpak-session-helper
-  monitor).
+  network. `resolv.conf` is a copy that its launcher keeps up to date, as in a
+  launch without flatpak-session-helper (architecture.md §6.3 B). The others
+  are read-only binds of the host files.
 * The sub-sandbox's bwrap argv has `--die-with-parent`,
   `--unshare-ipc`/`--unshare-net` as granted, a fresh `--tmpfs` runtime
   directory with the member links, `--tmpfs` for `$HOME`, `/tmp` and
