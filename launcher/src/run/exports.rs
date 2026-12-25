@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 
 use super::bwrap::{Bwrap, FdSource};
+use super::linktrust::{real_tmp, Writable};
 use crate::context::FsMode;
 use crate::util;
 
@@ -50,12 +51,54 @@ pub enum ExportError {
     NotFound(String),
     NotMountable(String),
     Other(String),
+    /// A symbolic link on the path that is not followed: why, the real
+    /// path it leads to, and whether a message may suggest to share that.
+    Link(String, String, bool),
 }
 
 impl ExportError {
     pub fn msg(&self) -> &str {
         match self {
-            ExportError::NotFound(m) | ExportError::NotMountable(m) | ExportError::Other(m) => m,
+            ExportError::NotFound(m)
+            | ExportError::NotMountable(m)
+            | ExportError::Other(m)
+            | ExportError::Link(m, ..) => m,
+        }
+    }
+}
+
+/// A path whose links were followed as the exports follow them.
+#[derive(Debug, Default)]
+struct Trace {
+    /// The links met, each below real directories, with what each leads to.
+    links: Vec<(String, String)>,
+    /// Where the path leads (it need not exist).
+    real: String,
+}
+
+/// The source of a bind outside the exports (`Exports::source`).
+#[derive(Debug)]
+pub struct Source {
+    /// The real path, for a dry run and for options without an fd form.
+    pub path: String,
+    /// The opened source (`None` in a dry run).
+    pub fd: Option<OwnedFd>,
+}
+
+impl Source {
+    /// `opt` (`--bind`, `--ro-bind`, or their `-try` forms) of this source
+    /// at `dest`: from its fd when it was opened.
+    pub fn bind(self, bw: &mut Bwrap, opt: &str, dest: &str) {
+        match self.fd {
+            Some(fd) if !bw.dry && !opt.starts_with("--dev-bind") => {
+                let opt = if opt.starts_with("--ro-bind") {
+                    "--ro-bind-fd"
+                } else {
+                    "--bind-fd"
+                };
+                bw.add_fd_arg(opt, &format!("source:{}", self.path), FdSource::Owned(fd), Some(dest));
+            }
+            _ => bw.add(&[opt, &self.path, dest]),
         }
     }
 }
@@ -77,6 +120,20 @@ pub struct Exports {
     /// [+] real paths of the directories [`Exports::add_path_hidden`] hid:
     /// also hidden below /run/host/root.
     hidden: Vec<String>,
+    /// the fd of each exported path, opened when it was checked.
+    opened: HashMap<String, OwnedFd>,
+    /// what the sandbox can write (`settle`).
+    writable: Writable,
+    /// writable paths that are not exports (`also_writable`).
+    other_writable: Vec<String>,
+    /// directories every launch hides (real path, known spellings): a
+    /// link does not lead into them (a grant that names them does).
+    private: Vec<(String, Vec<String>)>,
+    /// paths that later mounts of the launcher cover, read-only or
+    /// empty: what an export shows there is not what the sandbox sees.
+    overlaid: Vec<String>,
+    /// the app's own directories below those.
+    own: Vec<String>,
 }
 
 fn path_is_dir_nofollow(path: &str) -> bool {
@@ -102,9 +159,48 @@ fn never_export_as_symlink(path: &str) -> bool {
     path == "/tmp" || path == "/var/tmp"
 }
 
-/// `check_if_autofs_works`: open the directory in a child with a 200 ms
+/// Open `path`, a path without links (other than /tmp and /var/tmp
+/// themselves), without following any: O_PATH, the source of a mount.
+/// `wait_ms`: how long an automount may take.
+fn open_real(path: &str, wait_ms: i32) -> std::io::Result<OwnedFd> {
+    use std::os::fd::AsRawFd;
+    let real = real_tmp(path);
+    let open = || {
+        if real == "/" {
+            util::open_fd("/", libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+        } else {
+            util::open_no_symlinks(&real, libc::O_PATH)
+        }
+    };
+    let fd = open()?;
+    // SAFETY: zeroed statfs is a valid out-parameter, fd is open.
+    let mut sfs: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    let autofs = unsafe { libc::fstatfs(fd.as_raw_fd(), &mut sfs) } == 0 && sfs.f_type as i64 == AUTOFS_SUPER_MAGIC;
+    // O_PATH does not mount an automount point: mount it, then open what is
+    // there now
+    let fd = if autofs {
+        if !check_if_autofs_works(&real, wait_ms) {
+            return Err(std::io::Error::other("the automount did not answer in time"));
+        }
+        open()?
+    } else {
+        fd
+    };
+    match util::fstat(fd.as_raw_fd()) {
+        Some(st) if !util::is_type(&st, libc::S_IFLNK) => Ok(fd),
+        _ => Err(std::io::Error::from_raw_os_error(libc::ELOOP)),
+    }
+}
+
+/// How long a grant's automount may take (Flatpak's limit: the grant is
+/// left out then), and that of a bind the user asked for.
+const AUTOFS_GRANT_MS: i32 = 200;
+const AUTOFS_BIND_MS: i32 = 60_000;
+
+/// `check_if_autofs_works`: open the directory in a child with a
 /// timeout, so a hanging automount cannot block the launch.
-fn check_if_autofs_works(path: &str) -> bool {
+fn check_if_autofs_works(path: &str, wait_ms: i32) -> bool {
     let Ok(c) = util::cstr(path) else { return false };
     let mut p = [0i32; 2];
     // SAFETY: valid array.
@@ -140,7 +236,7 @@ fn check_if_autofs_works(path: &str) -> bool {
             events: libc::POLLIN,
             revents: 0,
         };
-        let res = libc::poll(&mut pfd, 1, 200);
+        let res = libc::poll(&mut pfd, 1, wait_ms);
         libc::close(p[0]);
         if res <= 0 {
             libc::kill(pid, libc::SIGKILL);
@@ -209,6 +305,7 @@ impl Exports {
     /// tmpfs there (readOnlyRoot).
     pub fn append_bwrap_args(&mut self, bw: &mut Bwrap, home_tmpfs: Option<&str>) {
         let mut bind_fds = std::mem::take(&mut self.bind_fds);
+        let mut opened = std::mem::take(&mut self.opened);
         let keys = self.sorted_keys();
         for path in &keys {
             let mode = self.hash[*path];
@@ -242,6 +339,13 @@ impl Exports {
                 if let Some((role, fd)) = bind_fds.remove(path) {
                     let src = fd.map(FdSource::Owned).unwrap_or(FdSource::Dry);
                     bw.add_fd_arg(if ro { "--ro-bind-fd" } else { "--bind-fd" }, &role, src, Some(path));
+                    continue;
+                }
+                // and any other export from the fd opened with its checks
+                // (a dry run names the path)
+                if let Some(fd) = opened.remove(path).filter(|_| !bw.dry) {
+                    let opt = if ro { "--ro-bind-fd" } else { "--bind-fd" };
+                    bw.add_fd_arg(opt, &format!("export:{}", path), FdSource::Owned(fd), Some(path));
                     continue;
                 }
                 bw.add(&[if ro { "--ro-bind" } else { "--bind" }, path, path]);
@@ -425,8 +529,313 @@ impl Exports {
             .map(|g| g.as_str())
     }
 
+    /// A path that the sandbox can write other than through an export
+    /// (a read-write `extraBinds` source, a project root). Before `settle`.
+    pub fn also_writable(&mut self, path: &str) {
+        self.other_writable.push(path.to_string());
+    }
+
+    /// A directory whose subdirectories each belong to one sandbox.
+    pub fn add_per_app_dir(&mut self, path: &str) {
+        self.writable.add_per_app(path);
+    }
+
+    /// A directory that every launch hides, so that no link leads into
+    /// it.
+    pub fn add_private(&mut self, path: &str) {
+        self.writable.mounts();
+        // it may not exist yet
+        let r = super::realpath_existing_prefix(path);
+        let c = util::canonicalize_filename(path);
+        let mut spelled = vec![r.clone(), c.clone()];
+        // with the links of its parents followed (/home -> /var/home)
+        for d in parent_dirs(&c) {
+            spelled.extend(util::realpath(&d).map(|p| util::build_filename(&p, &c[d.len()..])));
+        }
+        self.private.push((r, spelled));
+    }
+
+    /// A path below which the launcher mounts more after the exports
+    /// (a project's read-only paths, a read-only bind).
+    pub fn add_overlaid(&mut self, path: &str) {
+        self.overlaid.push(util::canonicalize_filename(path));
+        self.overlaid.extend(util::realpath(path));
+    }
+
+    /// Whether the exports show all of `real` (a real path) with at
+    /// least `mode`: nothing at or below it is hidden, has a lower mode, or
+    /// is mounted over later.
+    pub fn shows_all(&self, real: &str, mode: FsMode) -> bool {
+        let need = mode.min(FsMode::ReadWrite);
+        self.path_get_mode(real) >= need
+            && !self
+                .hash
+                .iter()
+                .any(|(p, m)| *m != FAKE_MODE_DIR && *m < need as i32 && util::has_path_prefix(p, real))
+            && !self
+                .overlaid
+                .iter()
+                .any(|p| util::has_path_prefix(p, real) || util::has_path_prefix(real, p))
+    }
+
+    /// A directory of this app below a private one.
+    pub fn add_own(&mut self, path: &str) {
+        self.own.extend(util::realpath(path));
+    }
+
+    /// The data directory of an ID the app had before: the app's own,
+    /// unless a link the sandbox may have made stands there. After `settle`.
+    pub fn add_previous(&mut self, path: &str) {
+        let Some(t) = self.trace(path) else { return };
+        if !t.links.iter().any(|(l, _)| self.writable.may_have_made(l)) {
+            self.own.push(t.real);
+        }
+    }
+
+    /// Follow the links of `path` to the end, also those in the store
+    /// (where an export stops).
+    fn trace(&self, path: &str) -> Option<Trace> {
+        let mut t = Trace {
+            real: util::canonicalize_filename(path),
+            ..Default::default()
+        };
+        'again: while t.links.len() <= 40 {
+            let ends: Vec<usize> = t.real.match_indices('/').map(|(i, _)| i).skip(1).collect();
+            for end in ends.into_iter().chain([t.real.len()]) {
+                let prefix = t.real[..end].to_string();
+                if !path_is_symlink(&prefix) || never_export_as_symlink(&prefix) {
+                    continue;
+                }
+                let to = util::canonicalize_filename(&util::resolve_link(&prefix)?);
+                t.real = util::canonicalize_filename(&util::build_filename(&to, &t.real[end..]));
+                t.links.push((prefix, to));
+                continue 'again;
+            }
+            return Some(t);
+        }
+        None
+    }
+
+    /// Work out what the sandbox can write, before anything is exported:
+    /// the writable `grants`, and where their links lead unless the sandbox
+    /// can have made one of those. A grant that counted once stays
+    /// counted: an earlier launch may have had it.
+    pub fn settle(&mut self, grants: &[String]) {
+        // binds reach places that are reserved for exports (/etc)
+        let binds = self.other_writable.clone();
+        let all: Vec<(&String, bool)> = grants
+            .iter()
+            .map(|g| (g, false))
+            .chain(binds.iter().map(|b| (b, true)))
+            .collect();
+        loop {
+            let mut grew = false;
+            for (g, bind) in &all {
+                // through the store (Home Manager's mkOutOfStoreSymlink): an
+                // export ends there, but binds and the second mount of an
+                // xdg grant, at the app's own directory, follow the link on
+                let Some(t) = self.trace(g) else { continue };
+                let links: Vec<String> = t.links.iter().map(|(l, _)| l.clone()).collect();
+                if util::store_root(&t.real).is_some()
+                    || t.links.iter().any(|(l, _)| self.writable.may_have_made(l))
+                    || self.refuse_target(g, &links, &t.real).is_err()
+                    || (!bind && t.real != "/" && self.path_is_reserved(&t.real))
+                {
+                    continue;
+                }
+                grew |= self.writable.add(&t.real);
+            }
+            if !grew {
+                return;
+            }
+        }
+    }
+
+    /// Whether the sandbox may have written the file `path` or put it
+    /// there.
+    pub fn may_have_written(&self, path: &str) -> bool {
+        match self.trace(path) {
+            Some(t) => {
+                self.writable.covers(&t.real)
+                    || self.writable.may_have_made(&t.real)
+                    || t.links.iter().any(|(l, _)| self.writable.may_have_made(l))
+            }
+            None => true,
+        }
+    }
+
+    /// Why the link `link` to `to` is not followed: the sandbox may have
+    /// made it. A link straight into the store is followed all the same
+    /// (Home Manager's, in a directory the app can write): the app can only
+    /// name a store path it knows, and the caller refuses the system's.
+    fn refuse_app_made(&self, link: &str, to: &str) -> Result<(), ExportError> {
+        // ... and so is one into the app's own data (a renamed app's old
+        // directory), which it can write anyway
+        if !self.writable.may_have_made(link)
+            || util::store_root(to).is_some()
+            || self.own.iter().any(|o| util::has_path_prefix(to, o))
+        {
+            return Ok(());
+        }
+        let real = util::realpath(to).unwrap_or_else(|| to.to_string());
+        let suggest = self.private_dir(&real).is_none();
+        Err(ExportError::Link(
+            format!(
+                "{} is a symbolic link in a place this app can write, so the app may have created it. It \
+                 leads to {}. If you did not make the link, delete it",
+                link, real
+            ),
+            real,
+            suggest,
+        ))
+    }
+
+    /// Why the links `links` of the grant `origin` may not lead to
+    /// `real`, whoever made them: another sandbox can have made them, and
+    /// what this launch cannot write says nothing about that.
+    fn refuse_target(&self, origin: &str, links: &[String], real: &str) -> Result<(), ExportError> {
+        self.refuse_lead(origin, links, real, "is a symbolic link that leads to")
+    }
+
+    /// The same for a directory `real` that the file `file` names (the
+    /// user directories): another app may have written it.
+    pub fn refuse_named_by(&self, file: &str, real: &str) -> Result<(), ExportError> {
+        let mut files = vec![file.to_string()];
+        files.extend(util::realpath(&util::dirname(file)).map(|d| util::build_filename(&d, &util::basename(file))));
+        self.refuse_lead(file, &files, real, "names a user directory that is")
+    }
+
+    fn refuse_lead(&self, origin: &str, links: &[String], real: &str, how: &str) -> Result<(), ExportError> {
+        let Some(link) = links.last() else { return Ok(()) };
+        let refuse = |why: String| {
+            Err(ExportError::Link(
+                format!(
+                    "{} {} {}, {}. If you did not set this up, undo it",
+                    link, how, real, why
+                ),
+                real.to_string(),
+                false,
+            ))
+        };
+        if links
+            .iter()
+            .any(|l| util::has_path_prefix(l, real) || self.writable.within(&util::dirname(l), real))
+        {
+            return refuse("a directory that contains it".into());
+        }
+        let Some(p) = self.private_dir(real) else { return Ok(()) };
+        // the grant names the directory itself, in a spelling the launcher
+        // knows (one that it finds by resolving the grant may go through
+        // another sandbox's link)
+        let origin = util::canonicalize_filename(origin);
+        let named = self
+            .private
+            .iter()
+            .filter(|(p, _)| self.writable.within(real, p))
+            .any(|(_, spelled)| spelled.iter().any(|s| util::has_path_prefix(&origin, s)));
+        if named {
+            return Ok(());
+        }
+        refuse(format!(
+            "inside {0} or a directory that shows it, and {0} belongs to other sandboxes or to the launcher",
+            p
+        ))
+    }
+
+    /// The private directory that the real path `real` is in, by
+    /// whatever path, or that it shows where no mask covers it. `None` for
+    /// the app's own.
+    pub fn private_dir(&self, real: &str) -> Option<&str> {
+        if self.own.iter().any(|o| self.writable.within(real, o)) {
+            return None;
+        }
+        self.private
+            .iter()
+            .map(|(p, _)| p.as_str())
+            .find(|p| self.writable.within(real, p) || self.writable.shows_elsewhere(real, p))
+    }
+
+    #[cfg(test)]
+    pub fn set_mounts(&mut self, mountinfo: &str) {
+        self.writable.set_mounts(mountinfo);
+    }
+
+    /// The source of a bind of host path `path` that is not an export,
+    /// under the same rules: its links are followed unless the sandbox may
+    /// have made one (and the exports do not show all of the target anyway), and
+    /// it is opened at the path `check` accepted (it is also told whether
+    /// the sandbox may have made one of the links: one into the store is
+    /// left to it). `NotFound` when it does not exist.
+    pub fn source(
+        &self,
+        path: &str,
+        mode: FsMode,
+        dry: bool,
+        check: &dyn Fn(&str, bool) -> Result<(), String>,
+    ) -> Result<Source, ExportError> {
+        let t = self
+            .trace(path)
+            .ok_or_else(|| ExportError::Other(format!("Unable to resolve \"{}\"", path)))?;
+        let app_made = t.links.iter().any(|(l, _)| self.writable.may_have_made(l));
+        if !self.shows_all(&t.real, mode) {
+            self.refuse_trace(path, &t)?;
+        }
+        check(&t.real, app_made).map_err(ExportError::Other)?;
+        let fd = match open_real(&t.real, AUTOFS_BIND_MS) {
+            Ok(fd) => (!dry).then_some(fd),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ExportError::NotFound(format!("\"{}\" does not exist", path)))
+            }
+            Err(e) => return Err(ExportError::Other(format!("Unable to open \"{}\": {}", t.real, e))),
+        };
+        Ok(Source {
+            path: real_tmp(&t.real),
+            fd,
+        })
+    }
+
+    /// `refuse_app_made` and `refuse_target` for every link of `t`.
+    fn refuse_trace(&self, origin: &str, t: &Trace) -> Result<(), ExportError> {
+        let in_store = util::store_root(&t.real).is_some();
+        for (l, to) in &t.links {
+            self.refuse_app_made(l, if in_store { to } else { &t.real })?;
+        }
+        let links: Vec<String> = t.links.iter().map(|(l, _)| l.clone()).collect();
+        self.refuse_target(origin, &links, &t.real)
+    }
+
+    /// Create the directory `path` of a `:create` grant or bind, unless
+    /// that would go through a link the sandbox may have made. No link is
+    /// followed that appears meanwhile.
+    pub fn create_dir(&self, path: &str, mode: u32) -> Result<(), String> {
+        let t = self.trace(path).ok_or("too many symbolic links")?;
+        if util::exists(&t.real) {
+            return Ok(());
+        }
+        self.refuse_trace(path, &t).map_err(|e| e.msg().to_string())?;
+        use std::os::fd::AsRawFd;
+        let root =
+            util::open_fd("/", libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0).map_err(|e| e.to_string())?;
+        super::mkdir_open_beneath(root.as_raw_fd(), &real_tmp(&t.real), mode).map(|_| ())
+    }
+
     /// `_exports_path_expose`.
     fn expose(&mut self, mode: i32, path: &str, level: u32) -> Result<(), ExportError> {
+        self.expose_from(mode, path, level, &mut Vec::new(), Some(path))
+    }
+
+    /// `links`: the links followed so far. `origin`: the grant, whose
+    /// links are checked (`None`: a path of the launcher's own).
+    fn expose_from(
+        &mut self,
+        mode: i32,
+        path: &str,
+        level: u32,
+        links: &mut Vec<String>,
+        origin: Option<&str>,
+    ) -> Result<(), ExportError> {
+        // hiding a path shows nothing, so any link may lead to what is hidden
+        let origin = origin.filter(|_| mode >= FsMode::ReadOnly as i32);
         if level > 40 {
             return Err(ExportError::Other("Too many levels of symbolic links".into()));
         }
@@ -466,7 +875,7 @@ impl Exports {
             )));
         }
         drop(fd);
-        if sfs.f_type as i64 == AUTOFS_SUPER_MAGIC && !check_if_autofs_works(path) {
+        if sfs.f_type as i64 == AUTOFS_SUPER_MAGIC && !check_if_autofs_works(path, AUTOFS_GRANT_MS) {
             return Err(ExportError::Other(format!(
                 "Ignoring blocking autofs path \"{}\"",
                 path
@@ -526,7 +935,11 @@ impl Exports {
                         Some(r) => util::build_filename(&resolved, r),
                         None => resolved,
                     };
-                    self.expose(mode, &new_target, level + 1)?;
+                    if origin.is_some() {
+                        self.refuse_app_made(&prefix, &util::canonicalize_filename(&new_target))?;
+                    }
+                    links.push(prefix.clone());
+                    self.expose_from(mode, &new_target, level + 1, links, origin)?;
                     self.do_export_path(&prefix, FAKE_MODE_SYMLINK);
                     return Ok(());
                 }
@@ -538,12 +951,28 @@ impl Exports {
                 }
             }
         }
+        if let Some(origin) = origin {
+            self.refuse_target(origin, links, &canonical)?;
+        }
+        // what is mounted is what is at the checked path now, or nothing
+        if mode >= FsMode::ReadOnly as i32 {
+            let fd = open_real(&canonical, AUTOFS_GRANT_MS)
+                .map_err(|e| ExportError::Other(format!("\"{}\" changed while it was checked: {}", canonical, e)))?;
+            self.opened.insert(canonical.clone(), fd);
+        }
         self.do_export_path(&canonical, mode);
         Ok(())
     }
 
     pub fn add_path_expose(&mut self, mode: FsMode, path: &str) -> Result<(), ExportError> {
         self.expose(mode as i32, path, 0)
+    }
+
+    /// `add_path_expose` for the app's own data directory, whose path
+    /// the launcher chose: a link in it is the user's (`~/.var` on another
+    /// disk).
+    pub fn add_path_expose_own(&mut self, mode: FsMode, path: &str) -> Result<(), ExportError> {
+        self.expose_from(mode as i32, path, 0, &mut Vec::new(), None)
     }
 
     /// [+] `add_path_expose` for a path the caller has opened (`fd`, an

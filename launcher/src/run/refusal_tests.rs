@@ -558,3 +558,650 @@ fn override_dir_masked_without_a_passwd_home() {
     export_context(&ctx, &mut ex, &h, &special, None, &[], false, false);
     assert_eq!(ex.path_get_mode(&ov), FsMode::None, "{}", ov);
 }
+
+/// A host whose app has the read-write grants `fs`, exported: the exports
+/// and what was shared of them.
+fn exported(h: &Host, fs: &[&str], binds: &[&str]) -> Exports {
+    let mut ctx = Context::default();
+    for f in fs {
+        ctx.filesystems
+            .push(crate::context::parse_filesystem(f, false).unwrap());
+    }
+    let mut ex = Exports::new(export_guard(h));
+    for b in binds {
+        ex.also_writable(b);
+    }
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    let own = format!("{}/.var/app/org.example.App", h.home);
+    std::fs::create_dir_all(format!("{}/config", own)).unwrap();
+    export_context(&ctx, &mut ex, h, &special, Some(&own), &[], false, true);
+    ex
+}
+
+/// The same with the mount table `mounts` (/proc/self/mountinfo).
+fn exported_with_mounts(h: &Host, fs: &[&str], mounts: &str) -> Exports {
+    let mut ctx = Context::default();
+    for f in fs {
+        ctx.filesystems
+            .push(crate::context::parse_filesystem(f, false).unwrap());
+    }
+    let mut ex = Exports::new(export_guard(h));
+    ex.set_mounts(mounts);
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    let own = format!("{}/.var/app/org.example.App", h.home);
+    std::fs::create_dir_all(format!("{}/config", own)).unwrap();
+    export_context(&ctx, &mut ex, h, &special, Some(&own), &[], false, true);
+    ex
+}
+
+fn mkdirs(base: &str, dirs: &[&str]) {
+    for d in dirs {
+        std::fs::create_dir_all(format!("{}/{}", base, d)).unwrap();
+    }
+}
+
+fn relink(target: &str, link: &str) {
+    let _ = std::fs::remove_file(link);
+    symlink(target, link).unwrap();
+}
+
+/// The grants of an app with a writable directory and a second grant below
+/// it, which the app replaced with a link: the target is not shared.
+#[test]
+fn links_in_writable_places_are_not_followed() {
+    let d = tmp("link-grants");
+    let h = host(&d.0);
+    mkdirs(
+        &h.home,
+        &[
+            ".vmgrant/real",
+            ".ssh",
+            ".var/app/org.other.App",
+            ".var/cli/tool",
+            "Documents",
+        ],
+    );
+    std::fs::write(format!("{}/.bashrc", h.home), "").unwrap();
+    let link = format!("{}/.vmgrant/sub", h.home);
+    for (target, probe) in [
+        (h.home.clone(), ".bashrc"),
+        (d.0.clone(), ".bashrc"),
+        (format!("{}/.ssh", h.home), ".ssh"),
+        ("../.ssh".into(), ".ssh"),
+        (format!("{}/.bashrc", h.home), ".bashrc"),
+        (format!("{}/.var/app/org.other.App", h.home), ".var/app/org.other.App"),
+        (format!("{}/.var/app", h.home), ".var/app/org.other.App"),
+        (format!("{}/.var/cli/tool", h.home), ".var/cli/tool"),
+    ] {
+        relink(&target, &link);
+        for second in ["~/.vmgrant/sub", "~/.vmgrant/sub:ro", "~/.vmgrant/sub:create"] {
+            let ex = exported(&h, &["~/.vmgrant:create", second], &[]);
+            let p = format!("{}/{}", h.home, probe);
+            assert_eq!(ex.path_get_mode(&p), FsMode::None, "{} -> {}", second, target);
+            assert_eq!(ex.path_get_mode(&format!("{}/.vmgrant", h.home)), FsMode::ReadWrite);
+        }
+    }
+    // below the link, and the order of the grants does not matter
+    mkdirs(&h.home, &["secrets/in"]);
+    relink(&format!("{}/secrets", h.home), &link);
+    let ex = exported(&h, &["~/.vmgrant/sub/in", "~/.vmgrant"], &[]);
+    assert_eq!(ex.path_get_mode(&format!("{}/secrets/in", h.home)), FsMode::None);
+    // `:create` makes nothing behind the link either
+    exported(&h, &["~/.vmgrant", "~/.vmgrant/sub/new:create"], &[]);
+    assert!(!util::exists(&format!("{}/secrets/new", h.home)));
+    // a real directory is shared as before, and so is a link to what the
+    // app can write anyway
+    std::fs::remove_file(&link).unwrap();
+    std::fs::create_dir(&link).unwrap();
+    let ex = exported(&h, &["~/.vmgrant", "~/.vmgrant/sub"], &[]);
+    assert_eq!(ex.path_get_mode(&link), FsMode::ReadWrite);
+    std::fs::remove_dir(&link).unwrap();
+    relink("real", &link);
+    let ex = exported(&h, &["~/.vmgrant", "~/.vmgrant/sub"], &[]);
+    assert_eq!(ex.path_get_mode(&link), FsMode::ReadWrite);
+}
+
+/// The directory a link is in can be writable in other ways than a grant
+/// of its parent.
+#[test]
+fn links_in_other_writable_places() {
+    let d = tmp("other-places");
+    let h = host(&d.0);
+    mkdirs(&h.home, &["data/x", ".ssh", "Documents", ".config", "notes"]);
+    let ssh = format!("{}/.ssh", h.home);
+    // a grant through the user's own link: what it leads to is writable
+    relink("data", &format!("{}/link", h.home));
+    relink(&ssh, &format!("{}/data/made", h.home));
+    let ex = exported(&h, &["~/link", "~/data/made"], &[]);
+    assert_eq!(ex.path_get_mode(&format!("{}/data/x", h.home)), FsMode::ReadWrite);
+    assert_eq!(ex.path_get_mode(&ssh), FsMode::None);
+    // ... and by the name of the link
+    let ex = exported(&h, &["~/link/made", "~/link"], &[]);
+    assert_eq!(ex.path_get_mode(&ssh), FsMode::None);
+    // a read-write bind elsewhere in the sandbox
+    let ex = exported(&h, &["~/data/made"], &[&format!("{}/data", h.home)]);
+    assert_eq!(ex.path_get_mode(&ssh), FsMode::None);
+    // the app's own data directory, and another app's
+    for app in ["org.example.App", "org.other.App"] {
+        mkdirs(&h.home, &[&format!(".var/app/{}/config", app)]);
+        let own = format!("{}/.var/app/{}/config/foo", h.home, app);
+        relink(&ssh, &own);
+        relink(&own, &format!("{}/.config/foo", h.home));
+        let ex = exported(&h, &["xdg-config/foo", &format!("~/.var/app/{}/config/foo", app)], &[]);
+        assert_eq!(ex.path_get_mode(&ssh), FsMode::None, "{}", app);
+    }
+    // a file that names the user directories
+    let dirs = format!("{}/.config/user-dirs.dirs", h.home);
+    std::fs::write(&dirs, "XDG_DOCUMENTS_DIR=\"$HOME/.ssh\"\n").unwrap();
+    let ex = exported(&h, &["xdg-config/user-dirs.dirs", "xdg-documents"], &[]);
+    assert_eq!(ex.path_get_mode(&ssh), FsMode::None);
+    // the same file where the app cannot write it: the user's choice
+    let ex = exported(&h, &["xdg-documents"], &[]);
+    assert_eq!(ex.path_get_mode(&ssh), FsMode::ReadWrite);
+}
+
+/// No link, whoever made it, leads into another sandbox's data, or to a
+/// directory it is itself in. A grant that names the data still works.
+#[test]
+fn links_into_other_sandboxes_data_are_not_followed() {
+    let d = tmp("private");
+    let h = host(&d.0);
+    mkdirs(
+        &h.home,
+        &[
+            ".config",
+            "Documents",
+            ".var/app/org.other.App/config/x",
+            ".var/cli/tool",
+        ],
+    );
+    let other = format!("{}/.var/app/org.other.App", h.home);
+    let link = format!("{}/.config/foo", h.home);
+    for (target, probe) in [
+        (other.clone(), other.clone()),
+        (format!("{}/config/x", other), format!("{}/config/x", other)),
+        (format!("{}/.var/app", h.home), other.clone()),
+        (format!("{}/.var/cli/tool", h.home), format!("{}/.var/cli/tool", h.home)),
+        (
+            format!("{}/.local/share/flatnix/overrides", h.home),
+            format!("{}/.local/share/flatnix/overrides", h.home),
+        ),
+        (h.home.clone(), format!("{}/Documents", h.home)),
+    ] {
+        relink(&target, &link);
+        let ex = exported(&h, &["xdg-config/foo"], &[]);
+        assert_eq!(ex.path_get_mode(&probe), FsMode::None, "{}", target);
+    }
+    let ex = exported(&h, &["~/.var/app/org.other.App/config/x"], &[]);
+    assert_eq!(ex.path_get_mode(&format!("{}/config/x", other)), FsMode::ReadWrite);
+    // the app's own data is not another's
+    let own = format!("{}/.var/app/org.example.App/config/foo", h.home);
+    std::fs::create_dir_all(&own).unwrap();
+    relink(&own, &link);
+    let ex = exported(&h, &["xdg-config/foo"], &[]);
+    assert_eq!(ex.path_get_mode(&link), FsMode::ReadWrite);
+}
+
+/// The links people do have keep working.
+#[test]
+fn the_user_s_own_links_are_followed() {
+    let d = tmp("own-links");
+    std::fs::create_dir_all(format!("{}/disk", d.0)).unwrap();
+    // /home -> /var/home, and ~ spelled through it
+    mkdirs(&d.0, &["var/home/u"]);
+    relink("var/home", &format!("{}/home-link", d.0));
+    let mut h = host(&d.0);
+    h.home = format!("{}/home-link/u", d.0);
+    h.pw_home = h.home.clone();
+    h.config_home = format!("{}/.config", h.home);
+    h.data_home = format!("{}/.local/share", h.home);
+    mkdirs(&h.home, &[".config", ".local/share"]);
+    mkdirs(
+        &format!("{}/disk", d.0),
+        &[
+            "Documents/sub",
+            "Downloads",
+            "dotfiles/foo",
+            "persist/.vmdata",
+            "music",
+            "var-app/org.old.App",
+        ],
+    );
+    let disk = |p: &str| format!("{}/disk/{}", d.0, p);
+    let home = |p: &str| format!("{}/{}", h.home, p);
+    // user directories on another disk
+    relink(&disk("Documents"), &home("Documents"));
+    relink(&disk("Downloads"), &home("Downloads"));
+    // dotfiles and impermanence
+    relink(&disk("dotfiles/foo"), &home(".config/foo"));
+    relink(&disk("persist/.vmdata"), &home(".vmdata"));
+    // XDG directories pointed elsewhere without a link
+    std::fs::write(
+        home(".config/user-dirs.dirs"),
+        format!(
+            "XDG_DOCUMENTS_DIR=\"$HOME/Documents\"\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\nXDG_MUSIC_DIR=\"{}\"\n",
+            disk("music")
+        ),
+    )
+    .unwrap();
+    // every app's data on another disk
+    mkdirs(&h.home, &[".var"]);
+    relink(&disk("var-app"), &home(".var/app"));
+    let ex = exported(
+        &h,
+        &[
+            "xdg-documents",
+            "xdg-download:ro",
+            "xdg-config/foo",
+            "~/.vmdata",
+            "xdg-music:create",
+            "~/.var/app/org.old.App",
+        ],
+        &[],
+    );
+    for (p, m) in [
+        (home("Documents/sub"), FsMode::ReadWrite),
+        (home("Downloads"), FsMode::ReadOnly),
+        (home(".config/foo"), FsMode::ReadWrite),
+        (home(".vmdata"), FsMode::ReadWrite),
+        (disk("music"), FsMode::ReadWrite),
+        (home(".var/app/org.example.App/config"), FsMode::ReadWrite),
+        (disk("var-app/org.old.App"), FsMode::ReadWrite),
+        (disk("persist"), FsMode::None),
+    ] {
+        assert_eq!(ex.path_get_mode(&p), m, "{}", p);
+    }
+    // a writable home: the launcher cannot tell the user's link from one
+    // the app made, so the target needs its own grant
+    let ex = exported(&h, &["home", "xdg-documents"], &[]);
+    assert_eq!(ex.path_get_mode(&h.home), FsMode::ReadWrite);
+    assert_eq!(ex.path_get_mode(&disk("Documents")), FsMode::None);
+    let ex = exported(&h, &["home", "xdg-documents", &disk("Documents")], &[]);
+    assert_eq!(ex.path_get_mode(&home("Documents/sub")), FsMode::ReadWrite);
+    // a read-only one could not have made it
+    let ex = exported(&h, &["home:ro", "xdg-documents"], &[]);
+    assert_eq!(ex.path_get_mode(&home("Documents/sub")), FsMode::ReadWrite);
+}
+
+/// Home Manager's links lead straight into the store: followed also where
+/// the app can write their directory. A link there that takes another way
+/// into the store (which names a path the app does not know) is not.
+#[test]
+fn home_manager_links_are_followed() {
+    let Some(root) = std::fs::read_dir("/nix/store").ok().and_then(|rd| {
+        rd.flatten()
+            .map(|e| format!("/nix/store/{}", e.file_name().to_string_lossy()))
+            .find(|p| util::is_store_root(p) && util::is_dir(p))
+    }) else {
+        crate::test_skip("no directory in /nix/store");
+        return;
+    };
+    let d = tmp("hm");
+    let h = host(&d.0);
+    mkdirs(&h.home, &[".config"]);
+    relink(&root, &format!("{}/.config/hm", h.home));
+    for fs in [&["xdg-config/hm:ro"][..], &["xdg-config", "xdg-config/hm:ro"][..]] {
+        assert_eq!(exported(&h, fs, &[]).store_roots, vec![root.clone()], "{:?}", fs);
+    }
+    relink(&root, &format!("{}/current", d.0));
+    relink(&format!("{}/current", d.0), &format!("{}/.config/hm", h.home));
+    assert_eq!(exported(&h, &["xdg-config/hm:ro"], &[]).store_roots, vec![root.clone()]);
+    let ex = exported(&h, &["xdg-config", "xdg-config/hm:ro"], &[]);
+    assert!(ex.store_roots.is_empty(), "{:?}", ex.store_roots);
+}
+
+/// Exports and binds are mounted from the fd opened at the checked path: a
+/// link that replaces the path later changes nothing.
+#[test]
+fn grants_and_binds_use_the_checked_fd() {
+    let d = tmp("fds");
+    let h = host(&d.0);
+    mkdirs(&h.home, &["D/sub", ".ssh"]);
+    std::fs::write(format!("{}/D/sub/mark", h.home), "").unwrap();
+    let sub = format!("{}/D/sub", h.home);
+    let mut ex = exported(&h, &["~/D/sub:ro", "~/D"], &[]);
+    let ok = |_: &str, _: bool| Ok(());
+    let src = ex.source(&sub, FsMode::ReadWrite, false, &ok).expect("source");
+    std::fs::rename(&sub, format!("{}/D/moved", h.home)).unwrap();
+    relink(&format!("{}/.ssh", h.home), &sub);
+    let mut bw = Bwrap::new(false);
+    ex.append_bwrap_args(&mut bw, None);
+    src.bind(&mut bw, "--bind-try", "/notes");
+    let a = bw.render_dry();
+    let at = |seq: [&str; 3]| a.windows(3).any(|w| w == seq);
+    assert!(at(["--ro-bind-fd", &format!("{{fd:export:{}}}", sub), &sub]), "{:?}", a);
+    assert!(
+        at(["--bind-fd", &format!("{{fd:source:{}}}", sub), "/notes"]),
+        "{:?}",
+        a
+    );
+    assert!(!a.iter().any(|x| x == "--bind" || x == "--ro-bind-try"), "{:?}", a);
+    // a new check sees the link and refuses it
+    let e = ex.source(&sub, FsMode::ReadWrite, false, &ok).expect_err("refused");
+    assert!(matches!(e, ExportError::Link(..)), "{:?}", e);
+    // and `check` sees the real path
+    let e = ex
+        .source(&format!("{}/D/moved", h.home), FsMode::ReadOnly, false, &|p, _| {
+            Err(p.to_string())
+        })
+        .err();
+    assert_eq!(e, Some(ExportError::Other(format!("{}/D/moved", h.home))));
+}
+
+/// user-dirs.dirs that the app removed after the launcher read it is no
+/// more trusted than one it still can write; a standard name is.
+#[test]
+fn removed_user_dirs_file_is_not_trusted() {
+    let d = tmp("user-dirs-gone");
+    let h = host(&d.0);
+    mkdirs(&h.home, &[".config", ".ssh", "Music"]);
+    let mut ctx = Context::default();
+    for f in ["xdg-config", "xdg-documents", "xdg-music"] {
+        ctx.filesystems
+            .push(crate::context::parse_filesystem(f, false).unwrap());
+    }
+    let special: BTreeMap<String, String> = [("XDG_DOCUMENTS_DIR", ".ssh"), ("XDG_MUSIC_DIR", "Music")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), format!("{}/{}", h.home, v)))
+        .collect();
+    let mut ex = Exports::new(export_guard(&h));
+    export_context(&ctx, &mut ex, &h, &special, None, &[], false, true);
+    assert_eq!(ex.path_get_mode(&format!("{}/.ssh", h.home)), FsMode::None);
+    assert_eq!(ex.path_get_mode(&format!("{}/Music", h.home)), FsMode::ReadWrite);
+}
+
+/// The directory of an ID the app had before: the launcher's link to the
+/// new one is followed, one the app made is not.
+#[test]
+fn previous_id_directory_links() {
+    let d = tmp("previous");
+    let h = host(&d.0);
+    let new = format!("{}/.var/app/org.example.App", h.home);
+    let old = format!("{}/.var/app/org.example.Old", h.home);
+    mkdirs(&h.home, &[".ssh", ".var/app/org.example.App"]);
+    let run = |fs: &[&str]| {
+        let mut ctx = Context::default();
+        for f in fs {
+            ctx.filesystems
+                .push(crate::context::parse_filesystem(f, false).unwrap());
+        }
+        let mut ex = Exports::new(export_guard(&h));
+        let special = host::user_special_dirs(&h.config_home, &h.home);
+        let previous = std::slice::from_ref(&old);
+        export_context(&ctx, &mut ex, &h, &special, Some(&new), previous, false, true);
+        (ex.path_get_mode(&old), ex.path_get_mode(&format!("{}/.ssh", h.home)))
+    };
+    relink("org.example.App", &old);
+    assert_eq!(run(&[]), (FsMode::ReadWrite, FsMode::None));
+    assert_eq!(run(&["~/.var/app"]), (FsMode::ReadWrite, FsMode::None));
+    relink(&format!("{}/.ssh", h.home), &old);
+    assert_eq!(run(&["~/.var/app"]).1, FsMode::None);
+}
+
+/// A bind can make a place writable that no grant reaches, and `:create`
+/// follows the links a grant would.
+#[test]
+fn reserved_writable_places_and_created_directories() {
+    let d = tmp("reserved");
+    let h = host(&d.0);
+    mkdirs(&h.home, &["dotfiles", ".vmgrant"]);
+    // the guarded runtime directory stands for a reserved place
+    let etc = format!("{}/.flatpak/etc", h.real_rt);
+    std::fs::create_dir_all(&etc).unwrap();
+    relink(&format!("{}/dotfiles", h.home), &format!("{}/x", etc));
+    let ex = exported(&h, &[], &[&etc]);
+    let e = ex.source(&format!("{}/x", etc), FsMode::ReadOnly, false, &|_, _| Ok(()));
+    assert!(matches!(e, Err(ExportError::Link(..))), "{:?}", e);
+    // whoever made the link: nothing is created in another app's data
+    mkdirs(&h.home, &[".config", ".var/app/org.other.App"]);
+    let other = format!("{}/.var/app/org.other.App", h.home);
+    relink(&other, &format!("{}/.config/foo", h.home));
+    exported(&h, &["xdg-config/foo/new:create"], &[]);
+    assert!(!util::exists(&format!("{}/new", other)));
+}
+
+/// The file that names the user directories can be another app's work: it
+/// leads into no other sandbox's data either.
+#[test]
+fn user_dirs_do_not_lead_into_other_sandboxes_data() {
+    let d = tmp("user-dirs-private");
+    let h = host(&d.0);
+    mkdirs(
+        &h.home,
+        &[
+            ".config",
+            ".var/app/org.other.App/config",
+            ".var/app/org.example.App/docs",
+            ".var/cli/tool",
+            ".local/share/flatpak",
+            "elsewhere/app",
+        ],
+    );
+    let ex = |dir: &str, grant: &str| {
+        std::fs::write(
+            format!("{}/.config/user-dirs.dirs", h.home),
+            format!("XDG_DOCUMENTS_DIR=\"$HOME/{}\"\n", dir),
+        )
+        .unwrap();
+        exported(&h, &[grant], &[])
+    };
+    for t in [
+        ".var/app",
+        ".var/app/org.other.App",
+        ".var/app/org.other.App/config",
+        ".var/cli",
+        ".var/cli/tool",
+        ".local/share/flatpak",
+        ".config",
+    ] {
+        let p = format!("{}/{}", h.home, t);
+        assert_eq!(ex(t, "xdg-documents").path_get_mode(&p), FsMode::None, "{}", t);
+    }
+    let other = format!("{}/.var/app/org.other.App", h.home);
+    assert_eq!(ex(".var", "xdg-documents/app").path_get_mode(&other), FsMode::None);
+    // the app's own data, and any other place
+    for t in [".var/app/org.example.App/docs", "elsewhere"] {
+        let p = format!("{}/{}", h.home, t);
+        assert_eq!(ex(t, "xdg-documents").path_get_mode(&p), FsMode::ReadWrite, "{}", t);
+    }
+}
+
+/// A grant names another sandbox's data only by the path the launcher
+/// knows, not by one that leads there through a link.
+#[test]
+fn private_directories_are_named_by_their_own_path() {
+    let d = tmp("private-named");
+    let h = host(&d.0);
+    mkdirs(&h.home, &[".var/app/org.other.App/config", ".var/cli/tool"]);
+    relink(&format!("{}/.var", h.home), &format!("{}/foo", h.home));
+    for (grant, probe) in [
+        ("~/foo/app", ".var/app/org.other.App"),
+        ("~/foo/cli:ro", ".var/cli/tool"),
+        ("~/foo/app/org.other.App/config", ".var/app/org.other.App/config"),
+    ] {
+        let p = format!("{}/{}", h.home, probe);
+        assert_eq!(exported(&h, &[grant], &[]).path_get_mode(&p), FsMode::None, "{}", grant);
+    }
+    // by its own path, also where ~/.var is the user's link
+    let disk = format!("{}/disk", d.0);
+    std::fs::rename(format!("{}/.var", h.home), &disk).unwrap();
+    relink(&disk, &format!("{}/.var", h.home));
+    let p = format!("{}/app/org.other.App", disk);
+    for grant in ["~/.var/app/org.other.App", &p] {
+        assert_eq!(
+            exported(&h, &[grant], &[]).path_get_mode(&p),
+            FsMode::ReadWrite,
+            "{}",
+            grant
+        );
+    }
+}
+
+/// An app's data directory that is a link is writable where it leads.
+#[test]
+fn moved_data_directories_are_writable_places() {
+    let d = tmp("moved-data");
+    let h = host(&d.0);
+    mkdirs(&h.home, &[".config", ".ssh", ".var/app"]);
+    mkdirs(&d.0, &["disk/ID/config"]);
+    let ssh = format!("{}/.ssh", h.home);
+    relink(
+        &format!("{}/disk/ID", d.0),
+        &format!("{}/.var/app/org.example.App", h.home),
+    );
+    relink(
+        &format!("{}/.var/app/org.example.App/config/foo", h.home),
+        &format!("{}/.config/foo", h.home),
+    );
+    relink(&ssh, &format!("{}/disk/ID/config/foo", d.0));
+    let ex = exported(&h, &["xdg-config/foo"], &[]);
+    assert_eq!(ex.path_get_mode(&ssh), FsMode::None);
+    // its own data is still shared
+    let ex = exported(&h, &[], &[]);
+    assert_eq!(ex.path_get_mode(&format!("{}/disk/ID/config", d.0)), FsMode::ReadWrite);
+}
+
+/// A program's own link to a directory that another grant names is shared.
+#[test]
+fn links_to_what_another_grant_names_are_shared() {
+    let d = tmp("named-target");
+    let h = host(&d.0);
+    mkdirs(&h.home, &[".vmgrant", ".local/share/vmtarget/in"]);
+    relink(
+        &format!("{}/.local/share/vmtarget", h.home),
+        &format!("{}/.vmgrant/sub", h.home),
+    );
+    let ex = exported(&h, &["~/.vmgrant", "~/.vmgrant/sub", "~/.local/share/vmtarget"], &[]);
+    assert_eq!(
+        ex.path_get_mode(&format!("{}/.vmgrant/sub/in", h.home)),
+        FsMode::ReadWrite
+    );
+}
+
+/// The checks, the directory that is created and the mount read a user
+/// directory with `..` in it the same way.
+#[test]
+fn user_dirs_with_parent_components() {
+    let d = tmp("user-dirs-dotdot");
+    let h = host(&d.0);
+    for (i, private) in [
+        ".local/share/flatnix/overrides",
+        ".local/share/flatpak",
+        ".var/app/org.other.App",
+        ".var/cli/tool",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let real = format!("{}/{}", h.home, private);
+        mkdirs(&h.home, &[private, ".config"]);
+        // resolved link by link, the value is in the directory a<i>
+        mkdirs(
+            &h.home,
+            &[&format!(".config/a{}/b/c", i), &format!(".config/a{}/{}", i, private)],
+        );
+        relink(&format!("a{}/b/c", i), &format!("{}/.config/l", h.home));
+        std::fs::write(
+            format!("{}/.config/user-dirs.dirs", h.home),
+            format!("XDG_DOCUMENTS_DIR=\"$HOME/.config/l/../../{}\"\n", private),
+        )
+        .unwrap();
+        let ex = exported(&h, &["xdg-documents"], &[]);
+        assert_eq!(ex.path_get_mode(&real), FsMode::None, "{}", private);
+    }
+    // a grant cannot have one
+    assert!(crate::context::parse_filesystem("~/.config/l/../../.local/share/flatnix/overrides", false).is_err());
+}
+
+/// Private directories that do not exist yet are not created through a link.
+#[test]
+fn missing_private_directories_are_private() {
+    for private in [".local/share/flatpak", ".var/cli"] {
+        let d = tmp("missing-private");
+        let h = host(&d.0);
+        mkdirs(&h.home, &["shared", ".config"]);
+        let real = format!("{}/{}", h.home, private);
+        relink(&real, &format!("{}/shared/foo", h.home));
+        let ex = exported(&h, &["~/shared/foo:create"], &[]);
+        assert_eq!(ex.path_get_mode(&real), FsMode::None, "{}", private);
+        assert!(!util::exists(&real), "{} was created", private);
+        std::fs::write(
+            format!("{}/.config/user-dirs.dirs", h.home),
+            format!("XDG_DOCUMENTS_DIR=\"$HOME/{}\"\n", private),
+        )
+        .unwrap();
+        let ex = exported(&h, &["xdg-documents:create"], &[]);
+        assert_eq!(ex.path_get_mode(&real), FsMode::None, "{}", private);
+        assert!(!util::exists(&real), "{} was created", private);
+    }
+}
+
+/// A link does not lead into another sandbox's data by the other path of a
+/// bind mount either, nor to a directory that shows it there.
+#[test]
+fn private_directories_at_two_mounts() {
+    let d = tmp("private-mounts");
+    let h = host(&d.0);
+    mkdirs(&h.home, &["shared", ".var/app/org.other.App", ".var/app/org.third.App"]);
+    mkdirs(
+        &d.0,
+        &[
+            "persist/u/.var/app/org.other.App",
+            "persist/u/.var/app/org.example.App/x",
+            "persist/u/pics",
+            "third",
+            "disk/home",
+        ],
+    );
+    let mounts = format!(
+        "1 0 9:1 / / rw - ext4 a rw\n\
+         2 1 9:2 / {d}/persist rw - ext4 b rw\n\
+         3 1 9:2 /u/.var {h}/.var rw - ext4 b rw\n\
+         4 3 9:3 /third {h}/.var/app/org.third.App rw - ext4 c rw\n\
+         5 1 9:3 /third {d}/third rw - ext4 c rw\n\
+         6 1 9:1 {h} {d}/disk/home rw - ext4 a rw\n",
+        d = d.0,
+        h = h.home
+    );
+    let link = format!("{}/shared/foo", h.home);
+    for (to, shown) in [
+        ("persist/u/.var/app/org.other.App", false),
+        ("persist/u/.var", false),
+        ("persist/u", false),
+        ("persist", false),
+        ("third", false),
+        // it contains the link
+        ("disk/home", false),
+        ("persist/u/pics", true),
+        ("persist/u/.var/app/org.example.App/x", true),
+    ] {
+        let to = format!("{}/{}", d.0, to);
+        relink(&to, &link);
+        let mode = if shown { FsMode::ReadWrite } else { FsMode::None };
+        let ex = exported_with_mounts(&h, &["~/shared/foo"], &mounts);
+        assert_eq!(ex.path_get_mode(&to), mode, "{}", to);
+        // a grant of the path itself is the user's decision
+        let ex = exported_with_mounts(&h, &[&to], &mounts);
+        assert_eq!(ex.path_get_mode(&to), FsMode::ReadWrite, "{}", to);
+    }
+}
+
+/// The two spellings of a home are both known.
+#[test]
+fn private_directories_of_a_home_with_two_names() {
+    let d = tmp("two-homes");
+    let mut h = host(&d.0);
+    mkdirs(&h.home, &[".var/app/org.other.App"]);
+    let real = format!("{}/.var/app/org.other.App", h.home);
+    let pw = h.pw_home.clone();
+    // whichever of the two sorts first
+    for name in ["a-home", "z-home"] {
+        let alias = format!("{}/{}", d.0, name);
+        relink(&pw, &alias);
+        h.home = alias;
+        for grant in ["~/.var/app/org.other.App", &format!("{}/.var/app/org.other.App", pw)] {
+            let ex = exported(&h, &[grant], &[]);
+            assert_eq!(ex.path_get_mode(&real), FsMode::ReadWrite, "{} {}", name, grant);
+        }
+    }
+}

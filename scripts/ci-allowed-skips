@@ -17,3 +17,6 @@ run::netns::tests::attach_connects_a_bwrap_sandbox
 
 # needs the kernel's dummy network driver, which some runner images leave out
 ?run::netns::tests::filter_stops_sockets_bound_to_the_interface
+
+# needs a NixOS host (/run/current-system); vm-sandbox runs on one
+?granted_link_to_the_system_is_not_bound

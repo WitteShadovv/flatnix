@@ -300,13 +300,14 @@ pub fn user_special_dirs(config_home: &str, home: &str) -> BTreeMap<String, Stri
             } else {
                 continue;
             };
-            let path = path.trim_end_matches('/').to_string();
-            m.insert(key.to_string(), if path.is_empty() { "/".into() } else { path });
+            // without `..`, so that all of the launcher (and the app,
+            // which gets this path) means one directory by it
+            m.insert(key.to_string(), util::canonicalize_filename(&path));
         }
     }
     // GLib's fallback for the desktop directory only.
     m.entry("XDG_DESKTOP_DIR".into())
-        .or_insert_with(|| format!("{}/Desktop", home));
+        .or_insert_with(|| util::canonicalize_filename(&format!("{}/Desktop", home)));
     m
 }
 
@@ -320,7 +321,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(
             d.join("user-dirs.dirs"),
-            "# comment\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\nXDG_MUSIC_DIR=\"/data/music/\"\nXDG_VIDEOS_DIR=\"$HOME\"\nXDG_BAD=\"$HOMEx\"\n",
+            "# comment\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\nXDG_MUSIC_DIR=\"/data/music/\"\nXDG_VIDEOS_DIR=\"$HOME\"\nXDG_BAD=\"$HOMEx\"\nXDG_PICTURES_DIR=\"$HOME/a/../b/./c\"\n",
         )
         .unwrap();
         let m = user_special_dirs(d.to_str().unwrap(), "/home/u");
@@ -328,6 +329,7 @@ mod tests {
         assert_eq!(m["XDG_MUSIC_DIR"], "/data/music");
         assert_eq!(m["XDG_VIDEOS_DIR"], "/home/u");
         assert_eq!(m["XDG_DESKTOP_DIR"], "/home/u/Desktop");
+        assert_eq!(m["XDG_PICTURES_DIR"], "/home/u/b/c");
         assert!(!m.contains_key("XDG_BAD"));
         let _ = std::fs::remove_dir_all(&d);
     }

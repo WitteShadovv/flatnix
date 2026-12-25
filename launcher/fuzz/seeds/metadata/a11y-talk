@@ -1,0 +1,32 @@
+[Application]
+name=app.inkdrop.Inkdrop
+runtime=org.f.FileManager1=talk
+org.freedesktop.Notifications=talk
+org.kde.StatusNotifierWatcher=talk
+
+[System Bus Policy]
+org.freedesktop.NetworkManager=talk
+
+[Environment]
+FONTreedesktop.Platform/x42_64/26.08
+sdk=org.freedesktop.Sdk/x86_64/26.08
+command=inkdrop
+base=app/org.elec!tronjs.Electron2.BaseApp/x86_64/26.08
+tags=proprietary;
+
+[Context]
+devices=dri;
+shared=ipc;network;
+sockets=fallback-x11;wayland;
+
+[Session Bus Policy]
+org.freedesktop.secrets=talk
+org.kde.StatusNotifierWatcher=talk
+
+[Accessibility Bus Policy]
+org.freedesktop.login1=talk
+
+[Extension app.inkdrop.Inkdrop.Debug]
+autodelete=true
+directory=lib/debug
+no-autodownload=true

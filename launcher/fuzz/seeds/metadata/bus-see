@@ -1,0 +1,5 @@
+[Session Bus Policy]
+org.example.A=see
+
+[System Bus Policy]
+org.example.B=see
