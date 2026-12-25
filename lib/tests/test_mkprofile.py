@@ -1946,7 +1946,7 @@ class DependencyServices(unittest.TestCase):
     def plan(self, grants=()):
         p = W.Plan.__new__(W.Plan)
         p.oti = ["out"]
-        p.orig = {"out": self.pkg}
+        p.orig = p.given = {"out": self.pkg}
         p.graph = {self.pkg: [self.pkg, self.dep], self.dep: [self.indirect], self.indirect: []}
         g = W.Group(W.SELF)
         g.owners = {W.SELF}
@@ -4284,7 +4284,8 @@ class FhsMode(unittest.TestCase):
         def plan(fhs_env):
             p = self.plan(fhs_env)
             p.fhs_programs = {launch: [prog], bare: []}
-            p.orig, p.oti, p.scanner = {"out": own}, ["out"], None
+            p.orig = p.given = {"out": own}
+            p.oti, p.scanner = ["out"], None
             return p
 
         calls = []
@@ -10211,7 +10212,7 @@ class ExportPlan(unittest.TestCase):
         p = W.Plan.__new__(W.Plan)
         p.self_roots = {self.pkg}
         p.oti = ["out"]
-        p.orig = {"out": self.pkg}
+        p.orig = p.given = {"out": self.pkg}
         p.markers, p.components, p.excludes = {}, {}, {}
         p.user_excludes = set()
         p._verified = {(self.other,): (False, set())}
@@ -11367,6 +11368,192 @@ class UnitLinks(OnePackage):
             [self.UNIT + n for n in ("harmless.service", "t.timer", "tool.service")],
         )
         self.assertIn(self.UNIT + "a.service", {d["value"] for d in g.dropped})
+
+
+class LinkedOutput(OnePackage):
+    """An output that is itself a link (`ln -s ${firefox} $out`) is wrapped
+    like the package it leads to: nothing in the wrapper leads back to the
+    original's programs, desktop entries, units or D-Bus files."""
+
+    def setUp(self):
+        super().setUp()
+        self.real = self.store + "/" + "d" * 32 + "-app-1.0"
+        app = self.pkg + "/bin/app"
+        self.put("lib/systemd/user/a.service", f"[Service]\nExecStart={app} --serve\n")
+        self.put(
+            "share/dbus-1/services/org.example.App.service",
+            f"[D-BUS Service]\nName=org.example.App\nExec={app} --bus\n",
+        )
+        self.put(
+            "etc/xdg/autostart/org.example.App.desktop",
+            f"[Desktop Entry]\nType=Application\nName=App\nExec={app} --hidden\n",
+        )
+        self.put("share/icons/hicolor/48x48/apps/org.example.App.png", "png")
+        self.put("share/man/man1/app.1", "man")
+        self.link("lib/systemd/user/b.service", "a.service")
+
+    def tree(self, out):
+        """{path: content or link} of the finished output, with the package's
+        two paths as one."""
+        found = {}
+        for d, dirs, files in os.walk(out):
+            for n in dirs + files:
+                q = os.path.join(d, n)
+                if os.path.islink(q):
+                    v = "-> " + os.readlink(q)
+                elif os.path.isfile(q):
+                    with open(q) as f:
+                        v = f.read()
+                else:
+                    continue
+                found[os.path.relpath(q, out)] = v.replace(self.real, self.pkg)
+        return found
+
+    def built(self, outputs=None):
+        p, _g = self.plan(outputs=outputs)
+        self.write(p)
+        for out in p.out.values():
+            self.assert_nothing_leads_back(out)
+        trees = {o: self.tree(out) for o, out in p.out.items()}
+        for out in p.out.values():
+            os.unlink(out) if os.path.islink(out) else shutil.rmtree(out)
+        return trees
+
+    def assert_nothing_leads_back(self, out):
+        """Every program and launch file is one that flatnix wrote."""
+        n = 0
+        for d in (
+            "bin",
+            "share/applications",
+            "share/dbus-1/services",
+            "etc/xdg/autostart",
+            "lib/systemd/user",
+        ):
+            top = os.path.join(out, d)
+            for fn in os.listdir(top) if os.path.isdir(top) else ():
+                n += 1
+                real = os.path.realpath(os.path.join(top, fn))
+                self.assertTrue(real.startswith(out + "/"), f"{d}/{fn} leads to {real}")
+                with open(real) as f:
+                    self.assertIn("/run/flatnix-run", f.read(), f"{d}/{fn}")
+        return n
+
+    def test_wrapped_like_the_package_it_leads_to(self):
+        plain = self.built()["out"]
+        self.assertIn("lib/systemd/user/a.service", plain)
+        self.assertIn("share/dbus-1/services/org.example.App.service", plain)
+        os.rename(self.pkg, self.real)
+        os.symlink(self.real, self.pkg)
+        self.assertEqual(self.built()["out"], plain)
+
+    def test_chain_of_links(self):
+        plain = self.built()["out"]
+        os.rename(self.pkg, self.real)
+        chain = [self.pkg, self.store + "/" + "1" * 32 + "-x", self.store + "/" + "2" * 32 + "-y"]
+        os.symlink(chain[1], chain[0])
+        os.symlink(os.path.basename(chain[2]), chain[1])
+        os.symlink(self.real, chain[2])
+        self.assertEqual(self.built()["out"], plain)
+
+    def test_link_into_a_directory_of_another_package(self):
+        """A relative link that leads out of that directory still leads to
+        the same file."""
+        self.put("share/man/man1/app.1", "man")
+        os.rename(self.pkg, self.store + "/tmp")
+        os.makedirs(self.real + "/opt")
+        self.put("data/doc.1", "outer", root=self.real)
+        sub = self.real + "/opt/app"
+        os.rename(self.store + "/tmp", sub)
+        os.symlink("../../../../../data/doc.1", sub + "/share/man/man1/doc.1")
+        os.symlink(sub, self.pkg)
+        p, _g = self.plan()
+        out = self.write(p)
+        self.assertEqual(self.assert_nothing_leads_back(out), 6)
+        with open(out + "/share/man/man1/doc.1") as f:
+            self.assertEqual(f.read(), "outer")
+        self.assertFalse(
+            [q for q in self.tree(out) if not os.path.exists(os.path.join(out, q))], "dangling"
+        )
+
+    def test_every_output(self):
+        """The programs in one output and the entries in the other, each of
+        them a directory or a link."""
+        lib = self.store + "/" + "e" * 32 + "-app-1.0-bin"
+        os.makedirs(lib)
+        os.rename(self.pkg + "/bin", lib + "/bin")
+        self.put("lib/systemd/user/c.service", f"[Service]\nExecStart={lib}/bin/app\n", root=lib)
+        outs = {"out": self.pkg, "bin": lib}
+        plain = self.built(outs)
+        self.assertIn("bin/app", plain["bin"])
+        for links in (("bin",), ("out",), ("out", "bin")):
+            real = {o: f"{self.store}/{str(i) * 32}-app-1.0" for i, o in enumerate(links, 7)}
+            for o in links:
+                os.rename(outs[o], real[o])
+                os.symlink(real[o], outs[o])
+            got = self.built(outs)
+            for o in links:
+                os.unlink(outs[o])
+                os.rename(real[o], outs[o])
+                for tree in got.values():
+                    for rel in tree:
+                        tree[rel] = tree[rel].replace(real[o], outs[o])
+            self.assertEqual(got, plain, links)
+
+    def test_forced_wrapping(self):
+        """A system component is wrapped when the user asks for it, as it is
+        without the link."""
+        self.put(
+            "share/xdg-desktop-portal/portals/x.portal", "[portal]\nDBusName=org.example.App\n"
+        )
+        os.rename(self.pkg, self.real)
+        os.symlink(self.real, self.pkg)
+        spec = {
+            "package": {"name": "mine-1.0", "outputs": {"out": self.pkg}},
+            "launcher": "/run/flatnix-run",
+        }
+        p = W.Plan(spec).classify()
+        self.assertEqual(p.reason, "system-component:share/xdg-desktop-portal/portals")
+        p = W.Plan(dict(spec, force=True)).classify()
+        self.assertEqual((p.decision, [b.name for b in p.groups[0].bins]), ("wrapped", ["app"]))
+
+    def test_link_that_leads_nowhere(self):
+        shutil.rmtree(self.pkg)
+        outside = os.path.join(os.path.realpath(self._tmp.name), "home/app")
+        self.put("bin/app", "#!/bin/sh\n", root=outside, mode=0o755)
+        for target in (self.store + "/" + "9" * 32 + "-gone", outside, self.pkg):
+            os.symlink(target, self.pkg)
+            with self.assertRaises(W.BuildError) as e:
+                self.plan()
+            os.unlink(self.pkg)
+            self.assertIn("output out is a link", str(e.exception))
+            self.assertIn('exclude = [ "app" ]', str(e.exception))
+
+    def test_outputs_without_programs(self):
+        """A file has nothing to sandbox, whether it is linked or not. It
+        stays the original in a package that is left alone, and as another
+        output of a wrapped package."""
+        text = self.put("9" * 32 + "-notes.txt", "notes", root=self.store)
+        link = self.store + "/" + "8" * 32 + "-notes"
+        os.symlink(text, link)
+        for out in (text, link):
+            p, _g = self.plan(outputs={"out": self.pkg, "doc": out})
+            self.write(p)
+            self.assertEqual(os.readlink(p.out["doc"]), out)
+            shutil.rmtree(p.out["out"])
+            os.unlink(p.out["doc"])
+            # the output that gets the profiles must be a directory
+            with self.assertRaises(W.BuildError) as e:
+                self.write(self.plan(outputs={"doc": out, "out": self.pkg})[0])
+            self.assertIn("output doc is not a directory", str(e.exception))
+            shutil.rmtree(self.store + "/" + "f" * 32 + "-app-1.0-flatnix", ignore_errors=True)
+
+    def test_excluded_target_stays_as_it_is(self):
+        """`exclude` of the package the link leads to counts, as it does for
+        a member of an aggregate."""
+        os.rename(self.pkg, self.real)
+        os.symlink(self.real, self.pkg)
+        with self.assertRaisesRegex(AssertionError, "passthrough"):
+            self.plan(exclude=["app"])
 
 
 class ExportAllowlist(OnePackage):
