@@ -133,8 +133,8 @@ Camera and screen sharing do not need that socket:
   `/dev/video*` directly (V4L2), which Flathub's profile allows with
   `devices=all`.
 
-This follows from xdg-desktop-portal's design and source (1.22). flatnix
-has not tested screen sharing or the camera end to end.
+This follows from xdg-desktop-portal's design and source (1.22). No
+test covers screen sharing or the camera end to end.
 
 Keep the PulseAudio socket (`sockets=pulseaudio`, from the Flathub
 profile). The browser plays sound through it, not through `pipewire-0`, so
