@@ -2178,11 +2178,12 @@ fn prepare_full(
     seccomp.add_to(&mut bw);
     // monitor
     // A file the profile binds itself is no link here: bwrap cannot mount
-    // over one.
+    // over one. An optional bind without its source is not mounted.
     let bound = |f: &str| {
         profile.permissions.extra_binds.iter().any(|b| {
             let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), &h, true);
-            util::canonicalize_filename(&dest) == f
+            let skipped = b.optional && !util::exists(&expand_bind_path(&b.src, &h, false));
+            !skipped && util::canonicalize_filename(&dest) == f
         })
     };
     let mut follow_resolv_conf = false;

@@ -335,6 +335,14 @@ fn extra_bind_over_resolv_conf() {
         assert!(find(&a, &link).is_none(), "{:?}", a);
         assert!(find(&a, &["--ro-bind", &src, dest]).is_some(), "{:?}", a);
     }
+    // an optional entry without its source binds nothing
+    let src = e.p("home/none");
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] =
+            json!([{ "src": src, "dest": "/etc/resolv.conf", "mode": "ro", "optional": true }]);
+    });
+    let a = e.args(&[]);
+    assert!(find(&a, &link).is_some(), "{:?}", a);
 }
 
 /// An extraBinds entry of a parent of the runtime override directory gets
