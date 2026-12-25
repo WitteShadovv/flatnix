@@ -542,7 +542,7 @@ fn a_linked_hidden_directory_is_not_left_to_the_app() {
 fn a_link_in_a_directory_without_write_permission_is_not_left_to_the_app() {
     let Some(e) = Env::new("hidden-link-mode") else { return };
     let share = e.p("home/.local/share");
-    std::fs::create_dir_all(&share).unwrap();
+    std::fs::create_dir_all(format!("{}/other", share)).unwrap();
     std::fs::create_dir_all(e.p("home/data")).unwrap();
     std::os::unix::fs::symlink(e.p("home/data"), format!("{}/flatpak", share)).unwrap();
     std::fs::create_dir_all(format!("{}/flatnix/overrides", share)).unwrap();

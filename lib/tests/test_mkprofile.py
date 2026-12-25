@@ -11341,6 +11341,36 @@ class UnitLinks(OnePackage):
                     place(name, text, how)
                 self.assertEqual(build(), plain, f"{apps} apps, linked to {how}")
 
+    def test_the_last_check_stands_alone(self):
+        """check_units finds what the steps before it should not have left,
+        here put into the finished output by hand."""
+        self.put(self.UNIT + "own.service", self.service("--own"))
+        p, g = self.plan()
+        out = self.write(p)
+        self.assertEqual(list(p.check_units("out")), [])
+        unit = os.path.join(out, self.UNIT, "own.service")
+        with open(unit) as f:
+            text = f.read()
+        self.assertIn("ExecStart=" + self.LAUNCHED, text)
+        # "|" hands the line to a shell on the host
+        for prefix, found in (
+            ("-", []),
+            ("|", [self.UNIT + "own.service"]),
+            ("-|", [self.UNIT + "own.service"]),
+        ):
+            os.unlink(unit)
+            with open(unit, "w") as f:
+                f.write(text.replace("ExecStart=", "ExecStart=" + prefix))
+            self.assertEqual([rel for rel, _g in p.check_units("out")], found, prefix)
+        # a directory above the units that leads nowhere in the build
+        for above in ("lib/systemd/user", "lib/systemd"):
+            d = os.path.join(out, above)
+            shutil.rmtree(d)
+            os.symlink("/nowhere", d)
+            self.assertEqual(list(p.check_units("out")), [(above, g)])
+            os.unlink(d)
+            os.makedirs(os.path.join(out, self.UNIT))
+
     def test_a_removed_unit_is_named_once(self):
         """The same unit in two unit directories, one a link to the other."""
         self.put("share/systemd/user/a.service", "[Service]\nExecStart=|x\n")
