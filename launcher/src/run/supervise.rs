@@ -77,10 +77,12 @@ fn sig_ignored(sig: libc::c_int) -> bool {
     }
 }
 
-/// How long an app may take to stop itself after it caught SIGTTIN or
-/// SIGTTOU: some restore the terminal's settings first. SIGCONT has to come
-/// after that.
+/// An app may catch SIGTTIN or SIGTTOU, restore the terminal's settings and
+/// then stop itself. SIGCONT has to come after that. The launcher looks this
+/// often whether everything in the sandbox has stopped, and goes on after
+/// SELF_STOP_TRIES: some processes never stop.
 const SELF_STOP: std::time::Duration = std::time::Duration::from_millis(100);
+const SELF_STOP_TRIES: usize = 10;
 
 /// The controlling terminal and who gets it (architecture.md 6.12):
 ///
@@ -581,7 +583,12 @@ fn supervise(
                     crate::debug(&format!("sandbox stopped (signal {})", sig));
                     if sig != libc::SIGTSTP {
                         // the app uses the terminal (rule 2)
-                        std::thread::sleep(SELF_STOP);
+                        for _ in 0..SELF_STOP_TRIES {
+                            std::thread::sleep(SELF_STOP);
+                            if !members(pid).any(|p| may_stop(p, sig)) {
+                                break;
+                            }
+                        }
                         if tty.ours() {
                             resume(true);
                             continue;
@@ -642,7 +649,10 @@ fn supervise(
                     // before its handler ran. Signal every other member of
                     // the group instead (the sandbox's pid 1 ignores signals
                     // it has no handler for; the payload gets it).
-                    kill_group_except_leader(pid, s);
+                    for p in members(pid) {
+                        // SAFETY: plain syscall.
+                        unsafe { libc::kill(p, s) };
+                    }
                 } else {
                     // SAFETY: plain syscall; the group exists while any
                     // member does, and its id is not reused before.
@@ -738,28 +748,32 @@ fn proxy_died(w: &super::proxy::Watch) {
     w.remove_stale_sockets();
 }
 
-/// `kill(p, sig)` for every process in process group `pgid` except the
-/// group leader (the outer bwrap). The group's members are the sandbox's
-/// processes as seen from the host.
-fn kill_group_except_leader(pgid: libc::pid_t, sig: libc::c_int) {
-    let Ok(rd) = std::fs::read_dir("/proc") else {
-        return;
-    };
-    for e in rd.flatten() {
-        let Some(p) = e.file_name().to_str().and_then(|s| s.parse::<libc::pid_t>().ok()) else {
-            continue;
-        };
-        if p == pgid {
-            continue;
-        }
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", p)) else {
-            continue;
-        };
-        if stat_pgrp(&stat) == Some(pgid) {
-            // SAFETY: plain syscall.
-            unsafe { libc::kill(p, sig) };
-        }
-    }
+/// Every process in process group `pgid` except the group leader (the outer
+/// bwrap): the sandbox's processes as seen from the host.
+fn members(pgid: libc::pid_t) -> impl Iterator<Item = libc::pid_t> {
+    let dirs = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    dirs.filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .filter(move |p| {
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", p));
+            *p != pgid && stat.is_ok_and(|s| stat_pgrp(&s) == Some(pgid))
+        })
+}
+
+/// Whether process `p` is still running after the stop signal `sig` and may
+/// stop later.
+fn may_stop(p: libc::pid_t, sig: libc::c_int) -> bool {
+    std::fs::read_to_string(format!("/proc/{}/status", p)).is_ok_and(|s| status_may_stop(&s, sig))
+}
+
+/// The same for the text of `/proc/<pid>/status`. A process that ignores the
+/// signal does not stop, nor does the first one of a PID namespace.
+fn status_may_stop(status: &str, sig: libc::c_int) -> bool {
+    let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)).unwrap_or("").trim();
+    let stopped = field("State:").starts_with(['T', 't', 'Z', 'X']);
+    let ignored = u64::from_str_radix(field("SigIgn:"), 16).is_ok_and(|m| m >> (sig - 1) & 1 == 1);
+    // its number in each namespace, from the outside in
+    let first = field("NSpid:").split_whitespace().skip(1).last() == Some("1");
+    !(stopped || ignored || first)
 }
 
 /// The process group (field 5) of a `/proc/<pid>/stat` line; the command
@@ -801,6 +815,22 @@ mod tests {
         assert_eq!(stat_pgrp("12 (a b) c) S 1 34 34 0"), Some(34));
         assert_eq!(stat_pgrp("12 (bwrap) S 1 12 12"), Some(12));
         assert_eq!(stat_pgrp("garbage"), None);
+    }
+
+    #[test]
+    fn who_may_still_stop() {
+        let status = |state: &str, pids: &str, ignored: u64| {
+            format!(
+                "Name:\tx\nState:\t{}\nNSpid:\t{}\nSigIgn:\t{:016x}\n",
+                state, pids, ignored
+            )
+        };
+        let may = |s: String| status_may_stop(&s, libc::SIGTTIN);
+        assert!(may(status("S (sleeping)", "40\t2", 0)));
+        assert!(may(status("R (running)", "1", 1 << (libc::SIGTTOU - 1))));
+        assert!(!may(status("T (stopped)", "40\t2", 0)));
+        assert!(!may(status("S (sleeping)", "40\t2", 1 << (libc::SIGTTIN - 1))));
+        assert!(!may(status("S (sleeping)", "39\t1", 0)));
     }
 
     #[test]

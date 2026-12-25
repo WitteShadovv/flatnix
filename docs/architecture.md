@@ -3014,7 +3014,9 @@ flatnix-run therefore keeps the caller's process group and supervises `bwrap`
      A file does not count if SIGINT is ignored. Shells start `app <file &` in
      a script like that, and the script may read the terminal next to it.
    * When the app uses it. The kernel stops the sandbox with SIGTTIN or
-     SIGTTOU, and the launcher hands the terminal over and continues it.
+     SIGTTOU, and the launcher hands the terminal over and continues it. Some
+     apps catch the signal, clean up and then stop themselves. The launcher
+     waits up to a second for that.
 
    The launcher takes the terminal back when the sandbox stops or exits. Until
    the sandbox has it, ^C and ^Z reach the app through item 2. The cases:
