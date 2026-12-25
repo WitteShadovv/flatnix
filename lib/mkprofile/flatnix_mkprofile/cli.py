@@ -608,6 +608,9 @@ def _report_row(e, graph=None):
             for g in m["groups"]
         ],
         unwrappedBins=m["unwrappedBins"],
+        unwrappedMembers=m.get("unwrappedMembers", []),
+        systemUnits=m.get("systemUnits", []),
+        leftOut=m.get("leftOut", []),
         unsandboxedGui=m.get("unsandboxedGui", []),
         chromiumSandbox=m.get("chromiumSandbox", []),
         desktopComponents=m.get("desktopComponents", {}).get("detected", []),
@@ -1290,6 +1293,24 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         out.append(
             "    (CHECK: system component; desktop entries {} stay UNSANDBOXED;"
             " extraPackagesToWrap forces wrapping)".format(",".join(r["unsandboxedGui"]))
+        )
+    # security-tradeoffs.md 5.8
+    if r.get("systemUnits"):
+        out.append(
+            "    (CHECK: system units {} run outside the sandbox if this package is in"
+            " systemd.packages)".format(", ".join(r["systemUnits"]))
+        )
+    left = [x["file"] for x in r.get("leftOut") or []]
+    hosts = [f for f in left if "/native-messaging-hosts/" in f]
+    if len(left) > len(hosts):
+        out.append(
+            "    (CHECK: left out of the wrapper: {}. systemd would run them outside the"
+            " sandbox)".format(", ".join(f for f in left if f not in hosts))
+        )
+    if hosts:
+        out.append(
+            "    (NOTE: left out of the wrapper: native messaging hosts {}. A browser would"
+            " start their programs outside the sandbox)".format(", ".join(hosts))
         )
     for c in r.get("desktopComponents") or []:
         if r["reason"] == "desktop-component" and c["owner"] == r["package"]:

@@ -439,6 +439,11 @@ zypak and FHS mode add.
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
+  "unwrappedMembers": [],             // packages in this one that stay as they are: [{ package: <store path>,
+                                      //  reason }] (excluded, already-wrapped, a passthrough group's, ...)
+  "systemUnits": [],                  // files in lib/systemd/system that stay and run outside the sandbox
+  "leftOut": [],                      // [{ file, reason }]: system units, systemd hooks and native messaging
+                                      // hosts that the wrapper does not have (security-tradeoffs.md 5.8)
   "droppedPropagated": [],
   "swept": [],                        // launch points and host-loaded trees removed (architecture.md 5.4)
   "exports": [],                      // export sanitisation (architecture.md 5.4.1):
@@ -874,6 +879,11 @@ A wrapped package's row has `foreignWrappers`, the builder's list
 when the package itself is in it, and
 `CHECK: leaves alone flatnix wrappers that this configuration did not make: <names>`
 for the others.
+
+It also has `unwrappedMembers`, `systemUnits` and `leftOut` from the manifest.
+`report.txt` adds `CHECK: system units <files> run outside the sandbox`,
+`CHECK: left out of the wrapper: <files>` for systemd's files and
+`NOTE: left out of the wrapper: native messaging hosts <files>`.
 
 App IDs land in `sharedAppIds` when two unmatched packages have the same
 `pname`, or when a package claims another package's own ID. Such packages

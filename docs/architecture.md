@@ -1373,7 +1373,8 @@ symlink is replaced by the file).
     Desktop Entry quoting rules, rebuild, wrap file codes). Other codes are
     kept.
   - `TryExec=` is rewritten to the wrapper's `$out/bin/<name>` if one exists,
-    else removed.
+    else removed. In the other launch files below a bare name stays, since
+    nothing runs it.
   - `X-Flatpak=<appId>` is added to every rewritten desktop file (Flatpak
     exports do this; KDE and gnome-shell use it to map windows to apps).
   - `DBusActivatable=true` is kept only if the group's D-Bus service for
@@ -1476,6 +1477,22 @@ symlink is replaced by the file).
     nothing to configure; if such a socket is needed, define the unit in
     your own configuration (`systemd.user.sockets`) after checking the
     path.
+* **System units** (`lib/systemd/system`) of a sandboxed group are not
+  rewritten, because the launcher needs a user's session. A unit stays as it
+  is and is listed in the manifest's `systemUnits`. The report marks it
+  `CHECK`. These files are left out and listed in `leftOut` (wrap.py
+  `classify_system_files`):
+  - a unit that starts one of the group's programs, by path or by name.
+    Without `extraPackagesToWrap` such a package is a system component (§5.1
+    rule 3).
+  - `.wants/`, `.requires/` and `.upholds/` links, and drop-ins for a unit
+    that the package does not ship, as for user units
+  - the programs in `lib/systemd/system-generators`,
+    `system-environment-generators`, `system-sleep` and `system-shutdown`,
+    which systemd runs as root on its own
+
+  [security-tradeoffs.md 5.8](security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package)
+  has the reasons.
 * **Code that host programs load** is removed for sandboxed groups (Flatpak
   exports none of it; the app itself runs from its original store paths and
   keeps it): shell start-up and completion scripts (`share/fish`,
@@ -1486,8 +1503,8 @@ symlink is replaced by the file).
   `lib/{ladspa,lv2,dssi,vst,vst3,lxvst,clap}`, `lib/mozilla/{plugins,pkcs11-modules}`),
   file-manager and shell extensions (`lib/nautilus`, `share/nautilus-python`,
   `share/gnome-shell/extensions`), `share/p11-kit/modules`,
-  `share/ibus/component`, systemd user generators and `environment.d`,
-  Vulkan layer and driver manifests
+  `share/ibus/component`, systemd generators, sleep and shutdown
+  hooks, and `environment.d`, Vulkan layer and driver manifests
   (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
   `etc/xdg/vulkan`: the Vulkan loader reads them from `XDG_DATA_DIRS` and
   `XDG_CONFIG_DIRS` and loads the library each one names into every Vulkan
@@ -1592,8 +1609,11 @@ symlink is replaced by the file).
   removes anything with an `Exec*=`/`TryExec=` line that names a
   sandboxed group's store path, and every file of a sandboxed group in
   `etc/` or `share/` (but its unit directories) with any such line that
-  nothing rewrote. Browser native-messaging manifests whose `"path"` is a
-  group bin are pointed at the wrapper script; others are removed.
+  nothing rewrote. Browser native-messaging manifests in
+  `lib/*/native-messaging-hosts`, or one directory deeper, are read as JSON.
+  If `"path"` is a group bin, it is pointed at the wrapper script. Every other
+  file of a sandboxed group there is removed, also if it names a program of
+  another package or `/bin/sh`.
   Removals are listed in the manifest's `exports` or `swept` and the
   profile's `match.dropped`.
 * `Icon=` is kept. Icons are read on the host side.
