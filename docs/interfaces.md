@@ -329,6 +329,12 @@ then `flatnix-build-check`, which only reads
 and writes every output itself. An output is a directory. For a passthrough decision it is a symlink to the original
 output.
 
+A file name or string from a package can hold bytes that are not UTF-8. The
+profile, the manifest and `report.json` have the text `\udcXX` for such a byte.
+`report.txt` and the build log print it the same way, and they escape line
+breaks and other control characters. They put a name with spaces or parentheses
+in quotes.
+
 ### Classification JSON
 
 `classify` prints this JSON. The wrapper's primary output has it as
@@ -935,9 +941,13 @@ For the others it adds
 
 It also has `unwrappedMembers`, `systemUnits` and `leftOut` from the manifest.
 `report.txt` adds `CHECK: <name> stays UNSANDBOXED (<reason>)` for a member,
-with its `files`, or a `NOTE` if the reason is `excluded` or `disabled`. It
-leaves the line out if another line says the same and there are no `files`. It
-adds `CHECK: system units <files> run outside the sandbox`,
+with its `files`. It is a `NOTE` if the reason is `excluded`, `disabled` or
+`unmatched`. Without `files` there is no such line for `desktop-component` and
+`chromium-own-sandbox`, which have a line of their own. A member that is a
+flatnix wrapper itself (`already-wrapped`) has a line only if systemd can start
+files of it:
+`CHECK: systemd can start these files of the flatnix wrapper <name> outside the sandbox: <files>`.
+It also adds `CHECK: system units <files> run outside the sandbox`,
 `CHECK: left out of the wrapper: <files>` for systemd's files and
 `NOTE: left out of the wrapper: native messaging hosts <files>`.
 

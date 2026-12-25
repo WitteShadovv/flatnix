@@ -8,6 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 
 from .context import ESCAPE_BUS_NAMES, _bus_name_covers, is_valid_app_id
+from .untrusted import read_file
 
 APP_COMPONENT_TYPES = ("desktop-application", "desktop")
 
@@ -417,12 +418,11 @@ def parse_metainfo(path):
     """Return list of (kind, id) candidates in order: ('metainfo', <id>),
     ('launchable', <desktop id>), ('provides', <id>) for app components."""
     try:
-        tree = ET.parse(path)
+        root = ET.fromstring(read_file(path))
     # LookupError, ValueError: an encoding expat cannot read (unknown,
     # multi-byte) in the XML declaration
     except (ET.ParseError, OSError, UnicodeDecodeError, LookupError, ValueError):
         return [], []
-    root = tree.getroot()
     comps = [root] if root.tag in ("component", "application") else list(root.findall("component"))
     cands = []
     launchables = []

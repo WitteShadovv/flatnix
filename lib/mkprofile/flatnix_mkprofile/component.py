@@ -18,6 +18,7 @@ import stat
 import struct
 
 from . import engine as engine_mod
+from .untrusted import realpath, shown
 
 # Wayland globals that a compositor hides from clients behind a
 # security-context listener (sway's is_privileged(), the set that
@@ -301,14 +302,14 @@ def store_root_of(path):
 def short(path):
     """/nix/store/<hash>-name/rel -> name/rel (for evidence strings)."""
     if path.startswith("/nix/store/") and len(path) > 44:
-        return path[44:]
-    return path
+        path = path[44:]
+    return shown(path)
 
 
 def _is_exec_file(path):
     try:
         st = os.stat(path)
-    except OSError:
+    except (OSError, ValueError):
         return False
     return stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111)
 
@@ -656,7 +657,7 @@ class ExecScanner:
         queue = [(p, 0, True, (), None, True) for p in entries]
         while queue:
             path, depth, follow, via, prog_root, exe = queue.pop(0)
-            real = os.path.realpath(path)
+            real = realpath(path)
             if not real.startswith("/nix/store/"):
                 continue
             how = ("exec" if exe else "ref") if follow else "lib"
@@ -689,7 +690,7 @@ class ExecScanner:
     def signatures(self, path):
         """The engine signatures in one file (cached), without following
         anything from it."""
-        real = os.path.realpath(path)
+        real = realpath(path)
         if not real.startswith("/nix/store/"):
             return frozenset()
         self._budget = max(self._budget, MAX_FILE_BYTES)
@@ -852,7 +853,7 @@ class ExecScanner:
         while True:
             while queue:
                 path, depth, follow, via = queue.pop(0)
-                real = os.path.realpath(path)
+                real = realpath(path)
                 if real in seen or not real.startswith(self.store):
                     continue
                 seen.add(real)
@@ -921,7 +922,7 @@ class ExecScanner:
         if len(names) > MAX_TYPELIBS:
             names, cut = names[:MAX_TYPELIBS], True
         for n in names:
-            real = os.path.realpath(os.path.join(path, n))
+            real = realpath(os.path.join(path, n))
             if not real.startswith(self.store):
                 continue
             try:
@@ -1086,7 +1087,7 @@ class ExecScanner:
         queue = [(p, 0, ()) for p in entries]
         while queue:
             path, depth, via = queue.pop(0)
-            real = os.path.realpath(path)
+            real = realpath(path)
             if real in seen or not real.startswith(self.store):
                 continue
             seen.add(real)
@@ -1106,7 +1107,7 @@ class ExecScanner:
             (p, chain) for root, chain in roots for p in self._package_files(root, True)[0]
         ]
         for path, chain in candidates:
-            real = os.path.realpath(path)
+            real = realpath(path)
             if real in seen or not real.startswith(self.store):
                 continue
             seen.add(real)
@@ -1141,7 +1142,7 @@ class ExecScanner:
         queue = [(p, 0, (), start) for p in entries]
         while queue:
             path, depth, via, env = queue.pop(0)
-            real = os.path.realpath(path)
+            real = realpath(path)
             if real in seen or not real.startswith(self.store):
                 continue
             seen.add(real)
@@ -1180,7 +1181,7 @@ class ExecScanner:
         queue = [(p, 0, ()) for p in entries]
         while queue:
             path, depth, via = queue.pop(0)
-            real = os.path.realpath(path)
+            real = realpath(path)
             if real in seen or not real.startswith(self.store):
                 continue
             seen.add(real)
@@ -1299,7 +1300,7 @@ class ExecScanner:
         queue = [(p, 0) for p in entries]
         while queue:
             path, depth = queue.pop(0)
-            real = os.path.realpath(path)
+            real = realpath(path)
             if real in seen or not real.startswith(self.store):
                 continue
             seen.add(real)
@@ -1408,7 +1409,7 @@ class ExecScanner:
                 break
             deep = dirpath[len(top) :].count("/") > limit
             for fn in sorted(filenames):
-                p = os.path.realpath(os.path.join(dirpath, fn))
+                p = realpath(os.path.join(dirpath, fn))
                 if p in have or not p.startswith(self.store) or not wanted(fn, p):
                     continue
                 if deep or len(found) >= MAX_PLUGINS:
@@ -1450,7 +1451,7 @@ class ExecScanner:
             p = m.decode("ascii", "replace")
             if p.count("/") < 4 or ".so" in os.path.basename(p):
                 continue  # a bare store root (directory) or a library
-            if p.startswith(own) and os.path.realpath(p) == real:
+            if p.startswith(own) and realpath(p) == real:
                 continue
             if _is_exec_file(p):
                 out.append((p, m in targets))
@@ -1587,7 +1588,7 @@ def chain_text(chain, own_roots):
     for real in chain:
         root = store_root_of(real)
         if root in own_roots and len(real) > len(root):
-            parts.append(real[len(root) + 1 :])
+            parts.append(shown(real[len(root) + 1 :]))
         else:
             parts.append(short(real) + " (another package)")
     return " -> ".join(parts)

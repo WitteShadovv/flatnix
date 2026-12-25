@@ -6,6 +6,8 @@
 
 import re
 
+from .untrusted import read_text
+
 # GKeyFile skips leading whitespace (g_ascii_isspace) before a group header
 # and accepts only spaces and tabs after its "]".
 _GROUP_RE = re.compile(r"^[ \t\r\n\x0c]*\[([^\[\]]+)\][ \t]*\Z")
@@ -107,8 +109,7 @@ class KeyFile:
 
     @classmethod
     def load(cls, path):
-        with open(path, encoding="utf-8", errors="surrogateescape") as f:
-            return cls(f.read())
+        return cls(read_text(path))
 
     def group_names(self):
         return [g[0] for g in self.groups]

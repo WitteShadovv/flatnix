@@ -1559,7 +1559,9 @@ Units are also checked in these ways:
   with the same rules as for a plain unit (wrap.py `scan_unit_dir`). Only a
   link to a unit next to it stays a link, since it is another name for that
   unit. A unit linked from a package that no app claims counts as the
-  package's own.
+  package's own. If the package's own app has `enable = false`, the unit goes
+  to another sandboxed app in the package and starts in that app's sandbox. The
+  passthrough app keeps only its own units.
 * **Last check.** When the wrapper is finished, wrap.py `check_units` follows
   every unit and drop-in in it as systemd would. It removes and lists what
   does not start through the launcher.

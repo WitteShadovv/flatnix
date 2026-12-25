@@ -15,7 +15,6 @@
 #   nix-support/flatnix-manifest.json              {"decision": "wrapped-cli", ...}
 
 import copy
-import json
 import os
 import re
 import select
@@ -42,6 +41,7 @@ from .context import (
     unparse_filesystem_flags,
     writable_home_grants,
 )
+from .untrusted import printable, realpath, to_json
 from .wrap import (
     CHROMIUM_NO_SANDBOX_ARGS,
     ELECTRON_NO_SANDBOX_ARGS,
@@ -392,7 +392,7 @@ def plan(spec, graph, nix_probe=None):
     if pkg and not programs:
         raise BuildError(f"cli.{name}: package {pkg['name']} has no programs in bin/ to wrap")
     for p in programs.values():
-        if store_root(os.path.realpath(p)) not in closure_set:
+        if store_root(realpath(p)) not in closure_set:
             raise BuildError(f"{p} resolves outside the closure")
 
     path = []
@@ -733,9 +733,8 @@ def cli_report(entries):
         rows.append(
             {"name": e["name"], "appId": e["appId"], "package": e["package"], "grants": grants}
         )
-    txt = "".join(
-        "{}  {}  {}\n".format(r["appId"], r["package"], ", ".join(r["grants"])) for r in rows
-    )
+    lines = ("{}  {}  {}".format(r["appId"], r["package"], ", ".join(r["grants"])) for r in rows)
+    txt = "".join(printable(x) + "\n" for x in lines)
     return txt, {"schemaVersion": 1, "cli": rows}
 
 
@@ -744,15 +743,15 @@ def write(result, out):
     os.makedirs(os.path.join(out, "nix-support"))
     with open(result["closurePath"], "w") as f:
         f.write("".join(p + "\n" for p in result["closure"]))
-    with open(result["profilePath"], "w") as f:
-        f.write(json.dumps(result["profile"], indent=2, ensure_ascii=False) + "\n")
-    with open(os.path.join(out, MANIFEST_REL), "w") as f:
-        f.write(json.dumps(result["manifest"], indent=2) + "\n")
+    with open(result["profilePath"], "w", encoding="utf-8") as f:
+        f.write(to_json(result["profile"]))
+    with open(os.path.join(out, MANIFEST_REL), "w", encoding="utf-8") as f:
+        f.write(to_json(result["manifest"]))
     if result["scripts"]:
         os.makedirs(os.path.join(out, "bin"))
     for n, text in result["scripts"].items():
         p = os.path.join(out, "bin", n)
-        with open(p, "w") as f:
+        with open(p, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.write(text)
         os.chmod(p, 0o555)
     for p in (result["closurePath"], result["profilePath"], os.path.join(out, MANIFEST_REL)):
