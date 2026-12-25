@@ -176,3 +176,8 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    # end without Python's own shutdown, which can abort ("gilstate_tss_set")
+    # while threads of GLib still run
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
