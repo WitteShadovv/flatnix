@@ -1050,7 +1050,7 @@ fn cannot_hide_path(path: &str, mode: u32, dir: &str, dry: bool) -> Option<Strin
             _ => {}
         }
         let at = util::build_filename(&done, &part);
-        let theirs = util::has_path_prefix(&done, dir) && util::access_w(&done);
+        let theirs = util::has_path_prefix(&done, dir) && util::can_become_writable(&done);
         let why = match std::fs::symlink_metadata(&at) {
             Ok(m) if m.is_dir() => {
                 done = at;
@@ -1105,7 +1105,8 @@ fn cannot_hide_path(path: &str, mode: u32, dir: &str, dry: bool) -> Option<Strin
 /// hide (cannot_hide) become read-only. One of the whole home directory
 /// stays, with a warning: an app with that access can already change what
 /// runs outside the sandbox (docs/security-tradeoffs.md 6.3), and many apps
-/// do not start without it. Returns the warnings.
+/// do not start without it. Grants inside such a one stay too, those beside
+/// it do not. Returns the warnings.
 fn limit_grants(ctx: &mut Context, h: &Host, special: &BTreeMap<String, String>, dry: bool) -> Vec<String> {
     let real = |p: &str| realpath_existing_prefix(&util::canonicalize_filename(p));
     let held: Vec<(usize, String, String)> = ctx
@@ -1120,19 +1121,29 @@ fn limit_grants(ctx: &mut Context, h: &Host, special: &BTreeMap<String, String>,
         })
         .collect();
     let home = real(&h.home);
-    if let Some((i, _, why)) = held.iter().find(|(_, dir, _)| util::has_path_prefix(&home, dir)) {
-        return vec![format!(
-            "{}. Until then this app could replace it, because it can write \"{}\"",
-            why, ctx.filesystems[*i].0
-        )];
-    }
-    held.into_iter()
+    let whole: Vec<&(usize, String, String)> = held
+        .iter()
+        .filter(|(_, dir, _)| util::has_path_prefix(&home, dir))
+        .collect();
+    let mut warnings: Vec<String> = whole
+        .first()
         .map(|(i, _, why)| {
-            let (fs, mode) = &mut ctx.filesystems[i];
-            *mode = FsMode::ReadOnly;
-            format!("Sharing \"{}\" read-only: {}", fs, why)
+            format!(
+                "{}. Until then this app could replace it, because it can write \"{}\"",
+                why, ctx.filesystems[*i].0
+            )
         })
-        .collect()
+        .into_iter()
+        .collect();
+    for (i, dir, why) in &held {
+        if whole.iter().any(|(_, w, _)| util::has_path_prefix(dir, w)) {
+            continue;
+        }
+        let (fs, mode) = &mut ctx.filesystems[*i];
+        *mode = FsMode::ReadOnly;
+        warnings.push(format!("Sharing \"{}\" read-only: {}", fs, why));
+    }
+    warnings
 }
 
 /// `path` relative to `dir`, when it is below it (both real paths).

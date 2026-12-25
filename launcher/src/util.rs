@@ -587,6 +587,14 @@ pub fn access_w(path: &str) -> bool {
     }
 }
 
+/// [+] True if this user can write `path`, or owns it and so can allow it
+/// with chmod.
+pub fn can_become_writable(path: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions.
+    access_w(path) || std::fs::metadata(path).is_ok_and(|m| m.uid() == unsafe { libc::geteuid() })
+}
+
 /// mkdir -p with mode for newly created components.
 pub fn mkdir_p(path: &str, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
@@ -807,6 +815,33 @@ pub(crate) mod tests {
         '\u{85}',
         '\u{9f}',
     ];
+
+    /// Files that leave the next program few numbers below its limit move
+    /// above it, and the others stay where they are.
+    #[test]
+    fn make_room_moves_files_above_the_old_limit() {
+        let limit = |n: libc::rlim_t| {
+            // never dropped: that would set the limit of the whole test process
+            std::mem::ManuallyDrop::new(FileLimit(libc::rlimit {
+                rlim_cur: n,
+                rlim_max: n,
+            }))
+        };
+        let numbers = |fds: &[OwnedFd]| fds.iter().map(|f| f.as_raw_fd()).collect::<Vec<_>>();
+        let mut fds: Vec<OwnedFd> = (0..4)
+            .map(|_| OwnedFd::from(std::fs::File::open("/dev/null").unwrap()))
+            .collect();
+        let before = numbers(&fds);
+        limit(132).make_room(&mut fds).unwrap();
+        assert_eq!(numbers(&fds), before);
+        limit(131).make_room(&mut fds).unwrap();
+        for fd in &fds {
+            assert!(fd.as_raw_fd() >= 131, "{:?}", numbers(&fds));
+            // SAFETY: plain syscall on an open descriptor.
+            let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags, libc::FD_CLOEXEC);
+        }
+    }
 
     #[test]
     fn path_characters_like_flatpak() {

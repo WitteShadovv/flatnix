@@ -566,6 +566,85 @@ fn a_linked_hidden_directory_is_not_left_to_the_app() {
     dir(&share, &data);
 }
 
+/// A directory the user owns counts as writable whatever its mode: the app
+/// could change the mode and then replace the link.
+#[test]
+fn a_link_in_a_directory_without_write_permission_is_not_left_to_the_app() {
+    let Some(e) = Env::new("hidden-link-mode") else { return };
+    let share = e.p("home/.local/share");
+    std::fs::create_dir_all(&share).unwrap();
+    std::fs::create_dir_all(e.p("home/data")).unwrap();
+    std::os::unix::fs::symlink(e.p("home/data"), format!("{}/flatpak", share)).unwrap();
+    std::fs::create_dir_all(format!("{}/flatnix/overrides", share)).unwrap();
+    let mode = |m: u32| std::fs::set_permissions(&share, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.local/share", "dest": "/srv/x", "mode": "rw" }]);
+    });
+    let bind = e.dry(&[]);
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!(["xdg-data"]));
+    let grant = e.dry(&[]);
+    let access = e.access(&format!("{}/other", share));
+    mode(0o755);
+    assert_eq!(bind.status.code(), Some(125), "{}", stderr(&bind));
+    assert!(stderr(&bind).contains("is a symbolic link"), "{}", stderr(&bind));
+    assert!(grant.status.success(), "{}", stderr(&grant));
+    assert!(stderr(&grant).contains("read-only"), "{}", stderr(&grant));
+    assert_eq!(access, "read-only", "{}", stderr(&grant));
+}
+
+/// The whole home stays read-write next to a link in it. A second grant
+/// beside the home that holds a link of its own does not.
+#[test]
+fn a_whole_home_grant_does_not_keep_the_others_writable() {
+    let Some(e) = Env::new("hidden-link-beside") else {
+        return;
+    };
+    for d in [
+        "home/data",
+        "home/.local/share/flatnix/overrides",
+        "disk/xdg",
+        "disk/real",
+    ] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    std::os::unix::fs::symlink(e.p("disk/real"), e.p("disk/xdg/flatpak")).unwrap();
+    let disk = e.p("disk/xdg");
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!(["home", "~/.local", disk]));
+    let shared = |e: &Env| {
+        let o = e
+            .cmd(&["--profile", &e.p("profile.json"), "--print-bwrap-args=json"])
+            .env("XDG_DATA_HOME", &disk)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let a: Vec<String> = v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        let of = |p: &str| seen(&a, p).0.to_string();
+        (
+            of(&format!("{}/other", disk)),
+            of(&e.p("home/.local/other")),
+            stderr(&o),
+        )
+    };
+    // only the disk holds a link
+    let (on_disk, in_home, err) = shared(&e);
+    assert!(on_disk.starts_with("--ro-bind"), "{}: {}", on_disk, err);
+    assert!(in_home.starts_with("--bind"), "{}: {}", in_home, err);
+    // the home holds one too
+    std::os::unix::fs::symlink(e.p("home/data"), e.p("home/.local/share/flatpak")).unwrap();
+    let (on_disk, in_home, err) = shared(&e);
+    assert!(on_disk.starts_with("--ro-bind"), "{}: {}", on_disk, err);
+    assert!(in_home.starts_with("--bind"), "{}: {}", in_home, err);
+    assert!(err.contains("because it can write \"home\""), "{}", err);
+    assert!(err.contains(&format!("Sharing \"{}\" read-only", disk)), "{}", err);
+}
+
 /// An output of a launch that starts, for the cases above.
 fn extra_ok() -> Output {
     Command::new("true").output().unwrap()
