@@ -371,15 +371,18 @@ class Check:
             # thumbnailers, service menus, sessions and formats still to come
             with open(path, "rb") as f:
                 data = f.read()
-            # the first test is much faster, for large files of data
+            # An app's archive. GLib reads no file that does not start with a
+            # group. KDE does, but only *.desktop. The search takes seconds in
+            # a large file, so this comes first.
+            if (
+                b"\0" in data
+                and not name.endswith(".desktop")
+                and not re.match(rb"(?:[ \t\r]*(?:#[^\n]*)?\n)*[ \t\r]*\[", data)
+            ):
+                return
             if b"exec" in data.lower() and re.search(
                 rb"(?mi)^[ \t]*(Try)?Exec(\[.*\])?[ \t]*=", data
             ):
-                # GLib reads no file that does not start with a group. KDE does,
-                # but only *.desktop. Without this an app's archive is a finding.
-                group = re.match(rb"(?:[ \t\r]*(?:#[^\n]*)?\n)*[ \t\r]*\[", data)
-                if b"\0" in data and not group and not name.endswith(".desktop"):
-                    return
                 self.check_key_file(path)
 
     def check_link(self, path):
