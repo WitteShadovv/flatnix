@@ -2205,10 +2205,11 @@ and the portal must agree on `XDG_RUNTIME_DIR`. On NixOS both are
 2. **Allocate.** The ID is `getrandom u32` as decimal. The launcher calls
    `mkdir(base/id, 0755)`, retries on `EEXIST` and fails on anything else. It
    creates `id/.ref` (O_CREAT, 0644, empty) and takes `F_SETLK F_RDLCK` on it,
-   held on an fd that is `O_CLOEXEC`. It releases the lock once `bwrap` has
-   exec'd (§6.12), because the forked child does not inherit fcntl locks.
-   `bwrap`'s `--lock-file` takes it again. The 3-second mtime grace in step 1
-   covers the gap, and Flatpak relies on it too. With numeric IDs, the
+   held on an fd that is `O_CLOEXEC`. The launcher keeps the lock until the
+   sandbox has exited (§6.12), like the per-app lock of item 7. `bwrap`'s
+   `--lock-file` takes a second read lock, but only after all mounts. On a
+   loaded machine that can be later than the 3-second mtime grace in step 1,
+   which Flatpak relies on. With numeric IDs, the
    portal, the Background portal, `flatpak ps` and Flatpak's GC cannot tell
    flatnix instances from Flatpak's.
 3. `id-private/` (0700) holds `run-environ` (0400, the caller's environ,
@@ -3328,9 +3329,9 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    still reaches the sandbox's own group.
 7. **Descriptors.** `bwrap`'s exec is reported over a CLOEXEC pipe. An
    `execve` failure is still exit 126. After the exec the launcher closes
-   every fd it passed to `bwrap` and the per-app lock. So the D-Bus proxy,
-   whose sync fd the sandbox holds, exits with the sandbox and not with the
-   launcher.
+   every fd it passed to `bwrap`. So the D-Bus proxy, whose sync fd the
+   sandbox holds, exits with the sandbox and not with the launcher. The
+   launcher keeps the locks on the instance's and the app's `.ref` (§6.1).
 8. **D-Bus proxy.** [+] The launcher keeps a pidfd of the proxy's `bwrap`,
    taken when the proxy starts (§6.7). It polls it together with a signalfd of
    the signals it waits for. When the proxy's `bwrap` exits and the sandbox is
