@@ -2941,8 +2941,10 @@ X server's abstract socket stays reachable. Dry runs print the decision as
   `.flatnix`, `bus`, `systemd`, `at-spi`, `doc`, `app` and `wayland-*` of
   `$XDG_RUNTIME_DIR` (or the runtime directory itself or above it); at,
   under or above `/run/dbus`, `/run/systemd`, `/run/flatpak`, `/proc`,
-  `/nix/var` and `/tmp/.X11-unix`; and `~/.var/app`, `~/.var` and above
-  (`launcher/src/run/mod.rs`, `secret_bind_source`).
+  `/nix/var` and `/tmp/.X11-unix`; and `~/.var/app`, `~/.var` and above. If
+  `$HOME` is not your home directory in the user database, it refuses the
+  same paths below that one too (`launcher/src/run/mod.rs`,
+  `secret_bind_source`).
 * Read-only `extraBinds` (and cli `binds`) whose symlinks lead into the
   store (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc`
   directory is a real directory of links to `/etc/static/...`; in the

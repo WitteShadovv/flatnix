@@ -989,6 +989,17 @@ new file reaches the host, the listed paths are `EROFS` and cannot be
 renamed, the missing `plugins` cannot be created, and a link at `hooks`
 refuses the launch; started in the bind's source or its parent (the
 read-write project root would hold the `readOnly` paths) it exits 125.
+
+A read-write bind of `~/.local` shows flatnix's override directory empty. Writes
+there do not reach the host, and neither it nor its parent directories can be
+renamed. Its `readOnly` path is `EROFS`.
+
+A read-write bind or grant of a directory that holds the project keeps the
+project's `.git/config`, hooks and `.envrc` `EROFS`, at its own path and in the
+private home. The directories above them cannot be renamed. With 30
+repositories in the project and a soft limit of 256 open files the launch still
+starts, and the tool gets the limit of 256.
+
 Portals (`portals = true`) are not covered (no portal stack in this VM).
 
 ### `vm-x11-policy`

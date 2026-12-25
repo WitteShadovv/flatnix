@@ -2,8 +2,8 @@
 //
 // Unit tests of the launcher's refusals in run/mod.rs: the extraBinds
 // source and destination rules (architecture.md 6.11) on the realpath of
-// the source, the mask of the runtime override directory below a bind of
-// one of its parents, the persist-path walk (mkdir_open_beneath), and the
+// the source, the masks of the hidden directories below a bind of one of
+// their parents, the persist-path walk (mkdir_open_beneath), and the
 // seccomp filter that must exist. Everything runs in a throwaway directory.
 
 use super::*;
@@ -129,6 +129,18 @@ fn extra_bind_sources_are_checked_on_their_realpath() {
     ] {
         assert_eq!(check(&src, "/srv/x", "ro", &h), Ok(()), "{}", src);
     }
+    // a $HOME that is not the home of the user database: the rules hold
+    // for both
+    std::fs::create_dir_all(format!("{}/elsewhere/.var/app", d)).unwrap();
+    let h = Host {
+        home: format!("{}/elsewhere", d),
+        ..h
+    };
+    for src in ["home", "home/.var/app/org.example.Other", "elsewhere", "elsewhere/.var"] {
+        let e = check(&format!("{}/{}", d, src), "/srv/x", "ro", &h).expect_err(src);
+        assert!(e.contains("never bound"), "{}: {}", src, e);
+    }
+    assert_eq!(check(&format!("{}/home/Documents", d), "/srv/x", "ro", &h), Ok(()));
 }
 
 /// The destination rules and the other source rules of check_extra_bind.
@@ -190,10 +202,17 @@ fn extra_bind_destinations_and_modes() {
     }
 }
 
-/// A bind of a parent of the override directory gets a tmpfs over it, at
-/// the destination; nothing else does.
+/// The arguments `mask_hidden_below` adds after a bind of `src` at `dest`.
+fn masks(h: &Host, src: &str, dest: &str, writable: bool) -> Vec<String> {
+    let mut bw = Bwrap::new(true);
+    mask_hidden_below(&mut bw, h, src, dest, writable);
+    bw.render_dry()
+}
+
+/// A bind of a parent of a hidden directory (the runtime override directory)
+/// gets a tmpfs over it, at the destination. Nothing else does.
 #[test]
-fn override_dir_masked_below_parent_binds() {
+fn hidden_dirs_masked_below_parent_binds() {
     let d = tmp("mask");
     let d = d.0.as_str();
     let h = host(d);
@@ -201,58 +220,62 @@ fn override_dir_masked_below_parent_binds() {
     symlink(&share, format!("{}/share-link", d)).unwrap();
     std::fs::create_dir_all(format!("{}/home/Documents", d)).unwrap();
     assert_eq!(
-        overrides_mask_below(&h, &share, &share),
-        Some(format!("{}/flatnix/overrides", share))
+        masks(&h, &share, &share, false),
+        ["--tmpfs", &format!("{}/flatnix/overrides", share)]
     );
     assert_eq!(
-        overrides_mask_below(&h, &format!("{}/share-link", d), "/srv/share/"),
-        Some("/srv/share/flatnix/overrides".into())
+        masks(&h, &format!("{}/share-link", d), "/srv/share/", false),
+        ["--tmpfs", "/srv/share/flatnix/overrides"]
     );
     assert_eq!(
-        overrides_mask_below(&h, &format!("{}/flatnix", share), "/x"),
-        Some("/x/overrides".into())
+        masks(&h, &format!("{}/flatnix", share), "/x", false),
+        ["--tmpfs", "/x/overrides"]
     );
-    assert_eq!(overrides_mask_below(&h, &format!("{}/home/Documents", d), "/x"), None);
-    assert_eq!(overrides_mask_below(&h, &format!("{}/missing", d), "/x"), None);
-    // the directory itself is refused by check_extra_bind, not masked
-    assert_eq!(
-        overrides_mask_below(&h, &format!("{}/flatnix/overrides", share), "/x"),
-        None
-    );
+    let none: [&str; 0] = [];
+    // the directory itself: check_extra_bind refuses it
+    for src in [
+        format!("{}/home/Documents", d),
+        format!("{}/missing", d),
+        format!("{}/flatnix/overrides", share),
+    ] {
+        assert_eq!(masks(&h, &src, "/x", true), none, "{}", src);
+    }
 }
 
-/// The directories between such a bind and the mask are bound over
+/// The directories between a writable bind and the masks are bound over
 /// themselves (at the destination), so that none can be renamed to plant a
-/// fresh override directory on the host.
+/// fresh directory on the host. Every pin comes before the first mask.
 #[test]
-fn override_dir_parents_pinned_below_parent_binds() {
+fn hidden_dir_parents_pinned_below_parent_binds() {
     let d = tmp("pin");
     let d = d.0.as_str();
     let h = host(d);
     let home = format!("{}/home", d);
     let share = format!("{}/.local/share", home);
     symlink(&share, format!("{}/share-link", d)).unwrap();
-    std::fs::create_dir_all(format!("{}/Documents", home)).unwrap();
-    let pair = |s: String, t: &str| (s, t.to_string());
+    let flatnix = format!("{}/flatnix", share);
     assert_eq!(
-        overrides_pins_below(&h, &home, "/srv/h/"),
-        vec![
-            pair(format!("{}/.local", home), "/srv/h/.local"),
-            pair(share.clone(), "/srv/h/.local/share"),
-            pair(format!("{}/flatnix", share), "/srv/h/.local/share/flatnix"),
+        masks(&h, &home, "/srv/h/", true),
+        [
+            "--bind",
+            &format!("{}/.local", home),
+            "/srv/h/.local",
+            "--bind",
+            &share,
+            "/srv/h/.local/share",
+            "--bind",
+            &flatnix,
+            "/srv/h/.local/share/flatnix",
+            "--tmpfs",
+            "/srv/h/.local/share/flatnix/overrides",
         ]
     );
     assert_eq!(
-        overrides_pins_below(&h, &format!("{}/share-link", d), "/s"),
-        vec![pair(format!("{}/flatnix", share), "/s/flatnix")]
+        masks(&h, &format!("{}/share-link", d), "/s", true)[..3],
+        ["--bind", flatnix.as_str(), "/s/flatnix"]
     );
     // the bind is the directory's parent: nothing between them
-    assert_eq!(overrides_pins_below(&h, &format!("{}/flatnix", share), "/x"), vec![]);
-    assert_eq!(overrides_pins_below(&h, &format!("{}/Documents", home), "/x"), vec![]);
-    assert_eq!(
-        overrides_pins_below(&h, &format!("{}/flatnix/overrides", share), "/x"),
-        vec![]
-    );
+    assert_eq!(masks(&h, &flatnix, "/x", true), ["--tmpfs", "/x/overrides"]);
 }
 
 /// The persist-path walk: creates each level below the directory, never
@@ -426,8 +449,8 @@ fn extra_bind_refuses_the_override_dir_whatever_xdg_data_home() {
     let e = check(&ov, "/srv/x", "rw", &h).expect_err(&ov);
     assert!(e.contains("permission override directory"), "{}", e);
     assert_eq!(
-        overrides_mask_below(&h, &format!("{}/home/.local/share", d.0), "/x"),
-        Some("/x/flatnix/overrides".into())
+        masks(&h, &format!("{}/home/.local/share", d.0), "/x", false)[..2],
+        ["--tmpfs", "/x/flatnix/overrides"]
     );
 }
 

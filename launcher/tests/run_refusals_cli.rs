@@ -262,6 +262,46 @@ fn find(args: &[String], want: &[&str]) -> Option<usize> {
         .position(|w| w.iter().zip(want).all(|(x, y)| x == y))
 }
 
+/// The mounts of `args`, in order: (option, destination).
+fn mounts(args: &[String]) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let operands = match args[i].as_str() {
+            "--bind" | "--bind-try" | "--ro-bind" | "--ro-bind-try" | "--dev-bind" | "--dev-bind-try" | "--bind-fd"
+            | "--ro-bind-fd" => 2,
+            "--tmpfs" | "--remount-ro" => 1,
+            _ => 0,
+        };
+        if operands > 0 {
+            out.push((args[i].as_str(), args[i + operands].as_str()));
+        }
+        i += operands + 1;
+    }
+    out
+}
+
+/// The mount that decides what the sandbox sees at `path`: the last one at
+/// or above it, for a later mount covers an earlier one. (`--remount-ro`
+/// changes only the mount at its own path.)
+fn seen<'a>(args: &'a [String], path: &str) -> (&'a str, &'a str) {
+    let at_or_above = |d: &str| {
+        path.strip_prefix(d.trim_end_matches('/'))
+            .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    };
+    mounts(args)
+        .into_iter()
+        .rev()
+        .find(|(o, d)| {
+            if *o == "--remount-ro" {
+                *d == path
+            } else {
+                at_or_above(d)
+            }
+        })
+        .unwrap_or_else(|| panic!("nothing is mounted at or above {}: {:?}", path, args))
+}
+
 /// `p` is hidden: a tmpfs over it where an export shows it, else an empty
 /// directory on the sandbox's own (tmpfs) home.
 fn hides(args: &[String], p: &str) -> bool {
@@ -357,7 +397,6 @@ fn cli_bind_of_a_parent_masks_the_override_dir() {
     let proj = e.p("home/proj");
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(e.p("home/.local/share/keep")).unwrap();
-    let share = e.p("home/.local/share");
     for (bind, pinned) in [
         (
             json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "rw" }),
@@ -374,19 +413,189 @@ fn cli_bind_of_a_parent_masks_the_override_dir() {
     ] {
         e.cli_profile(|v| v["cli"]["binds"] = json!([bind.clone()]));
         let a = cli_dry(&e, &proj).unwrap_or_else(|o| panic!("{}: {}", bind, stderr(&o)));
-        let bound = a
-            .iter()
-            .rposition(|x| x == "/srv/share")
-            .unwrap_or_else(|| panic!("{}: no bind: {:?}", bind, a));
-        let mask = find(&a, &["--tmpfs", "/srv/share/flatnix/overrides"])
-            .unwrap_or_else(|| panic!("{}: no mask: {:?}", bind, a));
-        assert!(mask > bound, "{}: {:?}", bind, a);
-        let pin = find(&a, &["--bind", &format!("{}/flatnix", share), "/srv/share/flatnix"]);
-        assert_eq!(pin.is_some(), pinned, "{}: {:?}", bind, a);
-        if let Some(p) = pin {
-            assert!(bound < p && p < mask, "{}: {:?}", bind, a);
+        let ov = "/srv/share/flatnix/overrides";
+        assert_eq!(seen(&a, ov), ("--tmpfs", ov), "{}: {:?}", bind, a);
+        let pin = seen(&a, "/srv/share/flatnix").1 == "/srv/share/flatnix";
+        assert_eq!(pin, pinned, "{}: {:?}", bind, a);
+        if bind["readOnly"].is_array() {
+            let keep = "/srv/share/keep";
+            assert_eq!(seen(&a, keep), ("--ro-bind-fd", keep), "{}: {:?}", bind, a);
         }
     }
+}
+
+/// The directories pinned above a hidden one are writable binds. They come
+/// before the bind's readOnly paths: a pin over one of these would make it
+/// writable again.
+#[test]
+fn cli_bind_pins_do_not_cover_read_only_paths() {
+    let Some(e) = Env::new("clipins") else { return };
+    let proj = e.p("home/proj");
+    for d in ["home/proj", "home/.local/share/keep", "home/.local/share/flatnix/keep"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    for (keep, pins) in [
+        ("share/keep", vec!["share", "share/flatnix"]),
+        ("share/flatnix/keep", vec!["share", "share/flatnix"]),
+        // the read-only path holds the hidden directory: nothing to pin in it
+        ("share", vec!["share"]),
+    ] {
+        let bind = json!({ "src": "~/.local", "dest": "/srv/l", "mode": "rw", "readOnly": [keep] });
+        e.cli_profile(|v| v["cli"]["binds"] = json!([bind.clone()]));
+        let a = cli_dry(&e, &proj).unwrap_or_else(|o| panic!("{}: {}", bind, stderr(&o)));
+        let keep = format!("/srv/l/{}", keep);
+        assert_eq!(seen(&a, &keep), ("--ro-bind-fd", keep.as_str()), "{:?}", a);
+        for p in pins {
+            let p = format!("/srv/l/{}", p);
+            assert_eq!(seen(&a, &p).1, p, "{} can be renamed: {:?}", p, a);
+        }
+        let hidden = "/srv/l/share/flatnix/overrides";
+        assert_eq!(seen(&a, hidden), ("--tmpfs", hidden), "{:?}", a);
+    }
+}
+
+/// The project's protected paths stay read-only wherever a read-write
+/// `binds` entry or filesystem grant shows the project again, and the
+/// directories above them cannot be renamed.
+#[test]
+fn cli_project_stays_protected_in_every_writable_mount() {
+    let Some(e) = Env::new("cliparent") else { return };
+    // in a plain directory, next to a hidden one, and in ~/.config, whose
+    // grants are mounted a second time in the private home
+    let plain = "src/g/proj";
+    let beside = ".local/share/g/proj";
+    let config = ".config/g/proj";
+    for p in [plain, beside, config] {
+        e.put(&format!("home/{}/.git/config", p), "[core]\n");
+        e.put(&format!("home/{}/.envrc", p), "x\n");
+    }
+    let private = e.p("home/.var/cli/my-agent");
+    let bind = |src: &str, dest: &str| json!({ "binds": [{ "src": src, "dest": dest, "mode": "rw" }] });
+    let grant = |fs: &str| json!({ "grant": fs });
+    // the setting, the project, where it is shown, and the directories
+    // above it that the setting makes writable
+    let cases = [
+        (
+            bind(&e.p("home/src"), &e.p("home/src")),
+            plain,
+            e.p("home/src/g/proj"),
+            vec![e.p("home/src/g")],
+        ),
+        (
+            bind("~/src", "/srv/x"),
+            plain,
+            "/srv/x/g/proj".into(),
+            vec!["/srv/x/g".into()],
+        ),
+        (bind("~/src/g/proj", "/srv/x"), plain, "/srv/x".into(), vec![]),
+        (
+            bind("~/.local", "/srv/x"),
+            beside,
+            "/srv/x/share/g/proj".into(),
+            ["share", "share/g", "share/flatnix"]
+                .map(|d| format!("/srv/x/{}", d))
+                .to_vec(),
+        ),
+        (grant("~/src"), plain, e.p("home/src/g/proj"), vec![e.p("home/src/g")]),
+        (
+            grant("home"),
+            plain,
+            e.p("home/src/g/proj"),
+            vec![e.p("home/src"), e.p("home/src/g")],
+        ),
+        (grant("xdg-config/g"), config, e.p("home/.config/g/proj"), vec![]),
+        (
+            grant("xdg-config/g"),
+            config,
+            format!("{}/.config/g/proj", private),
+            vec![],
+        ),
+    ];
+    for (set, project, shown, above) in cases {
+        e.cli_profile(|v| {
+            v["cli"]["project"]["readOnly"] = json!(["masked"]);
+            if let Some(b) = set.get("binds") {
+                v["cli"]["binds"] = b.clone();
+            }
+            if let Some(g) = set.get("grant") {
+                v["permissions"]["context"]["filesystems"] = json!([g]);
+            }
+        });
+        let a = cli_dry(&e, &e.p(&format!("home/{}", project))).unwrap_or_else(|o| panic!("{}: {}", set, stderr(&o)));
+        for (rel, opt) in [
+            (".envrc", "--ro-bind-fd"),
+            (".git/config", "--ro-bind-fd"),
+            ("masked", "--remount-ro"),
+        ] {
+            let p = format!("{}/{}", shown, rel);
+            assert_eq!(seen(&a, &p), (opt, p.as_str()), "{} in {}: {:?}", rel, set, a);
+        }
+        // mount points, so that they cannot be renamed
+        for d in above.into_iter().chain([format!("{}/.git", shown), shown]) {
+            assert_eq!(seen(&a, &d).1, d, "{} can be renamed in {}: {:?}", d, set, a);
+        }
+    }
+    // read-only, or beside the project: bound as before
+    std::fs::create_dir_all(e.p("home/other")).unwrap();
+    for (from, mode) in [("~/src", "ro"), ("~/other", "rw")] {
+        e.cli_profile(|v| v["cli"]["binds"] = json!([{ "src": from, "dest": "/srv/src", "mode": mode }]));
+        let a = cli_dry(&e, &e.p("home/src/g/proj")).unwrap_or_else(|o| panic!("{}", stderr(&o)));
+        assert!(!a.iter().any(|x| x.starts_with("/srv/src/")), "{:?}", a);
+    }
+}
+
+/// When `$HOME` is not the home of the user database, the rules for the home
+/// directory and the sandboxes' data hold for both: the other launches keep
+/// their data below the second. For an extraBinds entry, a cli `binds` entry
+/// and the project.
+#[test]
+fn the_passwd_home_is_a_home_too() {
+    let Some(e) = Env::new("pwhome") else { return };
+    let home2 = e.p("home2");
+    for d in ["home2", "home/proj", "home/.var/cli/x"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    let prof = e.p("profile.json");
+    let run = |dir: &str| {
+        e.cmd(&["--profile", &prof, "--print-bwrap-args=json"])
+            .env("HOME", &home2)
+            .env("XDG_DATA_HOME", format!("{}/.local/share", home2))
+            .env("XDG_CONFIG_HOME", format!("{}/.config", home2))
+            .env("XDG_CACHE_HOME", format!("{}/.cache", home2))
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    };
+    let bind = |src: &str| json!([{ "src": e.p(src), "dest": "/srv/x", "mode": "rw" }]);
+    for (src, ok) in [
+        ("home", false),
+        ("home/.var", false),
+        ("home/.var/app", false),
+        ("home/Documents", true),
+    ] {
+        e.profile(|v| v["permissions"]["extraBinds"] = bind(src));
+        let o = run(&home2);
+        if ok {
+            assert!(o.status.success(), "{}: {}", src, stderr(&o));
+        } else {
+            refused(&o, 125, "never bound", src);
+        }
+    }
+    for (src, why) in [
+        ("home", Some("your home directory")),
+        ("home/.var/cli/x", Some("sandbox data")),
+        ("home/Documents", None),
+    ] {
+        e.cli_profile(|v| v["cli"]["binds"] = bind(src));
+        let o = run(&e.p("home/proj"));
+        match why {
+            Some(why) => refused(&o, 125, why, src),
+            None => assert!(o.status.success(), "{}: {}", src, stderr(&o)),
+        }
+    }
+    e.cli_profile(|_| {});
+    refused(&run(&e.home()), 125, "refusing project root", "the passwd home");
+    refused(&run(&e.p("home/.var/cli/x")), 125, "sandbox data", "its sandbox data");
 }
 
 /// A cli project root at, in or above a directory every sandbox hides
@@ -1721,4 +1930,54 @@ fn cli_binds_through_project_links_are_refused() {
     symlink("shared", e.p("home/link")).unwrap();
     let o = run("~/link");
     assert!(o.status.success(), "{}", stderr(&o));
+}
+
+/// Each protected path is an open file until bwrap has mounted it. A launch
+/// can need more of them than the soft limit allows. bwrap, and so the app,
+/// still gets the limit that the launch was started with, and numbers below
+/// it for its own files.
+#[test]
+fn many_protected_paths_leave_the_app_its_file_limit() {
+    use std::os::unix::process::CommandExt;
+    const LIMIT: libc::rlim_t = 128;
+    let Some(e) = Env::new("file-limit") else { return };
+    for i in 0..30 {
+        e.put(&format!("home/src/r{}/.git/config", i), "[core]\n");
+    }
+    // in place of bwrap: opens a file, as bwrap does, and shows its limits
+    let stub = e.p("bwrap");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nwhile read -r l; do echo \"$l\"; done < /proc/self/limits\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    e.cli_profile(|v| {
+        v["options"]["systemdScope"] = json!(false);
+        v["tools"]["bwrap"] = json!(stub);
+        v["cli"]["binds"] = ["/srv/x", "/srv/y", "/srv/z"]
+            .iter()
+            .map(|d| json!({ "src": "~/src", "dest": d, "mode": "rw" }))
+            .collect();
+    });
+    let mut c = e.cmd(&["--profile", &e.p("profile.json")]);
+    c.current_dir(e.p("home/src"));
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        c.pre_exec(|| {
+            let mut l: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut l);
+            l.rlim_cur = LIMIT;
+            match libc::setrlimit(libc::RLIMIT_NOFILE, &l) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    };
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
+    let limits = String::from_utf8_lossy(&o.stdout).into_owned();
+    let line = limits.lines().find(|l| l.starts_with("Max open files"));
+    let soft = line.and_then(|l| l.split_whitespace().nth(3));
+    assert_eq!(soft, Some("128"), "{}", limits);
 }
