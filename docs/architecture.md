@@ -3031,7 +3031,9 @@ flatnix-run therefore keeps the caller's process group and supervises `bwrap`
    | `app & read x`, `app <file & read x` in a script | the script, until the app uses the terminal |
 
    An app keeps the terminal until it exits. So in `app | less` the pager stays
-   stopped if the app asked for a password first.
+   stopped if the app asked for a password first. If `app1` and `app2` ask at
+   the same time, the second one stays stopped until `fg`, and in a script it
+   hangs.
 
    The second rule needs an app that stops. One that handles SIGTTIN or
    SIGTTOU itself and goes on gets an error from the terminal, for example at
