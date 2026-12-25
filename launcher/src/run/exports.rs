@@ -1018,16 +1018,23 @@ impl Exports {
         let Some(real) = util::realpath(path).filter(|r| path_is_dir_nofollow(r)) else {
             return Ok(());
         };
-        for parent in parent_dirs(&real) {
+        self.pin_parents(&real)?;
+        if !self.hidden.contains(&real) {
+            self.hidden.push(real);
+        }
+        Ok(())
+    }
+
+    /// [+] Bind every parent of `real` (a real path) that the sandbox can
+    /// write over itself, so that it cannot be renamed and replaced.
+    pub fn pin_parents(&mut self, real: &str) -> Result<(), ExportError> {
+        for parent in parent_dirs(real) {
             if !self.hash.contains_key(&parent)
                 && self.path_get_mode(&parent) == FsMode::ReadWrite
                 && path_is_dir_nofollow(&parent)
             {
                 self.expose(FsMode::ReadWrite as i32, &parent, 0)?;
             }
-        }
-        if !self.hidden.contains(&real) {
-            self.hidden.push(real);
         }
         Ok(())
     }

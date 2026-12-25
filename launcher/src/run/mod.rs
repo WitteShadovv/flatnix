@@ -759,13 +759,28 @@ fn secret_bind_source(src_real: &str, h: &Host) -> Option<String> {
         }
     }
     // ~/.var/app (other apps' data): at or above ~/.var, or under ~/.var/app
-    for home in std::iter::once(h.home.clone()).chain(util::realpath(&h.home)) {
+    for home in std::iter::once(h.home.clone()).chain(homes_real(h)) {
         let var = format!("{}/.var", home.trim_end_matches('/'));
         if util::has_path_prefix(&var, src_real) || util::has_path_prefix(src_real, &format!("{}/app", var)) {
             return Some(format!("{}/app", var));
         }
     }
     None
+}
+
+/// [+] The user's home directories, resolved: `$HOME` and, when a launch's
+/// environment names another one, the home of the user database. The other
+/// launches keep their data below that one, so export_context hides it there
+/// too, and no bind or project may show it.
+fn homes_real(h: &Host) -> Vec<String> {
+    let mut v = vec![util::realpath(&h.home).unwrap_or_else(|| h.home.clone())];
+    if h.pw_home.starts_with('/') {
+        let pw = realpath_existing_prefix(&h.pw_home);
+        if !v.contains(&pw) {
+            v.push(pw);
+        }
+    }
+    v
 }
 
 /// architecture.md 6.11: forbidden extraBinds destinations / sources.
@@ -994,64 +1009,100 @@ fn user_overrides_real(h: &Host) -> Option<String> {
     util::realpath(&masked_overrides_dir(h))
 }
 
-/// [+] The `--tmpfs` that keeps the runtime override directory masked below a
-/// bind of one of its parents (`src` at `dest`), as export_context masks it
-/// below a filesystem grant: an extraBinds entry `~/.local/share` must not
-/// show it read-write.
-fn overrides_mask_below(h: &Host, src: &str, dest: &str) -> Option<String> {
-    let ov = user_overrides_real(h)?;
-    let src_real = util::realpath(src)?;
-    if ov != src_real && util::has_path_prefix(&ov, &src_real) {
-        Some(format!(
-            "{}{}",
-            dest.trim_end_matches('/'),
-            &ov[src_real.trim_end_matches('/').len()..]
-        ))
-    } else {
-        None
-    }
+/// [+] The host directories no bind of a parent shows: the runtime override
+/// directory, which every launch creates and hides (export_context).
+/// Resolved as far as it exists.
+fn hidden_dirs(h: &Host) -> Vec<String> {
+    vec![realpath_existing_prefix(&masked_overrides_dir(h))]
 }
 
-/// [+] The binds that pin the directories between a writable bind of a
-/// parent of the runtime override directory (`src` at `dest`) and the
-/// directory itself, each over itself, as Exports::add_path_hidden pins
-/// them below a grant: else the app could rename one of them and create a
-/// fresh override directory on the host. (source, destination) pairs,
+/// `path` relative to `dir`, when it is below it (both real paths).
+fn relative_below<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    let rel = path.strip_prefix(dir.trim_end_matches('/'))?.strip_prefix('/')?;
+    Some(rel).filter(|r| !r.is_empty())
+}
+
+/// The directories between `dir` and `path` below it, relative to `dir`,
 /// outermost first.
-fn overrides_pins_below(h: &Host, src: &str, dest: &str) -> Vec<(String, String)> {
-    let (Some(ov), Some(src_real)) = (user_overrides_real(h), util::realpath(src)) else {
+fn dirs_between(dir: &str, path: &str) -> Vec<String> {
+    let rel = relative_below(path, dir).unwrap_or_default();
+    rel.match_indices('/').map(|(i, _)| rel[..i].to_string()).collect()
+}
+
+/// [+] The hidden directories (hidden_dirs) below `src`, the source of an
+/// extraBinds or a cli `binds` entry, relative to it. A bind of
+/// `~/.local/share` must not show them.
+fn hidden_below(h: &Host, src: &str) -> Vec<String> {
+    let Some(src_real) = util::realpath(src) else {
         return Vec::new();
     };
-    let base = src_real.trim_end_matches('/');
-    if ov == src_real || !util::has_path_prefix(&ov, &src_real) {
-        return Vec::new();
-    }
-    let rest: Vec<&str> = ov[base.len()..].split('/').filter(|c| !c.is_empty()).collect();
-    (1..rest.len())
-        .map(|n| {
-            let r = rest[..n].join("/");
-            (
-                format!("{}/{}", base, r),
-                format!("{}/{}", dest.trim_end_matches('/'), r),
-            )
-        })
+    hidden_dirs(h)
+        .iter()
+        .filter(|dir| util::is_dir(dir))
+        .filter_map(|dir| relative_below(dir, &src_real))
+        .map(str::to_string)
         .collect()
 }
 
 /// [+] After a bind of `src` at `dest` (an extraBinds or a cli `binds`
-/// entry): when `src` is a parent of the runtime override directory, pin
-/// the directories between them (a writable bind only) and mask the
-/// directory itself, as export_context does below a filesystem grant.
-fn mask_overrides_below(bw: &mut Bwrap, h: &Host, src: &str, dest: &str, writable: bool) {
-    let Some(mask) = overrides_mask_below(h, src, dest) else {
+/// entry): when `src` holds a hidden directory, mask it there, as
+/// export_context does below a filesystem grant. In a writable bind the
+/// directories above it are pinned first, each over itself
+/// (Exports::add_path_hidden): else the app could rename one of them and
+/// create a fresh directory on the host.
+fn mask_hidden_below(bw: &mut Bwrap, h: &Host, src: &str, dest: &str, writable: bool) {
+    let hidden = hidden_below(h, src);
+    if hidden.is_empty() {
         return;
-    };
+    }
+    let base = util::realpath(src).unwrap_or_else(|| src.to_string());
+    let at = |dir: &str, rel: &str| format!("{}/{}", dir.trim_end_matches('/'), rel);
     if writable {
-        for (s, d) in overrides_pins_below(h, src, dest) {
-            bw.add(&["--bind", &s, &d]);
+        // every pin before the first mask, a parent before what is below
+        // it: a pin bound later would show a masked directory again
+        let pins: BTreeSet<String> = hidden
+            .iter()
+            .flat_map(|rel| dirs_between(&base, &at(&base, rel)))
+            .collect();
+        for rel in &pins {
+            bw.add(&["--bind", &at(&base, rel), &at(dest, rel)]);
         }
     }
-    bw.add(&["--tmpfs", &mask]);
+    mask_dirs(bw, &hidden, dest);
+}
+
+/// A tmpfs over each of `hidden` (relative to `dest`).
+fn mask_dirs(bw: &mut Bwrap, hidden: &[String], dest: &str) {
+    for rel in hidden {
+        bw.add(&["--tmpfs", &format!("{}/{}", dest.trim_end_matches('/'), rel)]);
+    }
+}
+
+/// [+] The sources of `mounts`, opened below `dir` without following a link
+/// (nothing in a dry run). `what` names the option in the error.
+fn open_mounts(dir: Option<&OwnedFd>, mounts: &[cli::Mount], what: &str) -> Result<Vec<FdSource>> {
+    mounts
+        .iter()
+        .map(|m| match (m, dir) {
+            (cli::Mount::At { rel, path, ro }, Some(d)) => open_beneath(d.as_raw_fd(), rel, !ro)
+                .map(FdSource::Owned)
+                .map_err(|e| Error::usage(format!("{}: read-only path {}: {}. Refusing to start", what, path, e))),
+            _ => Ok(FdSource::Dry),
+        })
+        .collect()
+}
+
+/// [+] Mounts `mounts` from their opened sources `fds`, one for each.
+fn add_mounts(bw: &mut Bwrap, role: &str, mounts: &[cli::Mount], fds: Vec<FdSource>) {
+    for (j, (m, fd)) in mounts.iter().zip(fds).enumerate() {
+        match m {
+            cli::Mount::At { path, ro, .. } => {
+                let opt = if *ro { "--ro-bind-fd" } else { "--bind-fd" };
+                bw.add_fd_arg(opt, &format!("{}-{}", role, j), fd, Some(path));
+            }
+            cli::Mount::EmptyRo { path } => bw.add(&["--tmpfs", path, "--remount-ro", path]),
+        }
+    }
 }
 
 /// What cli mode computed before the sandbox is assembled.
@@ -1083,7 +1134,7 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
         .ok_or_else(|| Error::usage("cannot determine the working directory"))?;
     let pwd = std::env::var("PWD").ok();
     let project = cli::resolve_project(c, opts.project.as_deref(), &cwd, pwd.as_deref()).map_err(Error::usage)?;
-    let home_real = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
+    let homes = homes_real(h);
     // opened once: the checks and bwrap's mount see the same directory
     let root_fd = cli::open_root(&project.root).map_err(Error::usage)?;
     // [+] judged by where they are or would be created
@@ -1091,10 +1142,10 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
         .chain(user_flatpak_dirs(h))
         .map(|p| realpath_existing_prefix(&p))
         .collect();
-    let refused = cli::refuse_root(&project.root, &home_real, &h.real_rt, &hidden)
+    let refused = cli::refuse_root(&project.root, &homes, &h.real_rt, &hidden)
         .or_else(|| cli::refuse_shared_root(&root_fd, &project.root));
     if let Some(why) = refused {
-        let hint = if project.root == home_real && !c.project.root_markers.is_empty() {
+        let hint = if homes.contains(&project.root) && !c.project.root_markers.is_empty() {
             " (your home directory has one of the projectRootMarkers: change projectRootMarkers or \
              projectDir, or name the project with flatnix-shell DIR)"
         } else {
@@ -1234,6 +1285,8 @@ fn prepare_full(
     mut rl: Option<relaunch::Relaunch>,
 ) -> Result<(Outcome, Option<crate::spawn::record::Record>)> {
     let dry = opts.print.is_some();
+    // bwrap and the app get the old limit back (Bwrap::finish)
+    let files = util::FileLimit::raise();
     let relaunching = rl.is_some();
     let profile = Profile::load(&opts.profile).map_err(Error::usage)?;
     crate::set_app_id(&profile.app_id);
@@ -2359,6 +2412,12 @@ fn prepare_full(
         };
         ex.add_path_expose_fd(FsMode::ReadWrite, &c.project.root, "project-root", fd)
             .map_err(|e| Error::usage(format!("cannot share the project {}: {}", c.project.root, e.msg())))?;
+        // below a read-write grant the tool could move the project aside,
+        // with its protected paths, and put a directory of its own there
+        if !c.mounts.is_empty() {
+            ex.pin_parents(&c.project.root)
+                .map_err(|e| Error::usage(format!("cannot share the project {}: {}", c.project.root, e.msg())))?;
+        }
     }
     // [+] Granted paths that are symlinks into the store (Home Manager's
     // dotfiles): Flatpak exports the target; flatnix binds the target's store
@@ -2518,6 +2577,8 @@ fn prepare_full(
         .filter_map(|p| util::realpath(&p))
         .collect();
     let rt_guard = [h.real_rt.clone(), h.runtime_dir.clone()];
+    // the read-write ones: (source, destination)
+    let mut mirrors: Vec<(String, String)> = Vec::new();
     for (fs, mode) in &ctx.filesystems {
         let Some((prefix, rest)) = xdg_user_dir_prefix(fs) else {
             continue;
@@ -2574,6 +2635,9 @@ fn prepare_full(
                 {
                     let rel = &hp[real.len()..];
                     bw.add(&["--tmpfs", &format!("{}{}", dest, rel)]);
+                }
+                if *mode != FsMode::ReadOnly {
+                    mirrors.push((real, dest));
                 }
             }
         }
@@ -2973,7 +3037,7 @@ fn prepare_full(
         } else {
             source.bind(&mut bw, opt, &dest);
         }
-        mask_overrides_below(&mut bw, &h, &real, &dest, b.mode != "ro");
+        mask_hidden_below(&mut bw, &h, &real, &dest, b.mode != "ro");
     }
     if let Some(pd) = &probe {
         bw.add(&["--ro-bind", pd, pd]);
@@ -3021,7 +3085,22 @@ fn prepare_full(
                 cli::Mount::EmptyRo { path } => bw.add(&["--tmpfs", path, "--remount-ro", path]),
             }
         }
+        // and where a read-write grant shows the project a second time
+        for (i, (real, dest)) in mirrors.iter().enumerate() {
+            let mounts = cli::bind_mounts(vec![], &c.mounts, &c.project.root, &[], real, dest);
+            if mounts.is_empty() {
+                continue;
+            }
+            let dir = if dry {
+                None
+            } else {
+                Some(cli::open_bind_source(real).map_err(Error::usage)?)
+            };
+            let fds = open_mounts(dir.as_ref(), &mounts, "filesystem grant")?;
+            add_mounts(&mut bw, &format!("mirror-{}", i), &mounts, fds);
+        }
         let mut resolved = Vec::new();
+        let homes = homes_real(&h);
         for b in &cfg.binds {
             // before `create` makes a directory through a link
             let src = expand_bind_path(&b.src, &h, false);
@@ -3030,9 +3109,8 @@ fn prepare_full(
             } else {
                 FsMode::ReadOnly
             };
-            let home_real = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
             let check = |r: &str, app_made: bool| {
-                if let Some(why) = cli::refused_bind_source(r, &home_real, &h.real_rt) {
+                if let Some(why) = cli::refused_bind_source(r, &homes, &h.real_rt) {
                     return Err(format!("it is {}", why));
                 }
                 if app_made {
@@ -3055,7 +3133,7 @@ fn prepare_full(
                     crate::debug(&format!("Unable to create directory {}: {}", s, e));
                 }
             };
-            match cli::user_bind(b, &h.home, &c.home, &h.real_rt, &create).map_err(Error::usage)? {
+            match cli::user_bind(b, &h.home, &homes, &c.home, &h.real_rt, &create).map_err(Error::usage)? {
                 // bound where the checked links lead
                 Some((opt, _, dest)) => match follow()? {
                     Some(path) => resolved.push((b, (opt, path, dest))),
@@ -3093,7 +3171,14 @@ fn prepare_full(
         for (i, (b, (opt, src, dest))) in resolved.iter().enumerate() {
             let ro = opt.starts_with("--ro-bind");
             check_extra_bind(src, dest, if ro { "ro" } else { "rw" }, &h, &closure)?;
-            if b.read_only.is_empty() {
+            // what the launcher hides in it, its readOnly paths and the
+            // project's protected paths where it shows them again
+            let hidden = hidden_below(&h, src);
+            let mut mounts = cli::bind_read_only(b, src, dest).map_err(Error::usage)?;
+            if !ro {
+                mounts = cli::bind_mounts(mounts, &c.mounts, &c.project.root, &hidden, src, dest);
+            }
+            if mounts.is_empty() {
                 // a read-only bind's links into the store are re-created
                 // (storelinks.rs); readOnly needs mode "rw", so a bind with
                 // readOnly paths is never one
@@ -3126,7 +3211,7 @@ fn prepare_full(
                 } else {
                     source.bind(&mut bw, opt, dest);
                 }
-                mask_overrides_below(&mut bw, &h, src, dest, !ro);
+                mask_dirs(&mut bw, &hidden, dest);
                 continue;
             }
             // readOnly (docs/cli-sandbox.md 5.5): the walk of
@@ -3134,7 +3219,6 @@ fn prepare_full(
             // once and bound by fd, and the read-only paths are opened
             // below that fd without following a link, so the bind and its
             // protection are the same directory.
-            let mounts = cli::bind_read_only(b, src, dest).map_err(Error::usage)?;
             // ... and below this destination only: refused when the same
             // host directory is writable through another mount
             let others: Vec<(String, String)> = resolved
@@ -3151,34 +3235,13 @@ fn prepare_full(
             } else {
                 Some(cli::open_bind_source(src).map_err(Error::usage)?)
             };
-            // one fd per mount (none is needed for a mask), opened before
-            // the source fd moves into the argv
-            let fds = mounts
-                .iter()
-                .map(|m| match (m, &src_fd) {
-                    (cli::Mount::At { rel, path, ro }, Some(r)) => {
-                        open_beneath(r.as_raw_fd(), rel, !ro).map(FdSource::Owned).map_err(|e| {
-                            Error::usage(format!(
-                                "binds {}: read-only path {}: {}. Refusing to start",
-                                b.src, path, e
-                            ))
-                        })
-                    }
-                    _ => Ok(FdSource::Dry),
-                })
-                .collect::<Result<Vec<_>>>()?;
+            // opened before the source fd moves into the argv
+            let fds = open_mounts(src_fd.as_ref(), &mounts, &format!("binds {}", b.src))?;
             let fd = src_fd.map(FdSource::Owned).unwrap_or(FdSource::Dry);
             bw.add_fd_arg("--bind-fd", &format!("bind-{}", i), fd, Some(dest));
-            for (j, (m, fd)) in mounts.iter().zip(fds).enumerate() {
-                match m {
-                    cli::Mount::At { path, ro, .. } => {
-                        let opt = if *ro { "--ro-bind-fd" } else { "--bind-fd" };
-                        bw.add_fd_arg(opt, &format!("bind-{}-ro-{}", i, j), fd, Some(path));
-                    }
-                    cli::Mount::EmptyRo { path } => bw.add(&["--tmpfs", path, "--remount-ro", path]),
-                }
-            }
-            mask_overrides_below(&mut bw, &h, src, dest, true);
+            add_mounts(&mut bw, &format!("bind-{}-ro", i), &mounts, fds);
+            // last: a mount above a hidden directory would show it again
+            mask_dirs(&mut bw, &hidden, dest);
         }
         if cfg.nix_daemon {
             let sock_dir = nixdaemon::HOST_SOCKET_DIR;
@@ -3409,7 +3472,7 @@ fn prepare_full(
         first_start,
         wayland_context_failure,
     };
-    let fin = bw.finish(&bwrap_path)?;
+    let fin = bw.finish(&bwrap_path, files)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
     match &rl {

@@ -3247,7 +3247,8 @@ existing ancestors. At launch these sources are refused
   under them. Also the runtime directory itself and anything above it.
 * anything at, under or above `/run/dbus`, `/run/systemd`, `/run/flatpak`,
   `/proc`, `/nix/var` and `/tmp/.X11-unix`
-* `~/.var/app`, `~/.var` and above
+* `~/.var/app`, `~/.var` and above. If `$HOME` is not your home directory in
+  the user database, the same paths below that one too.
 
 **Read-only binds with links into the store.** This is about `extraBinds` (and
 cli `binds`) whose symlinks lead into the store
