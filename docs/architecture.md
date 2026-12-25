@@ -2311,7 +2311,11 @@ B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)
             (a directory), pkcs11 socket = <runtime dir>/.flatpak-helper/pkcs11-flatpak-<pid> (a socket),
             both lstat-checked, owned by the user, no symlinks; any other path in the reply is ignored
             with a warning (whoever owns the name must not choose host paths to mount)
-            else --ro-bind /etc/{resolv.conf,host.conf,hosts,gai.conf} (each if exists)
+            else --ro-bind /etc/{host.conf,hosts,gai.conf} (each if exists) and, after D,
+            [+] --ro-bind <base>/<id>-private/monitor /run/host/monitor --symlink /run/host/monitor/resolv.conf
+            /etc/resolv.conf: a copy the launcher updates while the sandbox runs (run/monitor.rs). A bind
+            of the file would stay on the old one when a network manager renames a new one over it.
+            With an extraBinds entry for /etc/resolv.conf it is a plain --ro-bind below that entry
 C  (ld.so.conf / ld.so.cache)                                                              [−] not needed with Nix RPATHs
 D  --ro-bind <base>/<id> /run/flatpak/.flatpak/<id> --lock-file /run/flatpak/.flatpak/<id>/.ref  [=]
    --perms 0600 --file <fd1> /.flatpak-info --ro-bind-data <fd2> /.flatpak-info             [=]

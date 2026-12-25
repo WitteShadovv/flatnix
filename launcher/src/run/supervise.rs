@@ -467,6 +467,9 @@ pub fn run(l: Launch) -> Error {
     // [+] audit mode: read the proxy's log from now on (after the fork:
     // no fork happens while the reader thread runs)
     let audit = l.audit.take().map(|a| a.start());
+    if let Some(m) = l.monitor.take() {
+        m.start();
+    }
     // Held until the launcher exits: bwrap takes its own locks after its
     // mounts, and until then another launch would collect the instance.
     let _locks = std::mem::take(&mut l.locks);
