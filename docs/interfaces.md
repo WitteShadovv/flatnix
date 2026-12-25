@@ -48,6 +48,7 @@ lib/wrapCli.nix                   CLI sandbox wrappers (cli-sandbox.md)
 lib/imperative-run.nix            what `flatnix run` evaluates (the modules apply it to their settings)
 lib/cli-host-executed.nix         default of the CLI sandbox option protectHostExecuted
 lib/mkprofile/                    flatnix-mkprofile, the build-time wrapper builder (Python, stdlib only)
+lib/buildcheck/                   flatnix-build-check, the check of a finished wrapper (security-core.md 3.10)
 lib/data/aliases.json             curated nixpkgs -> Flathub app ID table
 lib/data/excludes.json            built-in excluded pnames, each with a reason
 lib/data/nix-overrides.json       app ID -> extra finish-args for nixpkgs builds
@@ -302,7 +303,8 @@ keeps the token mode with `{probe}`, `{probedir}` and `{hostns}`.
 library.
 
 ```text
-flatnix-mkprofile wrap            # reads $NIX_ATTRS_JSON_FILE (structured attrs), writes all outputs
+flatnix-mkprofile wrap [--manifest FILE]   # reads $NIX_ATTRS_JSON_FILE (structured attrs), writes all outputs
+                                  # and a copy of the manifest to FILE
 flatnix-mkprofile wrap-cli        # builder of a CLI sandbox wrapper (cli-sandbox.md 6.4), $NIX_ATTRS_JSON_FILE
 flatnix-mkprofile classify  --attrs <attrs.json>        # prints the classification JSON, writes no outputs
 flatnix-mkprofile parse-finish-args [--] <arg>...       # prints a context layer as JSON, exit 2 on invalid args
@@ -319,11 +321,12 @@ The launcher package also ships `flatnix-profile-tool`. It has
 closure and that every seccomp variant the profile can select exists. It
 never writes profiles.
 
-`wrap` is the only builder step of the wrapper derivation
-(`builder = "${mkprofile}/bin/flatnix-mkprofile"; args = [ "wrap" ];`,
-`__structuredAttrs = true`). It reads the derivation attributes of §4.1
-from `$NIX_ATTRS_JSON_FILE` and writes every output itself. An output is a
-directory. For a passthrough decision it is a symlink to the original
+`wrap` is the only step of the wrapper derivation that writes outputs. The
+derivation's builder is the script `flatnix-checked-wrap`. It runs `wrap` and
+then `flatnix-build-check`, which only reads
+([security-core.md 3.10](security-core.md#310-the-check-of-a-finished-wrapper)).
+`wrap` reads the derivation attributes of §4.1 from `$NIX_ATTRS_JSON_FILE`
+and writes every output itself. An output is a directory. For a passthrough decision it is a symlink to the original
 output.
 
 ### Classification JSON
@@ -484,6 +487,7 @@ zypak and FHS mode add.
 , seccomp-filters ? pkgs.callPackage ../seccomp/filters.nix { }
 , database ? pkgs.callPackage ../db { }
 , mkprofile ? pkgs.buildPackages.callPackage ./mkprofile/package.nix { }
+, build-check ? pkgs.buildPackages.callPackage ./buildcheck/package.nix { }
 , zypak ? pkgs.callPackage ../zypak/package.nix { }
 }:
 {
@@ -583,6 +587,7 @@ zypak and FHS mode add.
   # flatnix-shell for an attrset name -> wrapCli result.
   mkCliShell = { entries, default ? null }: <derivation>;
   mkprofile = <the builder package>;
+  build-check = <the package that checks a finished wrapper>;
   zypak = <the zypak package>;
 }
 ```
@@ -603,7 +608,8 @@ reads:
   version = package.version;       # only if the package has one
   system = pkgs.stdenv.buildPlatform.system;
   __structuredAttrs = true;
-  builder = "${mkprofile}/bin/flatnix-mkprofile"; args = [ "wrap" ];
+  builder = "${build-check}/bin/flatnix-checked-wrap";
+  args = [ "${mkprofile}/bin/flatnix-mkprofile" "warning" ];   # or "error": what a finding of the check does
   outputs = [ first output ] ++ outputsToInstall;   # only these are built (see 4.2)
   allowSubstitutes = false; preferLocalBuild = true;
   exportReferencesGraph.closure = map (o: package.${o}) outputsToInstall

@@ -817,6 +817,7 @@ let
         seccompFilters = "${cfg.seccompFilters}";
         database = "${cfg.database}";
         mkprofile = "${flatnixLib.mkprofile}";
+        buildCheck = "${flatnixLib.build-check}";
         zypak = "${cfg.zypakPackage}";
       };
       wrap = {

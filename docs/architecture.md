@@ -381,8 +381,9 @@ For debugging, `FLATNIX_DEBUG=1` logs every decision to stderr.
 ### 4.2 `flatnix-mkprofile` (build-time)
 
 A Python program in `lib/mkprofile` that uses only the standard library
-(§2). It is the `builder` of every wrapper derivation, and nothing else
-creates profiles. Its subcommands (interfaces.md §3) are:
+(§2). The `builder` of every wrapper derivation runs it, and nothing else
+creates profiles. After it, a separate program checks the finished wrapper
+([security-core.md 3.10](security-core.md#310-the-check-of-a-finished-wrapper)). Its subcommands (interfaces.md §3) are:
 
 * `wrap` does everything for one wrapper.
 * `classify` prints only the verdict, as JSON.

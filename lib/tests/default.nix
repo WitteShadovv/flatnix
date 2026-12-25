@@ -104,9 +104,32 @@ let
           forbiddenInClosure = [ "${flatnix-run}" ];
         }
       );
+      # flatnix-build-check again, as an error: only what
+      # `expect.buildFindings` lists, in the order it is found
+      attrs = pkgs.writeText "flatnix-attrs-${name}.json" (
+        builtins.toJSON {
+          outputs = lib.genAttrs wrapper.drvAttrs.outputs (o: "${wrapper.${o}}");
+          flatnix = wrapper.flatnixSpec;
+        }
+      );
+      findings = expect.buildFindings or [ ];
     in
     pkgs.runCommand "flatnix-lib-check-${name}" { nativeBuildInputs = [ py ]; } ''
       python3 -I -B ${./check_wrapper.py} ${mkprofileLib} ${schema} ${case}
+      ${lib.optionalString ((expect.decision or "wrapped") == "wrapped") ''
+        manifest=$(ls ${
+          lib.concatMapStringsSep " " (
+            o: "${wrapper.${o}}/nix-support/flatnix-manifest.json"
+          ) wrapper.drvAttrs.outputs
+        } 2>/dev/null || true)
+        status=0
+        ${fl.build-check}/bin/flatnix-build-check ${attrs} "$manifest" --findings error \
+          2> log || status=$?
+        cat log
+        [ "$status" = ${if findings == [ ] then "0" else "1"} ]
+        sed -n 's/^flatnix-build-check: warning: [^:]*: //p' log > found
+        diff ${pkgs.writeText "findings" (lib.concatMapStrings (f: f + "\n") findings)} found
+      ''}
       touch $out
     '';
 
@@ -2288,6 +2311,9 @@ let
           python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
             ${../../db}/flathub-permissions.json ${../data/aliases.json} ${schema} \
             ${../data/nix-overrides.json} ${../../tests/fixtures/size-format.json} 2>&1 | tee $out
+          # the check of a finished wrapper
+          python3 -I -B ${./test_build_check.py} ${../buildcheck} ${mkprofileLib} ${../data} \
+            ${./fixtures/db} 2>&1 | tee -a $out
           # every code point against libglib's g_unichar_isgraph (PyGObject)
           python3 -I -B ${./test_pathchars.py} ${mkprofileLib} --require-glib 2>&1 | tee -a $out
         '';
@@ -4651,6 +4677,9 @@ let
             "bin/linky-helper"
             "share/kglobalaccel"
           ];
+          buildFindings = [
+            "s: is a link that leads nowhere (/run/user/1000/app/io.example.Links/a/b)"
+          ];
           mustExist = [
             "etc/xdg"
             "share/kio"
@@ -4781,6 +4810,9 @@ let
       manifest.ignoredMarkers = [
         "lib/systemd/system/unused.service"
         "share/xsessions/unused.desktop"
+      ];
+      buildFindings = [
+        "lib/systemd/system/unused.service: ExecStart starts '${pkgs.coreutils}/bin/true' outside the sandbox, and no list names it"
       ];
     };
 

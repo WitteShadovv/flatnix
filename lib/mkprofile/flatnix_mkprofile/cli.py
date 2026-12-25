@@ -74,7 +74,8 @@ def _no_args(cmd, argv):
 
 
 def cmd_wrap(argv):
-    if (bad := _no_args("wrap", argv)) is not None:
+    manifest_path = argv[1] if len(argv) == 2 and argv[0] == "--manifest" else None
+    if (bad := _no_args("wrap", [] if manifest_path else argv)) is not None:
         return bad
     attrs = _attrs()
     spec = attrs["flatnix"]
@@ -97,6 +98,11 @@ def cmd_wrap(argv):
             plan.build()
         write_outputs(plan)
     m = plan.manifest()
+    if manifest_path:
+        # for flatnix-build-check: a package that passes through has none in
+        # its outputs
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump(m, f)
     sys.stderr.write(
         "flatnix-mkprofile: {}: {}{}\n".format(
             spec["package"]["name"],
@@ -2088,8 +2094,8 @@ COMMANDS = {
 
 # One line per subcommand (docs/interfaces.md 3).
 USAGE = {
-    "wrap": "flatnix-mkprofile wrap               builder of a wrapper derivation"
-    " ($NIX_ATTRS_JSON_FILE)",
+    "wrap": "flatnix-mkprofile wrap [--manifest FILE]   builder of a wrapper derivation"
+    " ($NIX_ATTRS_JSON_FILE). FILE gets a copy of the manifest",
     "wrap-cli": "flatnix-mkprofile wrap-cli           builder of a cli sandbox wrapper"
     " ($NIX_ATTRS_JSON_FILE)",
     "classify": "flatnix-mkprofile classify --attrs ATTRS.json   classification JSON on stdout",

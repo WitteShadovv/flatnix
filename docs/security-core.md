@@ -323,6 +323,55 @@ remote-info` ([db/README.md](../db/README.md)).
 | `db/flathub.gpg` | the key a summary must be signed with |
 <!-- security-core: end -->
 
+### 3.10 The check of a finished wrapper
+
+`flatnix-build-check` (`lib/buildcheck/`) runs at the end of every wrapper's
+build. It shares no code with the builder. It decides no access, so it is
+listed in [§4](#4-outside-the-core).
+
+It checks this statement:
+
+> Each way to start something that is listed below starts `flatnix-run` with a
+> profile that this build wrote. Or the report lists it as unsandboxed. Or the
+> check reports it. Each link in the wrapper ends in the wrapper, in a store
+> path that one of its profiles allows, or in a package on the report's list.
+> Or the check reports it.
+
+It looks at these ways to start something:
+
+- programs in `bin/`, `sbin/` and `libexec/`
+- `Exec` and `TryExec` in desktop entries, their actions, autostart entries,
+  D-Bus services and any other text file in `etc/` and `share/` that has them
+- systemd units and drop-ins, for users and for the system, and systemd's
+  generators and its sleep and shutdown hooks
+- native messaging hosts of browsers
+- lists of default applications, which may name only the wrapper's own entries
+- packages that a profile installs along with this one
+
+A file that it cannot parse is a finding too. Two things are allowed besides
+the statement. A unit may run the host's `kill`, `true` or `false`. A
+`TryExec` may name a program without a path, because nothing runs it.
+
+It assumes:
+
+- **The launcher and the profile are right.** The check does not read what a
+  profile grants or what `flatnix-run` does with it.
+- **The builder's manifest is what the report shows.** Both come from the same
+  code. The lists are `unwrappedBins` and the groups with `passthrough` in
+  `report.json`. The check does not ask whether a package belongs on them.
+- **It splits lines as the real readers do.** The rules were written after
+  systemd, GLib, libdbus and KDE. No test compares them with those programs.
+- **Nothing else starts a program.** It does not look at udev rules, polkit
+  actions, `tmpfiles.d`, plugins that a host program loads, or `share/doc`,
+  `share/icons`, `share/man` and similar data. It does not follow a bus name
+  or a unit name to another package.
+- **The wrapper is all there is.** It does not see the original package next
+  to the wrapper in the same profile. CLI sandboxes (`lib/wrapCli.nix`) are
+  not checked.
+
+A finding is a warning in the build log for now. `buildCheckFindings` in
+`lib/wrapPackage.nix` turns it into a build error.
+
 ## 4. Outside the core
 
 These files are under the same directories and decide no access. Several are
@@ -356,6 +405,8 @@ bug in them does not widen a sandbox by itself.
 | `launcher/src/run/notify.rs` | notifications of blocked actions, from the proxy's log |
 | `launcher/src/run/notice.rs` | first-start and failed-start notices on the host, grants nothing |
 | `lib/default.nix` | the library's entry point, passes options to `wrapPackage.nix` and `wrapCli.nix`. It also exports `strictContext`, the documented strict context (IPC, Wayland with fallback X11, DRI), as a plain value. Nothing in flatnix applies it, but a configuration that passes it on grants what it lists. |
+| `lib/buildcheck/flatnix_build_check.py` | checks a finished wrapper ([§3.10](#310-the-check-of-a-finished-wrapper)). It reports and changes nothing. |
+| `lib/buildcheck/package.nix` | packaging of that check, and the script that runs it after the builder |
 | `lib/data/flatpak-proxy-rules.json` | Flatpak's fixed D-Bus proxy rules, which the app matrix compares its proxy logs with. Neither the builder nor the launcher reads it. |
 | `lib/mkprofile/package.nix` | packaging of the builder |
 | `lib/mkprofile/flatnix_mkprofile/__init__.py` | the version string |
