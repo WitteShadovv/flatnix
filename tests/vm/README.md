@@ -86,7 +86,9 @@ with `/run/host/root/nix` hidden; the strict profile must `--unshare-net`
 and `--tmpfs $HOME`. Also checks `/etc/flatnix/host.json` (roots only from
 §6.4 host paths or `extraHostClosureRoots`, which the test sets and which
 must be listed; closure files equal `nix-store -qR`) and
-`system.build.flatnixReport`. `hardening.ioUring = "deny"`
+`system.build.flatnixReport`. A package's user unit has several commands in
+one `Exec*=` line. It is started, and each command must report that it runs
+in the sandbox. `hardening.ioUring = "deny"`
 ([security-tradeoffs.md 1.5](../../docs/security-tradeoffs/01-kernel-surface.md#15-io_uring-hardeningiouring))
 is set for `gnome-text-editor` (its dry run stacks the second filter,
 `swayimg`'s does not) and for a CLI sandbox that runs
@@ -98,7 +100,8 @@ Escape and integration regressions: a GUI package's user unit with an inline
 `/bin/sh -c` command and a `default.target.wants` link does not run at
 login, its command goes through `flatnix-run` (also the copy that
 `systemd.packages` puts in `/etc/systemd/user`), and started by hand it
-runs sandboxed (host `/tmp` untouched); its fish `vendor_conf.d` script is
+leaves the host's `/tmp` untouched (the launcher refuses `/bin/sh`, which is
+outside the store); its fish `vendor_conf.d` script is
 not exported; with `services.gnome.evolution-data-server` and
 `gnome-online-accounts` enabled their session services stay activatable and
 EDS activates; with the default `runtimeOverrides = false` profiles have
