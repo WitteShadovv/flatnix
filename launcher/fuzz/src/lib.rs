@@ -340,7 +340,13 @@ pub fn context_roundtrips(c: &Context) {
         let mut back = context::parse_finish_args(&args).unwrap_or_else(|e| panic!("to_args {:?}: {}", args, e));
         // [X-DConf] is flatnix's own, not an option
         back.dconf = c.dconf.clone();
-        assert_eq!(flat(&back), flat(c), "to_args {:?}", args);
+        // Bus policies without an option, in Flatpak too: `see`, and all but
+        // `own` on the accessibility bus (`--a11y-own-name`).
+        let mut want = flat(c);
+        want.session_bus.retain(|_, p| *p != Policy::See);
+        want.system_bus.retain(|_, p| *p != Policy::See);
+        want.a11y_bus.retain(|_, p| *p == Policy::Own);
+        assert_eq!(flat(&back), want, "to_args {:?}", args);
         assert_eq!(
             sorted(back.filesystems.clone()),
             sorted(without_reset(c)),
