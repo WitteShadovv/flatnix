@@ -1172,21 +1172,70 @@ fn common_dir(a: &str, b: &str) -> String {
     p
 }
 
+/// [+] What a launch lets the app write besides the grants and binds.
+struct Own<'a> {
+    /// The app's data directory. None in an ephemeral run.
+    dir: Option<&'a str>,
+    /// Those of the IDs it had before.
+    previous: &'a [String],
+    /// Other paths, such as the project of a tool.
+    also: &'a [String],
+}
+
+/// [+] Exports to ask what a launch shares, before it exports anything.
+struct Trial<'a> {
+    ex: Exports,
+    h: &'a Host,
+    special: &'a BTreeMap<String, String>,
+}
+
+impl<'a> Trial<'a> {
+    fn new(
+        ctx: &Context,
+        profile: &Profile,
+        h: &'a Host,
+        special: &'a BTreeMap<String, String>,
+        own: &Own,
+    ) -> Trial<'a> {
+        let mut ex = Exports::new(export_guard(h));
+        writable_binds(profile, h, &mut ex);
+        own.also.iter().for_each(|p| ex.also_writable(p));
+        settle_exports(ctx, &mut ex, h, special, own.dir, own.previous);
+        Trial { ex, h, special }
+    }
+
+    /// Whether the exports share the read-write grant `fs`. They refuse a
+    /// link that the app can have made, for one.
+    fn shares(&mut self, fs: &str) -> bool {
+        if matches!(fs, "host" | "host-root") {
+            return true;
+        }
+        let Some(path) = grant_path(fs, self.h, self.special, true) else {
+            return false;
+        };
+        match self.ex.add_path_expose(FsMode::ReadWrite, &path) {
+            // the launch would create it
+            Err(ExportError::NotFound(_)) => true,
+            shared => shared.is_ok(),
+        }
+    }
+}
+
 /// [+] Read-write filesystem grants that hold a directory flatnix cannot
 /// hide (cannot_hide) become read-only. One of the whole home directory
 /// stays, with a warning: an app with that access can already change what
 /// runs outside the sandbox (docs/security-tradeoffs.md 6.3), and many apps
 /// do not start without it. Grants inside such a one stay too,
-/// those beside it do not. It counts only if the launch shares it. Returns
-/// the warnings.
+/// those beside it do not. It counts only if the launch shares it (Trial).
+/// Returns the warnings.
 fn limit_grants(
     ctx: &mut Context,
     profile: &Profile,
     h: &Host,
     special: &BTreeMap<String, String>,
+    own: &Own,
     dry: bool,
 ) -> Vec<String> {
-    let mut ex = Exports::new(export_guard(h));
     let hidden = hidden_all(h);
     // where the exports share it
     let real = |p: &str| realpath_existing_prefix(&exports::follow(p));
@@ -1214,22 +1263,10 @@ fn limit_grants(
     if held.is_empty() {
         return Vec::new();
     }
-    // what the exports share of them: they refuse a link that the app can
-    // have made, for one
-    writable_binds(profile, h, &mut ex);
-    ex.settle(&writable_grants(ctx, h, special, true));
+    let mut trial = Trial::new(ctx, profile, h, special, own);
     let shared: Vec<bool> = held
         .iter()
-        .map(|(i, ..)| match ctx.filesystems[*i].0.as_str() {
-            "host" | "host-root" => true,
-            fs => grant_path(fs, h, special, true).is_some_and(|path| {
-                match ex.add_path_expose(FsMode::ReadWrite, &path) {
-                    // the launch would create it
-                    Err(ExportError::NotFound(_)) => true,
-                    shared => shared.is_ok(),
-                }
-            }),
-        })
+        .map(|(i, ..)| trial.shares(&ctx.filesystems[*i].0))
         .collect();
     let home = real(&h.home);
     // an xdg-* grant never counts: a file that the app may write names it
@@ -1265,16 +1302,30 @@ fn limit_grants(
     warnings
 }
 
-/// Whether a read-write grant shares the whole home. An xdg-* grant never
+/// Whether the launch shares the whole home read-write. An xdg-* grant never
 /// counts, as in limit_grants.
-fn shares_whole_home(ctx: &Context, h: &Host) -> bool {
+fn shares_whole_home(
+    ctx: &Context,
+    profile: &Profile,
+    h: &Host,
+    special: &BTreeMap<String, String>,
+    own: &Own,
+) -> bool {
     let real = |p: &str| realpath_existing_prefix(&exports::follow(p));
     let home = real(&h.home);
-    ctx.filesystems
+    let holds_home =
+        |fs: &str| grant_path(fs, h, special, true).is_some_and(|p| util::has_path_prefix(&home, &real(&p)));
+    let whole: Vec<&String> = ctx
+        .filesystems
         .iter()
-        .filter(|(fs, m)| *m >= FsMode::ReadWrite && !fs.starts_with("xdg-"))
-        .filter_map(|(fs, _)| grant_path(fs, h, &BTreeMap::new(), true))
-        .any(|p| util::has_path_prefix(&home, &real(&p)))
+        .filter(|(fs, m)| *m >= FsMode::ReadWrite && !fs.starts_with("xdg-") && holds_home(fs))
+        .map(|(fs, _)| fs)
+        .collect();
+    if whole.is_empty() {
+        return false;
+    }
+    let mut trial = Trial::new(ctx, profile, h, special, own);
+    whole.into_iter().any(|fs| trial.shares(fs))
 }
 
 /// The directories that an app keeps its data in, relative to its data
@@ -1845,7 +1896,20 @@ fn prepare_full(
     }
     apply_overrides(&mut ctx, &profile, &h)?;
     let special = host::user_special_dirs(&h.config_home, &h.home);
-    for w in limit_grants(&mut ctx, &profile, &h, &special, dry) {
+    let app_id_dir = match &cli_st {
+        Some(c) => c.home.clone(),
+        None => format!("{}/.var/app/{}", h.home, app_id),
+    };
+    // a relaunch shares what the caller exposes too
+    let exposed = rl.iter().flat_map(|r| &r.exposes).filter(|e| e.writable);
+    let project = cli_st.iter().map(|c| c.project.root.clone());
+    let also: Vec<String> = project.chain(exposed.map(|e| e.dest.clone())).collect();
+    let mut own_paths = Own {
+        dir: (!ephemeral).then_some(app_id_dir.as_str()),
+        previous: &[],
+        also: &also,
+    };
+    for w in limit_grants(&mut ctx, &profile, &h, &special, &own_paths, dry) {
         crate::warn(&w);
     }
 
@@ -2014,10 +2078,6 @@ fn prepare_full(
         &seccomp_filter_name_userns(features, profile.userns_seccomp_flag()),
     )?;
 
-    let app_id_dir = match &cli_st {
-        Some(c) => c.home.clone(),
-        None => format!("{}/.var/app/{}", h.home, app_id),
-    };
     let base = instance::instances_dir(&h.real_rt);
     let opts_p = &profile.options;
     // [+] A cli sandbox never sees the host's toolkit configuration or
@@ -2259,7 +2319,9 @@ fn prepare_full(
         .cloned()
         .collect();
     let over = over_own_data(&h, &own, &used_dirs(&ctx, is_cli));
-    for w in check_own_dirs(&h, &own, &over, shares_whole_home(&ctx, &h), dry)? {
+    own_paths.previous = &previous_app_id_dirs;
+    let whole_home = shares_whole_home(&ctx, &profile, &h, &special, &own_paths);
+    for w in check_own_dirs(&h, &own, &over, whole_home, dry)? {
         crate::warn(&w);
     }
     // only an app that can write the whole home gets this far with one
@@ -2867,17 +2929,13 @@ fn prepare_full(
     let mut ex = Exports::new(export_guard(&h));
     // what the sandbox can write other than through an export
     writable_binds(&profile, &h, &mut ex);
+    also.iter().for_each(|p| ex.also_writable(p));
     if let Some(c) = &cli_st {
-        ex.also_writable(&c.project.root);
-        ex.also_writable(&c.home);
         // projectReadOnly and protectHostExecuted
         ex.add_overlaid(&c.project.root);
     }
     if devices & (DEVICE_SHM | DEVICE_ALL) != 0 {
         ex.also_writable("/dev/shm");
-    }
-    for e in rl.iter().flat_map(|r| &r.exposes).filter(|e| e.writable) {
-        ex.also_writable(&e.dest);
     }
     ex.keep_visible(kept.clone());
     let (xdg_dirs_conf, home_access) = export_context(
@@ -5488,6 +5546,58 @@ fn grant_path(fs: &str, h: &Host, special: &BTreeMap<String, String>, user_dirs:
     }
 }
 
+/// The file that names the user directories.
+fn user_dirs_file(h: &Host) -> String {
+    format!("{}/user-dirs.dirs", h.config_home)
+}
+
+/// [+] What the sandbox can write, before any link is followed
+/// (linktrust.rs): the apps' and tools' own directories, and the grants.
+/// Returns whether the app cannot have written user_dirs_file.
+fn settle_exports(
+    ctx: &Context,
+    ex: &mut Exports,
+    h: &Host,
+    special: &BTreeMap<String, String>,
+    app_id_dir: Option<&str>,
+    previous_app_id_dirs: &[String],
+) -> bool {
+    let homes: BTreeSet<&str> = [h.home.as_str(), h.pw_home.as_str()]
+        .into_iter()
+        .filter(|p| p.starts_with('/'))
+        .collect();
+    for home in homes {
+        for d in [".var/app", ".var/cli"] {
+            let d = util::build_filename(home, d);
+            ex.add_per_app_dir(&d);
+            ex.add_private(&d);
+        }
+    }
+    ex.add_per_app_dir(&format!("{}/app", h.real_rt));
+    for d in std::iter::once(masked_overrides_dir(h)).chain(user_flatpak_dirs(h)) {
+        ex.add_private(&d);
+    }
+    if let Some(d) = app_id_dir {
+        ex.add_own(d);
+        ex.also_writable(d);
+    }
+    for d in previous_app_id_dirs {
+        ex.also_writable(d);
+    }
+    ex.settle(&writable_grants(ctx, h, special, false));
+    // the user directories are named by a file: one the app may have
+    // written is as good as a link it made
+    let user_dirs = user_dirs_file(h);
+    let user_dirs_trusted = !ex.may_have_written(&user_dirs) && {
+        ex.settle(&writable_grants(ctx, h, special, true));
+        !ex.may_have_written(&user_dirs)
+    };
+    for d in previous_app_id_dirs {
+        ex.add_previous(d);
+    }
+    user_dirs_trusted
+}
+
 /// `flatpak_context_export` + the default dirs of
 /// `flatpak_context_get_exports_full`. Returns (xdg_dirs_conf, home_access).
 // flatpak_context_export's arguments, plus the cli and dry-run switches
@@ -5556,41 +5666,8 @@ fn export_context(
         }
         false
     };
-    // What the sandbox can write, before any link is followed
-    // (linktrust.rs): the apps' and tools' own directories, and the grants.
-    let homes: BTreeSet<&str> = [h.home.as_str(), h.pw_home.as_str()]
-        .into_iter()
-        .filter(|p| p.starts_with('/'))
-        .collect();
-    for home in homes {
-        for d in [".var/app", ".var/cli"] {
-            let d = util::build_filename(home, d);
-            ex.add_per_app_dir(&d);
-            ex.add_private(&d);
-        }
-    }
-    ex.add_per_app_dir(&format!("{}/app", h.real_rt));
-    for d in user_overrides.iter().cloned().chain(user_flatpak_dirs(h)) {
-        ex.add_private(&d);
-    }
-    if let Some(d) = app_id_dir {
-        ex.add_own(d);
-        ex.also_writable(d);
-    }
-    for d in previous_app_id_dirs {
-        ex.also_writable(d);
-    }
-    ex.settle(&writable_grants(ctx, h, special, false));
-    // the user directories are named by a file: one the app may have
-    // written is as good as a link it made
-    let user_dirs = format!("{}/user-dirs.dirs", h.config_home);
-    let user_dirs_trusted = !ex.may_have_written(&user_dirs) && {
-        ex.settle(&writable_grants(ctx, h, special, true));
-        !ex.may_have_written(&user_dirs)
-    };
-    for d in previous_app_id_dirs {
-        ex.add_previous(d);
-    }
+    let user_dirs = user_dirs_file(h);
+    let user_dirs_trusted = settle_exports(ctx, ex, h, special, app_id_dir, previous_app_id_dirs);
     let fs_mode = ctx.filesystem_mode("host").unwrap_or(FsMode::None);
     if fs_mode != FsMode::None {
         home_access = true;

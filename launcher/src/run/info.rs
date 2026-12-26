@@ -350,8 +350,13 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
     let own_dir = (!ephemeral).then_some(app_id_dir.as_str());
     writable_binds(profile, h, &mut ex);
     let mut ctx = ctx.clone();
-    limit_grants(&mut ctx, profile, h, &special, true);
-    if shares_whole_home(&ctx, h) {
+    let own_paths = Own {
+        dir: own_dir,
+        previous: &previous,
+        also: &[],
+    };
+    limit_grants(&mut ctx, profile, h, &special, &own_paths, true);
+    if shares_whole_home(&ctx, profile, h, &special, &own_paths) {
         let own: Vec<String> = own_dir
             .map(str::to_string)
             .into_iter()
