@@ -1176,7 +1176,8 @@ fields of each entry.
     directories above it. This also applies where the launcher shows the data a
     second time, in `/var` and in `--persist` directories. What the app saves in
     the empty directory is gone when it exits. An app that already runs when you
-    make the link sees the directory until it exits.
+    make the link sees the directory until it exits. So may one that starts while
+    another program replaces a directory above it.
   - An app does not start if such a link leads to its whole data directory or to
     one that every app has there, such as `data` or `config`. The same goes for a
     `--persist` directory. It also does not start if the link leads to a file or if
