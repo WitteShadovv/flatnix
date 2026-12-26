@@ -5546,11 +5546,8 @@ fn export_context(
             if do_create && !util::exists(&d) && can_create_on_host(ex, &d) && util::mkdir_p(&d, 0o700).is_err() {
                 crate::debug(&format!("Unable to create directory {}", d));
             }
-            let real = realpath_existing_prefix(&d);
-            if ex.path_is_visible(&d) || ex.path_is_visible(&real) {
-                if let Some((p, e)) = hide_where_visible(ex, &d) {
-                    log(FsMode::None, &p, &e);
-                }
+            if let Some((p, e)) = hide_where_visible(ex, &d) {
+                log(FsMode::None, &p, &e);
             }
         }
     }

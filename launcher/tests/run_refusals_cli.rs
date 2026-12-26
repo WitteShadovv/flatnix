@@ -1667,6 +1667,31 @@ fn the_passwd_home_is_a_home_too() {
     refused(&run(&e.p("home/.var/cli/x")), 125, "sandbox data", "its sandbox data");
 }
 
+/// The apps' data and the cli homes below the passwd home are hidden below
+/// /run/host/root too, also when no grant shows them at their own path.
+#[test]
+fn host_root_hides_the_data_below_the_passwd_home() {
+    let Some(e) = Env::new("pwhome-root") else { return };
+    let home2 = e.p("home2");
+    for d in ["home2", "home/.var/app/org.example.Other", "home/.var/cli/tool"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    for grants in [json!(["host-root"]), json!(["host-root:ro"])] {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = grants.clone());
+        let o = e
+            .cmd(&["--profile", &e.p("profile.json"), "--print-bwrap-args=json"])
+            .env("HOME", &home2)
+            .env("XDG_DATA_HOME", format!("{}/.local/share", home2))
+            .output()
+            .unwrap();
+        let a = bwrap_args(&o);
+        for d in ["app", "cli"] {
+            let h = format!("/run/host/root{}/{}", e.p("home/.var"), d);
+            assert_eq!(seen(&a, &h), ("--tmpfs", h.as_str()), "{}: {:?}", grants, a);
+        }
+    }
+}
+
 /// A cli project root at, in or above a directory every sandbox hides
 /// (the runtime override directory, Flatpak's user directory) is refused:
 /// the root is bound read-write below the exports that hide them.

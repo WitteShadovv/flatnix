@@ -1223,5 +1223,6 @@ fields of each entry.
   `a_grant_through_a_link_is_checked_where_it_is_shared`,
   `a_hidden_directory_in_another_one_hides_both`,
   `a_link_to_a_name_that_is_not_utf8_is_not_left_to_the_app`,
-  `both_flatpak_directories_are_hidden`), `vm-sandbox` for `filesystems=host`
+  `both_flatpak_directories_are_hidden`,
+  `host_root_hides_the_data_below_the_passwd_home`), `vm-sandbox` for `filesystems=host`
   and `vm-cli-grants` for cli `binds`.
