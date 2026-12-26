@@ -683,15 +683,113 @@ let
     "ksystemlog"
   ];
 
+  # A launcher that fetches its app when it starts and says so:
+  # passthru.deferred = { name; package; }, the name it gives the app and
+  # the app's package, or null when it knows no package (deferred-apps).
+  # Evaluation sees the launcher in the package lists, never the app. Known
+  # by that attribute only, not by its name.
+  #   own:     its package name
+  #   app:     the package name of the app, which `apps` entries go by
+  #   alias:   the name it gives the app
+  #   package: the package of the app, or null
+  #   recipe:  passthru.deferredFlatnixRecipe, a derivation that holds a
+  #            flatnix wrapper of the app for the first start, or null
+  #   usesFlatnix: it has a recipe. It starts the app in that wrapper's
+  #            sandbox, and flatnix leaves the launcher itself alone
+  #            (`exclude`).
+  # null for every other package. A claim of another form is none.
+  deferredLauncher =
+    p:
+    let
+      u = if p.flatnixWrapped or false then p.unwrapped or p else p;
+      nameOf = n: if builtins.isString n && n != "" then builtins.unsafeDiscardStringContext n else null;
+      r = builtins.tryEval (
+        let
+          alias = nameOf (u.deferred.name or null);
+        in
+        if alias == null then null else { inherit alias; }
+      );
+      package = builtins.tryEval (
+        let
+          q = u.deferred.package or null;
+          outputs = q.outputs or [ "out" ];
+          ok =
+            lib.isDerivation q
+            && builtins.isString (q.name or null)
+            && q ? drvPath
+            && q ? outPath
+            # wrapping reads every output
+            && builtins.isList outputs
+            && lib.all (o: builtins.isString o && q ? ${o}) outputs;
+        in
+        if ok && nameOf (lib.getName q) != null then q else null
+      );
+      known = package.success && package.value != null;
+    in
+    if !(u ? deferred) || !r.success || r.value == null then
+      null
+    else
+      {
+        inherit (r.value) alias;
+        own = lib.getName u;
+        app = if known then nameOf (lib.getName package.value) else r.value.alias;
+        package = if known then package.value else null;
+        usesFlatnix = u ? deferredFlatnixRecipe;
+        recipe = u.deferredFlatnixRecipe or null;
+      };
+  # Whether the launcher `l` starts its app in the wrapper that a function
+  # of `wrapFns` makes of it, so that the `apps` entry of the app applies:
+  # its recipe holds that wrapper's spec. A recipe with other settings (of
+  # another configuration) does not count.
+  startsWrapper =
+    wrapFns: l:
+    let
+      r = builtins.tryEval (
+        l.usesFlatnix
+        && l.package != null
+        && lib.isDerivation l.recipe
+        && (
+          let
+            inherit (storeRefs (l.recipe.drvAttrs or { })) text;
+          in
+          lib.any (
+            f:
+            let
+              w = f l.package;
+              spec = builtins.unsafeDiscardStringContext (builtins.toJSON w.flatnixSpec);
+            in
+            # not lib.hasInfix: a regular expression of this size
+            (w.flatnixWrapped or false) && builtins.replaceStrings [ spec ] [ "" ] text != text
+          ) wrapFns
+        )
+      );
+    in
+    r.success && r.value;
+
   # The names among `keys` that match no `lib.getName` of `candidates`
   # (originals) or `extraPackagesToWrap`, each with up to five installed
-  # names it may be a typo of. [ { key; hints = [names]; } ]
+  # names it may be a typo of. For a launcher that fetches its app
+  # (deferredLauncher), `matches launcher key` says whether the entry has an
+  # effect, and `suggest launcher` is the name to put in the entry.
+  # [ { key; hints = [names]; launchers = [names]; } ], `launchers`: those
+  # of an app with the key as its name
   unmatchedNames =
+    { matches, suggest }:
     keys: candidates:
     let
-      names = lib.unique (
-        map lib.getName (lib.filter lib.isDerivation (candidates ++ extraPackagesToWrap))
+      packages = lib.filter lib.isDerivation (candidates ++ extraPackagesToWrap);
+      deferred = lib.partition (x: x.launcher == null) (
+        map (package: {
+          inherit package;
+          launcher = deferredLauncher package;
+        }) packages
       );
+      names = lib.unique (map (x: lib.getName x.package) deferred.right);
+      launchers = map (x: x.launcher) deferred.wrong;
+      # substrings ("clocks" -> "gnome-clocks") and typos ("vlcc" -> "vlc")
+      typo = lk: n: lib.strings.levenshteinAtMost 2 lk (lib.toLower n);
+      similar = lk: n: lib.hasInfix lk (lib.toLower n) || typo lk n;
+      meansLauncher = lk: l: typo lk l.own || similar lk l.app || similar lk l.alias;
     in
     map (
       k:
@@ -700,18 +798,15 @@ let
       in
       {
         key = k;
-        # substrings ("clocks" -> "gnome-clocks") and typos ("vlcc" -> "vlc")
         hints = lib.take 5 (
-          lib.filter (
-            n:
-            let
-              ln = lib.toLower n;
-            in
-            lib.hasInfix lk ln || lib.strings.levenshteinAtMost 2 lk ln
-          ) names
+          lib.unique (
+            lib.filter (similar lk) names
+            ++ lib.filter (n: n != k) (map suggest (lib.filter (meansLauncher lk) launchers))
+          )
         );
+        launchers = lib.unique (map (l: l.own) (lib.filter (l: l.app == k) launchers));
       }
-    ) (lib.filter (k: !(builtins.elem k names)) keys);
+    ) (lib.filter (k: !(builtins.elem k names) && !(lib.any (l: matches l k) launchers)) keys);
   # ---------------------------------------------------------------------
   # `flatnix run` (security.flatnix.imperativeRun.enable,
   # lib/imperative-run.nix): the file the command evaluates. It holds the
@@ -909,13 +1004,58 @@ in
   reportWith = ps: sections: flatnixLib.reportWithSections reportCfg ps sections;
 
   # Non-dotted `apps` keys (package names) among `keys` that match no
-  # `lib.getName` of `candidates` (originals). [ { key; hints = [names]; } ]
+  # `lib.getName` of `candidates` (originals). An entry of an app that a
+  # launcher fetches (deferredLauncher) counts when the launcher starts the
+  # app in the wrapper that a function of `wrapFns` makes with that entry.
+  # The launcher's own name counts only when flatnix does not leave the
+  # launcher alone.
+  # -> { unmatched = [ { key; hints = [names]; } ];
+  #      launcherApps = [ { key; launchers = [names]; } ]; }, the second the
+  # entries of an app of which only a launcher without them is installed
   unmatchedAppKeys =
-    keys: candidates: unmatchedNames (lib.filter (k: !(lib.hasInfix "." k)) keys) candidates;
+    {
+      keys,
+      candidates,
+      wrapFns ? [ wrap ],
+    }:
+    let
+      found = lib.partition (u: u.launchers == [ ]) (
+        unmatchedNames {
+          matches = l: k: (k == l.own && !l.usesFlatnix) || (k == l.app && startsWrapper wrapFns l);
+          suggest = l: l.app;
+        } (lib.filter (k: !(lib.hasInfix "." k)) keys) candidates
+      );
+    in
+    {
+      unmatched = found.right;
+      launcherApps = found.wrong;
+    };
+
+  # The warning of both modules about `launcherApps` of unmatchedAppKeys.
+  launcherAppsWarning = entries: ''
+    security.flatnix: of the apps of these `apps.<name>` entries, only a launcher
+    is installed that fetches the app later and does not use the entry:
+      ${lib.concatMapStringsSep "\n  " (
+        e: "apps.\"${e.key}\" (installed: ${lib.concatMapStringsSep ", " (l: "\"${l}\"") e.launchers})"
+      ) entries}
+    Keep the name of the entry. An entry with the launcher's name does not reach
+    the app. The entry applies when the launcher starts the app through flatnix
+    with this configuration, or when the app itself is installed. For deferred-apps
+    set `programs.deferredApps.flatnix.enable = true` and take the app out of
+    `programs.deferredApps.flatnix.ignore`. If the app is meant to run without
+    flatnix, remove the entry.
+  '';
 
   # The string entries of an `exclude` list that match no `lib.getName` of
-  # `candidates` (originals), as unmatchedAppKeys.
-  unmatchedExcludes = excl: unmatchedNames (lib.unique (lib.filter lib.isString excl));
+  # `candidates` (originals), as unmatchedAppKeys. An entry for an app that
+  # a launcher starts through flatnix has an effect. Of any other launcher
+  # only the launcher itself can be excluded.
+  unmatchedExcludes =
+    excl:
+    unmatchedNames {
+      matches = l: k: k == l.own || (k == l.app && l.usesFlatnix);
+      suggest = l: if l.usesFlatnix then l.app else l.own;
+    } (lib.unique (lib.filter lib.isString excl));
 
   # Names among `candidates` (originals) that stay unwrapped only because
   # they say so (passthru.flatnixSkip), not listed in `exclude` and not
