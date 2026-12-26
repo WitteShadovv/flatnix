@@ -202,8 +202,8 @@ pub fn nix_config(dir: &str, below: &str) -> Found {
 
 /// What of `nix_config` the user should know: a file that `may_read` allows
 /// them on the host and that is left out all the same. `nix.conf` always, any
-/// other only if a directory above closes it. One whose own mode keeps others
-/// out is how credentials are kept.
+/// other only if nothing but a directory above closes it: a file whose own
+/// mode keeps others out is how credentials are kept.
 pub fn nix_config_warnings(found: &Found, below: &str, may_read: &dyn Fn(&str) -> bool) -> Vec<String> {
     let private = found
         .left
@@ -213,7 +213,8 @@ pub fn nix_config_warnings(found: &Found, below: &str, may_read: &dyn Fn(&str) -
         .filter_map(|(p, _)| {
             let real = util::realpath(p)?;
             let at = closed_at(&real, below)?;
-            if at == real && util::basename(p) != "nix.conf" {
+            let secret = util::stat(&real)?.st_mode & libc::S_IROTH == 0;
+            if secret && util::basename(p) != "nix.conf" {
                 return None;
             }
             Some(format!(
