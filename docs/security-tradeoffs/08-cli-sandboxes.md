@@ -12,7 +12,8 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
 
 - **What.** The project directory is read-write. Some host programs run or obey
   project files by themselves. git reads the repository configuration, hooks
-  and `commondir`, and direnv reads `.envrc` and `.direnv`.
+  and `commondir`, and direnv reads `.envrc` and `.direnv`. Coding agents run
+  the hooks, MCP servers and plugins in their project files.
   `protectHostExecuted` makes the well-known ones read-only when they exist at
   launch, at the project root and in up to 32 directories directly below it.
   When the sandbox exits, the launcher reports the ones that were missing at
@@ -29,6 +30,13 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     hooks of a directory the tool made. They are reported at exit, but a host
     program can run them before, such as a git-aware prompt in another
     terminal. A launcher killed with `SIGKILL` reports nothing.
+    The same goes for the settings of a coding agent, such as
+    `.claude/settings.json`.
+  - **Files that a protected file names**, such as a script elsewhere in the
+    project that a hook calls, or a plugin marketplace in the project.
+  - **Lists of what an agent may do without asking**, such as
+    `.cursor/permissions.json`, the skills of other agents than Claude Code,
+    and the instructions an agent reads.
   - **Other files the tool adds.** Examples are a `config.worktree` (when
     `extensions.worktreeConfig` is on), a half-finished rebase with `exec`
     lines, and a nested repository recorded as a gitlink in the index. A plain
@@ -39,7 +47,8 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     the configuration of a directory the tool made.
   - **Submodules' git directories** (`.git/modules/*`) and their `.git` files
     inside a superproject.
-  - **Repositories two or more levels below the root.** If more than 32
+  - **Repositories two or more levels below the root**, and agents' project
+    files there, such as `apps/web/.claude/skills`. If more than 32
     directories below the root have something to protect, none of them is
     covered, and the launcher prints a notice.
   - **A directory below the root that the tool turns into a bare repository**
@@ -59,28 +68,49 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
   What stops working inside the sandbox:
   - Commands that change the repository's configuration fail, at the root and
     in the repositories directly below it. Setting an upstream fails quietly.
+  - Saving an approval in `.claude/settings.local.json` ("Yes, and don't ask
+    again"), once the file exists. The same goes for an MCP server that the
+    tool wants to add to the project.
+  - Writing skills, subagents and commands of Claude Code in a project that
+    already has some (`.claude/skills`, `.claude/agents`, `.claude/commands`).
+    In a project without them the tool can create them, and the launcher
+    reports it at exit.
+  - `git switch` to a branch with another version of a protected tracked file.
+    Git prints an error, exits 0 and leaves the old version, which then shows up
+    as modified.
   - The covered directories directly below the root are mount points, so the
     tool can't rename or delete them. Renaming a file between two of them, or
     between one of them and the rest of the project, fails with `EXDEV`. `git
     mv web/x api/x` fails, while `mv` copies instead.
   - A symbolic link at one of the paths refuses the launch, at the root and one
-    level down (`svc/.envrc -> ../.envrc`).
+    level down (`svc/.envrc -> ../.envrc`). A `.claude` directory that is a link
+    does too, and so does a linked `.claude/skills`, which is common. The
+    message names the link and the entries to drop if you made it.
   - A project root that can't be listed refuses the launch. A tool can cause
     this with `chmod`. At exit the launcher says that it could not list the
     root.
 - **Default.** `.git/config`, `.git/config.worktree`, `.git/hooks`,
-  `.git/commondir`, `.envrc`, `.direnv`, at the root and in up to 32
-  directories directly below it that have `.git`, `.envrc` or `.direnv`. The
-  check at exit is always on while the list is not empty. Mercurial is not on
-  the list.
+  `.git/commondir`, `.envrc` and `.direnv`. For coding agents
+  `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks`,
+  `.claude/skills`, `.claude/agents`, `.claude/commands`,
+  `.claude/launch.json`, `.mcp.json`, `.codex`, `.gemini`,
+  `.cursor/hooks.json`, `.cursor/hooks`, `.cursor/mcp.json`,
+  `.cursor/worktrees.json`, `.grok`, `.github/hooks`, `.github/copilot`,
+  `.github/mcp.json`, `.github/lsp.json`, `.github/agents`, `opencode.json`,
+  `opencode.jsonc` and `.opencode`. They apply at the root and in up to 32
+  directories directly below it that have one of them. The check at exit is
+  always on while the list is not empty. Mercurial is not on the list.
 - **Who is affected.** Every CLI sandbox.
   - Tools started in a directory of checkouts can't change those checkouts' git
     configuration.
-  - Tools started in a monorepo whose top-level directories have `.git`,
-    `.envrc` or `.direnv` can't move files between those directories with `git
+  - Tools started in a monorepo whose top-level directories have one of the
+    paths can't move files between those directories with `git
     mv`.
   - The sandbox does not start in a monorepo whose top-level directories link
-    their `.envrc` to the root's.
+    their `.envrc` to the root's, or in a project that links its agent settings
+    or skills.
+  - An agent that changes its own project settings or skills. It gets an error
+    and the file stays as it was.
 - **How to decide.**
   - Add every file your host runs or loads from your projects to
     `projectReadOnly`. A missing `projectReadOnly` path is masked, and
@@ -88,6 +118,20 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     host. List only paths that you want the projects to carry.
   - Start the tool inside the repository you work on, not in a directory of
     checkouts.
+  - Do you run agents only in the sandbox, never on the host? Then the agents'
+    entries protect little, and you can drop the ones that are in your way. If
+    you want Claude Code to save approvals, drop `.claude/settings.local.json`
+    and look at that file before you run Claude Code on the host:
+
+    ```nix
+    security.flatnix.cli.my-agent.protectHostExecuted =
+      lib.remove ".claude/settings.local.json"
+        (import "${inputs.flatnix}/lib/cli-host-executed.nix");
+    ```
+  - Should an agent write skills, or are they a link in your project? Drop
+    `.claude/skills` in the same way. Then review the directory before you
+    start an agent on the host, because a folder in it can be a plugin with
+    hooks.
   - `git mv` across top-level directories or `.envrc` links in them may matter
     more to you than their protection. Then start the tool in the directory you
     work on. Or set `protectHostExecuted = [ ]` for that entry and list the
@@ -117,6 +161,7 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
   reasons are in `lib/cli-host-executed.nix`.
   - Unit tests in `launcher/src/run/cli.rs`: `below_root_protection`,
     `below_root_cap`, `below_root_cap_root_has_all`,
+    `below_root_cap_counts_what_exists`, `session_watch_ordinary_directory`,
     `below_root_non_utf8_root_repository`, `unprotected_below_notice`,
     `unreadable_root_refuses`, `refusal_messages_escape_names`,
     `notices_escape_names`, `session_watch`, `session_watch_fails_closed`,
@@ -125,12 +170,17 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     project, missing paths, turned off", "protectHostExecuted: paths that
     appear while the tool runs are reported at exit" and "a planted link cannot
     choose the next project".
+  - `vm-cli`, subtest "protectHostExecuted: project settings of coding agents".
   - `vm-cli-grants`, subtest "projectReadOnly".
+  - What each agent runs and asks is taken from its vendor's documentation, not
+    from a test ([Project files of coding
+    agents](../cli-sandbox.md#project-files-of-coding-agents)).
 
 ## 8.2 `allowNixDaemon`
 
 - **What.** Binds a Nix daemon socket, the host's readable Nix configuration
-  and the whole `/nix/store`, and puts Nix on `PATH`.
+  and the whole `/nix/store`, and puts Nix on `PATH`. It sets `NIX_PATH` from
+  the host's value, so that `nix-shell -p` finds nixpkgs.
 
   By default (`nixDaemonTrust = "untrusted"`) the socket belongs to a proxy
   that the launcher starts for each launch. The proxy is `nix daemon
@@ -164,6 +214,12 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     loopback services and abstract sockets and reads their answers in the build
     log.
 
+  `NIX_PATH` tells the tool the names of your search path entries and which
+  store paths and flake names they lead to. Other paths and URLs are left out,
+  because they can name private directories or hold a token. It grants nothing:
+  the tool sees the whole store anyway, and only its own evaluator reads the
+  value.
+
   With `"inherit"`, or when the proxy is unavailable, a trusted user gives the
   tool root-equivalent access.
 
@@ -174,6 +230,11 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
   further user namespaces. It has no seccomp filter of its own. It passes the
   settings of `/etc/nix` to the daemon as a trusted client. This assumes that
   the daemon runs with that configuration, as on NixOS.
+
+  "Readable" means that every user can read the file and search each directory
+  above it. A `nix.conf` in a home directory of mode 0700, linked from
+  `/etc/nix`, is left out, and so is a credentials file kept that way. The
+  launcher warns when `nix.conf` is left out although you can read it.
 
   The proxy needs Nix's experimental feature `daemon-trust-override`, which may
   change between Nix versions and which other implementations may lack. The
@@ -187,7 +248,9 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     machine fails the build.
   - At launch, a proxy that does not start, or that answers anything other than
     "not trusted", stops the launch.
-- **Default.** Off. When on, `nixDaemonTrust = "untrusted"`.
+- **Default.** Off. When on, `nixDaemonTrust = "untrusted"`, and `NIX_PATH` is
+  the filtered host value with `nixpkgs=flake:nixpkgs` as a last resort. Set
+  `env.NIX_PATH` for another value, or to `null` for none.
   - The module warns for every entry. It also warns for an entry without
     `network` and for a Nix sandbox setting other than `true`. If an entry uses
     `"inherit"`, it warns for a non-root trusted user.
@@ -237,6 +300,10 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     directory, not the host's.
   - The build check in `lib/mkprofile/flatnix_mkprofile/wrapcli.py`:
     `NixDaemonTrust` unit tests, and `lib-tests` with the pinned Nix.
+  - `NIX_PATH`: the unit tests `nix_path_entries` and
+    `nix_conf_with_a_search_path` in `launcher/src/run/cli.rs`,
+    `nix_daemon_sets_the_search_path` in `launcher/tests/run_refusals_cli.rs`,
+    and `vm-cli-grants`, "allowNixDaemon".
   - The warnings in `modules/cli.nix` and `modules/nixos.nix`: `eval-cli`.
   - `vm-cli-grants`, "allowNixDaemon": a trusted user's tool reports `trusted:
     false` in `nix store info`, and the proxy ends with the sandbox.
@@ -272,6 +339,38 @@ defines commands. They run what the tool wrote ([cli-sandbox.md
 `readOnly` covers only the paths it names. The tool can read a bound
 configuration file with any token in it.
 
+**An administrator's rules in `/etc`.** The sandbox has its own `/etc`. A tool
+that reads rules for all users from `/etc/<tool>` does not see them, so it runs
+without them and without a message.
+- **Risk.** The tool may do what the administrator forbade, inside the sandbox.
+  With the bind, it can read those rules, but nothing that not every user can
+  read.
+- **Default.** Nothing of the kind is bound, because flatnix knows no tools.
+- **How to change it.** `binds = [ { src = "/etc/<tool>"; } ]` for each tool
+  that has such rules. The launch is refused if somebody other than root can
+  change one of the files, for example because a group can write the directory.
+  A user of a Home Manager entry decides about the bind themselves, so it
+  enforces nothing against them.
+- **Recommended.** Add the bind next to the option that writes the rules
+  ([Rules of an administrator](../cli-sandbox.md#rules-of-an-administrator)).
+
+**Mount points of removed binds.** A bind to a path below the private home
+needs an empty file or directory there. The launcher creates it and removes it
+again once no bind needs it.
+- **Risk.** Removing a file in a tool's home could delete something of yours.
+  The launcher therefore removes only an empty file or directory that it
+  created itself and that has not changed since, and only while no other
+  sandbox of the tool runs. Its notes are in
+  `$XDG_STATE_HOME/flatnix/mount-points/`. A program that can write there can
+  at most have empty files and directories in that home removed.
+- **Default.** On, also for an app's `extraBinds` below `~/.var/app/<appId>`.
+  Mount points in the project or in a directory bound read-write stay.
+- **How to change it.** There is no option. To keep an empty file, create it
+  yourself before you add the bind.
+- **Recommended.** Nothing to do. Empty files that versions up to 0.3.7 left
+  behind stay ([cli-sandbox.md
+  §9.4](../cli-sandbox.md#94-mount-points-on-the-host) shows how to find them).
+
 These binds are refused:
 - The runtime directory, a path in it or a directory above it (`/run`,
   `/run/user`).
@@ -280,6 +379,9 @@ These binds are refused:
   `/run/systemd`, `/run/flatpak`, `/proc`, `/nix/var`, `/tmp/.X11-unix`). This
   includes `/tmp`.
 - Your home or a directory above it, and `~/.var`.
+- At a destination in `/etc`: a read-write one, one that somebody other than
+  root can change, and the names flatnix or the system's secrets use
+  ([cli-sandbox.md §5.5](../cli-sandbox.md#etc)).
 
 The report marks each of these with a `CHECK`:
 - The SSH agent socket, and the network with `landlock = "off"`, whether an
@@ -312,6 +414,13 @@ report](../cli-sandbox.md#report).
   `bind_sources_refused_like_extra_binds` and
   `user_bind_refuses_before_create`. The refused binds are refused before
   `create`. `eval-cli` checks the same at evaluation.
+- Binds below `/etc`: the tests in `launcher/src/run/etcfiles.rs`,
+  `a_bind_below_etc_shows_what_its_links_lead_to` in `refusal_tests.rs`,
+  `cli_binds_below_etc_refused` in `launcher/tests/run_refusals_cli.rs`, and
+  `vm-cli-grants`, subtest "binds: an administrator's rules below /etc".
+- Mount points: the tests in `launcher/src/run/mountpoints.rs` and
+  `the_file_below_a_bind_goes_with_it` in
+  `launcher/tests/run_refusals_cli.rs`.
 - For `network` without Landlock, the checks in 1.2.
 
 ## 8.4 An unsandboxed copy earlier on `PATH`

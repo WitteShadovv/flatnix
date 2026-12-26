@@ -426,6 +426,10 @@ Diagnostics are warnings, except where noted. The modules warn about:
 * programs started by raw store path (user units, XDG autostart entries)
   that bypass a wrapped package
 * `apps.<name>` keys that match no package (with a "did you mean")
+* `apps.<name>` entries of an app of which only a launcher is installed that
+  fetches the app later and does not use the entry. If the launcher knows
+  only a name, the warning asks for the app as a package
+  ([troubleshooting.md](troubleshooting.md#an-entry-for-a-deferred-app))
 * installed editors, game launchers and admin tools left unsandboxed only
   by the built-in excludes
 * `defaultPolicy = "unsandboxed"`
@@ -3285,7 +3289,8 @@ existing ancestors. At launch these sources are refused
   the user database, the same paths below that one too.
 
 **Read-only binds with links into the store.** This is about `extraBinds` (and
-cli `binds`) whose symlinks lead into the store
+cli `binds`, except below `/etc`, cli-sandbox.md §5.5) whose symlinks lead into
+the store
 (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc` directory is a
 real directory of links to `/etc/static/...`. Neither `/etc/static` nor the
 store paths behind it exist in the sandbox, so a plain bind would show dangling
@@ -3776,6 +3781,28 @@ with `apps` (`environment.systemPackages`) and `users.<name>`
 Standalone Home Manager indexes the packages before the shim inside the
 `home.packages` `apply`, to avoid a self-reference, and puts
 `/etc/flatnix/apps.json` second.
+
+**Apps that a launcher fetches** at their first start (deferred-apps in recipe
+mode) are not in the index, because their wrapper is not part of the
+configuration. flatnix-migrate finds them through a second list with the same
+sections, `/etc/flatnix/deferred-apps.json` (standalone Home Manager has its own).
+It is a separate file because the shim and the `flatnix` command refuse an index
+with unknown fields. Each entry of the list has:
+
+* `name`: the name the launcher gives the app (`passthru.deferred.name`)
+* `package`: `name` and `pname` of the app, or `null`
+* `program`: `passthru.deferred.exe`, or `null`
+* `appId`: the ID that evaluation expects, from `apps.<name>.appId` or the alias
+  table, or `null`
+* `recipe`: the store path of `passthru.deferredFlatnixRecipe`
+
+`launch.nix` in the recipe evaluates to the derivation that the launcher builds at
+each start. flatnix-migrate runs `nix-instantiate --eval` on it, which builds and
+fetches nothing and writes nothing to the store. It reads two things: the output
+path, which holds the file `app-id` once the app has started, and
+`wrapperOutputs`, the outputs of the wrapper with the profile. The user's Nix
+configuration is left out, because it can name a library that Nix loads. All
+paths have to be in the store.
 
 **One app ID belongs to one installed package per list**, as in a Flatpak
 installation. The lists are `apps` and each `users.<name>` section of the

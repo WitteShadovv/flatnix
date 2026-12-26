@@ -2811,6 +2811,75 @@ fn io_uring_deny_stacks_the_seccomp_filters() {
     assert!(PathBuf::from(&e.s.filters).join("stacked/no-io-uring.bpf").is_file());
 }
 
+/// What stays refused below /etc (docs/cli-sandbox.md 5.5): a writable bind,
+/// a file that the user can change, and the places that flatnix fills or that
+/// hold secrets. What is bound is tested in etcfiles.rs and `vm-cli-grants`.
+#[test]
+fn cli_binds_below_etc_refused() {
+    let Some(e) = Env::new("etcrefused") else { return };
+    let proj = e.p("home/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    e.put("home/rules.json", "{}");
+    let refuse = |dest: &str, mode: &str, msg: &str| {
+        let bind = json!({ "src": "~/rules.json", "dest": dest, "mode": mode });
+        e.cli_profile(|v| v["cli"]["binds"] = json!([bind.clone()]));
+        let o = cli_dry(&e, &proj).expect_err(&bind.to_string());
+        refused(&o, 125, msg, &bind.to_string());
+    };
+    refuse("/etc/tool/rules.json", "ro", "somebody other than root can change");
+    refuse("/etc/tool/rules.json", "rw", "read-only");
+    for d in ["/etc/passwd", "/etc/shadow", "/etc/ssl/certs/ca-bundle.crt", "/etc"] {
+        refuse(d, "ro", "is reserved");
+    }
+}
+
+/// The file that a bind needs in the private home or in ~/.var/app/<appId>
+/// is an ordinary one, and it goes when the bind does (docs/cli-sandbox.md
+/// 9.4). bwrap's own has mode 0444, so the tool could not write it later.
+#[test]
+fn the_file_below_a_bind_goes_with_it() {
+    let Some(e) = Env::new("mountpoint") else { return };
+    let proj = e.p("home/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    e.put("home/settings.json", "{}");
+    let stub = e.p("bwrap");
+    std::fs::write(&stub, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = || {
+        let prof = e.p("profile.json");
+        let o = e.cmd(&["--profile", &prof]).current_dir(&proj).output().unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+    };
+    let cli = |binds: Value| {
+        e.cli_profile(|v| {
+            v["cli"]["binds"] = binds;
+            v["tools"]["bwrap"] = json!(stub);
+        });
+        start();
+    };
+    let app = |binds: Value| {
+        e.profile(|v| {
+            v["permissions"]["extraBinds"] = binds;
+            v["tools"]["bwrap"] = json!(stub);
+        });
+        start();
+    };
+    let name = serde_json::from_str::<Value>(CLI_EXAMPLE).unwrap()["cli"]["name"].clone();
+    let in_cli = e.p(&format!("home/.var/cli/{}/.tool.json", name.as_str().unwrap()));
+    cli(json!([{ "src": "~/settings.json", "dest": "~/.tool.json", "mode": "rw" }]));
+    let mode = |p: &str| std::fs::metadata(p).map(|m| m.permissions().mode() & 0o7777).ok();
+    assert_eq!(mode(&in_cli), Some(0o600), "{}", in_cli);
+    cli(json!([]));
+    assert!(std::fs::symlink_metadata(&in_cli).is_err(), "{} is still there", in_cli);
+
+    let in_app = e.p(&format!("home/.var/app/{}/config/tool.json", APP));
+    let dest = format!("~/.var/app/{}/config/tool.json", APP);
+    app(json!([{ "src": e.p("home/settings.json"), "dest": dest, "mode": "ro" }]));
+    assert_eq!(mode(&in_app), Some(0o600), "{}", in_app);
+    app(json!([]));
+    assert!(std::fs::symlink_metadata(&in_app).is_err(), "{} is still there", in_app);
+}
+
 /// allowNixDaemon (docs/cli-sandbox.md 5.9): with the untrusted proxy in
 /// the profile the sandbox's daemon socket directory is the proxy's (in
 /// the instance's private directory), never the host's; without it, the
@@ -2868,6 +2937,87 @@ fn nix_daemon_socket_is_the_proxy_s_when_there_is_one() {
         }
         assert_eq!(v["env"]["NIX_REMOTE"], json!("daemon"), "proxy {}", proxy);
     }
+}
+
+/// allowNixDaemon sets NIX_PATH (docs/cli-sandbox.md 5.9), so that
+/// `nix-shell -p` finds nixpkgs: from the host's value without what names a
+/// private path. The user's own `env` and `envPassthrough` win, and a
+/// sandbox without the daemon gets nothing. No value adds a mount.
+#[test]
+fn nix_daemon_sets_the_search_path() {
+    let Some(e) = Env::new("nixpath") else { return };
+    let proj = format!("{}/proj", e.home());
+    std::fs::create_dir_all(&proj).unwrap();
+    let store = e.s.a.clone();
+    symlink(&store, e.p("home/channel")).unwrap();
+    let run = |host: Option<&str>, daemon: bool, f: &dyn Fn(&mut Value)| -> (Value, Vec<String>) {
+        e.cli_profile(|v| {
+            v["cli"]["nixStore"] = json!("all");
+            v["cli"]["nixDaemon"] = json!(daemon);
+            if daemon {
+                v["cli"]["nixDaemonTrust"] = json!("inherit");
+            }
+            f(v);
+        });
+        let prof = e.p("profile.json");
+        let mut c = e.cmd(&["--profile", &prof, "--print-bwrap-args=json"]);
+        if let Some(h) = host {
+            c.env("NIX_PATH", h);
+        }
+        let o = c.current_dir(&proj).output().unwrap();
+        assert!(o.status.success(), "{:?}: {}", host, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let mounts = v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        (v["env"]["NIX_PATH"].clone(), mounts)
+    };
+    let plain = |_: &mut Value| {};
+    let flake = json!("nixpkgs=flake:nixpkgs");
+    assert_eq!(run(Some("nixpkgs=flake:nixpkgs"), true, &plain).0, flake);
+    // a channel's link in the home directory: the store path it leads to
+    let chan = format!("nixpkgs={}", e.p("home/channel"));
+    assert_eq!(run(Some(&chan), true, &plain).0, json!(format!("nixpkgs={}", store)));
+    // private paths and URLs stay out, and mount nothing
+    let private = format!("nixpkgs={}:x=https://example.org/x?key=1", e.p("home/Documents"));
+    let (got, args) = run(Some(&private), true, &plain);
+    assert_eq!(got, flake);
+    assert!(
+        !args
+            .iter()
+            .any(|a| a.contains("Documents") || a.contains("example.org")),
+        "{:?}",
+        args
+    );
+    // nor does the debug line show a part of a URL, which can hold a token
+    run(None, true, &plain); // writes the profile
+    let prof = e.p("profile.json");
+    let mut c = e.cmd(&["--profile", &prof, "--print-bwrap-args=json"]);
+    // pragma: allowlist nextline secret
+    c.env(
+        "NIX_PATH",
+        "nixpkgs=https://user:SECRETTOKEN@example.org/x.tar.gz?key=1",
+    );
+    let o = c.env("FLATNIX_DEBUG", "1").current_dir(&proj).output().unwrap();
+    let err = stderr(&o);
+    let line = err
+        .lines()
+        .find(|l| l.contains("left out of NIX_PATH"))
+        .expect("a debug line");
+    assert!(line.ends_with(": nixpkgs, 1 without a name"), "{}", line);
+    assert!(!err.contains("SECRETTOKEN") && !err.contains("example.org"), "{}", err);
+    assert_eq!(run(Some(""), true, &plain).0, json!(""));
+    // the user's choice wins
+    for (value, want) in [(json!("x=/y"), json!("x=/y")), (Value::Null, Value::Null)] {
+        let set = |v: &mut Value| v["permissions"]["environment"] = json!({ "NIX_PATH": value.clone() });
+        assert_eq!(run(Some(&chan), true, &set).0, want);
+    }
+    let pass = |v: &mut Value| v["options"]["extraEnvPassthrough"] = json!(["NIX_PATH"]);
+    assert_eq!(run(Some(&private), true, &pass).0, json!(private));
+    assert_eq!(run(Some(&chan), false, &plain).0, Value::Null);
 }
 
 const FLATPAK_PORTAL: &str = "org.freedesktop.portal.Flatpak";

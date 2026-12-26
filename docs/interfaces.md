@@ -58,6 +58,7 @@ modules/wrap.nix                  wrap function and warning helpers, shared
 modules/spawn.nix                 Spawn wiring: config JSON, flatnix-spawn program, portal unit and D-Bus file
 modules/flatpak-shim.nix          the `flatpak` shim, shared
 modules/app-index.nix  app-index.py   the app index (app ID -> profile) for the shim and flatnix-migrate
+                                  and the list of apps that a launcher fetches, for flatnix-migrate
 modules/cli.nix                   security.flatnix.cli.* (CLI sandboxes), shared
 modules/nixos.nix                 NixOS module
 modules/home-manager.nix          Home Manager module
@@ -271,6 +272,10 @@ Elsewhere:
   shown
 - `$XDG_RUNTIME_DIR/.flatnix/x11tcp/`, which records the warnings about X
   servers on TCP that CLI sandboxes showed in this session
+
+`$XDG_STATE_HOME/flatnix/mount-points/<appId>` (0600) records the empty mount
+points the launcher created in the app's own directory, so that a later launch
+can remove them ([cli-sandbox.md §9.4](cli-sandbox.md#94-mount-points-on-the-host)).
 
 `flatnix cves`, when turned on and run, has vulnix keep its cache in
 `realpath($XDG_RUNTIME_DIR)/.flatnix/vulnix/` (0700, docs/cves.md).

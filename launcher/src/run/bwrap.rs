@@ -66,6 +66,47 @@ pub struct Bwrap {
     sync_added: bool,
 }
 
+/// The source of a `MountArg`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MountSrc<'a> {
+    Path(&'a str),
+    Fd(RawFd),
+    /// Content that bwrap writes to a file.
+    Data,
+    /// No source on the host: a tmpfs, `/proc`, a remount, a link.
+    None,
+}
+
+/// A mount or link of the command line (`Bwrap::mount_args`), with what
+/// bwrap itself makes too, unlike `Mount`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MountArg<'a> {
+    pub opt: &'a str,
+    pub src: MountSrc<'a>,
+    pub dest: &'a str,
+}
+
+/// How many operands a bwrap option takes, or None for an unknown one.
+fn operands(opt: &str) -> Option<usize> {
+    Some(match opt {
+        "--clearenv"
+        | "--new-session"
+        | "--die-with-parent"
+        | "--as-pid-1"
+        | "--disable-userns"
+        | "--assert-userns-disabled"
+        | "--share-net" => 0,
+        o if o.starts_with("--unshare-") => 0,
+        "--tmpfs" | "--proc" | "--dev" | "--mqueue" | "--dir" | "--remount-ro" | "--perms" | "--size" | "--chdir"
+        | "--unsetenv" | "--lock-file" | "--sync-fd" | "--userns" | "--userns2" | "--pidns" | "--seccomp"
+        | "--add-seccomp-fd" | "--block-fd" | "--userns-block-fd" | "--info-fd" | "--json-status-fd" | "--hostname"
+        | "--uid" | "--gid" | "--argv0" => 1,
+        "--bind" | "--bind-try" | "--ro-bind" | "--ro-bind-try" | "--dev-bind" | "--dev-bind-try" | "--bind-fd"
+        | "--ro-bind-fd" | "--bind-data" | "--ro-bind-data" | "--file" | "--symlink" | "--setenv" | "--chmod" => 2,
+        _ => return None,
+    })
+}
+
 /// Result of finalizing: argv for execve and the fds that must survive it.
 pub struct Finished {
     pub argv: Vec<String>,
@@ -280,6 +321,44 @@ impl Bwrap {
             self.args.push(Arg::S(k));
             self.args.push(Arg::S(v));
         }
+    }
+
+    /// The mounts and links of the command line, in order. It ends at an option that
+    /// `operands` does not know, which a debug build does not accept.
+    pub fn mount_args(&self) -> Vec<MountArg<'_>> {
+        let text = |i: usize| match self.args.get(i) {
+            Some(Arg::S(s)) => s.as_str(),
+            _ => "",
+        };
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.args.len() {
+            let opt = text(i);
+            let Some(n) = operands(opt) else {
+                debug_assert!(false, "unknown bwrap option {:?}", opt);
+                crate::debug(&format!("unknown bwrap option {:?}", opt));
+                break;
+            };
+            let src = match (opt, self.args.get(i + 1)) {
+                ("--tmpfs" | "--proc" | "--dev" | "--mqueue" | "--remount-ro" | "--symlink", _) => Some(MountSrc::None),
+                ("--bind-data" | "--ro-bind-data", _) => Some(MountSrc::Data),
+                ("--bind-fd" | "--ro-bind-fd", Some(Arg::Fd(f))) => match &self.fds[*f].src {
+                    FdSource::Owned(fd) => Some(MountSrc::Fd(fd.as_raw_fd())),
+                    _ => Some(MountSrc::None),
+                },
+                (o, Some(Arg::S(s))) if o.contains("bind") => Some(MountSrc::Path(s)),
+                _ => None,
+            };
+            if let Some(src) = src {
+                out.push(MountArg {
+                    opt,
+                    src,
+                    dest: text(i + n),
+                });
+            }
+            i += n + 1;
+        }
+        out
     }
 
     /// Render the arguments with `{fd:<role>}` placeholders.
