@@ -2231,6 +2231,29 @@ fn a_directory_above_a_hidden_one_is_mounted_as_it_was_checked() {
     }
 }
 
+/// Every directory above a hidden one is opened before it is mounted over
+/// itself. The app does not start if one cannot be opened: it could move that
+/// one away. Here the launch may not open as many files as there are
+/// directories.
+#[test]
+fn a_directory_above_a_hidden_one_that_cannot_be_opened_refuses_the_start() {
+    let Some(e) = Env::new("pin-fails") else { return };
+    let own = e.p(&format!("home/.var/app/{}", APP));
+    let deep = format!("{}/data{}", own, "/s".repeat(200));
+    std::fs::create_dir_all(&deep).unwrap();
+    symlink(&deep, e.p("home/.local/share/flatpak")).unwrap();
+    let o = launch(&e, &[], &|_| {});
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let mut c = e.cmd(&["--profile", &e.p("profile.json")]);
+    limit_files(&mut c, 128, true);
+    refused(
+        &c.output().unwrap(),
+        125,
+        "This app could move a directory that flatnix hides",
+        "",
+    );
+}
+
 /// The real bwrap for a launch that starts the app, whose closure the profile
 /// gets.
 fn real_bwrap(e: &Env) -> Option<String> {
@@ -3656,14 +3679,32 @@ fn cli_binds_through_project_links_are_refused() {
     assert!(o.status.success(), "{}", stderr(&o));
 }
 
+/// `c` starts with a limit of `n` open files. `hard`: it cannot raise it.
+fn limit_files(c: &mut Command, n: libc::rlim_t, hard: bool) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        c.pre_exec(move || {
+            let mut l: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut l);
+            l.rlim_cur = n;
+            if hard {
+                l.rlim_max = n;
+            }
+            match libc::setrlimit(libc::RLIMIT_NOFILE, &l) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    };
+}
+
 /// Each protected path is an open file until bwrap has mounted it. A launch
 /// can need more of them than the soft limit allows. bwrap, and so the app,
 /// still gets the limit that the launch was started with, and numbers below
 /// it for its own files.
 #[test]
 fn many_protected_paths_leave_the_app_its_file_limit() {
-    use std::os::unix::process::CommandExt;
-    const LIMIT: libc::rlim_t = 128;
     let Some(e) = Env::new("file-limit") else { return };
     for i in 0..30 {
         e.put(&format!("home/src/r{}/.git/config", i), "[core]\n");
@@ -3686,18 +3727,7 @@ fn many_protected_paths_leave_the_app_its_file_limit() {
     });
     let mut c = e.cmd(&["--profile", &e.p("profile.json")]);
     c.current_dir(e.p("home/src"));
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        c.pre_exec(|| {
-            let mut l: libc::rlimit = std::mem::zeroed();
-            libc::getrlimit(libc::RLIMIT_NOFILE, &mut l);
-            l.rlim_cur = LIMIT;
-            match libc::setrlimit(libc::RLIMIT_NOFILE, &l) {
-                0 => Ok(()),
-                _ => Err(std::io::Error::last_os_error()),
-            }
-        })
-    };
+    limit_files(&mut c, 128, false);
     let o = c.output().unwrap();
     assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
     let limits = String::from_utf8_lossy(&o.stdout).into_owned();

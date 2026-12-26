@@ -1245,6 +1245,7 @@ fields of each entry.
   `a_link_into_fonts_icons_or_themes_is_hidden`,
   `a_directory_above_a_hidden_one_is_mounted_as_it_was_checked`,
   `a_link_that_appears_above_a_hidden_directory_is_not_followed`,
+  `a_directory_above_a_hidden_one_that_cannot_be_opened_refuses_the_start`,
   `an_app_with_the_whole_home_keeps_its_data`,
   `what_an_app_with_the_whole_home_saves_is_there_at_the_next_start`,
   `a_grant_through_a_link_is_checked_where_it_is_shared`,
