@@ -424,16 +424,22 @@ pub fn project_read_only(
                 }
                 Ok(st) if util::is_type(&st, libc::S_IFLNK) => {
                     // protectHostExecuted: the link may be one a sandboxed
-                    // tool planted, so the way out is never to drop the
-                    // protection
-                    let (opt, what) = if optional {
+                    // tool planted, so the message asks to look first, and
+                    // only then says how to drop the protection
+                    let (opt, advice) = if optional {
+                        let through = through_link(if_present, &key);
                         (
                             "protectHostExecuted",
-                            "a tool run in this project (possibly a sandboxed one) may have \
-                             planted it: check where it points, and remove it",
+                            format!(
+                                "A tool run in this project (possibly a sandboxed one) may have planted \
+                                 it: check where it points, and remove it. If you made the link, drop {} \
+                                 from protectHostExecuted (docs/cli-sandbox.md, \"Files your host runs by \
+                                 itself\", shows how)",
+                                through.iter().map(|o| shown(o.as_ref())).collect::<Vec<_>>().join(", ")
+                            ),
                         )
                     } else {
-                        (what, "remove the link, or the entry")
+                        (what, "Remove the link, or the entry".to_string())
                     };
                     return Err(format!(
                         "{} {}: {} is a symbolic link. Refusing to start (the path could not be \
@@ -441,7 +447,7 @@ pub fn project_read_only(
                         opt,
                         shown(e.as_ref()),
                         shown(p.as_ref()),
-                        what
+                        advice
                     ));
                 }
                 Ok(st) if util::is_type(&st, libc::S_IFDIR) && i + 1 < comps.len() => 0,
@@ -494,6 +500,27 @@ pub fn project_read_only(
         .map(|m| m.join("/"))
         .collect();
     Ok(ReadOnly { mounts: out, missing })
+}
+
+/// The entries of `if_present` that lead through the link at `link` (its
+/// components), by their names in the option: an entry of a directory below
+/// the root (`below_root`) without that directory.
+fn through_link(if_present: &[String], link: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in if_present {
+        let mut comps = e.split('/').filter(|c| !c.is_empty());
+        if !link.iter().all(|l| comps.next() == Some(l)) {
+            continue;
+        }
+        let own = match e.split_once('/') {
+            Some((_, o)) if if_present.iter().any(|i| i == o) => o,
+            _ => e,
+        };
+        if !out.iter().any(|o| o == own) {
+            out.push(own.to_string());
+        }
+    }
+    out
 }
 
 /// What `project_read_only` binds, and what of its `if_present` list it
@@ -1208,6 +1235,13 @@ fn split_nix_path(v: &str) -> Vec<&str> {
     out
 }
 
+/// Whether `s` is a name, and not a path (`.`, `..`) or a part of a URL.
+fn is_plain_name(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// `NIX_PATH` for a sandbox with `nixDaemon` (docs/cli-sandbox.md 5.9), from
 /// the host's value `host`, and the entries of it that were left out. Kept
 /// are the entries that work inside and tell the tool nothing new:
@@ -1240,12 +1274,6 @@ pub fn nix_path(
     if host.is_empty() {
         return (Some(String::new()), vec![]);
     }
-    // a name, not a path (`.`, `..`)
-    let word = |s: &str| {
-        s.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    };
     let (mut kept, mut dropped) = (Vec::new(), Vec::new());
     for e in split_nix_path(host) {
         let (name, value) = e.split_once('=').map_or(("", e), |(n, v)| (n, v));
@@ -1253,11 +1281,12 @@ pub fn nix_path(
             realpath(value).filter(|r| util::store_root(r).is_some() && !r.contains([':', '=']))
         } else if let Some(id) = value.strip_prefix("flake:") {
             let mut parts = id.splitn(2, '/');
-            (parts.next().is_some_and(word) && parts.next().map_or(true, word)).then(|| value.to_string())
+            (parts.next().is_some_and(is_plain_name) && parts.next().map_or(true, is_plain_name))
+                .then(|| value.to_string())
         } else {
             value
                 .strip_prefix("channel:")
-                .is_some_and(word)
+                .is_some_and(is_plain_name)
                 .then(|| value.to_string())
         };
         match inside {
@@ -1270,6 +1299,27 @@ pub fn nix_path(
         kept.push(NIX_PATH_DEFAULT.into());
     }
     (Some(kept.join(":")), dropped)
+}
+
+/// The entries that `nix_path` left out, as a message may name them: a plain
+/// name, or only their number. Nix splits a URL at its colons, so what
+/// follows one can be the rest of it, and `TOKEN=` looks like a name.
+pub fn nix_path_names(dropped: &[String]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    let (mut unnamed, mut after_url) = (0, false);
+    for e in dropped {
+        let (name, value) = e.split_once('=').unwrap_or(("", e));
+        if is_plain_name(name) && !after_url {
+            names.push(name.to_string());
+        } else {
+            unnamed += 1;
+        }
+        after_url |= !value.starts_with(['/', '.']);
+    }
+    if unnamed > 0 {
+        names.push(format!("{} without a name", unnamed));
+    }
+    names.join(", ")
 }
 
 /// Whether one of the host's Nix configuration files `files` sets
@@ -1822,19 +1872,40 @@ mod tests {
                 r
             );
             // also when only protected if present: a link exists. The
-            // tool may have planted it, so the message never suggests
-            // dropping the protection
-            let r = project_read_only(&d, &[], &e(&[bad]), "projectReadOnly");
+            // tool may have planted it, so that comes first, then how to
+            // drop the entry
+            let m = project_read_only(&d, &[], &e(&[bad]), "projectReadOnly").unwrap_err();
+            let link = format!("{}/{} is a symbolic link", d, bad.split('/').next().unwrap());
+            for want in [link.as_str(), "protectHostExecuted", "planted", "remove it"] {
+                assert!(m.contains(want), "{}: {} {}", bad, want, m);
+            }
             assert!(
-                r.as_ref().is_err_and(|e| e.contains("symbolic link")
-                    && e.contains("protectHostExecuted")
-                    && e.contains("planted")
-                    && !e.contains("the entry")),
-                "{} {:?}",
-                bad,
-                r
+                m.contains(&format!("If you made the link, drop {} from protectHostExecuted", bad)),
+                "{}",
+                m
             );
         }
+        // every entry that the link is on the way to, by its name in the
+        // option: at the root, and in a directory below it
+        let own = e(&["inner/config", "inner/hooks", "other"]);
+        let m = project_read_only(&d, &[], &own, "projectReadOnly").unwrap_err();
+        assert!(m.contains(&format!("{}/inner is a symbolic link", d)), "{}", m);
+        assert!(
+            m.contains("drop inner/config, inner/hooks from protectHostExecuted"),
+            "{}",
+            m
+        );
+        std::fs::remove_file(format!("{}/inner", d)).unwrap();
+        std::fs::create_dir(format!("{}/sub", d)).unwrap();
+        std::os::unix::fs::symlink("elsewhere", format!("{}/sub/inner", d)).unwrap();
+        let both = [own.clone(), own.iter().map(|o| format!("sub/{}", o)).collect()].concat();
+        let m = project_read_only(&d, &[], &both, "projectReadOnly").unwrap_err();
+        assert!(m.contains(&format!("{}/sub/inner is a symbolic link", d)), "{}", m);
+        assert!(
+            m.contains("drop inner/config, inner/hooks from protectHostExecuted"),
+            "{}",
+            m
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2220,6 +2291,22 @@ mod tests {
                 n
             );
         }
+    }
+
+    /// A listed directory that the tool makes in one that was there.
+    #[test]
+    fn session_watch_new_directory() {
+        let d = tmp("watchdir");
+        std::fs::create_dir_all(format!("{}/tool/hooks", d)).unwrap();
+        let list: Vec<String> = ["tool/hooks", "tool/skills"].map(String::from).to_vec();
+        let r = project_read_only(&d, &[], &list, "projectReadOnly").unwrap();
+        let w = watch(&d, &list, r.missing);
+        assert_eq!(w.notices(), Vec::<String>::new());
+        std::fs::create_dir_all(format!("{}/tool/skills/new", d)).unwrap();
+        let n = w.notices();
+        assert_eq!(n.len(), 1, "{:?}", n);
+        assert!(n[0].contains("tool/skills appeared in"), "{:?}", n);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Paths of protectHostExecuted that were missing at launch and appear
@@ -2907,6 +2994,38 @@ mod tests {
             nix_path(None, false, &|_| None).0.as_deref(),
             Some("nixpkgs=flake:nixpkgs")
         );
+    }
+
+    /// What was left out of NIX_PATH, as the debug line names it: a URL can
+    /// hold a token, and Nix splits it at its colons.
+    #[test]
+    fn nix_path_names_hold_no_part_of_a_url() {
+        for (v, want) in [
+            // pragma: allowlist nextline secret
+            (
+                "nixpkgs=https://user:SECRETTOKEN@example.org/x.tar.gz?key=1",
+                "nixpkgs, 1 without a name",
+            ),
+            // pragma: allowlist nextline secret
+            ("https://user:SECRETTOKEN=@example.org/x", "2 without a name"),
+            // pragma: allowlist nextline secret
+            (
+                "a=/x:b=https://user:SECRETTOKEN=@example.org/x:c=/y",
+                "a, b, 2 without a name",
+            ),
+            // pragma: allowlist nextline secret
+            ("a=git+https://user:SECRETTOKEN=@example.org/x", "a, 2 without a name"),
+            (
+                "/home/u/private:my-nixpkgs_2.x=/home/u/x",
+                "my-nixpkgs_2.x, 1 without a name",
+            ),
+            ("/home/u/a=b:..=/x", "2 without a name"),
+        ] {
+            let (_, dropped) = nix_path(Some(v), false, &|_| None);
+            let got = nix_path_names(&dropped);
+            assert_eq!(got, want, "{}", v);
+            assert!(!got.contains("SECRET"), "{}", got);
+        }
     }
 
     #[test]

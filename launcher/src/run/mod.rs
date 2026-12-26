@@ -3894,6 +3894,9 @@ fn prepare_full(
             for (real, dest) in &files {
                 bw.add(&["--ro-bind", real, dest]);
             }
+            for w in etcfiles::nix_config_warnings(&conf, "/", &util::may_read) {
+                crate::warn(&format!("allowNixDaemon: {}", w));
+            }
             if !conf.left.is_empty() {
                 let left: Vec<&str> = conf.left.iter().map(|(p, _)| p.as_str()).collect();
                 crate::debug(&format!(
@@ -3915,14 +3918,9 @@ fn prepare_full(
                     bw.set_env("NIX_PATH", &v);
                 }
                 if !dropped.is_empty() {
-                    // by name: a URL can hold a token
-                    let names: Vec<&str> = dropped
-                        .iter()
-                        .map(|e| e.split_once('=').map_or("(no name)", |(n, _)| n))
-                        .collect();
                     crate::debug(&format!(
                         "allowNixDaemon: left out of NIX_PATH (not in the store or the flake registry): {}",
-                        names.join(" ")
+                        cli::nix_path_names(&dropped)
                     ));
                 }
             }

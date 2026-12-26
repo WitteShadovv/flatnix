@@ -144,12 +144,12 @@ impl Found {
     }
 }
 
-/// Whether every user can read the real path `real`: the mode of the file
-/// or directory, and of every directory above it (from `below` on, as in
-/// `Trust`). The store is for everyone.
-fn for_everyone(real: &str, below: &str) -> bool {
+/// What keeps some users from reading the real path `real`: a directory
+/// above it (from `below` on, as in `Trust`), or else the file or directory
+/// itself. None: every user can read it. The store is for everyone.
+fn closed_at<'a>(real: &'a str, below: &str) -> Option<&'a str> {
     if util::store_root(real).is_some() {
-        return true;
+        return None;
     }
     let mode = |p: &str| util::stat(p).map(|st| (st.st_mode, util::is_type(&st, libc::S_IFDIR)));
     let search = |p: &str| mode(p).is_some_and(|(m, _)| m & libc::S_IXOTH != 0);
@@ -158,16 +158,23 @@ fn for_everyone(real: &str, below: &str) -> bool {
         .skip(1)
         .map(|(i, _)| &real[..i])
         .filter(|d| util::has_path_prefix(d, below))
-        .all(search);
-    above
-        && mode(real).is_some_and(|(m, dir)| {
+        .find(|d| !search(d));
+    above.or_else(|| {
+        let open = mode(real).is_some_and(|(m, dir)| {
             let want = if dir {
                 libc::S_IROTH | libc::S_IXOTH
             } else {
                 libc::S_IROTH
             };
             m & want == want
-        })
+        });
+        (!open).then_some(real)
+    })
+}
+
+/// Whether every user can read the real path `real` (`closed_at`).
+fn for_everyone(real: &str, below: &str) -> bool {
+    closed_at(real, below).is_none()
 }
 
 /// The files directly in `/etc/nix` (`dir`) for `nixDaemon`: without the
@@ -191,6 +198,34 @@ pub fn nix_config(dir: &str, below: &str) -> Found {
         }
     }
     w.found
+}
+
+/// What of `nix_config` the user should know: a file that `may_read` allows
+/// them on the host and that is left out all the same. `nix.conf` always, any
+/// other only if a directory above closes it. One whose own mode keeps others
+/// out is how credentials are kept.
+pub fn nix_config_warnings(found: &Found, below: &str, may_read: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let private = found
+        .left
+        .iter()
+        .filter(|(p, why)| *why == Left::Private && may_read(p));
+    private
+        .filter_map(|(p, _)| {
+            let real = util::realpath(p)?;
+            let at = closed_at(&real, below)?;
+            if at == real && util::basename(p) != "nix.conf" {
+                return None;
+            }
+            Some(format!(
+                "{} is left out of the sandbox: not every user can read it ({} has mode {:o}). Nix runs \
+                 there without it. Keep the file where every user can read it, or give the tool its \
+                 settings with env.NIX_CONFIG",
+                p,
+                at,
+                util::stat(at)?.st_mode & 0o7777
+            ))
+        })
+        .collect()
 }
 
 /// The mounts for the read-only bind of `src` (a path as the user wrote it)
@@ -358,6 +393,48 @@ mod tests {
         let uid = unsafe { libc::geteuid() };
         let trust = Trust { uid, below: d.clone() };
         (Tmp(d), trust)
+    }
+
+    /// `/etc/nix/nix.conf` as a link into a home directory of mode 0700: the
+    /// tool does not get it, and the user is told.
+    #[test]
+    fn nix_config_left_out_is_named() {
+        let (t, tr) = etc("nixleft");
+        let d = &t.0;
+        let dir = format!("{}/etc/nix", d);
+        let home = format!("{}/home", d);
+        mkdir(&dir, 0o755);
+        mkdir(&home, 0o700);
+        put(&format!("{}/nix.conf", home), 0o644);
+        put(&format!("{}/registry.json", home), 0o644);
+        put(&format!("{}/netrc", home), 0o600);
+        for f in ["nix.conf", "registry.json", "netrc"] {
+            symlink(format!("{}/{}", home, f), format!("{}/{}", dir, f)).unwrap();
+        }
+        symlink("/nonexistent", format!("{}/dangling", dir)).unwrap();
+        let found = nix_config(&dir, &tr.below);
+        assert_eq!(found.files(), vec![]);
+        let w = nix_config_warnings(&found, &tr.below, &|_| true);
+        assert_eq!(w.len(), 2, "{:?}", w);
+        for (w, f) in w.iter().zip(["nix.conf", "registry.json"]) {
+            assert!(w.contains(&format!("{}/{} ", dir, f)), "{}", w);
+            assert!(w.contains(&format!("{} has mode 700", home)), "{}", w);
+        }
+        // what the user cannot read either is no news
+        assert_eq!(nix_config_warnings(&found, &tr.below, &|_| false), Vec::<String>::new());
+
+        // nix.conf also if its own mode keeps others out, another file not:
+        // that is how credentials are kept
+        set(&home, 0o755);
+        set(&format!("{}/nix.conf", home), 0o640);
+        let found = nix_config(&dir, &tr.below);
+        assert_eq!(found.files().len(), 1, "{:?}", found);
+        let w = nix_config_warnings(&found, &tr.below, &|_| true);
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains(&format!("{}/nix.conf has mode 640", home)), "{}", w[0]);
+        set(&format!("{}/nix.conf", home), 0o644);
+        let found = nix_config(&dir, &tr.below);
+        assert_eq!(nix_config_warnings(&found, &tr.below, &|_| true), Vec::<String>::new());
     }
 
     #[test]

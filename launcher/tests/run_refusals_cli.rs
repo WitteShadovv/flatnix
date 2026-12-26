@@ -2992,6 +2992,23 @@ fn nix_daemon_sets_the_search_path() {
         "{:?}",
         args
     );
+    // nor does the debug line show a part of a URL, which can hold a token
+    run(None, true, &plain); // writes the profile
+    let prof = e.p("profile.json");
+    let mut c = e.cmd(&["--profile", &prof, "--print-bwrap-args=json"]);
+    // pragma: allowlist nextline secret
+    c.env(
+        "NIX_PATH",
+        "nixpkgs=https://user:SECRETTOKEN@example.org/x.tar.gz?key=1",
+    );
+    let o = c.env("FLATNIX_DEBUG", "1").current_dir(&proj).output().unwrap();
+    let err = stderr(&o);
+    let line = err
+        .lines()
+        .find(|l| l.contains("left out of NIX_PATH"))
+        .expect("a debug line");
+    assert!(line.ends_with(": nixpkgs, 1 without a name"), "{}", line);
+    assert!(!err.contains("SECRETTOKEN") && !err.contains("example.org"), "{}", err);
     assert_eq!(run(Some(""), true, &plain).0, json!(""));
     // the user's choice wins
     for (value, want) in [(json!("x=/y"), json!("x=/y")), (Value::Null, Value::Null)] {
