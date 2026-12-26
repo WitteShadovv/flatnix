@@ -472,7 +472,18 @@ let
     lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
   );
 
-  unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) (candidates ++ hmCandidates);
+  appKeys = glue.unmatchedAppKeys {
+    keys = builtins.attrNames cfg.apps;
+    candidates = candidates ++ hmCandidates;
+    # a launcher in home.packages starts its app in a wrapper of that user's
+    # settings
+    wrapFns = [
+      glue.wrap
+    ]
+    ++ lib.concatMap (
+      u: lib.optional (u ? security.flatnix.wrapPackage) u.security.flatnix.wrapPackage
+    ) (lib.attrValues hmUsers);
+  };
   # NixOS `exclude` entries also apply to every Home Manager user.
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude (candidates ++ hmCandidates);
   excludedApps = glue.builtinExcludedApps candidates;
@@ -924,7 +935,7 @@ in
           They run UNSANDBOXED. Use the wrapper instead, e.g.
           "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>".
         ''
-        ++ lib.optional (unmatchedApps != [ ]) ''
+        ++ lib.optional (appKeys.unmatched != [ ]) ''
           security.flatnix: these `apps.<name>` entries match no installed package
           (keys without a dot are compared with `lib.getName` of each package)
           and have no effect:
@@ -934,11 +945,12 @@ in
               +
                 lib.optionalString (u.hints != [ ])
                   " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
-            ) unmatchedApps}
+            ) appKeys.unmatched}
           Use the package name shown in `system.build.flatnixReport`, or the app
           ID (e.g. "io.mpv.Mpv"). Entries for packages wrapped only through
           `security.flatnix.wrapPackage` also show up here.
         ''
+        ++ lib.optional (appKeys.launcherApps != [ ]) (glue.launcherAppsWarning appKeys.launcherApps)
         ++ lib.optional (unmatchedExcludes != [ ]) ''
           security.flatnix: these `exclude` entries match no installed package
           (they are compared with `lib.getName` of each package) and have no

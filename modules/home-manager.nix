@@ -145,7 +145,10 @@ let
   # Diagnostics (warnings only, see wrap.nix). Only this module's own `apps`
   # keys are checked; the NixOS module checks its keys against every user.
   candidates = glue.unwrapped config.home.packages;
-  unmatchedApps = glue.unmatchedAppKeys (builtins.attrNames cfg.apps) candidates;
+  appKeys = glue.unmatchedAppKeys {
+    keys = builtins.attrNames cfg.apps;
+    inherit candidates;
+  };
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude candidates;
   excludedApps = glue.builtinExcludedApps candidates;
   selfOptOuts = glue.selfOptOuts candidates;
@@ -553,7 +556,7 @@ in
               They run UNSANDBOXED. Use the wrapper instead, e.g.
               "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>".
             ''
-            ++ lib.optional (unmatchedApps != [ ]) ''
+            ++ lib.optional (appKeys.unmatched != [ ]) ''
               security.flatnix: these `apps.<name>` entries match no package in
               `home.packages` (keys without a dot are compared with `lib.getName`)
               and have no effect:
@@ -563,9 +566,10 @@ in
                   +
                     lib.optionalString (u.hints != [ ])
                       " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
-                ) unmatchedApps}
+                ) appKeys.unmatched}
               Use the package name shown in `home.flatnixReport`, or the app ID.
             ''
+            ++ lib.optional (appKeys.launcherApps != [ ]) (glue.launcherAppsWarning appKeys.launcherApps)
             ++ lib.optional (unmatchedExcludes != [ ]) ''
               security.flatnix: these `exclude` entries match no package in
               `home.packages` (they are compared with `lib.getName`) and have no
