@@ -65,7 +65,7 @@ Manager `home.packages`. The bubblewrap sandbox works like the one from
   for Flathub's build and are applied to the nixpkgs one.
 * Wrapped apps without a Flathub match get the strict profile.
 
-Not every GUI application is wrapped. System and desktop components run
+Not every GUI application is wrapped. System components run
 unsandboxed. So do the built-in excludes (terminals, editors and IDEs, file
 managers and others) and anything installed or started outside those
 package lists. See
@@ -216,7 +216,7 @@ Every component keeps these security invariants, and tests check them:
 | I2 | xdg-dbus-proxy always runs inside its own `bwrap` that carries `/.flatpak-info` (Flatpak's `add_bwrap_wrapper` in `common/flatpak-run-dbus.c`). A bare host proxy would make the portal treat the app as a host app. |
 | I3 | `/.flatpak-info` is placed with `--perms 0600 --file FD` followed by `--ro-bind-data FD`, never with a bind of a host file. The app can never write to `$XDG_RUNTIME_DIR/.flatpak` or `$XDG_RUNTIME_DIR/.dbus-proxy`. |
 | I4 | `--unshare-user --disable-userns` whenever `bwrap` is not setuid, except for the user-namespace profiles below. A seccomp filter is always loaded, and a missing filter file is a hard error. There is never a writable bind on `/`. |
-| I5 | Only the store paths in the closure are mounted, never the whole `/nix/store`. The exception is a cli profile with `cli.nixStore = "all"`, where `/nix/store` is bound read-only as a whole (never `/nix/var` except the daemon socket directory with `cli.nixDaemon`). `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. The one mount onto store subpaths is FHS mode's read-only tmpfs over `<glibc>/etc` (§6.14). |
+| I5 | Only the store paths in the app's closure and the ones behind the host paths it gets are mounted, never the whole `/nix/store`. Such host paths are drivers, fonts, icons, theme plugins, locales, the entries of `/etc/alsa` and store paths that its grants lead to. The exception is a cli profile with `cli.nixStore = "all"`, where `/nix/store` is bound read-only as a whole (never `/nix/var` except the daemon socket directory with `cli.nixDaemon`). `/run/current-system/sw`, `/run/wrappers` and `/etc/static` are not exposed. The one mount onto store subpaths is FHS mode's read-only tmpfs over `<glibc>/etc` (§6.14). |
 | I6 | The `.ref` of the instance stays fcntl-locked for the whole life of the sandbox. The launcher holds the lock until it execs `bwrap`, and `bwrap` holds it from `--lock-file` on. |
 | I7 | The environment is built from an allowlist (§6.6). Host variables never pass through unless the allowlist names them. |
 | I8 | When the wrapper builder cannot classify something, the result is "sandboxed with the strict profile" or "passthrough with a recorded reason". A wrapper must never run an app unsandboxed while claiming that it sandboxes it. |
@@ -261,7 +261,7 @@ read-only project paths and an environment allowlist.
 
 | path | component | language |
 |---|---|---|
-| `launcher/` | `flatnix-run` (runtime launcher) and `flatnix-profile-tool` (debug: the Rust finish-args parser and a semantic profile check). One Cargo package, crate `flatnix`, with the library module `context` (a port of flatpak-context.c). | Rust |
+| `launcher/` | `flatnix-run` (runtime launcher), `flatnix-spawn`, `flatpak-shim`, `flatnix`, `flatnix-permissions-diff` and `flatnix-profile-tool` (debug: the Rust finish-args parser and a semantic profile check). One Cargo package, crate `flatnix`, with the library module `context` (a port of flatpak-context.c). | Rust |
 | `launcher/profile.schema.json` | JSON Schema of the profile | JSON |
 | `lib/` | `wrapPackage` and related functions (Nix), curated data in `lib/data/*.json`, and the wrapper builder `flatnix-mkprofile` in `lib/mkprofile/` | Nix, Python (standard library only) |
 | `modules/nixos.nix` | NixOS module `security.flatnix` | Nix |
@@ -386,8 +386,10 @@ creates profiles. After it, a separate program checks the finished wrapper
 ([security-core.md 3.10](security-core.md#310-the-check-of-a-finished-wrapper)). Its subcommands (interfaces.md §3) are:
 
 * `wrap` does everything for one wrapper.
+* `wrap-cli` builds the wrapper of a CLI sandbox.
 * `classify` prints only the verdict, as JSON.
-* `report` prints the report.
+* `report` prints the report. `cli-report` prints the one for CLI sandboxes.
+* `fhs-launchers` writes the launchers of a `buildFHSEnv` package.
 * `parse-finish-args` validates override strings.
 * `check-profile` validates the schema and the semantics.
 
@@ -396,8 +398,8 @@ and a stricter `check-profile` through the Rust code, for cross-checking.
 
 ### 4.3 `lib/` (`wrapPackage`)
 
-`lib/default.nix` returns `wrapPackage`, `wrapPackages`, `mkWrapFn`,
-`mkProfile`, `resolveAppId`, `parseFinishArgs`, `report`,
+`lib/default.nix` returns, among others, `wrapPackage`, `wrapPackages`,
+`mkWrapFn`, `mkProfile`, `resolveAppId`, `parseFinishArgs`, `report`,
 `reportWithSections`, `builtinExcludes`, `defaultChromiumSandbox` and
 `strictContext`, the CLI sandbox functions `wrapCli` and `mkCliShell`
 ([cli-sandbox.md](cli-sandbox.md)), and the packages `mkprofile` and
@@ -459,21 +461,8 @@ to run them.
 The VM tests enable the module and start wrapped apps, under a headless
 compositor where the test needs a display. They run the probe and assert the
 invariants of §1. They check the argv of real launches, so there is no
-golden-argv suite. `tests/vm/README.md` describes each one. The VM tests are:
-
-`vm-basic`, `vm-sandbox` (alias `nixos-basic`), `vm-sandbox-dbus-daemon`,
-`vm-strict`, `vm-process`, `vm-wayland`, `vm-x11-policy`, `vm-landlock`,
-`vm-landlock-unavailable`, `vm-gpu`, `vm-sockets` (PipeWire and
-PulseAudio, X11 under Xwayland, the a11y bus), `vm-theming` and
-`vm-theming-qt` (host theming, §6.13, with screenshots),
-`vm-dbus-precedence-broker`, `vm-dbus-precedence-dbus-daemon`,
-`vm-electron`, `vm-electron-inner-sandbox`, `vm-zypak`, `vm-zypak-off`,
-`vm-userns`, `vm-compat`, `vm-compat-lib-disabled`,
-`vm-compat-lib-none`, `vm-spawn`, `vm-spawn-intercept`, `vm-fhs-env`,
-`vm-fhs-libs`, `vm-steam-fhs`, `vm-background`, `vm-background-flatpak`,
-`vm-cli`, `vm-cli-grants`, `vm-host-services` (cups, pcsc,
-`per-app-dev-shm`, the USB portal), `vm-xorg` (X11 on Xorg),
-`vm-home-manager-nixos` and `vm-home-manager-standalone`.
+golden-argv suite. `tests/vm/ci-groups.json` lists the VM tests and
+`tests/vm/README.md` describes them.
 
 The differential test is not a flake check, because it needs a real
 Flatpak. For each reference app, this command must report no
@@ -1361,8 +1350,9 @@ with `kept read-only`, so the report shows no `CHECK` for it
 For the other removed grants the reason starts with `host-escape grant`, or
 with `refused:` for the portal names above. The manifest lists the
 `host-escape` ones as `escapeGrantsDropped` and the tray names kept as
-`escapeTrayNamesKept`, and the report marks the group `CHECK`. Granting one
-again with `apps.<name>.permissions` restores Flatpak's behaviour for that app.
+`escapeTrayNamesKept`. The report marks the first with a `CHECK` and the
+second with a `NOTE`. Granting one again with `apps.<name>.permissions`
+restores Flatpak's behaviour for that app.
 
 *Trade-off.* These grants are dropped although the real Flathub app has
 them. A package can claim a Flathub identity by naming its binary after the
@@ -1768,10 +1758,11 @@ passthrough member's own files that start no sandboxed program.
 what `EXPORT_ALLOWLIST` names (`wrap.py`,
 [security-tradeoffs 6.8](security-tradeoffs/06-host-exposure.md#68-what-a-sandboxed-app-exports-to-the-host-an-allowlist)).
 These are the trees of the launch points above, where only the files flatnix
-rewrote stay, and the unit directories. Icons, metainfo and man pages are
-exported as they are. Every other file of the group there is removed, such as
-thumbnailers, toolkit settings, default-handler lists, portal preferences,
-GSettings schemas and translations.
+rewrote stay, and the unit directories. Icon images (PNG, SVG and XPM),
+metainfo and man pages are exported as they are. Icon themes' `index.theme`,
+cursors and caches are not. Every other file of the group there is removed,
+such as thumbnailers, toolkit settings, default-handler lists, portal
+preferences, GSettings schemas and translations.
 
 A final sweep covers small text files in `share/`, `etc/` and
 `lib/**/native-messaging-hosts`. It removes anything with an
@@ -2105,7 +2096,7 @@ derivation) and `passthru.args`, which `build-fhsenv-bubblewrap` sets. Other
 builders can set
 `passthru.flatnixFhs = { rootfs; runScript; multiArch; extraBwrapArgs; }`.
 The spec gets `fhsEnv = { rootfs, init, launchers, multiArch,
-extraBwrapArgs, extraPreBwrapCmds, privateTmp, triplet }`. `triplet` is the
+extraBwrapArgs, extraPreBwrapCmds, triplet }`. `triplet` is the
 host platform's `<cpu>-<kernel>-<abi>`. `rootfs`, `init` and `launchers` are
 added to `exportReferencesGraph`. With `fhs.enable = false` the spec says
 `disabled` and the builder passes the package through (reason
@@ -2185,13 +2176,14 @@ after the user's overrides, the manifest has `fhs.multiarchFilter = true` and
 the report says `CHECK`. `apps.<name>.permissions = [ "--disallow=multiarch" ]`
 removes it, and 32-bit programs then die of SIGSYS.
 
-The `CHECK` is not limited to FHS mode. Whenever the filter is on after every
+The report line is not limited to FHS mode. Whenever the filter is on after every
 layer, the group's `multiarch.from` lists the layers that granted it
 (`flathub:<id>`, `nix-overrides:<id>`, `nix-fhs:multiarch`,
 `apps.<name>.permissions`). A `--disallow=multiarch` drops the layers before
-it. The report names them in one `CHECK` per group (security-tradeoffs.md
-1.3). A Flathub entry's grant was written for Flathub's build. The nixpkgs
-build that receives it may be 64-bit only.
+it. The report names them in one line per group (security-tradeoffs.md 1.3).
+The line is a `CHECK` when a `nix-` layer granted it and a `NOTE` otherwise. A
+Flathub entry's grant was written for Flathub's build. The nixpkgs build that
+receives it may be 64-bit only.
 
 **The profile's `fhs` object** gains `rootfs`, `init`, `ldSoConf`,
 `glibcEtc`, `launcherInits` and `multiArch`. The manifest group gets
@@ -2254,10 +2246,11 @@ and the portal must agree on `XDG_RUNTIME_DIR`. On NixOS both are
 2. **Allocate.** The ID is `getrandom u32` as decimal. The launcher calls
    `mkdir(base/id, 0755)`, retries on `EEXIST` and fails on anything else. It
    creates `id/.ref` (O_CREAT, 0644, empty) and takes `F_SETLK F_RDLCK` on it,
-   held on an fd that is `O_CLOEXEC`. It releases the lock once `bwrap` has
-   exec'd (§6.12), because the forked child does not inherit fcntl locks.
-   `bwrap`'s `--lock-file` takes it again. The 3-second mtime grace in step 1
-   covers the gap, and Flatpak relies on it too. With numeric IDs, the
+   held on an fd that is `O_CLOEXEC`. The launcher keeps the lock until the
+   sandbox has exited (§6.12), like the per-app lock of item 7. `bwrap`'s
+   `--lock-file` takes a second read lock, but only after all mounts. On a
+   loaded machine that can be later than the 3-second mtime grace in step 1,
+   which Flatpak relies on. With numeric IDs, the
    portal, the Background portal, `flatpak ps` and Flatpak's GC cannot tell
    flatnix instances from Flatpak's.
 3. `id-private/` (0700) holds `run-environ` (0400, the caller's environ,
@@ -2359,7 +2352,11 @@ B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)
             (a directory), pkcs11 socket = <runtime dir>/.flatpak-helper/pkcs11-flatpak-<pid> (a socket),
             both lstat-checked, owned by the user, no symlinks; any other path in the reply is ignored
             with a warning (whoever owns the name must not choose host paths to mount)
-            else --ro-bind /etc/{resolv.conf,host.conf,hosts,gai.conf} (each if exists)
+            else --ro-bind /etc/{host.conf,hosts,gai.conf} (each if exists) and, after D,
+            [+] --ro-bind <base>/<id>-private/monitor /run/host/monitor --symlink /run/host/monitor/resolv.conf
+            /etc/resolv.conf: a copy the launcher updates while the sandbox runs (run/monitor.rs). A bind
+            of the file would stay on the old one when a network manager renames a new one over it.
+            With an extraBinds entry for /etc/resolv.conf it is a plain --ro-bind below that entry
 C  (ld.so.conf / ld.so.cache)                                                              [−] not needed with Nix RPATHs
 D  --ro-bind <base>/<id> /run/flatpak/.flatpak/<id> --lock-file /run/flatpak/.flatpak/<id>/.ref  [=]
    --perms 0600 --file <fd1> /.flatpak-info --ro-bind-data <fd2> /.flatpak-info             [=]
@@ -2853,7 +2850,7 @@ interface, or without an interface, matches no rule. The proxy answers
 under `org.freedesktop.portal.*` later gets the portal interfaces only.
 The broadcast rule is Flatpak's. With `options.dynamicLauncher` the call rule
 is Flatpak's too (`org.freedesktop.portal.*=*`). The report marks every app
-that opts in with a `CHECK`.
+that opts in with a `NOTE`. While the `flatpak` shim is off it is a `CHECK`.
 
 xdg-dbus-proxy lets every call through to a name the app may `talk` to
 (or `own`). It checks a call to a unique name against the rules of every
@@ -2953,25 +2950,20 @@ included, and their signals still arrive. The rest of the connection answers
   shell, or a plugin that registers a name in plasmashell or kwin, is not
   covered.
 
-494 apps in the vendored database have at least one such grant after §5.3's
-filter. None is a wildcard above a service. Clients of these services call
-the service's own objects, so they keep working. An app only loses the rest
+About 560 apps in the vendored database have at least one such grant after
+§5.3's filter. None is a wildcard above a service. Clients of these services
+call the service's own objects, so they keep working. An app only loses the rest
 of the desktop process's connection.
 
 | service | apps |
 |---|---|
-| `org.freedesktop.Notifications` | 392 |
-| `org.freedesktop.ScreenSaver` | 115 |
-| `org.gnome.Mutter.IdleMonitor` (or `.IdleMonitor.*`) | 30 |
-| `com.canonical.Unity` | 17 |
-| `org.gnome.keyring.SystemPrompter` | 10 |
-| `org.kde.kglobalaccel` | 9 |
-| `org.cinnamon.ScreenSaver` | 8 |
-| `org.gtk.Notifications` | 5 |
-| `org.kde.JobViewServer` | 4 |
-| `org.gnome.Mutter.DisplayConfig`, `org.gtk.MountOperationHandler`, `org.kde.kuiserver` | 3 each |
-| `org.kde.klipper`, `org.gnome.Mutter.ScreenCast` | 2 each |
-| `org.kde.keyboard` | 1 |
+| `org.freedesktop.Notifications` | about 390 |
+| `org.freedesktop.ScreenSaver` | about 115 |
+| `org.freedesktop.FileManager1` | about 95 |
+| `org.gnome.Mutter.IdleMonitor` (or `.IdleMonitor.*`) | about 30 |
+| `com.canonical.Unity` | about 15 |
+| `org.gnome.keyring.SystemPrompter`, `org.kde.kglobalaccel`, `org.cinnamon.ScreenSaver` | about 10 each |
+| `org.gtk.Notifications`, `org.kde.JobViewServer`, `org.gnome.Mutter.DisplayConfig`, `org.gtk.MountOperationHandler`, `org.kde.kuiserver`, `org.kde.klipper`, `org.gnome.Mutter.ScreenCast`, `org.kde.keyboard` | 5 or fewer each |
 
 The `proxy.rs` unit tests for this are:
 
@@ -3154,6 +3146,10 @@ skipped when `/proc/self/cgroup` already ends in `.service`. Moving a
 service's main pid would break systemd user units and `SystemdService=` D-Bus
 activation.
 
+An app with `apps.<name>.limits` always gets the scope, inside a `.service`
+too, because the scope carries the limits. If it cannot be made, the launch is
+refused.
+
 ### 6.11 Hardening beyond Flatpak (all [+])
 
 **Flatpak override files** (`flatpak override`, Flatseal). The launcher reads
@@ -3334,20 +3330,58 @@ expects:
 So flatnix-run keeps the caller's process group and supervises `bwrap`
 (`launcher/src/run/supervise.rs`):
 
-1. **Process group.** The child execs `bwrap` in a new process group. The
-   launcher and its callers are outside it, so the CVE mitigation is kept. If
-   the launcher was in its controlling terminal's foreground group, the new
-   group becomes the foreground group (`tcsetpgrp`). A TUI app then reads and
-   receives ^C, ^\ and ^Z directly. The terminal is handed back when the
-   sandbox exits. `bwrap` runs without `--new-session`, so the app keeps its
-   controlling terminal.
+1. **Process group and terminal.** The child execs `bwrap` in a new process
+   group. The launcher and its callers are outside it, so the CVE mitigation is
+   kept. `bwrap` runs without `--new-session`, so the app keeps its controlling
+   terminal. Two rules say when the sandbox's group gets that terminal
+   (`tcsetpgrp`). Both apply only while the launcher's own group has it:
+
+   * At the start and after `fg`, if stdin is a terminal or a file and stdout
+     is not a pipe. A TUI app then reads and receives ^C, ^\ and ^Z directly.
+     A file does not count if SIGINT is ignored. Shells start `app <file &` in
+     a script like that, and the script may read the terminal next to it.
+   * When the app uses it. The kernel stops the sandbox with SIGTTIN or
+     SIGTTOU, and the launcher hands the terminal over and continues it. Some
+     apps catch the signal, clean up and then stop themselves. The launcher
+     waits up to a second for that.
+
+   The launcher takes the terminal back when the sandbox stops or exits. Until
+   the sandbox has it, ^C and ^Z reach the app through item 2. The cases:
+
+   | Command | Who has the terminal |
+   |---|---|
+   | `app`, `app <in >out` | the app, from the start |
+   | `app \| less`, `x=$(app \| fzf)` | the pager or chooser, until the app uses the terminal |
+   | `x=$(app)`, `seq 9 \| app` | the app, once it uses the terminal |
+   | `app1 \| app2`, both sandboxed | whichever app uses it first, until it exits |
+   | `app \| cat &` | the shell. After `fg` the app, once it uses the terminal |
+   | `app & read x`, `app <file & read x` in a script | the script, until the app uses the terminal |
+
+   An app keeps the terminal until it exits. So in `app | less` the pager stays
+   stopped if the app asked for a password first. If `app1` and `app2` ask at
+   the same time, the second one stays stopped until `fg`, and in a script it
+   hangs.
+
+   The second rule needs an app that stops. One that handles SIGTTIN or
+   SIGTTOU itself and goes on gets an error from the terminal, for example at
+   the password prompt of `openssl`. Such a prompt works in `openssl ...` and
+   `openssl ... <in >out`. It fails in a pipe, in `$(...)` and with /dev/null
+   as stdin.
+
+   In a PID namespace the launcher may not see its own process group
+   (`getpgrp()` is 0). The rules still hold, because the kernel tells whether
+   the group has the terminal: with SIGTTIN blocked, a read of 0 bytes fails
+   in the background. The launcher cannot give the terminal back to such a
+   group. A shell with job control takes it back itself.
 2. **Signals.** SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM,
    SIGWINCH and SIGTSTP sent to the launcher are forwarded to the sandbox's
-   process group. SIGCONT is too, after handing the terminal back if the
-   launcher is in the foreground. A signal the caller left ignored stays
-   ignored and is inherited, as it would be across exec. SIGKILL cannot be
-   forwarded and leaves the app running, like SIGKILL to `flatpak run`'s
-   `bwrap`.
+   process group. SIGCONT is too, after the first rule of item 1. A signal the
+   caller left ignored stays ignored and is inherited, as it would be across
+   exec. SIGTTIN and SIGTTOU are the exception: if the launcher keeps a
+   terminal it could hand over, the sandbox starts with their default action.
+   Interactive bash ignores both in `$(...)`, and the second rule needs them.
+   SIGKILL cannot be forwarded and leaves the app running, like SIGKILL to
+   `flatpak run`'s `bwrap`.
 3. **Outliving `bwrap`.** A signal kills the outer `bwrap`, but the app may
    handle it (or ignore ^C). The launcher is a child subreaper
    (`PR_SET_CHILD_SUBREAPER`), so the sandbox's pid 1 is reparented to it. It
@@ -3359,11 +3393,12 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    restored for `bwrap`. Sandbox processes that double-fork stay inside the pid
    namespace and die with its pid 1.
 4. **Job control.** `bwrap` can stop with a job-control signal (^Z or SIGTSTP
-   to the sandbox's group, SIGTTIN, SIGTTOU). The launcher then takes the
-   terminal back and stops itself with SIGSTOP, so the shell sees a stopped
-   job. `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
+   to the sandbox's group, or SIGTTIN and SIGTTOU in a background job). The
+   launcher then takes the terminal back and stops itself with SIGSTOP, so the
+   shell sees a stopped job. `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
    sandbox's group is not mirrored, so a tool that later continues only
-   the sandbox does not leave the launcher stopped.
+   the sandbox does not leave the launcher stopped. In `app | cat`, ^Z typed
+   while the app has the terminal does not reach `cat`. A second ^Z stops it.
 5. **Exit status.** This is `bwrap`'s exit status (the app's code, or 128+N if
    the app died of signal N). If `bwrap` itself was killed, it is the exit code
    of the reparented sandbox pid 1, which `bwrap` would have reported. If that
@@ -3378,9 +3413,9 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    still reaches the sandbox's own group.
 7. **Descriptors.** `bwrap`'s exec is reported over a CLOEXEC pipe. An
    `execve` failure is still exit 126. After the exec the launcher closes
-   every fd it passed to `bwrap` and the per-app lock. So the D-Bus proxy,
-   whose sync fd the sandbox holds, exits with the sandbox and not with the
-   launcher.
+   every fd it passed to `bwrap`. So the D-Bus proxy, whose sync fd the
+   sandbox holds, exits with the sandbox and not with the launcher. The
+   launcher keeps the locks on the instance's and the app's `.ref` (§6.1).
 8. **D-Bus proxy.** [+] The launcher keeps a pidfd of the proxy's `bwrap`,
    taken when the proxy starts (§6.7). It polls it together with a signalfd of
    the signals it waits for. When the proxy's `bwrap` exits and the sandbox is
@@ -3594,11 +3629,9 @@ the launcher.
 **Security.** All of it is read-only and never writable store content. What
 becomes readable is theme data and toolkit settings. A GTK 3 theme's or the
 user's `settings.ini` can name GTK modules (`gtk-modules`), but only by paths
-that exist inside the sandbox. The launcher resolves the paths and hands them
-to `bwrap` by name, as for the icon directories (§6.4). An app that can swap
-them in between needs write access to the user's theme or configuration
-directories. That already lets it change what unsandboxed GTK applications
-load.
+that exist inside the sandbox. The launcher opens sources outside the store
+when it checks them and hands `bwrap` the file descriptor. So an app cannot
+swap them in between. Only store paths go by name.
 
 Qt plugins are code that runs inside the app's sandbox. Only plugins that the
 user's own configuration put into a Nix profile or the host's
@@ -3913,7 +3946,7 @@ the other. The wrapper's `exec` line names it.
 
 | area | status | detail |
 |---|---|---|
-| namespaces (user+disable-userns, pid, ipc, net), no uts/cgroup, no new-session, no die-with-parent | exact | |
+| namespaces (user+disable-userns, pid, ipc, net), no uts/cgroup, no new-session, no die-with-parent | exact (default) | `apps.<name>.network` gives an app with the network its own network namespace. |
 | seccomp filter (16 variants) | exact (byte-identical on x86_64 and aarch64, checked in CI by `seccomp-flatpak-parity`) | i386-only apps are not pre-generated. There are 32 more flatnix-only variants without a Flatpak equivalent. 16 `userns` variants are for cli sandboxes with `allowUserNamespaces`. 16 `nsnomount` variants (namespaces and chroot, no mount syscalls) are for apps with `apps.<name>.allowUserNamespaces`. Both refuse netfilter configuration. |
 | /.flatpak-info placement, instance dir, `.ref` locks, bwrapinfo.json, pid, run-environ, per-app tmp and xdg-run, GC | exact | numeric IDs shared with real Flatpak |
 | D-Bus proxy (wrapper `bwrap`, rules, sync fd, sockets) | exact, except the portal call rule | The session bus's portal rule is an allow-list without `org.freedesktop.portal.DynamicLauncher` unless the app opts in (`options.dynamicLauncher`, §6.7). [+] The proxy ignores SIGHUP/SIGINT/SIGTERM and exits with the sandbox (§6.7). |
@@ -3926,7 +3959,7 @@ the other. The wrapper's `exec` line names it.
 | proxy's `/.flatpak-info` | exact | `--perms 0600 --file` only (flatpak-run-dbus.c). The app's copy also gets `--ro-bind-data` (I3). |
 | document portal by-app bind, file forwarding | exact | |
 | process handling | different | The launcher stays as a supervisor in the caller's process group. It forwards signals to the sandbox's group, hands over the terminal foreground, waits for the sandbox's pid 1 and keeps the exit status (§6.12). Flatpak execs `bwrap` after `setpgid`. |
-| systemd scope | different | The name is `app-flatnix-…`. It is skipped inside `.service`. |
+| systemd scope | different | The name is `app-flatnix-…`. It is skipped inside `.service` unless `apps.<name>.limits` is set. |
 | `/usr` (runtime) and `/app` | different | The store closure is at its own paths, with `/bin/sh` and `/usr/bin/env` symlinks. There is no `/usr/bin`, `/lib` or `/app`. |
 | `buildFHSEnv` packages | flatnix-only (FHS mode) | their FHS root inside the one sandbox, no host `/etc` or directories, their own `bwrap` options not applied (§5.10, §6.14) |
 | `/etc` | different | a synthesised minimal set (§6.3 B) instead of the runtime's /etc |

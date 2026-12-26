@@ -128,7 +128,9 @@ group with its Flathub ID).
 - **"Part of the home directory" can be large.** `xdg-download` is a narrow
   grant. But a writable `~/.var/app` reaches every other Flatpak-style app's
   data, and `xdg-config` or `xdg-data` reach other programs' settings and data.
-  The per-app tables list each grant.
+  The per-app tables list each grant. The figures are older than the filter
+  that drops Flathub's writable grants of other apps' data, so the tables still
+  list those.
 - **Many bus names are routine**, such as the notification service or the tray.
   The bus figures count names. They do not show what the services behind them
   allow.

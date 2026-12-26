@@ -28,16 +28,15 @@ ordered by the highest priority they contain.
   in [`docs/security-audit-scope.md`](docs/security-audit-scope.md). (P1, L)
 - [ ] **aarch64 VM tests and hardware runs.** CI only builds aarch64 today.
   GitHub's arm64 runners and arm64 cloud servers such as Hetzner's have no KVM,
-  so this needs a self-hosted runner on arm64 hardware. It also needs a byte
-  comparison of the aarch64 seccomp filters ([Platforms and NixOS
+  so this needs a self-hosted runner on arm64 hardware ([Platforms and NixOS
   releases](docs/compatibility.md#platforms-and-nixos-releases),
   `.github/workflows/ci.yml`). (P1, M)
 - [ ] **Real-hardware GPU tests.** Intel, AMD, NVIDIA, Mali and `/dev/kfd`. The
   tests use Mesa software rendering ([`tests/vm/README.md`, Not
   covered](tests/vm/README.md#not-covered)). (P2, M)
-- [ ] **Forwarding paths without a test.** Real PulseAudio, remote X11, systemd
-  scope naming and the refusal of a setuid `bwrap` ([`tests/vm/README.md`, Not
-  covered](tests/vm/README.md#not-covered)). (P2, M)
+- [ ] **Forwarding paths without a test.** Real PulseAudio, remote X11, the app
+  ID in the name of the systemd scope and the refusal of a setuid `bwrap`
+  ([`tests/vm/README.md`, Not covered](tests/vm/README.md#not-covered)). (P2, M)
 - [ ] **`flatpak enter` test.** `kill` is covered by `vm-background` (the
   shim's own) and `vm-background-flatpak` (the real `flatpak`) ([roadmap-v2.md
   §4](docs/roadmap-v2.md#4-flatpak-ps-kill-enter)). (P2, S)
@@ -138,10 +137,6 @@ ordered by the highest priority they contain.
 
 ## Permissions and overrides
 
-- [ ] **`flatpak info --show-permissions` and `--file-access` in the `flatpak`
-  shim.** Map the app ID through the shim's index and run `flatnix-run
-  --profile <p> --show-permissions [--file-access <path>]`. `flatnix-run`
-  itself is not on `PATH` (architecture.md §6.16). (P2, S)
 - [ ] **Graduate runtime overrides.** Add the `host.json` switch and the shim's
   `override` subcommand with `--show` and `--reset`, and decide on
   compatibility with Flatpak's directory. Then reconsider the default

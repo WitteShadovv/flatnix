@@ -64,10 +64,15 @@ command-line sandboxes have their own model in [cli-sandbox.md
   4.1](security-tradeoffs/04-identity-permissions-and-data.md#41-the-flathub-database-trust-model),
   [4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
 - **Goal:** an app gets about the confinement it would have as the Flathub
-  Flatpak of the same app. It never gets more access than that unless the user
-  grants it. A package must not get code run outside the sandbox through the
-  files it ships. It must not pick its own identity or permissions beyond the
-  rules in [What a package can
+  Flatpak of the same app. By default it also gets read-only access to the
+  [host themes](security-tradeoffs/06-host-exposure.md#61-host-theming) and the
+  [fonts of the user's Nix
+  profiles](security-tradeoffs/06-host-exposure.md#610-host-fonts-system-fonts-and-your-nix-profiles-fonts).
+  Differences from Flathub's permissions that flatnix ships itself are in
+  `lib/data/nix-overrides.json` and in the app's report. The user can grant
+  more. A package must
+  not get code run outside the sandbox through the files it ships. It must not
+  pick its own identity or permissions beyond the rules in [What a package can
   claim](flatpak-comparison.md#what-a-package-can-claim).
 
 An audit should try to break these security invariants:
@@ -89,7 +94,7 @@ An audit should try to break these security invariants:
 | The wrapper builder: classification, app ID resolution, grant merging and the host-escape grant filter, narrowing of broad Flathub grants by rule (`strictness = "narrowed"`, off by default), export sanitisation of desktop files, D-Bus services, units and other launch points, engine detection | `lib/mkprofile/flatnix_mkprofile/`, `lib/wrapPackage.nix`, `lib/default.nix`, `lib/data/` | [architecture.md §5](architecture.md#5-build-time-decisions-wrapper-classification-app-id) |
 | The modules' guards: assertions, which packages are wrapped, the setuid-`bwrap` refusal, `extraBinds` validation, permission-change checks | `modules/` | [interfaces.md §5](interfaces.md#5-module-options), [architecture.md §4.4](architecture.md#44-nixos-module) |
 | The Flathub database pipeline and its signature check | `db/scrape.py`, `db/gvariant.py`, `db/update.sh`, `db/flathub.gpg` | [db/README.md](../db/README.md) |
-| The `flatnix` command and the permission diff: reading app indexes, profiles and manifests that packages and apps influence. `inspect.rs` also answers the shim's `flatpak list` and `flatpak info`. `flatnix-permissions-diff` runs as root at NixOS activation. | `launcher/src/bin/flatnix.rs`, `launcher/src/doctor.rs`, `launcher/src/inspect.rs`, `launcher/src/permdiff.rs`, `launcher/src/bin/flatnix-permissions-diff.rs` | [updates.md §2](updates.md#2-permission-changes-between-generations) |
+| The `flatnix` command and the permission diff: reading app indexes, profiles and manifests that packages and apps influence. `inspect.rs` also answers the shim's `flatpak list` and `flatpak info`. `flatnix run` evaluates, builds and starts a package the user names. `flatnix cves` runs vulnix. `flatnix-permissions-diff` runs as root at NixOS activation. | `launcher/src/bin/flatnix.rs`, `launcher/src/doctor.rs`, `launcher/src/inspect.rs`, `launcher/src/permview.rs`, `launcher/src/imperative.rs`, `launcher/src/cves.rs`, `launcher/src/permdiff.rs`, `launcher/src/bin/flatnix-permissions-diff.rs` | [updates.md §2](updates.md#2-permission-changes-between-generations) |
 | The CLI sandboxes | `lib/wrapCli.nix`, `lib/cli-host-executed.nix`, `lib/mkprofile/flatnix_mkprofile/wrapcli.py`, `modules/cli.nix` | [cli-sandbox.md](cli-sandbox.md) |
 
 [SECURITY.md](../SECURITY.md#in-scope) lists the kinds of bug that count.
@@ -194,7 +199,7 @@ that residual risk and `protectHostExecuted`.
 | `flatnix-run` | the user, on the host | the wrappers, desktop files, D-Bus activation, the shim |
 | `flatnix-spawn` | the user, on the host | `flatpak-portal`, on a Spawn call from a sandbox |
 | `flatpak` (the shim) | the user, on the host | portals and autostart entries that run `flatpak run` |
-| `flatnix` (`list`, `info`, `report`, `check`, `doctor`) | the user, on the host | the user. `check` reads the user's `PATH` and XDG directories, which an app with an `xdg-*` filesystem grant can write. |
+| `flatnix` (`list`, `info`, `permissions`, `report`, `check`, `doctor`, `cves`, `run`) | the user, on the host | the user. `check` reads the user's `PATH` and XDG directories, which an app with an `xdg-*` filesystem grant can write. |
 | `flatnix-permissions-diff` | root at NixOS activation, the user at Home Manager activation and on demand, and the Nix build (`--write-manifest`) | the modules' activation scripts (`permissionChanges.onActivation`, on by default), the user, the wrapper build |
 | `flatpak-portal` (flatnix's own instance, `flatnix-flatpak-portal.service`) | the user, on the host | D-Bus activation, in Spawn mode A (the default, [spawn.md §2](spawn.md#2-architecture)), with `FLATPAK` pointing at `flatnix-spawn` |
 | `flatnix-profile-tool` | the user | a debugging aid and the tests |

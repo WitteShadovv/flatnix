@@ -575,7 +575,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
             crate::out::print(&out);
             0
         }
-        Ok(Outcome::Exec(l)) => fail(crate::run::supervise::run(l)),
+        Ok(Outcome::Exec(l)) => fail(crate::run::supervise::run(*l)),
         Err(e) => fail(e),
     }
 }

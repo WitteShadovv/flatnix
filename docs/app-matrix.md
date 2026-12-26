@@ -245,7 +245,7 @@ wrapper's files and run flatnix's own tools on them
 Each Flathub ID is resolved in this order:
 
 1. its curated row in `apps.json`
-2. the reverse of `lib/data/aliases.json` `byPname` (57 of the 100)
+2. the reverse of `lib/data/aliases.json` `byPname` (about 60 of the 100)
 3. candidate names from the ID's last component (lower case, CamelCase to
    kebab case, `_` to `-`), accepted if `nix eval` finds a derivation of
    that name
@@ -339,7 +339,7 @@ tests/apps/
   fixtures/            the self-test's fixture app
   testdata/            recorded inputs of the unit tests, schema examples
   test_appmatrix.py    unit tests
-scripts/app-matrix     update | plan | run | report
+scripts/app-matrix     update | plan | run | report | confinement | tested-apps
 .github/workflows/app-matrix.yml           weekly, locked nixpkgs; also called by:
 .github/workflows/app-matrix-unstable.yml  daily, nixos-unstable, expected verdicts
 justfile               unit-apps, app-test, app-matrix, app-matrix-update
@@ -347,8 +347,9 @@ justfile               unit-apps, app-test, app-matrix, app-matrix-update
 
 ## 5. Data formats
 
-All four files have a JSON Schema in `tests/apps/` (`just json-lint`
-checks the schemas and the examples in `tests/apps/testdata/examples/`).
+Each file below has a JSON Schema in `tests/apps/`. All but `expected.json`
+have an example in `tests/apps/testdata/examples/`. `just json-lint` checks
+both.
 
 ### 5.1 `popular.json` (generated)
 
@@ -504,7 +505,7 @@ full run. `source` is the run and its date.
 [`app-matrix-results.md`](app-matrix-results.md) explains each failure of
 the current one. The weekly baseline (7.4) is whatever the last good run
 saw. This file is the reviewed record and does not change when a run goes
-red.
+red. The example shows the format, not today's verdicts.
 
 ```json
 {
@@ -566,11 +567,11 @@ running app, but the diagnostics are still collected. The status is
   `unfree-policy`, `attr-error` or `broken`.
 - **B1 realise** the app's closure (`nix build --out-link`, 10 min,
   `fallback = false`). A substitution error is ERROR `infra` and is
-  retried.
+  retried. A repack that the gate allowed is built here. If that takes over
+  10 min it is SKIP `build-budget-exceeded`.
 - **B2 wrap**: build `appMatrix.wrap.<id>`. The wrapper always builds
-  locally (`allowSubstitutes = false`). A failure is FAIL `build`. Local
-  builds that the gate allowed (repacks) and that take over 5 min are SKIP
-  `build-budget-exceeded`.
+  locally (`allowSubstitutes = false`). A failure or more than 5 min is FAIL
+  `build`.
 - **P1 profile present**: the wrapper has
   `nix-support/flatnix-manifest.json` with a wrapped group and that group's
   profile. If not, FAIL `profile`. The group is the one with the row's app
@@ -672,7 +673,8 @@ running app, but the diagnostics are still collected. The status is
     is not the inode of the real `/run/user/1000/bus`. An `xdg-dbus-proxy` runs
     in the app's cgroup.
   - X6 the Wayland socket inside the sandbox is a security-context socket
-    of flatnix, not sway's own socket.
+    of flatnix, not sway's own socket. An app that uses only X11 has no such
+    check.
   - X5 and X6 read `DBUS_SESSION_BUS_ADDRESS` and `WAYLAND_DISPLAY` from
     `/proc/<pid>/environ`. Chromium and Electron write their process title
     over that area. For them the sockets at the standard paths in the
@@ -933,8 +935,8 @@ On recorded dry runs of the locked nixpkgs (`tests/apps/testdata/`):
 - bambu-studio is skipped, because `wxwidgets-3.1.7` would be compiled.
 
 The compile of a free app can slip through, when the derivation is named
-after the app and is not `big-parallel`. rustdesk is an example. The 5-min
-build budget stops it with SKIP `build-budget-exceeded`, and the result
+after the app and is not `big-parallel`. rustdesk is an example. The 10-min
+limit of B1 stops it with SKIP `build-budget-exceeded`, and the result
 records its `drvPath`. The next run skips the same `drvPath` at once from
 the baseline, so the budget is paid once per nixpkgs change.
 
@@ -1113,8 +1115,8 @@ counts as PASS either way.
   --min-free-gib 4 --max-jobs 2`, then `report` on the result. Names are
   attributes or Flathub IDs. The plan and the gate run for just those
   apps. Keep local runs to a few apps. The full matrix runs in CI.
-- `just app-matrix [--shard K/N]` runs all apps, shard after shard. That
-  takes hours on a laptop.
+- `just app-matrix [N]` runs all apps in N shards (default 8), one after
+  another. That takes hours on a laptop.
 - `scripts/app-matrix --strictness narrowed run --apps <names> ...` runs
   the same apps with the narrowing rules of `strictness = "narrowed"`
   (security-tradeoffs.md 4.14). Give the report the result of a run without
@@ -1177,7 +1179,7 @@ These differ:
 | splash or update windows | any view counts, with hints that have a reason, and a skip if it never settles |
 | out of memory with heavy apps | a 4 GiB guest, the OOM line reported, a `memoryMiB` hint for the retry |
 | cache.nixos.org or Cachix errors | ERROR `infra`, retried, never a regression |
-| an unfree repack's vendor URL gone | SKIP `unfree-not-fetchable` with the URL from the build log |
+| an unfree repack's vendor URL gone | ERROR `infra` if it looks like a network error, else FAIL `build`. A person can then set the skip `unfree-not-fetchable` in `apps.json`. |
 | timing-dependent warnings | warnings never fail, and the comparison looks at new kinds only |
 
 ### The xdg-dbus-proxy log

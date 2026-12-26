@@ -651,9 +651,11 @@ let
 
             A missing path is left alone: the tool can create it (list it in
             `projectReadOnly` to mask it). Paths are relative to the project
-            root: repositories below it are not protected (the launcher
-            prints a notice when it sees some). A symbolic link on the way
-            refuses the launch. Set a shorter list to drop entries, or `[ ]`
+            root. They also apply in the directories directly below it that
+            have such files, but only if there are at most 32 (with more, the
+            launcher prints a notice and protects none). Deeper repositories
+            are not protected. A symbolic link on the way refuses the
+            launch. Set a shorter list to drop entries, or `[ ]`
             to turn the protection off (the report then flags the entry).
             This is not a boundary: "Residual host escape: code you run
             later" in docs/cli-sandbox.md lists what no list of paths covers.
@@ -1074,10 +1076,11 @@ let
             `org.freedesktop.background.Monitor`, or a wildcard over them)
             is lowered to `see` with a warning, and an app ID that covers
             one does not start (see "D-Bus proxy" in docs/architecture.md).
-            The report marks an app that opts in with a `CHECK`. The launchers start the app
-            only through the `flatpak` shim (`flatpakShim`): while it does
-            not serve flatnix apps, a warning names every app with this
-            option, because its launchers then do not start, or start an
+            The report marks an app that opts in with a `NOTE`. The
+            launchers start the app only through the `flatpak` shim
+            (`flatpakShim`): while it does not serve flatnix apps, that line
+            is a `CHECK` and a warning names every app with this option,
+            because its launchers then do not start, or start an
             installed Flatpak of the same ID with that Flatpak's
             permissions.
           '';
@@ -2109,7 +2112,7 @@ in
     systemdScope = mkOption (
       {
         type = types.bool;
-        description = "Move each app into a transient `app-flatnix-<appId>-<id>.scope` (skipped inside a `.service`).";
+        description = "Move each app into a transient `app-flatnix-<appId>-<id>.scope` (skipped inside a `.service` unless `apps.<name>.limits` is set).";
       }
       // dflt [ "systemdScope" ] true null
     );
@@ -2117,7 +2120,7 @@ in
     documentPortal = mkOption (
       {
         type = types.bool;
-        description = "Expose the document portal (`$XDG_RUNTIME_DIR/doc/by-app/<appId>`) and forward files given on the command line.";
+        description = "Expose the document portal (`$XDG_RUNTIME_DIR/doc/by-app/<appId>`) and forward files opened through the app's desktop entry.";
       }
       // dflt [ "documentPortal" ] true null
     );

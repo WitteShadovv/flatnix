@@ -20,8 +20,9 @@ entry disagrees with the code or with the feature's own documentation, the
 code wins. Please report the mismatch.
 
 Counts of Flathub apps come from the database snapshot in the repository
-(4199 apps, generated at the date in `db/flathub-permissions.meta.json`).
-They change with every refresh.
+(about 4,200 apps, generated at the date in
+`db/flathub-permissions.meta.json`). They are rounded and change with every
+refresh.
 
 The threat model is in
 [flatnix and Flatpak](flatpak-comparison.md#threat-model) and in
@@ -165,5 +166,5 @@ Options are under `security.flatnix`.
 | Flatpak's directory `~/.local/share/flatpak`, with the portal permissions of all apps | hidden from apps that can access a directory above it | grant or bind the directory itself | [6.12](security-tradeoffs/06-host-exposure.md#612-flatpaks-directory-is-hidden-below-broader-grants) |
 | FHS mode | on | `exclude` per package (`fhs.enable = false` unsandboxes every FHS package) | [7.1](security-tradeoffs/07-fhs-mode-and-steam.md#71-fhs-packages-their-own-sandbox-options-are-not-applied) |
 | apps that start their own bubblewrap (nixpak and similar) | wrapped, report `CHECK` (the app fails to start) | install the plain package, or `apps.<name>.enable = false` (other sandbox only) | [7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper) |
-| CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted) |
+| CLI sandbox: protected project paths | `.git/config`, `.git/config.worktree`, `.git/hooks`, `.git/commondir`, `.envrc`, `.direnv` | `cli.<name>.protectHostExecuted`, `projectReadOnly` | [8.1](security-tradeoffs/08-cli-sandboxes.md#81-the-project-is-writable-protecthostexecuted) |
 | CLI sandbox: Nix daemon | off, an untrusted client when on | `cli.<name>.allowNixDaemon`, `cli.<name>.nixDaemonTrust` | [8.2](security-tradeoffs/08-cli-sandboxes.md#82-allownixdaemon) |

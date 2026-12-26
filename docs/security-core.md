@@ -65,15 +65,15 @@ current numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 30 | about 16,100 |
-| D-Bus proxy | 3 | about 1,700 |
-| Spawn and shim | 16 | about 4,200 |
+| Launcher | 31 | about 16,600 |
+| D-Bus proxy | 3 | about 1,800 |
+| Spawn and shim | 16 | about 4,400 |
 | Seccomp | 3 | about 900 |
 | Builder | 14 | about 11,200 |
 | Curated data | 6 | about 900 |
-| Module guards | 8 | about 5,500 |
+| Module guards | 8 | about 6,300 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 83 | about 43,000 |
+| **Total** | 84 | about 43,000 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -118,6 +118,7 @@ Invariants: I1 to I7 and C1 to C5. Two more apply:
 | `launcher/src/run/netns.rs` | per-app network control (`options.network`) |
 | `launcher/src/run/landlock.rs` | the Landlock IPC scoping applied before `bwrap` runs |
 | `launcher/src/run/instance.rs` | instance IDs, the `.ref` lock (I6) and the per-app runtime directories |
+| `launcher/src/run/monitor.rs` | the sandbox's copy of `/etc/resolv.conf` without flatpak-session-helper, written by the supervising launcher |
 | `launcher/src/run/supervise.rs` | `bwrap` in its own process group, signal forwarding and the end of the sandbox |
 | `launcher/src/run/host.rs` | which host store paths (drivers, fonts, icon and font farms) are mounted in addition to the closure (I5) |
 | `launcher/src/run/fonts.rs` | which host font directories (the system's at `/run/host/fonts`, the user's Nix profiles' `share/fonts`) are mounted read-only (I5) |
@@ -253,7 +254,7 @@ them.
 | `lib/data/narrowing.json` | the narrowing rules, keyed by broad Flathub grant |
 | `lib/data/excludes.json` | the built-in excludes, which stay unsandboxed |
 | `lib/data/aliases.json` | package name to app ID, and so which Flathub entry applies |
-| `lib/data/nix-overrides.json` | restrictions added to Flathub entries for the Nix packages |
+| `lib/data/nix-overrides.json` | changes to Flathub entries for the Nix packages |
 <!-- security-core: end -->
 
 ### 3.7 Module guards
@@ -264,8 +265,11 @@ refuse configurations that would weaken every sandbox.
 Invariants:
 
 - A setuid `bwrap` is refused (I4).
-- An `extraBinds` entry is refused at evaluation when it exposes the whole
-  host, the whole home, the runtime directory or a secret in it.
+- An `extraBinds` entry is refused at evaluation when its path names the whole
+  host, the whole home, the runtime directory or a secret from a fixed list.
+  The launcher repeats the check on the resolved path at start. Other
+  sockets in the runtime directory are allowed, and the report marks them with
+  a `NOTE`.
 - Spawn is wired only to a `flatpak-portal` without known escapes.
 - A package is unwrapped only for a reason recorded in the report.
 
@@ -390,10 +394,10 @@ bug in them does not widen a sandbox by itself.
 <!-- security-core: outside -->
 | File | Why it is outside |
 |---|---|
-| `launcher/src/bin/flatnix.rs` | the `flatnix` command: reports and checks, reads only |
+| `launcher/src/bin/flatnix.rs` | the `flatnix` command: reports and checks. `flatnix run` evaluates, builds and starts a package through the builder and `flatnix-run`. |
 | `launcher/src/bin/flatnix-permissions-diff.rs` | prints permission changes and grants nothing. It runs as root at activation, so it is in the audit scope. |
 | `launcher/src/bin/flatnix-profile-tool.rs` | a debugging aid and test tool |
-| `launcher/src/cves.rs` | lists known vulnerabilities, reads only |
+| `launcher/src/cves.rs` | runs vulnix to list known vulnerabilities and changes no sandbox |
 | `launcher/src/dbus.rs` | a D-Bus client for the launcher's host calls. What it asks is decided in `run/portal.rs`. |
 | `launcher/src/doctor.rs` | host checks, reads only |
 | `launcher/src/gvariant.rs` | a GVariant parser used by `dconf.rs`, which decides which keys an app sees |
