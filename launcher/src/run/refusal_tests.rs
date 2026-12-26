@@ -206,8 +206,9 @@ fn extra_bind_destinations_and_modes() {
 /// The arguments `mask_hidden_below` adds after a bind of `src` at `dest`.
 fn masks(h: &Host, src: &str, dest: &str, writable: bool) -> Vec<String> {
     let mut bw = Bwrap::new(true);
-    mask_hidden_below(&mut bw, h, src, dest, writable).unwrap();
-    bw.render_dry()
+    bw.add(&[if writable { "--bind" } else { "--ro-bind" }, src, dest]);
+    mask_hidden_below(&mut bw, h, src, dest, writable, &[]).unwrap();
+    bw.render_dry().split_off(3)
 }
 
 /// A bind of a parent of a hidden directory (the runtime override directory,
@@ -229,12 +230,21 @@ fn hidden_dirs_masked_below_parent_binds() {
     // read-only bind
     assert_eq!(
         masks(&h, &share, &share, false),
-        ["--tmpfs", &format!("{}/flatnix/overrides", share)]
+        [
+            "--ro-bind-fd",
+            &format!("{{fd:pin:{}/flatnix}}", share),
+            &format!("{}/flatnix", share),
+            "--tmpfs",
+            &format!("{}/flatnix/overrides", share)
+        ]
     );
     std::fs::create_dir_all(format!("{}/home/.local/share/flatpak", d)).unwrap();
     assert_eq!(
         masks(&h, &format!("{}/share-link", d), "/srv/share/", false),
         [
+            "--ro-bind-fd",
+            &format!("{{fd:pin:{}/flatnix}}", share),
+            "/srv/share/flatnix",
             "--tmpfs",
             "/srv/share/flatnix/overrides",
             "--tmpfs",
@@ -260,7 +270,8 @@ fn hidden_dirs_masked_below_parent_binds() {
 
 /// The directories between a writable bind and the masks are bound over
 /// themselves (at the destination), so that none can be renamed to plant a
-/// fresh directory on the host. Every pin comes before the first mask.
+/// fresh directory on the host. Every pin comes before the first mask, and
+/// none is bound by path.
 #[test]
 fn hidden_dir_parents_pinned_below_parent_binds() {
     if std::env::var_os("FLATPAK_USER_DIR").is_some() {
@@ -274,17 +285,18 @@ fn hidden_dir_parents_pinned_below_parent_binds() {
     let share = format!("{}/.local/share", home);
     symlink(&share, format!("{}/share-link", d)).unwrap();
     let flatnix = format!("{}/flatnix", share);
+    let pin = |p: &str| format!("{{fd:pin:{}}}", p);
     assert_eq!(
         masks(&h, &home, "/srv/h/", true),
         [
-            "--bind",
-            &format!("{}/.local", home),
+            "--bind-fd",
+            &pin(&format!("{}/.local", home)),
             "/srv/h/.local",
-            "--bind",
-            &share,
+            "--bind-fd",
+            &pin(&share),
             "/srv/h/.local/share",
-            "--bind",
-            &flatnix,
+            "--bind-fd",
+            &pin(&flatnix),
             "/srv/h/.local/share/flatnix",
             "--tmpfs",
             "/srv/h/.local/share/flatnix/overrides",
@@ -295,10 +307,76 @@ fn hidden_dir_parents_pinned_below_parent_binds() {
     );
     assert_eq!(
         masks(&h, &format!("{}/share-link", d), "/s", true)[..3],
-        ["--bind", flatnix.as_str(), "/s/flatnix"]
+        ["--bind-fd", pin(&flatnix).as_str(), "/s/flatnix"]
     );
     // the bind is the directory's parent: nothing between them
     assert_eq!(masks(&h, &flatnix, "/x", true), ["--tmpfs", "/x/overrides"]);
+}
+
+/// An app that already runs can put a link in the place of a directory above
+/// a hidden one after the checks. The launch does not mount what it leads
+/// to, whichever step finds it.
+#[test]
+fn a_link_that_appears_above_a_hidden_dir_is_refused() {
+    let d = tmp("pin-link");
+    let d = d.0.as_str();
+    let h = host(d);
+    let own = format!("{}/home/.var/app/org.x.Y", d);
+    let above = format!("{}/data/s", own);
+    let ov = format!("{}/home/.local/share/flatnix/overrides", d);
+    for p in [&format!("{}/d", above), &format!("{}/keys", d)] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    std::fs::remove_dir(&ov).unwrap();
+    symlink(format!("{}/d", above), &ov).unwrap();
+    // as prepare_full finds and opens them
+    let mut hide = HiddenPlaces::new(std::slice::from_ref(&own), Vec::new());
+    hide.look(&h, false);
+    let swap = || {
+        std::fs::rename(&above, format!("{}/old", own)).unwrap();
+        symlink(format!("{}/keys", d), &above).unwrap();
+    };
+    let undo = || {
+        std::fs::remove_file(&above).unwrap();
+        std::fs::rename(format!("{}/old", own), &above).unwrap();
+    };
+    let open = |p: &str| util::open_fd(p, libc::O_PATH | libc::O_CLOEXEC, 0).unwrap();
+    let data = format!("{}/data", own);
+    for opt in ["--bind-fd", "--ro-bind-fd", "--bind"] {
+        let mount = || {
+            let mut bw = Bwrap::new(false);
+            match opt {
+                "--bind" => bw.add(&[opt, &data, "/var/data"]),
+                _ => bw.add_host_fd(opt, "x", FdSource::Owned(open(&data)), &data, "/var/data"),
+            }
+            bw
+        };
+        let mut bw = mount();
+        hide_in_mounts(&mut bw, &hide, usize::MAX).unwrap();
+        assert_eq!(bw.mounts().len(), 3, "{}", opt);
+        let mut bw = mount();
+        swap();
+        hide.look(&h, false);
+        let e = hide_in_mounts(&mut bw, &hide, usize::MAX).unwrap_err();
+        assert_eq!(e.code, util::EXIT_USAGE);
+        assert!(e.msg.contains("s is a symbolic link"), "{}: {}", opt, e.msg);
+        assert_eq!(bw.mounts().len(), 1, "{}", opt);
+        undo();
+    }
+    // the exports pin it too
+    let mut ex = Exports::new(Vec::new());
+    ex.add_path_expose_own(FsMode::ReadWrite, &own).unwrap();
+    ex.add_path_hidden(&format!("{}/d", above)).unwrap();
+    swap();
+    let e = ex.pin_hidden().unwrap_err();
+    assert!(e.msg().contains("changed while it was checked"), "{}", e.msg());
+    assert!(!ex.path_is_visible(&format!("{}/keys", d)));
+    undo();
+    ex.pin_hidden().unwrap();
+    // and nothing is created through it
+    swap();
+    assert!(mkdir_real(&format!("{}/new", above), 0o755).is_err());
+    assert!(!util::exists(&format!("{}/keys/new", d)));
 }
 
 /// Below a writable bind a missing hidden directory is created before it is
@@ -315,7 +393,7 @@ fn missing_hidden_dir_created_below_writable_parent_binds() {
     let flatpak = format!("{}/flatpak", share);
     for writable in [false, true] {
         assert_eq!(
-            hidden_below(&h, &share, writable, false)
+            hidden_below(&h, &share, writable, false, &[])
                 .unwrap()
                 .contains(&"flatpak".to_string()),
             writable
@@ -495,7 +573,7 @@ fn extra_bind_refuses_the_override_dir_whatever_xdg_data_home() {
     let e = check(&ov, "/srv/x", "rw", &h).expect_err(&ov);
     assert!(e.contains("permission override directory"), "{}", e);
     assert_eq!(
-        masks(&h, &format!("{}/home/.local/share", d.0), "/x", false)[..2],
+        masks(&h, &format!("{}/home/.local/share", d.0), "/x", false)[3..5],
         ["--tmpfs", "/x/flatnix/overrides"]
     );
 }
