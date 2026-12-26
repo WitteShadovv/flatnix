@@ -1182,7 +1182,8 @@ fields of each entry.
     `--persist` directory. It also does not start if the link leads to a file or if
     the app could replace a part of the path, such as another link on the way.
   - An app that can write your whole home starts with a warning instead and may
-    still reach the directory. The launcher does not hide it from this app if the
+    still reach the directory. A grant that the launcher does not share (6.11)
+    does not count. The launcher does not hide it from this app if the
     link leads to the whole data directory, to `data`, `config`, `cache` or
     `.local/state` in it or to a `--persist` directory. Otherwise everything that
     the app saves there would be lost.
@@ -1246,6 +1247,9 @@ fields of each entry.
   `a_directory_above_a_hidden_one_is_mounted_as_it_was_checked`,
   `a_link_that_appears_above_a_hidden_directory_is_not_followed`,
   `a_directory_above_a_hidden_one_that_cannot_be_opened_refuses_the_start`,
+  `a_grant_that_is_not_shared_is_not_the_whole_home`,
+  `a_grant_that_is_not_shared_is_not_the_whole_home_of_a_tool`,
+  `a_grant_that_is_not_shared_keeps_no_other_writable`,
   `an_app_with_the_whole_home_keeps_its_data`,
   `what_an_app_with_the_whole_home_saves_is_there_at_the_next_start`,
   `a_grant_through_a_link_is_checked_where_it_is_shared`,

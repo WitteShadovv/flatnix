@@ -2409,6 +2409,115 @@ fn an_app_with_the_whole_home_keeps_its_data() {
     }
 }
 
+/// A home whose `.var` is at `var`, with a link `l` to the home in the app's
+/// data, in the tool's home, in the documents and in `disk`. Returns these
+/// directories.
+fn links_to_the_home(e: &Env, var: &str) -> [String; 4] {
+    let dirs = [
+        e.p(&format!("{}/app/{}/data", var, APP)),
+        e.p(&format!("{}/cli/my-agent", var)),
+        e.p("home/Documents"),
+        e.p("disk"),
+    ];
+    std::fs::create_dir(e.p("home/.local/share/flatpak")).unwrap();
+    std::fs::create_dir(e.p("other")).unwrap();
+    if var != "home/.var" {
+        std::fs::rename(e.p("home/.var"), e.p(var)).unwrap();
+        symlink(e.p(var), e.p("home/.var")).unwrap();
+    }
+    for d in &dirs {
+        std::fs::create_dir_all(d).unwrap();
+        symlink(e.home(), format!("{}/l", d)).unwrap();
+    }
+    dirs
+}
+
+/// A cli dry run in `project` with the filesystem grants `grants`.
+fn tool_in(e: &Env, project: &str, grants: Value) -> Result<Vec<String>, Output> {
+    e.cli_profile(|v| v["permissions"]["context"]["filesystems"] = grants);
+    cli_dry(e, project)
+}
+
+/// A grant that the launch does not share gives the app nothing. So a link to
+/// the home that the app can have made does not count as the whole home.
+#[test]
+fn a_grant_that_is_not_shared_is_not_the_whole_home() {
+    for var in ["home/.var", "var"] {
+        let Some(e) = Env::new("not-shared") else { return };
+        let [data, _, docs, disk] = links_to_the_home(&e, var);
+        let link = |dir: &str| format!("{}/l", dir);
+        // it is not in the home
+        std::fs::remove_dir_all(e.p("fp-user")).unwrap();
+        symlink(&data, e.p("fp-user")).unwrap();
+        let start = |grants: Value| {
+            let o = launch(&e, &[], &|v| {
+                v["permissions"]["context"]["filesystems"] = grants.clone()
+            });
+            (o, e.access(&format!("{}/f", data)))
+        };
+        for grants in [json!([docs, link(&docs)]), json!([link(&data)])] {
+            let (o, access) = start(grants.clone());
+            assert_eq!(access, "hidden", "{}", grants);
+            refused(&o, 125, "where this app keeps its data", &grants.to_string());
+        }
+        // the link is the user's
+        let (o, access) = start(json!([link(&disk)]));
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert_eq!(access, "read-write");
+    }
+}
+
+/// The same for a tool, which can also write its project.
+#[test]
+fn a_grant_that_is_not_shared_is_not_the_whole_home_of_a_tool() {
+    let Some(e) = Env::new("not-shared-cli") else { return };
+    let [_, tool, _, disk] = links_to_the_home(&e, "var");
+    let config = format!("{}/.config", tool);
+    std::fs::create_dir(&config).unwrap();
+    std::fs::remove_dir_all(e.p("fp-user")).unwrap();
+    symlink(&config, e.p("fp-user")).unwrap();
+    for from in [&disk, &tool] {
+        match tool_in(&e, &disk, json!([format!("{}/l", from)])) {
+            Err(o) => refused(&o, 125, "where this app keeps its data", from),
+            Ok(a) => panic!("{}: {:?}", from, a),
+        }
+    }
+    // in another project the link in `disk` is the user's
+    let a = tool_in(&e, &e.p("other"), json!([format!("{}/l", disk)])).unwrap_or_else(|o| panic!("{}", stderr(&o)));
+    assert_ne!(seen(&a, &config).0, "--tmpfs", "{:?}", a);
+}
+
+/// Nor does such a grant keep the grants inside the home read-write.
+#[test]
+fn a_grant_that_is_not_shared_keeps_no_other_writable() {
+    let Some(e) = Env::new("not-shared-ro") else { return };
+    let [data, tool, _, disk] = links_to_the_home(&e, "var");
+    let share = e.p("home/.local/share");
+    std::fs::remove_dir(format!("{}/flatpak", share)).unwrap();
+    std::fs::create_dir(format!("{}/other", share)).unwrap();
+    std::fs::create_dir(e.p("flatpak")).unwrap();
+    symlink(e.p("flatpak"), format!("{}/flatpak", share)).unwrap();
+    let grants = |dir: &str| json!(["xdg-data", format!("{}/l", dir)]);
+    for (dir, access) in [(&data, "read-only"), (&disk, "read-write")] {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = grants(dir));
+        assert_eq!(e.access(&format!("{}/other", share)), access, "{}", dir);
+    }
+    for (project, dir, opt) in [
+        (&disk, &tool, "--ro-bind"),
+        (&disk, &disk, "--ro-bind"),
+        (&e.p("other"), &disk, "--bind"),
+    ] {
+        let a = tool_in(&e, project, grants(dir)).unwrap_or_else(|o| panic!("{}", stderr(&o)));
+        assert_eq!(
+            seen(&a, &format!("{}/other", share)),
+            (opt, share.as_str()),
+            "{}: {:?}",
+            dir,
+            a
+        );
+    }
+}
+
 /// The same with a real bwrap: what the app saves is there at the next start.
 #[test]
 fn what_an_app_with_the_whole_home_saves_is_there_at_the_next_start() {
