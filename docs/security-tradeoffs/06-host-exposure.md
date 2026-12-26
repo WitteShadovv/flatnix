@@ -1245,6 +1245,7 @@ fields of each entry.
   `the_second_mount_of_a_grant_hides_the_same_directories`,
   `a_link_into_the_apps_own_directory_is_hidden`,
   `a_link_into_fonts_icons_or_themes_is_hidden`,
+  `a_directory_that_the_launch_creates_in_the_fonts_is_hidden`,
   `a_directory_above_a_hidden_one_is_mounted_as_it_was_checked`,
   `a_link_that_appears_above_a_hidden_directory_is_not_followed`,
   `a_directory_above_a_hidden_one_that_cannot_be_opened_refuses_the_start`,

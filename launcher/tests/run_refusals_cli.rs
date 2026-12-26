@@ -2502,6 +2502,28 @@ fn a_grant_that_is_not_shared_keeps_no_other_writable() {
         e.profile(|v| v["permissions"]["context"]["filesystems"] = grants(dir));
         assert_eq!(e.access(&format!("{}/other", share)), access, "{}", dir);
     }
+    // a bind lets the app write next to the link too
+    for (mode, access) in [("rw", "read-only"), ("ro", "read-write")] {
+        let bind = json!([{ "src": disk, "dest": "/srv/x", "mode": mode }]);
+        e.profile(|v| {
+            v["permissions"]["context"]["filesystems"] = grants(&disk);
+            v["permissions"]["extraBinds"] = bind.clone();
+        });
+        assert_eq!(e.access(&format!("{}/other", share)), access, "{}", mode);
+        e.cli_profile(|v| {
+            v["permissions"]["context"]["filesystems"] = grants(&disk);
+            v["cli"]["binds"] = bind;
+        });
+        let a = cli_dry(&e, &e.p("other")).unwrap_or_else(|o| panic!("{}", stderr(&o)));
+        let opt = if mode == "rw" { "--ro-bind" } else { "--bind" };
+        assert_eq!(
+            seen(&a, &format!("{}/other", share)),
+            (opt, share.as_str()),
+            "{}: {:?}",
+            mode,
+            a
+        );
+    }
     for (project, dir, opt) in [
         (&disk, &tool, "--ro-bind"),
         (&disk, &disk, "--ro-bind"),
@@ -2770,6 +2792,24 @@ fn a_link_into_fonts_icons_or_themes_is_hidden() {
         }
     }
     assert_eq!(start().0, plain);
+}
+
+/// A launch creates the override directory if it is missing. A link above it
+/// can lead into the fonts. The directory is hidden there at this start too.
+#[test]
+fn a_directory_that_the_launch_creates_in_the_fonts_is_hidden() {
+    let Some(e) = Env::new("hidden-created") else { return };
+    let above = e.p("home/.local/share/flatnix");
+    let fonts = e.p("home/.local/share/fonts/s");
+    std::fs::remove_dir_all(&above).unwrap();
+    std::fs::create_dir_all(&fonts).unwrap();
+    symlink(&fonts, &above).unwrap();
+    e.profile(|_| {});
+    let g = launch_swapped(&e, &[], None, &[], &e.home());
+    assert_eq!(g.out.status.code(), Some(0), "{}", stderr(&g.out));
+    assert!(PathBuf::from(&fonts).join("overrides").is_dir(), "not created");
+    let place = "/run/host/user-fonts/s/overrides";
+    assert_eq!(seen(&g.args, place), ("--tmpfs", place), "{:?}", g.args);
 }
 
 /// Runtime overrides can grant, but never the runtime directory's
