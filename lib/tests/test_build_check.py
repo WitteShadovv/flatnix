@@ -791,6 +791,147 @@ class AnyBytes(Build):
             text = " ".join(self.everything()[1].split())
             self.assertIn(f"(CHECK: left out of the wrapper: {shown}. systemd", text)
 
+    def test_a_backslash_does_not_end_a_name_early(self):
+        name = 'lib/systemd/system-shutdown/x\\" (NOTE: y'
+        self.put(f"{self.pkg}/{name}", "", 0o755)
+        text = " ".join(self.everything()[1].split())
+        shown = '"lib/systemd/system-shutdown/x\\\\\\" (NOTE: y"'
+        self.assertIn(f"(CHECK: left out of the wrapper: {shown}. systemd", text)
+
+    def test_a_name_stays_on_one_line_of_the_report(self):
+        name = "x " * 60 + "(NOTE: y"
+        self.put(f"{self.pkg}/lib/systemd/system-shutdown/{name}", "", 0o755)
+        lines = self.everything()[1].splitlines()
+        self.assertTrue(any(f'"lib/systemd/system-shutdown/{name}"' in x for x in lines), lines)
+
+    def test_udev_rules(self):
+        """udev runs the programs a rule names, as root."""
+        run = {
+            "run": f'ACTION=="add", RUN+="{self.pkg}/bin/app"\n',
+            "run-program": 'RUN{program}+="/bin/sh"\n',
+            "program": 'PROGRAM=="/bin/sh -c x", MODE="0666"\n',
+            "import": 'IMPORT{program}="x"\n',
+            "continued": 'KERNEL=="x", \\\n  RU\\\nN="x"\n',
+            "indented": 'KERNEL=="x", RU\\\n   N="x"\n',
+            "no-comma": 'KERNEL=="x"RUN+="x"\n',
+        }
+        data = {
+            "data": '# RUN+="x"\nSUBSYSTEM=="usb", ENV{RUN}="1", MODE="0666", TAG+="uaccess"\n',
+            "builtin": 'RUN{builtin}+="kmod load x", IMPORT{builtin}="usb_id"\n',
+        }
+        rules = "lib/udev/rules.d/"
+        want = sorted(f"{rules}{n}.rules" for n in run)
+        for n, text in (run | data).items():
+            self.put(f"{self.pkg}/{rules}{n}.rules", text)
+            self.put(f"{self.pkg}/etc/udev/rules.d/{n}.rules", text)  # not exported
+        found, text = self.everything()
+        self.assertEqual(found, [])
+        self.assertEqual(self.manifest["udevRules"], want)
+        self.assertIn(f"(CHECK: udev rules {', '.join(want)} start", " ".join(text.split()))
+        self.assertIn((want[0], "udev rule", "unsandboxed, on the list"), self.starts)
+        self.assertEqual(self.report()[1]["packages"][0]["udevRules"], want)
+        for n in run | data:
+            self.assertTrue(os.path.exists(f"{self.out}/{rules}{n}.rules"), n)
+        self.manifest["udevRules"] = []
+        self.assertEqual(sorted(f.split(":")[0] for f in self.check()), want)
+
+    def test_udev_rules_of_a_member(self):
+        for d in ("lib", "etc"):
+            rel = f"{d}/udev/rules.d/t.rules"
+            self.link(f"{self.pkg}/{rel}", self.put(f"{self.tool}/{rel}", 'RUN+="/bin/sh"\n'))
+        found, text = self.everything()
+        self.assertEqual(found, [])
+        self.assertEqual(self.manifest["udevRules"], [])
+        files = ["etc/udev/rules.d/t.rules", "lib/udev/rules.d/t.rules"]
+        self.assertEqual(self.manifest["unwrappedMembers"][0]["files"], files)
+        self.assertIn("NOTE: tool-1 stays UNSANDBOXED (excluded)", text)
+
+    def test_programs_that_belong_to_no_app(self):
+        """They are in the manifest, so the check is silent. The report has
+        to name them."""
+        self.link(self.pkg + "/bin/helper", self.dep + "/bin/x")
+        self.link(self.pkg + "/bin/tool", self.tool + "/bin/tool")
+        found, text = self.everything()
+        self.assertEqual(found, [])
+        line = (
+            "(NOTE: programs of appdata-1, which has no app, run outside the sandbox: bin/helper)"
+        )
+        self.assertIn(line, " ".join(text.split()))
+        self.assertNotIn("bin/tool", text)  # its package has a line
+
+    def test_the_builtin_exclude_list(self):
+        """A member on flatnix's own list is not the user's choice."""
+        dep = self.dep
+        self.dep = self.path("b", "ibus-1.5")
+        os.rename(dep, self.dep)
+        self.link(self.pkg + "/bin/x", self.dep + "/bin/x")
+        self.link(self.pkg + "/bin/tool", self.tool + "/bin/tool")
+        text = " ".join(self.everything()[1].split())
+        self.assertIn("(NOTE: tool-1 stays UNSANDBOXED (excluded))", text)
+        line = "(NOTE: ibus-1.5 stays UNSANDBOXED (builtin-exclude). It is on flatnix's own"
+        self.assertIn(line + " exclude list)", text)
+
+    def test_directories_named_like_launch_files(self):
+        places = (
+            "etc/xdg/autostart/x.desktop",
+            "share/dbus-1/services/a.service",
+            "lib/systemd/user/a.target.wants/b.service",
+            "share/applications/x.desktop",
+            "bin/x",
+        )
+        for place in places:
+            self.fresh()
+            self.put(f"{self.pkg}/{place}/file", "x\n")
+            with self.subTest(place=place):
+                self.assertEqual(self.everything()[0], [])
+
+    def test_a_path_that_is_too_long(self):
+        """The builder says which package it is, without a traceback."""
+        self.build()
+        shutil.rmtree(self.out)
+        with (
+            mock.patch.object(
+                W.Mirror, "build", side_effect=OSError(36, "File name too long", "/x")
+            ),
+            mock.patch.dict(os.environ, {"NIX_ATTRS_JSON_FILE": self.tmp + "/attrs.json"}),
+            contextlib.redirect_stderr(io.StringIO()) as log,
+        ):
+            self.assertEqual(builder.main(["wrap"]), 1)
+        self.assertIn("error: app-1.0: cannot write the wrapper: ", log.getvalue())
+        self.assertIn("File name too long", log.getvalue())
+
+    def test_markers_with_a_number_for_a_list(self):
+        marker = {"decision": "wrapped", "groups": [{}]}
+        for m in (
+            marker | {"unwrappedBins": 5},
+            marker | {"groups": [{}, {"passthrough": "x", "bins": 5}]},
+        ):
+            self.fresh()
+            self.put(self.pkg + "/nix-support/flatnix-manifest.json", json.dumps(m))
+            with self.subTest(marker=m):
+                self.assertEqual(self.everything()[0], [])
+
+    def test_time_and_devices(self):
+        """No small file keeps the builder busy for long."""
+        with open(self.put(self.pkg + "/lib/systemd/user/a.service", ""), "w") as f:
+            f.write("[Service]\nExecStart=/bin/sh" + "\\\n" * 100_000)
+        self.link(f"{self.pkg}/{SYSTEM}/tty.service", "/dev/ptmx")
+        code = (
+            "import sys\n"
+            "from flatnix_mkprofile import wrap as W\n"
+            "W.STORE = sys.argv[1]\n"
+            "root = sys.argv[2]\n"
+            "spec = {'package': {'name': 'app-1.0', 'outputs': {'out': root}}, 'launcher': '/x'}\n"
+            "W.Plan(spec, mode='classify').classify()\n"
+        )
+        subprocess.run(
+            [sys.executable, "-B", "-c", code, self.store, self.pkg],
+            env={"PYTHONPATH": MKPROFILE},
+            check=True,
+            capture_output=True,
+            timeout=20,
+        )
+
     def test_contents(self):
         app = (self.pkg + "/bin/app").encode()
         values = [app + b"\0", app + b"\0/x", b"app\0", app + b"/\0", b"\0", app + b" \xff"]

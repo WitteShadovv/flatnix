@@ -27,6 +27,9 @@ DATA = ("doc", "fonts", "gtk-doc", "help", "icons", "info", "locale", "man")
 SYSTEMD = re.compile(r"(?:lib|share|etc|etc/xdg)/systemd/([^/]+)/")
 # Where browsers look for programs that extensions may start.
 NATIVE_HOST = re.compile(r"(?:lib|share|etc)/(?:[^/]+/){1,2}native-messaging-hosts/")
+UDEV_RULES = re.compile(r"(?:lib|etc)/udev/rules\.d/.*\.rules", re.S)
+# The keys of a udev rule that start a program.
+UDEV_RUN = re.compile(r"(?<![^\s,\"])(RUN|RUN\{program\}|PROGRAM|IMPORT\{program\})\s*[-+:!=]?=")
 MIME_LISTS = ("mimeapps.list", "defaults.list", "mimeinfo.cache")
 # Unit settings that change what the launcher itself loads or sees, before
 # there is a sandbox.
@@ -213,7 +216,7 @@ class Check:
             raise ValueError(f"unknown decision {manifest['decision']!r}")
         self.whole = manifest["decision"] == "passthrough"
         self.listed, self.listed_entries = set(), set()
-        self.listed_units = set(manifest["systemUnits"])
+        self.listed_units = {*manifest["systemUnits"], *manifest["udevRules"]}
         self.listed_packages = {m["package"] for m in manifest["unwrappedMembers"]}
         for b in manifest["unwrappedBins"]:
             self.add_listed(b["bin"])
@@ -346,6 +349,15 @@ class Check:
         if host_keys and not listed:
             self.finding(f"{', '.join(host_keys)} applies to the launcher outside the sandbox")
 
+    def check_udev_rules(self, path):
+        with open(path, encoding="utf-8", errors="replace", newline="") as f:
+            text = f.read(MAX_READ)
+        text = re.sub(r"(?m)^[ \t]*#.*\n?", "", text)
+        text = re.sub(r"\\\n[ \t]*", "", text)
+        if m := UDEV_RUN.search(text):
+            self.starts.append((self.where, "udev rule", "NOT SANDBOXED"))
+            self.finding(f"{m[1]} starts a program outside the sandbox, and no list names it")
+
     def check_native_host(self, path):
         found = []
         json.loads(self.read(path), object_pairs_hook=lambda kv: found.extend(kv))
@@ -403,6 +415,8 @@ class Check:
             if m[1].endswith("-generators") or m[1] in ("system-sleep", "system-shutdown"):
                 return "program", self.check_program
             return None, None
+        if UDEV_RULES.fullmatch(rel):
+            return "udev rule", None if rel in self.listed_units else self.check_udev_rules
         if top not in ("etc", "share") or (top == "share" and dirs[:1] and dirs[0] in DATA):
             return None, None
         if listed_id in self.listed_entries:

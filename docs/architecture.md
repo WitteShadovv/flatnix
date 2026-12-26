@@ -1762,7 +1762,9 @@ rewrote stay, and the unit directories. Icon images (PNG, SVG and XPM),
 metainfo and man pages are exported as they are. Icon themes' `index.theme`,
 cursors and caches are not. Every other file of the group there is removed,
 such as thumbnailers, toolkit settings, default-handler lists, portal
-preferences, GSettings schemas and translations.
+preferences, GSettings schemas and translations. A relative link that stays
+and leads to a removed file gets the original file as its target, if that file
+is plain data (`reconnect_links`).
 
 A final sweep covers small text files in `share/`, `etc/` and
 `lib/**/native-messaging-hosts`. It removes anything with an
