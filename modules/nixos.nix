@@ -505,7 +505,7 @@ let
     lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
   );
 
-  unmatchedApps = glue.unmatchedAppKeys {
+  appKeys = glue.unmatchedAppKeys {
     keys = builtins.attrNames cfg.apps;
     candidates =
       candidates
@@ -989,7 +989,7 @@ in
           They run UNSANDBOXED. Use the wrapper instead, e.g.
           "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>".
         ''
-        ++ lib.optional (unmatchedApps != [ ]) ''
+        ++ lib.optional (appKeys.unmatched != [ ]) ''
           security.flatnix: these `apps.<name>` entries match no installed package
           (keys without a dot are compared with `lib.getName` of each package):
             ${lib.concatMapStringsSep "\n  " (
@@ -998,8 +998,9 @@ in
               +
                 lib.optionalString (u.hints != [ ])
                   " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
-            ) unmatchedApps}
+            ) appKeys.unmatched}
           ${glue.unmatchedAppsAdvice "system.build.flatnixReport"}''
+        ++ lib.optional (appKeys.launcherApps != [ ]) (glue.launcherAppsWarning appKeys.launcherApps)
         ++ lib.optional (unmatchedExcludes != [ ]) ''
           security.flatnix: these `exclude` entries match no installed package
           (they are compared with `lib.getName` of each package):
