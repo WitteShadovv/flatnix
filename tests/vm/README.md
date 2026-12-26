@@ -1086,6 +1086,9 @@ renamed, the missing `plugins` cannot be created, and a link at `hooks`
 refuses the launch. Started in the bind's source or its parent (the
 read-write project root would hold the `readOnly` paths) it exits 125.
 
+A bind of `/etc/vmtool` shows the rules in it, a link into `/etc/static` on the
+host, and not the mode-0600 key beside them. The tool cannot change it.
+
 A read-write bind of `~/.local` shows Flatpak's user directory and flatnix's
 override directory empty. Writes there do not reach the host, and neither they
 nor their parent directories can be renamed. Its `readOnly` path is `EROFS`. If

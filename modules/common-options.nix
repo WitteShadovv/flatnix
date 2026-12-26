@@ -734,6 +734,12 @@ let
             the private home. Your home directory itself, `~/.var` and
             `/nix/var` are refused. `readOnly` keeps paths inside a
             read-write bind read-only.
+
+            The sandbox has its own `/etc`. If an administrator set rules for
+            the tool there, bind them, for example
+            `{ src = "/etc/some-tool"; }`. Below `/etc` a bind is read-only,
+            and only root may be able to change its files. See
+            docs/cli-sandbox.md 5.5.
           '';
         };
         env = mkOption {

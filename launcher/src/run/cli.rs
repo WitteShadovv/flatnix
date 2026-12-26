@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, OwnedFd};
 
+use super::etcfiles;
 use crate::profile::{Cli, CliBind};
 use crate::util;
 
@@ -1002,6 +1003,9 @@ pub fn user_bind(
         return Err(format!("binds: source {} does not exist", b.src));
     };
     refuse(&real)?;
+    if let Some(why) = etcfiles::refused_dest(&dest, &b.mode) {
+        return Err(format!("binds: destination {} is {}", dest, why));
+    }
     for f in [
         "/",
         "/.flatpak-info",
@@ -1010,7 +1014,6 @@ pub fn user_bind(
         "/run/host",
         "/nix",
         "/dev",
-        "/etc",
         "/usr",
     ] {
         if dest == f || (f != "/" && util::has_path_prefix(&dest, f)) {
@@ -1170,33 +1173,6 @@ pub fn bind_read_only_overlap(bind: &str, protected: &[String], writable: &[(Str
         }
     }
     Ok(())
-}
-
-/// The host's Nix configuration for `nixDaemon` (docs/cli-sandbox.md 5.9):
-/// each entry directly in `dir` (`/etc/nix`) whose target is a regular file
-/// that every user can read, as (target, `dir/<name>`). Binding the
-/// resolved target makes a link into a tree that the sandbox does not have
-/// (NixOS's `/etc/static`) work. A file only some users can read (a
-/// `netrc` with credentials, a key) is left out, as are directories; the
-/// second list names what was left out.
-pub fn nix_config_files(dir: &str) -> (Vec<(String, String)>, Vec<String>) {
-    let mut names: Vec<String> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .flatten()
-            .filter_map(|e| e.file_name().to_str().map(str::to_string))
-            .collect(),
-        Err(_) => return (vec![], vec![]),
-    };
-    names.sort();
-    let (mut binds, mut skipped) = (Vec::new(), Vec::new());
-    for n in names {
-        let p = util::build_filename(dir, &n);
-        match util::realpath(&p).and_then(|r| util::stat(&r).map(|st| (r, st))) {
-            Some((r, st)) if util::is_type(&st, libc::S_IFREG) && st.st_mode & libc::S_IROTH != 0 => binds.push((r, p)),
-            _ => skipped.push(p),
-        }
-    }
-    (binds, skipped)
 }
 
 /// The entry that `nix_path` falls back to: the flake registry's nixpkgs.
@@ -2520,7 +2496,14 @@ mod tests {
                 bad
             );
         }
-        assert!(user_bind(&b("~/.ssh", Some("/etc/ssh"), "ro", false), &home, &sh, "/run/user/1").is_err());
+        // below /etc read-only, and not where flatnix has files of its own
+        // (etcfiles.rs, which also checks who can change the source)
+        let etc = |dest: &str, mode: &str| user_bind(&b("~/.ssh", Some(dest), mode, false), &home, &sh, "/run/user/1");
+        assert!(etc("/etc/tool", "ro").is_ok());
+        assert!(etc("/etc/tool", "rw").unwrap_err().contains("read-only"));
+        for d in ["/etc", "/etc/passwd", "/etc/../etc/passwd", "/etc/shadow"] {
+            assert!(etc(d, "ro").unwrap_err().contains("reserved"), "{}", d);
+        }
         // the runtime directory, a directory above it (every host socket
         // in it, flatpak's and flatnix's state) and one above Nix's state
         // are refused like the directories in them
@@ -2831,9 +2814,9 @@ mod tests {
         }
         std::os::unix::fs::symlink("/nonexistent", format!("{}/etc-nix/dangling", d)).unwrap();
         let dir = format!("{}/etc-nix", d);
-        let (files, skipped) = nix_config_files(&dir);
+        let found = etcfiles::nix_config(&dir, &d);
         assert_eq!(
-            files,
+            found.files(),
             vec![
                 (machines.clone(), machines.clone()),
                 (format!("{}/static/nix/nix.conf", d), format!("{}/nix.conf", dir)),
@@ -2844,9 +2827,10 @@ mod tests {
             ]
         );
         for f in ["dangling", "key", "netrc", "subdir"] {
-            assert!(skipped.contains(&format!("{}/{}", dir, f)), "{} {:?}", f, skipped);
+            let p = format!("{}/{}", dir, f);
+            assert!(found.left.iter().any(|(l, _)| *l == p), "{} {:?}", f, found.left);
         }
-        assert_eq!(nix_config_files(&format!("{}/missing", d)), (vec![], vec![]));
+        assert_eq!(etcfiles::nix_config(&format!("{}/missing", d), &d), Default::default());
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -570,6 +570,12 @@ pub fn is_socket(path: &str) -> bool {
     stat(path).map(|s| is_type(&s, libc::S_IFSOCK)).unwrap_or(false)
 }
 
+/// Whether this process may read `path`.
+pub fn may_read(path: &str) -> bool {
+    // SAFETY: valid C string.
+    CString::new(path).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::R_OK) == 0 })
+}
+
 pub fn access_rx(path: &str) -> bool {
     match CString::new(path) {
         // SAFETY: valid C string.

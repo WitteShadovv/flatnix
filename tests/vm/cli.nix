@@ -37,7 +37,8 @@
 #     nixDaemonTrust = "inherit" it is trusted and the launcher says so),
 #     allowUserNamespaces (with a nested
 #     bubblewrap), homePerProject, inheritPath, projectReadOnly, the
-#     readOnly paths of a read-write bind, a read-write bind above the
+#     readOnly paths of a read-write bind, a bind of an administrator's
+#     rules below /etc, a read-write bind above the
 #     directories every sandbox hides, and read-write binds and grants that
 #     hold the project.
 {
@@ -120,6 +121,13 @@ in
           # mode 0600) stays out of the sandbox
           "nix/netrc" = {
             text = "machine flatnix-vmtest-cache.invalid login vmtest-netrc-user\n";
+            mode = "0600";
+          };
+          # an administrator's rules for a tool, beside a key that only root
+          # can read (neutral names)
+          "vmtool/rules.json".text = "vmtool-rules";
+          "vmtool/key" = {
+            text = "vmtool-key";
             mode = "0600";
           };
         };
@@ -235,6 +243,7 @@ in
                   "plugins"
                 ];
               }
+              { src = "/etc/vmtool"; }
             ];
           };
           # a read-write bind above the directories every sandbox hides
@@ -1044,6 +1053,19 @@ in
                   soft(status == 125 and "also writable" in out and "project root" in out,
                        f"readOnly path writable through the project {cwd}: {status} {out!r}")
               soft(sh(f"md5sum {T}/hooks/pre.sh {T}/settings.json") == before, "readOnly files changed through the project")
+
+          with subtest("binds: an administrator's rules below /etc"):
+              soft(sh("readlink /etc/vmtool/rules.json").startswith("/etc/static/"), "the rules are not a link into /etc/static on the host")
+              r = ops("agent-ro", f"{HOME}/proj3", [
+                  ["read", "/etc/vmtool/rules.json"],
+                  ["listdir", "/etc/vmtool"],
+                  ["write", "/etc/vmtool/rules.json", "evil"],
+                  ["write", "/etc/vmtool/more.json", "evil"],
+                  ["run", "mv", "/etc/vmtool", "/etc/vmtool2"],
+              ])
+              soft(r[0] == "vmtool-rules", f"rules below /etc: {r[0]!r}")
+              soft(r[1] == ["rules.json"], f"/etc/vmtool holds {r[1]}")
+              soft(r[2].startswith("ERR") and r[3].startswith("ERR") and r[4][0] != 0, f"/etc/vmtool can be changed: {r[2:]}")
 
           with subtest("binds: a read-write bind above the hidden directories"):
               L = f"{HOME}/.local/share"

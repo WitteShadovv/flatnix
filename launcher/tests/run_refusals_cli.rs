@@ -2236,6 +2236,28 @@ fn io_uring_deny_stacks_the_seccomp_filters() {
     assert!(PathBuf::from(&e.s.filters).join("stacked/no-io-uring.bpf").is_file());
 }
 
+/// What stays refused below /etc (docs/cli-sandbox.md 5.5): a writable bind,
+/// a file that the user can change, and the places that flatnix fills or that
+/// hold secrets. What is bound is tested in etcfiles.rs and `vm-cli-grants`.
+#[test]
+fn cli_binds_below_etc_refused() {
+    let Some(e) = Env::new("etcrefused") else { return };
+    let proj = e.p("home/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    e.put("home/rules.json", "{}");
+    let refuse = |dest: &str, mode: &str, msg: &str| {
+        let bind = json!({ "src": "~/rules.json", "dest": dest, "mode": mode });
+        e.cli_profile(|v| v["cli"]["binds"] = json!([bind.clone()]));
+        let o = cli_dry(&e, &proj).expect_err(&bind.to_string());
+        refused(&o, 125, msg, &bind.to_string());
+    };
+    refuse("/etc/tool/rules.json", "ro", "somebody other than root can change");
+    refuse("/etc/tool/rules.json", "rw", "read-only");
+    for d in ["/etc/passwd", "/etc/shadow", "/etc/ssl/certs/ca-bundle.crt", "/etc"] {
+        refuse(d, "ro", "is reserved");
+    }
+}
+
 /// allowNixDaemon (docs/cli-sandbox.md 5.9): with the untrusted proxy in
 /// the profile the sandbox's daemon socket directory is the proxy's (in
 /// the instance's private directory), never the host's; without it, the

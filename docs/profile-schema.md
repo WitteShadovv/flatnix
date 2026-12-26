@@ -512,7 +512,7 @@ fails closed. See the example
 | `userNamespaces` | bool | no `--disable-userns`, seccomp variant `userns` (exception to invariant I4) |
 | `inheritPath` | bool | keep the caller's `PATH` entries that are store directories and bind their closures |
 | `shell` | store path | `$SHELL` inside the sandbox |
-| `binds` | list of `{ src, dest?, mode (ro, rw), optional?, create?, readOnly? }` | `~/` in `src` is the real home, in `dest` the private home. `readOnly` (mode `rw`, a directory) lists paths relative to `src` that are kept read-only like `project.readOnly` (cli-sandbox.md §5.5) |
+| `binds` | list of `{ src, dest?, mode (ro, rw), optional?, create?, readOnly? }` | `~/` in `src` is the real home, in `dest` the private home. `readOnly` (mode `rw`, a directory) lists paths relative to `src` that are kept read-only like `project.readOnly`. Below `/etc` a `dest` needs mode `ro` and a source that only root can change (cli-sandbox.md §5.5) |
 
 ## 11. `fhs`
 

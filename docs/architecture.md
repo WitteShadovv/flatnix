@@ -3282,7 +3282,8 @@ existing ancestors. At launch these sources are refused
   the user database, the same paths below that one too.
 
 **Read-only binds with links into the store.** This is about `extraBinds` (and
-cli `binds`) whose symlinks lead into the store
+cli `binds`, except below `/etc`, cli-sandbox.md §5.5) whose symlinks lead into
+the store
 (`launcher/src/run/storelinks.rs`). A NixOS `environment.etc` directory is a
 real directory of links to `/etc/static/...`. Neither `/etc/static` nor the
 store paths behind it exist in the sandbox, so a plain bind would show dangling

@@ -129,7 +129,7 @@ do.
 | `network` | the host network namespace, as with Flatpak's `--share=network`. `networkMode = "no-loopback"` or `"no-lan"` gives it a private one instead, without the host's loopback (and LAN) (§5.7) |
 | `allowSshAgent` | your SSH agent. The tool can authenticate and sign with its keys, git commits and tags too. It cannot read the keys |
 | `portals` | a session bus filtered to the desktop portals |
-| `binds` | further host paths, such as `{ src = "~/.ssh/known_hosts"; dest = "~/.ssh/known_hosts"; }`. `~` is your home in `src` and the private home in `dest` |
+| `binds` | further host paths, such as `{ src = "~/.ssh/known_hosts"; dest = "~/.ssh/known_hosts"; }`. `~` is your home in `src` and the private home in `dest`. The rules an administrator set in `/etc` need one too ([below](#rules-of-an-administrator)) |
 | `inheritPath` | the programs a `nix shell` or `nix develop` put on `PATH` |
 | `allowNixDaemon` | the Nix daemon, the whole store and the host's Nix configuration, so `nix` inside uses your substituters and experimental features. `nix-shell -p` finds nixpkgs as on the host (§5.9). The tool is an untrusted client even if you are in `trusted-users`. `nixDaemonTrust = "inherit"` keeps your own trust |
 | `allowUserNamespaces` | user namespaces, for tools that start their own sandbox (§5.10) |
@@ -388,6 +388,22 @@ so the tool cannot create it, and a symbolic link on the way refuses the
 launch. bubblewrap leaves an empty directory at a masked path on the host.
 Create the file first if a host program expects a file there. Nothing is
 read-only by default, because flatnix does not know any tool's layout.
+
+### Rules of an administrator
+
+Some tools read rules from a directory in `/etc` that every user has to
+follow. The sandbox has its own `/etc`, so the tool does not see them and
+starts without them. flatnix does not know which tools have such rules and
+prints no message. Bind the directory for each tool that has one:
+
+```nix
+security.flatnix.cli.my-agent.binds = [ { src = "/etc/some-tool"; } ];
+```
+
+This works for files and directories that only root can change, and always
+read-only. Files that not every user can read stay out. The tool cannot
+change the rules or add to them inside. A later change on the host reaches
+the tool at its next start. §5.5 has the details.
 
 ### What the tool can still do
 
@@ -1295,9 +1311,41 @@ bundle and the resolver files (architecture.md §6.3 B). It also gets
 `/etc/hostname`, written from `uname()`'s node name. The UTS namespace is
 not unshared (as in Flatpak), so `uname -n` and `hostname` show the host
 name anyway. Tools that read the file, such as shell prompts, see the same
-name. GUI sandboxes do not get the file, as in Flatpak. `/etc` stays a
-reserved destination for `binds`. The Nix configuration comes with
-`allowNixDaemon` (§5.9).
+name. GUI sandboxes do not get the file, as in Flatpak. The Nix
+configuration comes with `allowNixDaemon` (§5.9).
+
+A `binds` entry can add a file or directory below `/etc`, such as the rules
+an administrator set for a tool. On NixOS these are links into `/etc/static`
+and from there into the store, which the sandbox does not have. So the
+launcher walks the directory and binds each file from where its links lead,
+as it does for `/etc/nix`. The store paths of the files come with their
+closures. A rule can then name a program in the store.
+
+* The bind is read-only. `mode = "rw"` refuses the launch, and the tool
+  cannot add a file to the directory.
+* Only root may be able to change the source. The launcher checks the owner
+  and the mode of every directory, link and file on the way, also of those
+  that links lead through. If somebody else can change one of them, in a
+  bound directory too, the launch is refused (exit 125) and the message names
+  the path.
+* Files that not every user can read stay out, and so do directories that
+  not every user can list. The launcher says so if you can read them on the
+  host. Otherwise the tool could not read them there either, and only
+  `FLATNIX_DEBUG` shows them. A bind that names such a file itself is refused.
+* A directory may hold up to 256 files and directories, at most 8 levels deep.
+  Name single files if it has more.
+
+These destinations stay reserved, each with everything below it:
+
+* What flatnix sets up itself: `alsa`, `asound.conf`, `fonts`, `gai.conf`,
+  `glib-2.0`, `group`, `host.conf`, `hostname`, `hosts`, `ld.so.cache`,
+  `ld.so.conf`, `localtime`, `machine-id`, `nix`, `nsswitch.conf`,
+  `os-release`, `passwd`, `pkcs11`, `pki/tls/certs`, `resolv.conf`, `ssl`,
+  `timezone` and `zoneinfo`.
+* `/etc` as a whole and `/etc/static`.
+* `shadow`, `gshadow`, the backup copies of the user database, `sudoers`,
+  `sudoers.d` and the host keys in `ssh`. They are also left out of a bound
+  directory, whatever their mode.
 
 ### 5.6 Environment
 
@@ -1522,7 +1570,8 @@ target. So `nix` inside reads the same `nix.conf` as on the host, with its
 because on NixOS `/etc/nix/nix.conf`, `registry.json` and `machines` are
 links into `/etc/static`. The sandbox does not have that directory, and it
 stays a reserved destination for `binds`. Binding `/etc/nix` as a whole
-would leave the links dangling.
+would leave the links dangling. A bind below `/etc` works the same way (§5.5)
+but also checks who can change the files.
 
 On NixOS the generated files are in the store, which the sandbox sees as
 a whole anyway, so they disclose nothing new. Anything written directly in
@@ -2008,6 +2057,7 @@ units of the package are not exported. The manifest has `"decision":
 | `allowUserNamespaces` as a new seccomp variant | drop seccomp, or allow only in `devel` | It keeps every other Flatpak rule and is explicit and reported. |
 | `allowNixDaemon` forces the whole store | closure plus a live view of new outputs | New build outputs are unknown before the launch. |
 | `NIX_PATH` from the host's value, with links resolved into the store and other paths and URLs left out | the host's value unchanged, or always `nixpkgs=flake:nixpkgs` | The unchanged value names directories the sandbox does not have and can hold a token. The fixed one gives a host with channels another nixpkgs, and fails there without `flakes` or `network`. |
+| `binds` below `/etc` only read-only and only of files that root alone can change | keep `/etc` reserved, or bind the rules of known tools by default | Without the bind a tool runs without its administrator's rules. A default would need knowledge of tools (§2). A file somebody else can change must not look like the system's configuration. |
 | `flatnix-shell` is a generated script | a profile index under `/etc` | It holds no host state and works the same with Home Manager. |
 | no project-directory switch in the environment | `FLATNIX_PROJECT` | No environment variable changes the sandbox (interfaces.md §2.1). |
 
@@ -2110,6 +2160,7 @@ the rewritten `TERMINFO_DIRS`.
 | `projectReadOnly = [ ".envrc" "missing-dir" "conf/run.sh" ]` | Writing them fails, and a missing one cannot be created. `conf` and `.envrc` cannot be renamed. `conf/other` is writable. A `.envrc` that is a symbolic link refuses the launch (125). |
 | `binds = [ { src = "~/.config/vmtool"; mode = "rw"; readOnly = [ "hooks" "settings.json" "plugins" ]; } ]` | A new file in the bind reaches the host. `settings.json`, an existing and a new hook are `EROFS`. The missing `plugins` cannot be created (an empty directory on the host). `hooks` and `settings.json` cannot be renamed. The host files are unchanged. |
 | the same entry, refusals | `hooks` as a symbolic link refuses the launch (125). So does starting the tool in `src` or in its parent, because the project root is read-write and would hold the `readOnly` paths (125). |
+| `binds = [ { src = "/etc/vmtool"; } ]` | The rules, a link into `/etc/static` on the host, are readable inside. A key of mode 0600 beside them is not there. The tool cannot change them, add a file or rename the directory. |
 | `binds` of `~/.local` read-write with `readOnly = [ "share/keep" ]` | Flatpak's user directory and the override directory are empty in it. Writes there do not reach the host. They and the directories above them cannot be renamed. `share/keep` is `EROFS`. |
 | `binds` of `~/tree` read-write at its own path and in the private home, or `permissions = [ "--filesystem=~/tree" ]`, started in `~/tree/group/proj` | Other files there and in the project are writable. The project's `.git/config`, hooks and `.envrc` are `EROFS` in both places. `.git`, `proj` and `group` cannot be renamed. The host files are unchanged. |
 
@@ -2234,7 +2285,8 @@ classification and app-ID code is never involved. `lib.wrapCli` and
 `flatnix-mkprofile cli-report`, which reuses the GUI report's classifiers
 (`wrapcli.py`, `report_checks`). `modules/cli.nix` connects them to the
 options. The untrusted Nix daemon proxy and the daemon handshake are in
-`launcher/src/run/nixdaemon.rs`.
+`launcher/src/run/nixdaemon.rs`. The files of the host's `/etc`, for `binds`
+and for `/etc/nix`, are in `launcher/src/run/etcfiles.rs`.
 
 The NixOS module adds `system.build.flatnixCliReport`. Home Manager has no
 separate CLI report, only the section in `home.flatnixReport` (§6.1).

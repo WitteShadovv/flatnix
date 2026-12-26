@@ -318,6 +318,21 @@ defines commands. They run what the tool wrote ([cli-sandbox.md
 `readOnly` covers only the paths it names. The tool can read a bound
 configuration file with any token in it.
 
+**An administrator's rules in `/etc`.** The sandbox has its own `/etc`. A tool
+that reads rules for all users from `/etc/<tool>` does not see them, so it runs
+without them and without a message.
+- **Risk.** The tool may do what the administrator forbade, inside the sandbox.
+  With the bind, it can read those rules, but nothing that not every user can
+  read.
+- **Default.** Nothing of the kind is bound, because flatnix knows no tools.
+- **How to change it.** `binds = [ { src = "/etc/<tool>"; } ]` for each tool
+  that has such rules. The launch is refused if somebody other than root can
+  change one of the files, for example because a group can write the directory.
+  A user of a Home Manager entry decides about the bind themselves, so it
+  enforces nothing against them.
+- **Recommended.** Add the bind next to the option that writes the rules
+  ([Rules of an administrator](../cli-sandbox.md#rules-of-an-administrator)).
+
 These binds are refused:
 - The runtime directory, a path in it or a directory above it (`/run`,
   `/run/user`).
@@ -326,6 +341,9 @@ These binds are refused:
   `/run/systemd`, `/run/flatpak`, `/proc`, `/nix/var`, `/tmp/.X11-unix`). This
   includes `/tmp`.
 - Your home or a directory above it, and `~/.var`.
+- At a destination in `/etc`: a read-write one, one that somebody other than
+  root can change, and the names flatnix or the system's secrets use
+  ([cli-sandbox.md §5.5](../cli-sandbox.md#etc)).
 
 The report marks each of these with a `CHECK`:
 - The SSH agent socket, and the network with `landlock = "off"`, whether an
@@ -358,6 +376,10 @@ report](../cli-sandbox.md#report).
   `bind_sources_refused_like_extra_binds` and
   `user_bind_refuses_before_create`. The refused binds are refused before
   `create`. `eval-cli` checks the same at evaluation.
+- Binds below `/etc`: the tests in `launcher/src/run/etcfiles.rs`,
+  `a_bind_below_etc_shows_what_its_links_lead_to` in `refusal_tests.rs`,
+  `cli_binds_below_etc_refused` in `launcher/tests/run_refusals_cli.rs`, and
+  `vm-cli-grants`, subtest "binds: an administrator's rules below /etc".
 - For `network` without Landlock, the checks in 1.2.
 
 ## 8.4 An unsandboxed copy earlier on `PATH`

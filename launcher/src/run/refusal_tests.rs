@@ -1296,3 +1296,56 @@ fn argument_limit() {
     let m = refused(None, true);
     assert!(!m.contains("store paths") && !m.contains(all), "{}", m);
 }
+
+/// A cli bind below /etc (docs/cli-sandbox.md 5.5): the rules that an
+/// administrator set for a tool are in the sandbox, read-only, with the store
+/// paths they name. On NixOS they are links into the store.
+#[test]
+fn a_bind_below_etc_shows_what_its_links_lead_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tmp("etcbind");
+    let set = |p: &str, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    let src = format!("{}/etc/tool", d.0);
+    for p in [&d.0, &format!("{}/etc", d.0), &src] {
+        std::fs::create_dir_all(p).unwrap();
+        set(p, 0o755);
+    }
+    let files = storelinks::tests::store_files();
+    let (root, file) = files.first().expect("no file in the store");
+    symlink(file, format!("{}/rules.json", src)).unwrap();
+    std::fs::write(format!("{}/local.json", src), "{}").unwrap();
+    set(&format!("{}/local.json", src), 0o644);
+    // SAFETY: geteuid cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    let trust = storelinks::Trust {
+        uid,
+        below: d.0.clone(),
+    };
+    let own = |r: &str| vec![r.to_string(), "/nix/store/x-hook".to_string()];
+    let store = storelinks::Store {
+        closure: &own,
+        deny: &|_| false,
+    };
+    let mut bw = Bwrap::new(true);
+    let paths = add_etc_bind(&mut bw, "/etc/tool", &src, "/etc/tool", &trust, &store).unwrap();
+    assert_eq!(
+        bw.render_dry().join(" "),
+        format!(
+            "--tmpfs /etc/tool --ro-bind {src}/local.json /etc/tool/local.json \
+             --ro-bind {file} /etc/tool/rules.json --remount-ro /etc/tool"
+        )
+    );
+    assert_eq!(
+        paths,
+        [root.clone(), "/nix/store/x-hook".to_string()].into_iter().collect()
+    );
+    // refused as the user wrote it
+    set(&src, 0o777);
+    let e = add_etc_bind(&mut bw, "~/link", &src, "/etc/tool", &trust, &store).unwrap_err();
+    assert_eq!(e.code, util::EXIT_USAGE);
+    assert!(
+        e.msg.starts_with("binds: source ~/link: somebody other than root"),
+        "{}",
+        e.msg
+    );
+}
