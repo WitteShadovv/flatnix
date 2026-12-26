@@ -1106,6 +1106,30 @@ fn a_project_that_a_link_leads_into_is_refused() {
         }
         std::fs::remove_file(format!("{}/.local/hop", e.home())).unwrap();
     }
+    // the data of the apps, there already or not
+    let apps = e.p("home/.var/app");
+    std::fs::remove_dir(&apps).unwrap();
+    std::fs::create_dir_all(format!("{}/data/org.example.Other", proj)).unwrap();
+    std::fs::create_dir(format!("{}/v1", proj)).unwrap();
+    symlink("v1", format!("{}/cur", proj)).unwrap();
+    symlink("../../beside", format!("{}/v1/apps", proj)).unwrap();
+    // the last one leads out again, but the tool could replace proj/cur
+    for to in ["data", "new", "cur/apps"] {
+        symlink(format!("{}/{}", proj, to), &apps).unwrap();
+        let o = cli_dry(&e, &proj).expect_err(to);
+        refused(&o, 125, "refusing project root", to);
+        if to != "cur/apps" {
+            assert!(cli_dry(&e, &beside).is_ok(), "{}", to);
+        }
+        std::fs::remove_file(&apps).unwrap();
+    }
+}
+
+/// The permission bits of the directory `path`.
+fn mode_of(path: &str) -> u32 {
+    let m = std::fs::metadata(path).unwrap_or_else(|e| panic!("{}: {}", path, e));
+    assert!(m.is_dir(), "{}", path);
+    m.permissions().mode() & 0o777
 }
 
 /// A `:create` grant makes the directory in which a hidden one is missing.
@@ -1137,10 +1161,27 @@ fn a_directory_that_a_grant_creates_is_checked_too() {
         let a = e.args(&[]);
         for name in ["flatpak", "ov"] {
             let d = format!("{}/{}", new, name);
-            assert!(std::path::Path::new(&d).is_dir(), "{}: {}", grants, d);
+            assert_eq!(
+                mode_of(&d),
+                if name == "ov" { 0o700 } else { 0o755 },
+                "{}: {}",
+                grants,
+                d
+            );
             assert_eq!(seen(&a, &d), ("--tmpfs", d.as_str()), "{}: {:?}", grants, a);
         }
+        // only the hidden directory is private
+        assert_eq!(mode_of(&new), 0o755, "{}", grants);
     }
+    // also between the shared directory and the created one
+    let up = format!("{}/up", new);
+    link(&up);
+    let o = launch(&e, &[], &|v| {
+        v["permissions"]["context"]["filesystems"] = json!([format!("{}/x:create", up), new])
+    });
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let modes = ["", "/up", "/up/x", "/up/ov"].map(|d| mode_of(&format!("{}{}", new, d)));
+    assert_eq!(modes, [0o755, 0o755, 0o755, 0o700]);
     // the directory is not created if a hidden one cannot be hidden in it
     link(&format!("{}/a/..", new));
     let o = launch(&e, &[], &|v| {
@@ -1158,6 +1199,18 @@ fn a_directory_that_a_grant_creates_is_checked_too() {
     let o = launch(&e, &[], &|v| v["permissions"]["context"]["filesystems"] = json!([new]));
     assert_eq!(cannot_hide(&o), [""; 0]);
     assert!(!std::path::Path::new(&new).exists());
+    // the first start of an app gives its directory the usual mode
+    for at in ["flatpak", "flatnix/overrides"] {
+        std::fs::remove_file(format!("{}/{}", share, at)).unwrap();
+    }
+    let var = e.p("home/.var");
+    std::fs::remove_dir_all(&var).unwrap();
+    let o = launch(&e, &[], &|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["home"])
+    });
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let modes = ["", "/app", "/cli"].map(|d| mode_of(&format!("{}{}", var, d)));
+    assert_eq!(modes, [0o755, 0o755, 0o700]);
 }
 
 /// The data of the other apps and tools is not left to the app either: no
@@ -1197,6 +1250,79 @@ fn links_to_the_data_of_other_apps_are_checked() {
         std::fs::remove_dir_all(format!("{}/new", disk)).unwrap();
         std::fs::create_dir(&at).unwrap();
     }
+}
+
+/// A grant below an XDG directory is mounted a second time in the app's own
+/// one. What a link leads to in it is hidden there too.
+#[test]
+fn the_second_mount_of_a_grant_hides_the_same_directories() {
+    let Some(e) = Env::new("hidden-mirror") else { return };
+    let own = e.p("home/.var");
+    // (the grant, its directory, that of the second mount for an app and
+    // for a tool)
+    let grants = [
+        ("xdg-data/foo", "home/.local/share/foo", "data/foo", ".local/share/foo"),
+        ("xdg-config/foo:ro", "home/.config/foo", "config/foo", ".config/foo"),
+    ];
+    for (grant, dir, for_app, for_tool) in grants {
+        let real = e.p(&format!("{}/sub/d", dir));
+        // a project next to it: its parents become mount points again
+        let proj = e.p(&format!("{}/sub/proj", dir));
+        for d in [&real, &proj] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(format!("{}/.envrc", proj), "x\n").unwrap();
+        for (at, cli) in [
+            (".var/app", false),
+            (".var/cli", false),
+            (".var/app", true),
+            (".local/share/flatpak", true),
+        ] {
+            let at = e.p(&format!("home/{}", at));
+            let _ = std::fs::remove_dir_all(&at);
+            symlink(&real, &at).unwrap();
+            let set = |v: &mut Value| v["permissions"]["context"]["filesystems"] = json!([grant]);
+            let (a, mirror) = if cli {
+                e.cli_profile(set);
+                let a = cli_dry(&e, &proj).unwrap_or_else(|o| panic!("{} {}: {}", grant, at, stderr(&o)));
+                (a, format!("{}/cli/my-agent/{}", own, for_tool))
+            } else {
+                e.profile(set);
+                let o = launch(&e, &[], &set);
+                assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+                // the app's own directory is where the link leads
+                let own = std::fs::canonicalize(e.p("home/.var/app")).unwrap();
+                (e.args(&[]), format!("{}/{}/{}", own.display(), APP, for_app))
+            };
+            let what = format!("{} {} {}", grant, at, cli);
+            assert!(seen(&a, &mirror).1 == mirror, "{}: not mounted: {:?}", what, a);
+            for d in [real.clone(), format!("{}/sub/d", mirror)] {
+                assert_eq!(seen(&a, &d), ("--tmpfs", d.as_str()), "{}: {:?}", what, a);
+            }
+            std::fs::remove_file(&at).unwrap();
+            std::fs::create_dir(&at).unwrap();
+        }
+    }
+}
+
+/// A grant through a link with ".." is checked where the launch shares it.
+#[test]
+fn a_grant_through_a_link_is_checked_where_it_is_shared() {
+    let Some(e) = Env::new("grant-dotdot") else { return };
+    for d in ["disk/b/v/flatpak", "other/a", "other/b"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    symlink("a/../b", e.p("disk/g")).unwrap();
+    symlink(e.p("other/a"), e.p("disk/a")).unwrap();
+    symlink("v", e.p("disk/b/cur")).unwrap();
+    symlink(e.p("disk/b/cur/flatpak"), e.p("home/.local/share/flatpak")).unwrap();
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!([e.p("disk/g")]));
+    let o = e.dry(&[]);
+    let a = bwrap_args(&o);
+    let shared = e.p("disk/b");
+    assert_eq!(seen(&a, &shared), ("--ro-bind", shared.as_str()), "{:?}", a);
+    let said = cannot_hide(&o).join("\n");
+    assert!(said.contains(&e.p("disk/b/cur")), "{}", stderr(&o));
 }
 
 /// A hidden directory inside another one: the outer one stays hidden, and
@@ -1732,6 +1858,61 @@ fn persist_paths_never_leave_the_app_dir() {
     for bad in [format!("{}/.ssh", parent), "/etc".into(), format!("{}/b", parent)] {
         assert!(!a.contains(&bad.as_str()), "{} bound: {:?}", bad, a);
     }
+}
+
+/// A persistent directory is mounted where the app finds it. A link of the
+/// real home on the way there counts only if the sandbox has it too.
+#[test]
+fn a_persistent_directory_is_where_the_app_looks() {
+    let Some(e) = Env::new("persist-link") else { return };
+    for d in ["home/dotfiles/config/foo", "disk/moz"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    let links = [
+        ("home/.config", ".config/x"),
+        ("home/.mozilla", ".mozilla/firefox"),
+        ("home/.a", ".a/b/c"),
+    ];
+    let at = |grants: Value, persist: &str| {
+        e.profile(|v| {
+            v["permissions"]["context"]["filesystems"] = grants.clone();
+            v["permissions"]["context"]["persistent"] = json!([persist]);
+        });
+        let a = e.args(&[]);
+        let fd = format!("{{fd:persist:{}}}", persist);
+        let i = a.iter().position(|x| *x == fd).unwrap_or_else(|| panic!("{:?}", a));
+        (a[i + 1].clone(), a)
+    };
+    for to in [
+        "home/dotfiles/config",
+        "disk/moz",
+        "home/dotfiles/missing",
+        "disk/missing/b",
+    ] {
+        for (link, persist) in links {
+            symlink(e.p(to), e.p(link)).unwrap();
+            let want = format!("{}/{}", e.home(), persist);
+            for grants in [json!([]), json!([e.p("disk")]), json!(["~/dotfiles"])] {
+                assert_eq!(at(grants.clone(), persist).0, want, "{} -> {}, {}", link, to, grants);
+            }
+            std::fs::remove_file(e.p(link)).unwrap();
+        }
+    }
+    // a grant brings the link along, and the app follows it
+    symlink("dotfiles/config", e.p("home/.config")).unwrap();
+    let (dest, a) = at(json!(["~/.config/foo"]), ".config/x");
+    let link = e.p("home/.config");
+    assert!(a.windows(3).any(|w| w[0] == "--symlink" && w[2] == link), "{:?}", a);
+    assert_eq!(dest, e.p("home/dotfiles/config/x"));
+    // so does a grant of the directory that holds the link
+    std::fs::create_dir(e.p("home/dir")).unwrap();
+    symlink(e.p("disk/moz"), e.p("home/dir/l")).unwrap();
+    assert_eq!(at(json!(["~/dir"]), "dir/l/x").0, e.p("disk/moz/x"));
+    // the home is a link: mounted at its real path, as the home is
+    std::fs::rename(e.home(), e.p("real")).unwrap();
+    symlink("real", e.home()).unwrap();
+    assert_eq!(at(json!([]), ".config/x").0, e.p("real/.config/x"));
+    assert_eq!(at(json!([]), ".y").0, e.p("real/.y"));
 }
 
 /// Runtime overrides can grant, but never the runtime directory's

@@ -76,6 +76,41 @@ struct Trace {
     real: String,
 }
 
+/// Follow the links of `path` to the end, also those in the store
+/// (where an export stops).
+fn trace(path: &str) -> Option<Trace> {
+    trace_links(path, &|_| true)
+}
+
+/// The same through the links that `counts` accepts.
+fn trace_links(path: &str, counts: &dyn Fn(&str) -> bool) -> Option<Trace> {
+    let mut t = Trace {
+        real: util::canonicalize_filename(path),
+        ..Default::default()
+    };
+    'again: while t.links.len() <= 40 {
+        let ends: Vec<usize> = t.real.match_indices('/').map(|(i, _)| i).skip(1).collect();
+        for end in ends.into_iter().chain([t.real.len()]) {
+            let prefix = t.real[..end].to_string();
+            if !path_is_symlink(&prefix) || never_export_as_symlink(&prefix) || !counts(&prefix) {
+                continue;
+            }
+            let to = util::canonicalize_filename(&util::resolve_link(&prefix)?);
+            t.real = util::canonicalize_filename(&util::build_filename(&to, &t.real[end..]));
+            t.links.push((prefix, to));
+            continue 'again;
+        }
+        return Some(t);
+    }
+    None
+}
+
+/// Where an export of `path` ends up. A link to `a/../b` is followed as
+/// text, unlike `realpath`.
+pub fn follow(path: &str) -> String {
+    trace(path).map_or_else(|| util::canonicalize_filename(path), |t| t.real)
+}
+
 /// The source of a bind outside the exports (`Exports::source`).
 #[derive(Debug)]
 pub struct Source {
@@ -586,34 +621,18 @@ impl Exports {
     /// The data directory of an ID the app had before: the app's own,
     /// unless a link the sandbox may have made stands there. After `settle`.
     pub fn add_previous(&mut self, path: &str) {
-        let Some(t) = self.trace(path) else { return };
+        let Some(t) = trace(path) else { return };
         if !t.links.iter().any(|(l, _)| self.writable.may_have_made(l)) {
             self.own.push(t.real);
         }
     }
 
-    /// Follow the links of `path` to the end, also those in the store
-    /// (where an export stops).
-    fn trace(&self, path: &str) -> Option<Trace> {
-        let mut t = Trace {
-            real: util::canonicalize_filename(path),
-            ..Default::default()
-        };
-        'again: while t.links.len() <= 40 {
-            let ends: Vec<usize> = t.real.match_indices('/').map(|(i, _)| i).skip(1).collect();
-            for end in ends.into_iter().chain([t.real.len()]) {
-                let prefix = t.real[..end].to_string();
-                if !path_is_symlink(&prefix) || never_export_as_symlink(&prefix) {
-                    continue;
-                }
-                let to = util::canonicalize_filename(&util::resolve_link(&prefix)?);
-                t.real = util::canonicalize_filename(&util::build_filename(&to, &t.real[end..]));
-                t.links.push((prefix, to));
-                continue 'again;
-            }
-            return Some(t);
-        }
-        None
+    /// Where `path` leads inside the sandbox. Of the links on the way it has
+    /// those that the exports show or create again.
+    pub fn follow_inside(&self, path: &str) -> String {
+        let keys = self.sorted_keys();
+        trace_links(path, &|link| self.path_is_mapped(&keys, link).0)
+            .map_or_else(|| util::canonicalize_filename(path), |t| t.real)
     }
 
     /// Work out what the sandbox can write, before anything is exported:
@@ -634,7 +653,7 @@ impl Exports {
                 // through the store (Home Manager's mkOutOfStoreSymlink): an
                 // export ends there, but binds and the second mount of an
                 // xdg grant, at the app's own directory, follow the link on
-                let Some(t) = self.trace(g) else { continue };
+                let Some(t) = trace(g) else { continue };
                 let links: Vec<String> = t.links.iter().map(|(l, _)| l.clone()).collect();
                 if util::store_root(&t.real).is_some()
                     || t.links.iter().any(|(l, _)| self.writable.may_have_made(l))
@@ -654,7 +673,7 @@ impl Exports {
     /// Whether the sandbox may have written the file `path` or put it
     /// there.
     pub fn may_have_written(&self, path: &str) -> bool {
-        match self.trace(path) {
+        match trace(path) {
             Some(t) => {
                 self.writable.covers(&t.real)
                     || self.writable.may_have_made(&t.real)
@@ -773,9 +792,7 @@ impl Exports {
         dry: bool,
         check: &dyn Fn(&str, bool) -> Result<(), String>,
     ) -> Result<Source, ExportError> {
-        let t = self
-            .trace(path)
-            .ok_or_else(|| ExportError::Other(format!("Unable to resolve \"{}\"", path)))?;
+        let t = trace(path).ok_or_else(|| ExportError::Other(format!("Unable to resolve \"{}\"", path)))?;
         let app_made = t.links.iter().any(|(l, _)| self.writable.may_have_made(l));
         if !self.shows_all(&t.real, mode) {
             self.refuse_trace(path, &t)?;
@@ -808,7 +825,7 @@ impl Exports {
     /// that would go through a link the sandbox may have made. No link is
     /// followed that appears meanwhile.
     pub fn create_dir(&self, path: &str, mode: u32) -> Result<(), String> {
-        let t = self.trace(path).ok_or("too many symbolic links")?;
+        let t = trace(path).ok_or("too many symbolic links")?;
         if util::exists(&t.real) {
             return Ok(());
         }
