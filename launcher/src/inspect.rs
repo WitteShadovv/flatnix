@@ -853,6 +853,12 @@ impl Checker<'_> {
             .find(|p| is_executable(p))
     }
 
+    /// coreutils' env, not any program with that name.
+    fn is_env(&self, prog: &str) -> bool {
+        matches!(prog, "env" | "/usr/bin/env" | "/run/current-system/sw/bin/env")
+            || shim::in_store_dir(self.store_dir, prog) && prog.ends_with("/bin/env")
+    }
+
     /// How an `Exec` line starts: flatnix-run itself, or a program that is
     /// a launch script (by path, or the first one on PATH). `env` and the
     /// variables it sets come before the program.
@@ -862,10 +868,17 @@ impl Checker<'_> {
         };
         let mut argv = argv.as_slice();
         let mut sets_path = false;
-        if argv.first().is_some_and(|p| util::basename(p) == "env") {
+        if argv.first().is_some_and(|p| self.is_env(p)) {
             let vars = argv[1..].iter().take_while(|a| a.contains('=') && !a.starts_with('-'));
             let n = vars.clone().count();
-            sets_path = vars.into_iter().any(|a| a.starts_with("PATH="));
+            sets_path = vars.clone().any(|a| a.starts_with("PATH="));
+            // variables that load code of their own into the program
+            if vars
+                .into_iter()
+                .any(|a| a.starts_with("LD_") || a.starts_with("BASH_ENV="))
+            {
+                return Starts::Unsandboxed;
+            }
             // `env` alone, or with options, is the program itself
             if argv.get(1 + n).is_some_and(|a| !a.starts_with('-')) {
                 argv = &argv[1 + n..];

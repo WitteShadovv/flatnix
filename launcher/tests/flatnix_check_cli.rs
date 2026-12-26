@@ -236,6 +236,7 @@ fn an_entry_that_starts_the_program_through_env_is_not_reported() {
     let launch = std::fs::read_to_string(wrapped.join(format!("share/applications/{}.desktop", ID))).unwrap();
     let launch = launch.split_once("Exec=").unwrap().1.trim_end().to_string();
     let unsandboxed = format!("env A=1 {}/bin/app", orig.display());
+    let own_env = format!("{}/env A=1 app", d.display());
     for (exec, sandboxed) in [
         ("env GDK_BACKEND=x11 app %U", true),
         ("/usr/bin/env A=1 B=2 app %U", true),
@@ -245,6 +246,12 @@ fn an_entry_that_starts_the_program_through_env_is_not_reported() {
         // another PATH may find another program
         ("env PATH=/opt/bin app", false),
         ("env A=1", false),
+        // code of its own: a program that is only called env, and variables
+        // that load something
+        (&own_env, false),
+        ("env LD_PRELOAD=/tmp/x.so app", false),
+        ("env A=1 BASH_ENV=/tmp/x app", false),
+        ("/run/current-system/sw/bin/env A=1 app", true),
         ("A=1 app", false),
     ] {
         write(
