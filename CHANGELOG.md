@@ -7,6 +7,109 @@ git history has the details.
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-26
+
+Update if a directory in your home is a symbolic link, if you list sandboxed
+apps in `systemd.packages`, or if a browser without a sandbox uses extensions
+that start programs. Restart your apps afterwards. Element and Tor Browser get
+their icons back.
+
+### Fixed
+
+- An app that needs more arguments than `bwrap` accepts now fails with the
+  real reason. Before, the launcher blamed a missing display. This affects
+  packages with more than about 2,900 store paths and very long command
+  lines. See
+  [troubleshooting](docs/troubleshooting.md#the-sandbox-needs-too-many-bwrap-arguments).
+- Element and Tor Browser have their icon in the app menu again. Since 0.3.0 the
+  wrapper left out the files that their icon links lead to. This also fixes
+  other apps that link icons, metainfo or man pages from their own directory.
+- Apps with a nested persistent directory such as `.java/.userPrefs` keep
+  their data there. Before, it was lost on exit if your home had no `.java`.
+- A nested persistent directory such as `.config/foo` now keeps its data if
+  `~/.config` is a link and the app has no access to where it leads. Before, the
+  app wrote to a directory that was gone after it exited.
+- Sandboxed programs work in pipes with a pager or a chooser, such as
+  `app | less` and `x=$(app | fzf)`. Before, the launcher took the terminal
+  and the other program stopped. The same happened to a script that starts an
+  app with `&` and then reads from the terminal. The password prompt of
+  `openssl` and similar programs works in `openssl ... <in >out`, but no
+  longer in a pipe, in `$(...)` or with `/dev/null` as stdin.
+- Open apps follow a change of name servers when flatpak-session-helper is
+  not installed. Before, they could lose DNS after you changed the network
+  until you restarted them.
+- A slow app start no longer fails when another app starts at the same time.
+  The second launch could delete the first one's instance directory.
+- `report.json` now names every package inside a combined package that stays
+  unsandboxed. One that had only an autostart entry was missing. `report.txt`
+  has a line for such a package too. It names the system units, boot hooks and
+  browser hosts that systemd or a browser can start from it. That includes the
+  system units of a combined package's member that is a flatnix wrapper itself.
+- A package with unusual bytes in a file name or a launch file no longer stops
+  the build or the report. Line breaks and control characters in such names are
+  escaped in the report.
+- A package whose desktop entry names a store path that does not exist no
+  longer stops the build.
+- A KDE service menu of a sandboxed app no longer names the original program in
+  `TryExec`.
+
+### Security
+
+- The check for a link in the way of Flatpak's directory now covers two more
+  cases. One is a directory that belongs to you but has no write permission,
+  since an app could change that. The other is a second read-write grant outside
+  your home, next to a grant of your whole home. In 0.3.6 an app could replace
+  the link there.
+- A grant such as `xdg-music` no longer counts as a grant of your whole home if
+  `user-dirs.dirs` sets it to `$HOME`. In 0.3.6 `xdg-data` stayed read-write
+  next to it, and an app could replace a link at `~/.local/share/flatpak`.
+- Flatpak's directory is now also hidden if a link to it has `..` in its target
+  and passes another link before that. In 0.3.6 such a directory stayed visible.
+- The same limits now apply if Flatpak's directory is missing and flatnix cannot
+  create it. They also apply if the app could replace a directory above it that
+  belongs to another user, or one that a link leaves again with `..`. The
+  message says what to do.
+- A cli tool no longer starts in a project if `~/.local/share/flatpak` or
+  `~/.local/share/flatnix/overrides` is a link to a missing directory there. In
+  0.3.6 the tool could create the directory and give other apps more access. If
+  you have such a link, check the files that it leads to.
+- Links to `~/.var/app` and `~/.var/cli` are now checked like those to Flatpak's
+  directory. A grant that could replace one becomes read-only. In 0.3.6 an app
+  could direct the data of other apps to a directory of its own. If you share
+  your whole home and `~/.var` is a link, you now see a warning.
+- `~/.var/cli` is now also hidden from GUI apps if it is a link to a directory
+  that they can access. This and `~/.var/app` also stay hidden where a grant such
+  as `xdg-data/foo` is mounted a second time in the app's own directory. In 0.3.6
+  an app could read and change the data of others there.
+- A cli tool no longer starts in a project that `~/.var/app` leads into. In 0.3.6
+  it could read and change the data of your apps.
+- `$FLATPAK_USER_DIR` now stays hidden if `~/.local/share/flatpak` leads to a
+  directory in it. In 0.3.6 an app with access to the disk could write there.
+- A `:create` grant no longer leaves Flatpak's directory to the app if a link
+  leads to a missing directory in it. A link to a name that is not UTF-8 makes
+  the grant read-only. A grant through a link with `..` is now checked at the
+  directory that the app gets.
+- Programs that a sandboxed package brings for a browser extension could start
+  outside the sandbox. This happened if the package's native messaging host
+  named a program of another package or `/bin/sh`, and a browser without a
+  sandbox used it. Such hosts are now left out of the wrapper. If an extension
+  needs one, install the host's package on its own. The security trade-offs show
+  what to do if the program is part of the app's own package.
+- A sandboxed package in `systemd.packages` could run its systemd generators
+  and shutdown programs as root outside the sandbox, at boot and at shutdown.
+  They are now left out of the wrapper. If you need one, take it from the
+  original package.
+- System units of a sandboxed package that start another package's program ran
+  outside the sandbox, and the report did not say so. They still run there, so
+  your services keep working, and the report now lists them. Links that enable
+  such a unit and drop-ins for other units are left out. With
+  `extraPackagesToWrap`, so are units that start the app by its bare name.
+  [Security trade-offs 5.8](docs/security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package)
+  has the details.
+- If you turn off the main app of a combined package with `enable = false`, the
+  systemd user units of its helper packages no longer run outside the sandbox.
+  They start in the sandbox of another app in the package.
+
 ## [0.3.6] - 2026-12-25
 
 Update: this release closes security holes in 0.1.0 to 0.3.5. Restart your apps
