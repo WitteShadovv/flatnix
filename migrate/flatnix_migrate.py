@@ -404,6 +404,18 @@ def open_resolved_dir(path):
     return fd
 
 
+def data_root(home):
+    """~/.var/app as (directory, names): the deepest of ~/.var/app, ~/.var
+    and ~ that exists, and the names missing below it. Links are resolved
+    here, once, as flatnix-run follows them; below it none is followed."""
+    names = (".var", "app")
+    for n in (2, 1, 0):
+        d = os.path.realpath(os.path.join(home, *names[:n]))
+        if os.path.isdir(d):
+            return d, names[n:]
+    raise MigrateError(f"{home} is not a directory")
+
+
 def lstat_at(dir_fd, name):
     if dir_fd is None:
         return None
@@ -639,8 +651,10 @@ class Job:
         self.src = src
         self.dest_rel = dest_rel
 
-    def run(self, home, app_id, force, dry):
+    def run(self, home, app_id, force, dry, root=None):
+        """root: data_root(home), if the caller has it already."""
         c = Copier(force, dry)
+        base, missing = root or data_root(home)
         parts = check_rel(self.dest_rel, "the destination")
         disp_app = f"~/.var/app/{app_id}"
         src_parent = open_resolved_dir(os.path.dirname(self.src))
@@ -648,12 +662,12 @@ class Job:
         try:
             if lstat_at(src_parent, os.path.basename(self.src)) is None:
                 raise MigrateError(f"{self.src} does not exist")
-            fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            fd = open_resolved_dir(base)
             fds.append(fd)
-            disp = "~"
+            disp = "/".join(("~", ".var", "app")[: 3 - len(missing)])
             # ~/.var/app/<id>, then the directories of the destination
             # (config, data, ...: created as flatnix-run does)
-            chain = [(n, APP_DIR_MODE) for n in (".var", "app", app_id)]
+            chain = [(n, APP_DIR_MODE) for n in (*missing, app_id)]
             sub_infra = {"config", "data", "cache", ".local", ".local/state"}
             for i, n in enumerate(parts[:-1]):
                 chain.append((n, APP_DIR_MODE if "/".join(parts[: i + 1]) in sub_infra else 0o700))
@@ -688,12 +702,12 @@ def human(n):
     return str(n)
 
 
-def from_app_id_jobs(old_id, app, home):
+def from_app_id_jobs(old_id, app, data_dir):
     """The jobs of --from-app-id: each entry of ~/.var/app/OLD_ID to the
     same name in the app's directory."""
     if old_id == app.app_id:
         raise MigrateError(f"{old_id} is the app's current ID: nothing to copy")
-    old_dir = os.path.join(os.path.realpath(home), ".var", "app", old_id)
+    old_dir = os.path.join(data_dir, old_id)
     try:
         st = os.lstat(old_dir)
     except FileNotFoundError:
@@ -796,8 +810,10 @@ def main(argv=None):
         if not home.startswith("/"):
             raise MigrateError(f"HOME is not absolute: {home!r}")
         app = resolve_app(a.app, config, home)
-        app_dir = os.path.join(os.path.realpath(home), ".var", "app", app.app_id)
-        jobs = [] if a.from_app_id is None else from_app_id_jobs(a.from_app_id, app, home)
+        root = data_root(home)
+        data_dir = os.path.join(root[0], *root[1])
+        app_dir = os.path.join(data_dir, app.app_id)
+        jobs = [] if a.from_app_id is None else from_app_id_jobs(a.from_app_id, app, data_dir)
         for p in a.paths:
             src = source_path(p)
             if is_below(app_dir, src) or is_below(src, app_dir):
@@ -808,7 +824,7 @@ def main(argv=None):
             for k in jobs[i + 1 :]:
                 if is_below(j.dest_rel, k.dest_rel) or is_below(k.dest_rel, j.dest_rel):
                     raise MigrateError(f"{j.src} and {k.src} overlap in the app's directory")
-        plans = [j.run(home, app.app_id, a.force, dry=True) for j in jobs]
+        plans = [j.run(home, app.app_id, a.force, True, root) for j in jobs]
         print_plan(app, jobs, plans, home)
         if any(c.blocked for c in plans):
             raise MigrateError("a directory is in the way. Nothing copied")
@@ -838,7 +854,7 @@ def main(argv=None):
                 return 0
         try:
             for j in jobs:
-                j.run(home, app.app_id, a.force, dry=False)
+                j.run(home, app.app_id, a.force, False, root)
         except MigrateError as e:
             raise MigrateError(f"{e}. What was copied until then stays") from e
         print("copied")

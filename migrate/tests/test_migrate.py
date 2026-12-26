@@ -531,6 +531,43 @@ class Copy(Env):
         self.assertEqual(rc, 1)
         self.assertIn("flatnix-migrate: ~/.var/app: Permission denied", err)
 
+    def test_the_data_directory_may_be_behind_a_link(self):
+        """~/.var or ~/.var/app as a link to another disk, as flatnix-run
+        follows it. Below it no link is followed."""
+        src = self.h(".config/editor")
+        for link, made in ((".var", ""), (".var", "app"), (".var/app", "")):
+            with self.subTest(link=link, made=made):
+                disk = os.path.join(self.tmp.name, "disk", link, made or "-")
+                os.makedirs(os.path.join(disk, made))
+                if "/" in link:
+                    os.mkdir(self.h(".var"))
+                os.symlink(disk, self.h(link))
+                app = os.path.join(disk, "" if link == ".var/app" else "app", "org.example.Editor")
+                rc, out, err = self.run_main("-y", "editor", src)
+                self.assertEqual(rc, 0, out + err)
+                self.assertEqual(self.read(app + "/config/editor/run.sh"), "#!/bin/sh\n")
+                self.assertIn("-> ~/.var/app/org.example.Editor/config/editor", out)
+                # the app's directory is found through the link
+                rc, _, err = self.run_main("-n", "--to", "config/x", "editor", disk)
+                self.assertEqual(rc, 1)
+                self.assertIn("contains or is inside", err)
+                rc, out, err = self.run_main("-y", "--from-app-id", "org.example.Editor", "viewer")
+                self.assertEqual(rc, 0, out + err)
+                # a link of the app's own directory is still refused
+                shutil.rmtree(app)
+                os.symlink(self.h("dir"), app)
+                os.makedirs(self.h("dir"), exist_ok=True)
+                rc, _, err = self.run_main("-y", "editor", src)
+                self.assertEqual(rc, 1)
+                self.assertIn("not a directory", err)
+                self.assertEqual(os.listdir(self.h("dir")), [])
+                os.unlink(self.h(link))
+        # a link to nothing
+        os.symlink(self.h("gone"), self.h(".var/app"))
+        rc, _, err = self.run_main("-y", "editor", src)
+        self.assertEqual(rc, 1)
+        self.assertIn("~/.var/app exists and is not a directory", err)
+
     def test_missing_source(self):
         rc, _, err = self.run_main("-n", "editor", self.h(".config/nothing"))
         self.assertEqual(rc, 1)

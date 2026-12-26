@@ -1619,12 +1619,13 @@ directory:
   not contain its target. The plan lists each one. To copy what such a link
   points to, name the target and choose the destination with `--to`.
 
-The app can write its own directory, so `flatnix-migrate` opens nothing
-there through a symbolic link. A link at `~/.var/app/<appId>` or at its
-`config`, `data`, `cache` or `.local/state` directory is refused. Without
-`--force` a link anywhere in the destination is refused. With `--force` a
-link inside the copied tree is replaced by a directory or a file, never
-written through.
+`~/.var` and `~/.var/app` can be links, for example to another disk. The copy
+goes where they lead, as when the app starts. The app can write its own
+directory, so `flatnix-migrate` opens nothing there through a symbolic link. A
+link at `~/.var/app/<appId>` or at its `config`, `data`, `cache` or
+`.local/state` directory is refused. Without `--force` a link anywhere in the
+destination is refused. With `--force` a link inside the copied tree is
+replaced by a directory or a file, never written through.
 
 ### Before you copy
 
