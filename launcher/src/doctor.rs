@@ -740,14 +740,29 @@ pub fn portal_backend(h: &dyn Host) -> Item {
             Some(l) => (FILE_CHOOSER, l),
             None => ("default", &default),
         };
-        let offered = chooser.iter().any(|b| {
-            installed
-                .get(b)
-                .map_or(b == "*" && choosers().next().is_some(), |b| b.file_chooser)
-        });
+        // portals.conf(5): `none` provides no portal for the interface
+        let none = |l: &[String]| l.iter().any(|b| b == "none");
+        let offered = !none(chooser)
+            && chooser.iter().any(|b| {
+                installed
+                    .get(b)
+                    .map_or(b == "*" && choosers().next().is_some(), |b| b.file_chooser)
+            });
+        if none(&default) && preferred.values().all(|l| l.is_empty() || none(l)) {
+            return item(
+                Status::Warn,
+                BACKEND,
+                format!(
+                    "{} sets default=none and no backend for an interface, which turns the portals off (installed: {})",
+                    path,
+                    names.join(", ")
+                ),
+                Some(config_fix("name a backend")),
+            );
+        }
         let usable: Vec<&String> = default
             .iter()
-            .filter(|b| b.as_str() == "*" || installed.contains_key(b.as_str()))
+            .filter(|b| matches!(b.as_str(), "*" | "none") || installed.contains_key(b.as_str()))
             .collect();
         if !offered && !chooser.is_empty() && (key == FILE_CHOOSER || !usable.is_empty()) {
             return item(

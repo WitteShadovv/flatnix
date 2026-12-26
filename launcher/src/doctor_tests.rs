@@ -391,6 +391,34 @@ fn backend_without_a_file_chooser_is_no_default() {
     assert!(has_fix(&i, "xdg.portal.extraPortals"), "{:?}", i);
 }
 
+/// `none` is a value of portals.conf(5): the interface is off.
+#[test]
+fn backend_none_turns_interfaces_off() {
+    let conf = "/home/u/.config/xdg-desktop-portal/portals.conf";
+    let f = |c: &str| {
+        portal_backend(
+            &portal_host()
+                .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
+                .file(conf, c),
+        )
+    };
+    let i = f("[preferred]\ndefault=none\norg.freedesktop.impl.portal.FileChooser=gtk\n");
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(i.detail.contains("default=none"), "{:?}", i);
+    let i = f("[preferred]\ndefault=none\n");
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(i.detail.contains("turns the portals off"), "{:?}", i);
+    for c in [
+        "[preferred]\ndefault=none\norg.freedesktop.impl.portal.Access=gtk\n",
+        "[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser=none\n",
+    ] {
+        let i = f(c);
+        assert_eq!(i.status, Status::Warn, "{}: {:?}", c, i);
+        assert!(i.detail.contains("no file chooser"), "{}: {:?}", c, i);
+        assert!(!i.detail.contains("not installed"), "{}: {:?}", c, i);
+    }
+}
+
 // --- Wayland
 
 fn wl_host() -> Fake {
