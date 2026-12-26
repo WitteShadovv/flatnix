@@ -12051,6 +12051,125 @@ class ExportAllowlist(OnePackage):
         self.assertFalse(self.gone(p, tool_theme))
         self.assertEqual(len([d for d in g.dropped if d["value"] == "share/icons"]), 1)
 
+    def icon(self, rel, mode=0o644, root=None):
+        p = self.put(rel, "", root=root, mode=0o644)
+        with open(p, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n")
+        os.chmod(p, mode)
+        return p
+
+    def test_links_to_files_that_are_not_exported(self):
+        """A relative link leads on into the wrapper. What it needs there can
+        be left out: element-desktop and tor-browser had no icon."""
+        apps = "share/icons/hicolor/48x48/apps/"
+        svg = "<?xml version='1.0'?>\n<svg/>\n"
+        self.put("share/app/page.1", ".TH APP 1\n.nf\nExec=app\n", mode=0o755)
+        self.put("share/app/x.xml", "<component/>\n")
+        self.put("lib/app/kept.svg", svg)
+        links = {
+            apps + "a.png": ("../../../../app/icon.png", self.icon("share/app/icon.png")),
+            # some packages mark every file as executable
+            apps + "b.png": (
+                "../../../../../libexec/app/i.png",
+                self.icon("libexec/app/i.png", 0o755),
+            ),
+            apps + "chain.png": ("a.png", self.pkg + "/share/app/icon.png"),
+            "share/pixmaps/app.svg": ("../app/i.svg", self.put("share/app/i.svg", svg)),
+            "share/man/man1/app.1": ("../../app/page.1", self.pkg + "/share/app/page.1"),
+            "share/metainfo/x.xml": ("../app/x.xml", self.pkg + "/share/app/x.xml"),
+            "lib/app/logo.png": ("../../share/app/icon.png", self.pkg + "/share/app/icon.png"),
+        }
+        for rel, (target, _real) in links.items():
+            self.link(rel, target)
+        self.link(apps + "kept.svg", "../../../../../lib/app/kept.svg")
+        self.link(apps + "nowhere.png", "../../../../app/missing.png")
+        out = self.write(*self.plan())
+        for rel, (_target, real) in links.items():
+            self.assertEqual(os.path.realpath(f"{out}/{rel}"), real, rel)
+        # these are as they were
+        kept = "../../../../../lib/app/kept.svg"
+        self.assertEqual(os.readlink(f"{out}/{apps}kept.svg"), kept)
+        self.assertFalse(os.path.exists(f"{out}/{apps}nowhere.png"))
+        self.assertFalse(os.path.lexists(out + "/share/app"))
+        self.assertFalse(os.path.lexists(out + "/libexec"))
+
+    def test_links_to_directories_that_are_not_exported(self):
+        self.icon("share/app/icons/48x48/apps/app.png")
+        self.put("share/app/icons/index.theme", "[Icon Theme]\nInherits=Evil\n")
+        self.put("share/app/icons/cursors/left_ptr", "Xcur")
+        self.put("share/app/icons/run.png", "#!/bin/sh\n", mode=0o755)
+        os.symlink("/run/user/1000/x.png", self.pkg + "/share/app/icons/run-user.png")
+        self.link("share/icons/hicolor", "../app/icons")
+        self.put("libexec/app/man1/app.1", ".TH APP 1\n")
+        self.link("share/man", "../libexec/app")
+        self.put("libexec/app/helper", "#!/bin/sh\n", mode=0o755)
+        out = self.write(*self.plan())
+        found = sorted(
+            os.path.relpath(os.path.join(d, n), out)
+            for t in ("share/icons", "share/man")
+            for d, _names, files in os.walk(f"{out}/{t}")
+            for n in files
+        )
+        self.assertEqual(found, ["share/icons/hicolor/48x48/apps/app.png", "share/man/man1/app.1"])
+        for rel in found:
+            self.assertTrue(os.path.isfile(f"{out}/{rel}"), rel)
+
+    def test_links_do_not_bring_back_what_is_left_out(self):
+        """Whatever the link is called: no program, library, launch file, unit
+        or browser host of the original package."""
+        entry = "[Desktop Entry]\nType=Application\nName=A\nExec=app\n"
+        host = json.dumps({"name": "h", "path": self.pkg + "/bin/app"})
+        left_out = {
+            "helper": ("#!/bin/sh\n", 0o755),
+            "script": ("echo\n", 0o755),
+            "sourcing": (". /etc/profile\n", 0o755),
+            "not-executable": ("#!/bin/sh\n", 0o644),
+            "elf": ("\x7fELF", 0o755),
+            "plugin.so": ("\x7fELF", 0o644),
+            "x.desktop": (entry, 0o644),
+            "commented.desktop": ("\n# x\n  # y\n" + entry, 0o644),
+            "bom.desktop": ("\ufeff" + entry, 0o644),
+            "x.service": (f"[Service]\nExecStart={self.pkg}/bin/app\n", 0o644),
+            "comment.service": ("; x\n[Service]\nExecStart=/bin/sh\n", 0o644),
+            "late.service": (f"x\n[Service]\nExecStart={self.pkg}/bin/app\n", 0o644),
+            "host.json": (" " + host, 0o644),
+            "empty": ("", 0o644),
+        }
+        links = []
+        for name, (text, mode) in left_out.items():
+            self.put("libexec/app/" + name, text, mode=mode)
+            for at in (
+                "share/icons/hicolor/48x48/apps",
+                "share/pixmaps",
+                "share/man/man1",
+                "lib/app",
+            ):
+                links.append(f"{at}/{name}.png")
+                up = "../" * len(at.split("/"))
+                self.link(links[-1], f"{up}libexec/app/{name}")
+        # a tree that keeps only what was rewritten, and a removed icon theme
+        self.icon("libexec/app/data/icon.png")
+        self.link("share/applications/data", "../../libexec/app/data")
+        self.link("share/icons/index.theme", "../../libexec/app/data/icon.png")
+        links += ["share/applications/data/icon.png", "share/icons/index.theme"]
+        self.put("libexec/app/y.service", f"[Service]\nExecStart={self.pkg}/bin/app\n")
+        self.put("libexec/app/note", "x\n")
+        for name in ("y.service", "note"):
+            links.append("lib/systemd/user/default.target.wants/" + name)
+            self.link(links[-1], "../../../../libexec/app/" + name)
+        self.put("libexec/app/x.rules", f'RUN+="{self.pkg}/bin/app"\n')
+        links.append("lib/udev/rules.d/x.rules")
+        self.link(links[-1], "../../../libexec/app/x.rules")
+        out = self.write(*self.plan())
+        for rel in links:
+            self.assertFalse(os.path.exists(f"{out}/{rel}"), rel)
+
+    def test_a_link_to_a_launch_file_leads_to_the_written_one(self):
+        self.link("share/pixmaps/x", "../applications/org.example.App.desktop")
+        out = self.write(*self.plan())
+        with open(out + "/share/pixmaps/x") as f:
+            self.assertIn("/run/flatnix-run --profile ", f.read())
+
     def test_libexec_is_not_exported(self):
         # NixOS puts <profile>/libexec on LIBEXEC_PATH: a host program that
         # runs a helper from there would run the group's program unsandboxed
