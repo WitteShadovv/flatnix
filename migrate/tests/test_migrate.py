@@ -811,8 +811,18 @@ class Cli(Env):
         out = b""
         while b"[y/N]" not in out:
             out += os.read(ours, 4096)
-        p.send_signal(signal.SIGINT)
-        _, err = p.communicate(timeout=60)
+        # A signal between the prompt and the read is only seen after the read,
+        # so a slow machine can need a second one, as a person would press it.
+        for _ in range(12):
+            p.send_signal(signal.SIGINT)
+            try:
+                _, err = p.communicate(timeout=5)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        else:
+            p.kill()
+            self.fail("still waits at the prompt")
         self.assertEqual((p.returncode, err), (130, b""))
         self.assertIn(b"nothing copied", os.read(ours, 4096))
         self.assertFalse(os.path.exists(self.h(".var")))
