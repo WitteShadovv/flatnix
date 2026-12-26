@@ -820,7 +820,7 @@ Abbreviations in the Evidence column:
 | `persist`, symlink-swap protection (CVE-2024-42472 class) | `--persist` | HAVE | `O_PATH` and `O_NOFOLLOW`. | `run/exports.rs:389`; `vm-sandbox` |
 | filesystem tokens | host, host-root, home, xdg-*, host-os, host-etc, `:create`, `host:reset` | HAVE, stricter | Also refuses `/nix`, the store, the daemon socket and the runtime-directory guard. | `run/exports.rs:430-475`; arch §6.11 |
 | `/.flatpak-info` | `--file`, read-only | HAVE | `--ro-bind-data`. Some keys (app-path, runtime-path, commits, extra-args, sandbox, devel) are omitted. | `run/mod.rs:868-870`; arch §6.2 |
-| network monitor, p11-kit | session helper | HAVE / PARTIAL | Fallback binds for the monitor files. p11-kit only with a running session helper. | `run/mod.rs:755-772` |
+| network monitor, p11-kit | session helper | HAVE / PARTIAL | Without it flatnix binds the monitor files itself and keeps a copy of `resolv.conf` up to date. p11-kit only with a running session helper. | `run/mod.rs:755-772` |
 | dconf `[X-DConf]` | dconf binds | HAVE, opt-in | `dconf.enable` (off by default). A `paths` key's user value is copied only below the checked `migrate-path`; values not in normal form are skipped. | `dconf.rs`; `vm-dconf`; [trade-off 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path) |
 | parental controls (malcontent) | checked at `flatpak run` | MISSING | | `FP:common/flatpak-run.c:3051,3340` |
 

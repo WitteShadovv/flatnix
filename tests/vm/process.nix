@@ -13,6 +13,7 @@
 #   * a terminal app started from a non-job-control shell on a pty is in
 #     the terminal's foreground process group: it reads stdin without being
 #     stopped (SIGTTIN), and the shell gets the terminal back afterwards;
+#   * in `app | pager` the pager reads the terminal while the app runs;
 #   * an app that ignores SIGINT (^C in a TUI) keeps the launcher and the
 #     terminal until it exits;
 #   * job control: a stop of the sandbox's process group stops the launcher,
@@ -205,6 +206,21 @@ in
               soft("SHELLFG True" in out, f"tty: the shell did not get the terminal back: {out!r}")
               soft("script-rc=0" in out, f"tty: {out!r}")
               soft(gone("proc.py tty"), "tty: leftover processes")
+
+          with subtest("a pager after the app keeps the terminal"):
+              # the pager opens the terminal once the app runs: by then the
+              # launcher has given the terminal away or left it alone
+              mark = "vmproc-pager"
+              alice(f"rm -f /tmp/{mark}.out; setsid -f {CFG['onPty']} "
+                    f"\"{BIN} wait {mark} | {{ read r; read x </dev/tty; echo PAGER:\\$r:\\$x; }}\" >/tmp/{mark}.out 2>&1 </dev/null")
+              try:
+                  machine.wait_until_succeeds(f"grep -q PAGER: /tmp/{mark}.out", timeout=60)
+              except Exception:
+                  pass
+              out = sh(f"cat /tmp/{mark}.out")
+              soft("PAGER:READY:hello" in out, f"pager: it could not read the terminal: {out!r}")
+              machine.execute(f"pkill -TERM -f 'proc.py wait {pat(mark)}'")
+              soft(gone(mark), "pager: leftover processes")
 
           with subtest("an app that ignores SIGINT keeps the launcher and the terminal"):
               mark = "vmproc-ignint"
