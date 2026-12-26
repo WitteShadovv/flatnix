@@ -333,20 +333,7 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
     // in place of ~/.var/app/<id>: neither the real one nor the previous
     // IDs' directories are exposed.
     let ephemeral = profile.options.ephemeral;
-    let previous = match &profile.match_.eol_rebased_from {
-        Some(old) if !ephemeral => {
-            let installs = flatpak_installations(&h.data_home);
-            appdata::migrate(
-                &format!("{}/.var/app", h.home),
-                &profile.app_id,
-                std::slice::from_ref(old),
-                false,
-                &|id| installed_flatpak(id, &installs).is_some(),
-            )
-            .expose
-        }
-        _ => Vec::new(),
-    };
+    let previous = previous_dirs(profile, h, ephemeral, false).expose;
     let own_dir = (!ephemeral).then_some(app_id_dir.as_str());
     writable_binds(profile, h, &mut ex);
     let mut ctx = ctx.clone();

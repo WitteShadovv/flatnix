@@ -2591,6 +2591,58 @@ fn a_grant_through_a_name_that_is_not_utf8_keeps_no_other_writable() {
     }
 }
 
+/// The app can also write the data of the ID that Flathub renamed it from,
+/// and its own where that is on another disk. A link there is not the user's,
+/// at a launch and for --file-access.
+#[test]
+fn a_grant_through_the_data_of_a_former_id_is_not_the_whole_home() {
+    let Some(e) = Env::new("not-shared-former") else { return };
+    let (share, disk) = (e.p("home/.local/share"), e.p("disk"));
+    let other = format!("{}/other", share);
+    for d in [&other, &e.p("flatpak"), &disk, &e.p("beside")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    symlink(e.p("flatpak"), format!("{}/flatpak", share)).unwrap();
+    for d in [&disk, &e.p("beside")] {
+        symlink(e.home(), format!("{}/l", d)).unwrap();
+    }
+    let (new, old) = (APP, "org.example.Old");
+    let app = |id: &str| e.p(&format!("home/.var/app/{}", id));
+    // (the link to the disk, the app's new directory, the link in the grant,
+    // what the app gets)
+    for (id, exists, dir, access) in [
+        (old, true, "disk", "read-only"),
+        // the launch moves it
+        (old, false, "disk", "read-only"),
+        (new, true, "disk", "read-only"),
+        (old, true, "beside", "read-write"),
+    ] {
+        let what = format!("{} {} {}", id, exists, dir);
+        for id in [new, old] {
+            let _ = std::fs::remove_file(app(id)).or_else(|_| std::fs::remove_dir_all(app(id)));
+        }
+        symlink(&disk, app(id)).unwrap();
+        if id == old && exists {
+            std::fs::create_dir(app(new)).unwrap();
+        }
+        e.profile(|v| {
+            v["match"]["eolRebasedFrom"] = json!(old);
+            v["permissions"]["context"]["filesystems"] = json!(["xdg-data", e.p(&format!("{}/l", dir))]);
+        });
+        assert_eq!(e.access(&other), access, "{}", what);
+        let g = launch_swapped(&e, &[], None, &[], &e.home());
+        assert_eq!(g.out.status.code(), Some(0), "{}: {}", what, stderr(&g.out));
+        assert_eq!(std::fs::read_link(app(new)).is_ok(), id == new || !exists, "{}", what);
+        let opt = match access {
+            "read-only" => "--ro-bind-fd",
+            _ => "--bind-fd",
+        };
+        assert_eq!(seen(&g.args, &other), (opt, share.as_str()), "{}: {:?}", what, g.args);
+        // the next start finds what this one left
+        assert_eq!(e.access(&other), access, "{}", what);
+    }
+}
+
 /// The same with a real bwrap: what the app saves is there at the next start.
 #[test]
 fn what_an_app_with_the_whole_home_saves_is_there_at_the_next_start() {
