@@ -2426,6 +2426,9 @@ K  fonts: ro-bind user font dirs at /run/host/user-fonts (and -legacy, -cache as
    GPU (always, like Flatpak's GL extension): --symlink <realpath> /run/opengl-driver (and -32)  [≈]
 L  --symlink /app/lib/debug/source /run/build ; --symlink /usr/lib/debug/source /run/build-runtime   [=] (dangling, kept for parity)
 M  extraBinds (profile, validated)                                                         [+]
+   then, right after each mount above that would show a hidden directory (step H) below its source:
+   --tmpfs over it, and first the directories above it over themselves, each opened below that source
+   without following links (--bind-fd, --ro-bind-fd in a read-only mount)                  [+]
 N  runtime-dir symlinks: created on the host in xdg-run (E)                                [=]
 O  --remount-ro /                          (if options.readOnlyRoot)                       [+ hardening]
 P  --setenv K V …  (sorted by key)                                                         [=] format; [≈] contents (§6.6)

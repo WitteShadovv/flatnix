@@ -28,7 +28,7 @@
 use std::collections::BTreeSet;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
-use super::bwrap::{Mount, MountSrc};
+use super::bwrap::{MountArg, MountSrc};
 use crate::util;
 
 /// Below `$XDG_STATE_HOME`, each 0700. One file per app ID.
@@ -59,7 +59,7 @@ struct Wanted {
 }
 
 /// The mount points of `mounts` that lie in writable host directories.
-fn wanted(mounts: &[Mount]) -> Vec<Wanted> {
+fn wanted(mounts: &[MountArg]) -> Vec<Wanted> {
     // bwrap makes these links itself, and fails if something is there
     let links: Vec<String> = mounts
         .iter()
@@ -356,7 +356,7 @@ impl Notes {
 /// nothing needs any more. The last step before bwrap starts. `own`: None for
 /// a throwaway directory. What lies in the runtime directory `rt` is left to
 /// bwrap: it goes away with the session, and Flatpak shares it.
-pub fn prepare(mounts: &[Mount], own: Option<&Own>, rt: &str) {
+pub fn prepare(mounts: &[MountArg], own: Option<&Own>, rt: &str) {
     let wanted: Vec<Wanted> = wanted(mounts)
         .into_iter()
         .filter(|w| !util::has_path_prefix(&w.base, rt))
@@ -498,7 +498,7 @@ mod tests {
                 app_id: "org.flatnix.cli.t",
                 others_run: &|| others,
             };
-            prepare(&bw.mounts(), Some(&own), "/nonexistent-rt");
+            prepare(&bw.mount_args(), Some(&own), "/nonexistent-rt");
         }
         /// Until a change gives a file another time than `rel` has now (a
         /// file system may count time in steps).
