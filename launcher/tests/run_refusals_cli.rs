@@ -1915,6 +1915,249 @@ fn a_persistent_directory_is_where_the_app_looks() {
     assert_eq!(at(json!([]), ".y").0, e.p("real/.y"));
 }
 
+/// The persistent directory itself is a link in the real home and a grant
+/// brings the link along. bwrap cannot make the link where the directory is
+/// mounted, so it is mounted where the link leads.
+#[test]
+fn a_persistent_directory_that_is_a_link_is_where_it_leads() {
+    let Some(e) = Env::new("persist-is-link") else { return };
+    let link = e.p("home/.config");
+    let set = |v: &mut Value| {
+        v["permissions"]["context"]["filesystems"] = json!(["~/.config/foo"]);
+        v["permissions"]["context"]["persistent"] = json!([".config"]);
+    };
+    for d in ["home/dotfiles/config/foo", "disk/config/foo", "home/foo"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    symlink("dotfiles/config", e.p("home/second")).unwrap();
+    let dest = |a: &[String]| {
+        let i = a.iter().position(|x| x == "{fd:persist:.config}").unwrap();
+        a[i + 1].clone()
+    };
+    for (to, real) in [
+        ("dotfiles/config", "home/dotfiles/config"),
+        ("../disk/config", "disk/config"),
+        ("second", "home/dotfiles/config"),
+    ] {
+        symlink(to, &link).unwrap();
+        let o = launch(&e, &[], &set);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert!(!stderr(&o).contains("symbolic link"), "{}", stderr(&o));
+        let a = e.args(&[]);
+        assert!(a.windows(3).any(|w| w[0] == "--symlink" && w[2] == link), "{:?}", a);
+        assert_eq!(dest(&a), e.p(real), "{}", to);
+        // the grant is on top of it
+        let foo = e.p(&format!("{}/foo", real));
+        assert_eq!(seen(&a, &foo).1, foo, "{}: {:?}", to, a);
+        std::fs::remove_file(&link).unwrap();
+    }
+    // the directory would cover the home there: the app gets it without the
+    // link
+    symlink(".", &link).unwrap();
+    let o = launch(&e, &[], &set);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stderr(&o).contains("does not see the link"), "{}", stderr(&o));
+    let a = e.args(&[]);
+    assert!(!a.windows(3).any(|w| w[0] == "--symlink" && w[2] == link), "{:?}", a);
+    assert_eq!(dest(&a), link);
+    assert_eq!(seen(&a, &e.p("home/foo")).1, e.p("home/foo"), "{:?}", a);
+}
+
+/// The app always gets its own data directory, at more than one place. What
+/// a link to a hidden directory leads to in it is hidden at each.
+#[test]
+fn a_link_into_the_apps_own_directory_is_hidden() {
+    let Some(e) = Env::new("hidden-own") else { return };
+    let set = |v: &mut Value| v["permissions"]["context"]["persistent"] = json!([".keep"]);
+    let own = e.p(&format!("home/.var/app/{}", APP));
+    let tool = e.p("home/.var/cli/my-agent");
+    std::fs::create_dir(e.p("home/.local/share/flatpak")).unwrap();
+    let plain = {
+        launch(&e, &[], &set);
+        e.args(&[])
+    };
+    for at in [".local/share/flatpak", ".local/share/flatnix/overrides", ".var/cli"] {
+        let at = e.p(&format!("home/{}", at));
+        let _ = std::fs::remove_dir_all(&at);
+        for (to, also) in [
+            ("data/sub/d", "/var/data/sub/d".to_string()),
+            ("config/d", "/var/config/d".to_string()),
+            ("cache/tmp/d", "/var/tmp/d".to_string()),
+            (".keep/sub/d", e.p("home/.keep/sub/d")),
+        ] {
+            let real = format!("{}/{}", own, to);
+            for exists in [true, false] {
+                let _ = std::fs::remove_dir_all(&real);
+                if exists {
+                    std::fs::create_dir_all(&real).unwrap();
+                }
+                symlink(&real, &at).unwrap();
+                let what = format!("{} -> {} ({})", at, to, exists);
+                let o = launch(&e, &[], &set);
+                assert_eq!(o.status.code(), Some(0), "{}: {}", what, stderr(&o));
+                assert!(std::path::Path::new(&real).is_dir(), "{}: not created", what);
+                let a = e.args(&[]);
+                for place in [&real, &also] {
+                    assert_eq!(seen(&a, place), ("--tmpfs", place.as_str()), "{}: {:?}", what, a);
+                    // the app cannot move the directory above it away
+                    let above = place.strip_suffix("/d").unwrap();
+                    let mount = seen(&a, above);
+                    assert!(mount.1 == above && mount.0 != "--tmpfs", "{}: {:?}", what, a);
+                }
+                std::fs::remove_file(&at).unwrap();
+            }
+        }
+        // the app could replace a link on the way there
+        symlink(e.p("disk"), format!("{}/data/l", own)).unwrap();
+        std::fs::create_dir_all(e.p("disk/d")).unwrap();
+        symlink(format!("{}/data/l/d", own), &at).unwrap();
+        refused(&launch(&e, &[], &set), 125, "data/l is a symbolic link", &at);
+        // with the whole home it could do that anyway (6.3)
+        let o = launch(&e, &[], &|v| {
+            v["permissions"]["context"]["filesystems"] = json!(["home"])
+        });
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert_eq!(cannot_hide(&o).len(), 1, "{}", stderr(&o));
+        std::fs::remove_file(&at).unwrap();
+        // a mask would hide the app's data
+        for to in ["", "/data", "/.keep", "/cache"] {
+            symlink(format!("{}{}", own, to), &at).unwrap();
+            refused(&launch(&e, &[], &set), 125, "where this app keeps its data", &at);
+            std::fs::remove_file(&at).unwrap();
+        }
+        std::fs::remove_file(format!("{}/data/l", own)).unwrap();
+        std::fs::create_dir(&at).unwrap();
+    }
+    // one in the other: what keeps the inner one in its place does not show
+    // the outer one
+    let (outer, inner) = (e.p("home/.var/cli"), e.p("home/.local/share/flatpak"));
+    let real = format!("{}/data/sub/d", own);
+    std::fs::create_dir_all(format!("{}/x/fp", real)).unwrap();
+    for (to, at) in [(real.clone(), &outer), (format!("{}/x/fp", real), &inner)] {
+        std::fs::remove_dir(at).unwrap();
+        symlink(to, at).unwrap();
+    }
+    e.profile(set);
+    let a = e.args(&[]);
+    for place in [real.as_str(), "/var/data/sub/d"] {
+        for place in [place.to_string(), format!("{}/x/fp", place)] {
+            assert_eq!(seen(&a, &place).0, "--tmpfs", "{}: {:?}", place, a);
+        }
+    }
+    for at in [&outer, &inner] {
+        std::fs::remove_file(at).unwrap();
+        std::fs::create_dir(at).unwrap();
+    }
+    // other links in it change nothing
+    std::fs::remove_dir_all(format!("{}/data", own)).unwrap();
+    symlink(e.p("disk"), e.p("home/.local/share/other")).unwrap();
+    std::fs::create_dir_all(format!("{}/data", own)).unwrap();
+    symlink(e.p("disk"), format!("{}/data/l", own)).unwrap();
+    launch(&e, &[], &set);
+    assert_eq!(e.args(&[]), plain);
+
+    // the same for a tool
+    e.cli_profile(|_| {});
+    for at in [".local/share/flatpak", ".var/app"] {
+        let at = e.p(&format!("home/{}", at));
+        let real = format!("{}/.config/sub/d", tool);
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::remove_dir_all(&at).unwrap();
+        symlink(&real, &at).unwrap();
+        let a = cli_dry(&e, &e.p("disk")).unwrap_or_else(|o| panic!("{}", stderr(&o)));
+        assert_eq!(seen(&a, &real), ("--tmpfs", real.as_str()), "{}: {:?}", at, a);
+        std::fs::remove_file(&at).unwrap();
+        symlink(&tool, &at).unwrap();
+        refused(
+            &cli_dry(&e, &e.p("disk")).unwrap_err(),
+            125,
+            "where this app keeps its data",
+            &at,
+        );
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir(&at).unwrap();
+    }
+}
+
+/// Every app can read the fonts, icons and themes of the user. What a link
+/// to a hidden directory leads to there is hidden.
+#[test]
+fn a_link_into_fonts_icons_or_themes_is_hidden() {
+    let Some(e) = Env::new("hidden-themes") else { return };
+    let set = |v: &mut Value| v["options"]["hostTheming"] = json!(true);
+    std::fs::create_dir(e.p("home/.local/share/flatpak")).unwrap();
+    let config = e.p(&format!("home/.var/app/{}/config/gtk-3.0/x", APP));
+    let dirs = [
+        (".local/share/fonts", "/run/host/user-fonts"),
+        (".fonts", "/run/host/user-fonts-legacy"),
+        (".cache/fontconfig", "/run/host/user-fonts-cache"),
+        (".local/share/icons", "/run/host/user-share/icons"),
+        (".icons/A", "/run/host/user-home-share/icons/A"),
+        (".local/share/themes/A", "/run/host/user-share/themes/A"),
+        (".themes/A", "/run/host/user-home-share/themes/A"),
+        (".config/gtk-3.0/x", config.as_str()),
+    ];
+    for (d, _) in dirs {
+        std::fs::create_dir_all(e.p(&format!("home/{}/sub/d", d))).unwrap();
+        e.put(&format!("home/{}/sub/f", d), "x");
+        // a link that leads to nothing hidden (a configuration directory with
+        // links is made again entry by entry)
+        if !d.starts_with(".config") {
+            symlink(e.p("home/Documents"), e.p(&format!("home/{}/l", d))).unwrap();
+        }
+    }
+    let start = || {
+        let o = launch(&e, &[], &set);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        (e.args(&[]), stderr(&o))
+    };
+    let (plain, _) = start();
+    for (_, dest) in dirs {
+        assert_eq!(seen(&plain, &format!("{}/sub/d", dest)).1, dest, "{:?}", plain);
+    }
+    for at in [
+        ".local/share/flatpak",
+        ".local/share/flatnix/overrides",
+        ".var/app",
+        ".var/cli",
+    ] {
+        let at = e.p(&format!("home/{}", at));
+        for (d, dest) in dirs {
+            if d.starts_with(".config") && at.ends_with(".var/app") {
+                // the mount is in ~/.var/app then
+                continue;
+            }
+            let what = format!("{} -> {}", at, d);
+            let inside = e.p(&format!("home/{}/sub/d", d));
+            let _ = std::fs::remove_dir_all(&at);
+            symlink(&inside, &at).unwrap();
+            let (a, _) = start();
+            let place = format!("{}/sub/d", dest);
+            assert_eq!(seen(&a, &place), ("--tmpfs", place.as_str()), "{}: {:?}", what, a);
+            assert_eq!(seen(&a, &format!("{}/sub/f", dest)).1, dest, "{}: {:?}", what, a);
+            std::fs::remove_file(&at).unwrap();
+            // the directory itself: the app does not get it
+            symlink(e.p(&format!("home/{}/sub", d)), &at).unwrap();
+            let (a, _) = start();
+            let place = format!("{}/sub", dest);
+            assert_eq!(seen(&a, &place), ("--tmpfs", place.as_str()), "{}: {:?}", what, a);
+            std::fs::remove_file(&at).unwrap();
+            symlink(e.p(&format!("home/{}", d)), &at).unwrap();
+            let (a, err) = start();
+            assert!(err.contains("not mounting"), "{}: {}", what, err);
+            let source = format!("{{fd:theme:{}}}", e.p(&format!("home/{}", d)));
+            assert!(!a.contains(&source), "{}: {:?}", what, a);
+            std::fs::remove_file(&at).unwrap();
+            // what a launch with ~/.var/app there left
+            let _ = std::fs::remove_dir_all(e.p(&format!("home/{}/{}", d, APP)));
+            let _ = std::fs::remove_dir_all(e.p(&format!("home/{}/sub/{}", d, APP)));
+            let _ = std::fs::remove_dir_all(format!("{}/{}", inside, APP));
+            std::fs::create_dir(&at).unwrap();
+        }
+    }
+    assert_eq!(start().0, plain);
+}
+
 /// Runtime overrides can grant, but never the runtime directory's
 /// instance data: the guard hides it whatever the grant.
 #[test]
