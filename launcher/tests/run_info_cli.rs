@@ -424,6 +424,23 @@ fn flatpak_override_that_grants_x11_keeps_the_fallback() {
     }
 }
 
+/// The message for a broken override file has the command that removes it.
+#[test]
+fn malformed_flatpak_override_names_its_reset_command() {
+    for (dir, name, reset) in [
+        ("fp-user", APP, format!("flatpak override --user --reset {}", APP)),
+        ("fp-user", "global", "flatpak override --user --reset".into()),
+        ("fp-sys", APP, format!("flatpak override --system --reset {}", APP)),
+        ("fp-sys", "global", "flatpak override --system --reset".into()),
+    ] {
+        let e = Env::new("reset");
+        e.put(&format!("{}/overrides/{}", dir, name), "garbage\n");
+        let o = e.show();
+        assert_eq!(o.status.code(), Some(125));
+        assert!(stderr(&o).contains(&format!("({})", reset)), "{}", stderr(&o));
+    }
+}
+
 #[test]
 fn malformed_flatpak_override_fails_closed() {
     let prof_arg = |e: &Env| e.p("profile.json").to_str().unwrap().to_string();

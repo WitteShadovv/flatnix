@@ -356,8 +356,8 @@ If GLib can't parse such a file or finds an invalid value, the launch stops
 with exit status 125 and names the file and line. `flatpak run` does the same.
 Starting without the file could drop a restriction such as `!network`. flatnix
 also stops when the file exists but can't be read, where Flatpak would ignore
-it. Fix the file, or remove it with `flatpak override --reset <appId>`. Add
-`--user` for your own overrides. [architecture.md
+it. Fix the file, or remove it with the command in the message. For your own
+file it is `flatpak override --user --reset <appId>`. [architecture.md
 §6.11](architecture.md#611-hardening-beyond-flatpak-all-) describes the
 trade-off.
 

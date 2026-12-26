@@ -4741,10 +4741,21 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec
     // [+] Restrictions the user made with `flatpak override` (or Flatseal)
     // apply to the same app ID here too; their grants never do. A broken
     // override file aborts the launch, as in Flatpak.
-    let fo = apply_flatpak_overrides(ctx, &flatpak_override_files(app_id, &h.data_home)).map_err(|e| {
+    let files = flatpak_override_files(app_id, &h.data_home);
+    let fo = apply_flatpak_overrides(ctx, &files).map_err(|(i, e)| {
+        // the files are the system's global and app one, then the user's
+        let reset = format!(
+            "flatpak override {} --reset{}",
+            if i < 2 { "--system" } else { "--user" },
+            if i % 2 == 0 {
+                String::new()
+            } else {
+                format!(" {}", app_id)
+            }
+        );
         Error::usage(format!(
-            "Flatpak permission overrides: {}. Fix or remove the file (flatpak override --reset) to start {}",
-            e, app_id
+            "Flatpak permission overrides: {}. Fix or remove the file ({}) to start {}",
+            e, reset, app_id
         ))
     })?;
     if !fo.restricted.is_empty() {
@@ -4816,11 +4827,15 @@ struct FlatpakOverrides {
 /// a valid keyfile or holds an invalid permission is an error, so that a
 /// restriction in it (`!network`) is never silently lost. Flatpak also
 /// aborts `flatpak run` on the last two; it treats an unreadable file as
-/// absent, flatnix does not (docs/architecture.md 6.11).
-fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> std::result::Result<FlatpakOverrides, String> {
+/// absent, flatnix does not (docs/architecture.md 6.11). The error has the
+/// index of its file.
+fn apply_flatpak_overrides(
+    ctx: &mut Context,
+    files: &[String],
+) -> std::result::Result<FlatpakOverrides, (usize, String)> {
     let mut f = ctx.clone();
     let mut any = false;
-    for file in files {
+    for (i, file) in files.iter().enumerate() {
         let data = match std::fs::read(file) {
             Ok(d) => d,
             Err(e)
@@ -4831,11 +4846,11 @@ fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> std::result::
             {
                 continue
             }
-            Err(e) => return Err(format!("cannot read {}: {}", file, e)),
+            Err(e) => return Err((i, format!("cannot read {}: {}", file, e))),
         };
-        let data = String::from_utf8(data).map_err(|_| format!("{}: not valid UTF-8", file))?;
+        let data = String::from_utf8(data).map_err(|_| (i, format!("{}: not valid UTF-8", file)))?;
         let mut dropped = Vec::new();
-        let o = crate::overrides::load_layer(file, &data, &mut dropped)?;
+        let o = crate::overrides::load_layer(file, &data, &mut dropped).map_err(|e| (i, e))?;
         for x in dropped {
             crate::warn(&format!("Flatpak override file {}: ignoring unknown entry {}", file, x));
         }
