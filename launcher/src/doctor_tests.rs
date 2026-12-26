@@ -232,6 +232,16 @@ fn portal_states() {
 }
 
 const PORTALS: &str = "/run/sw/share/xdg-desktop-portal/portals";
+const NO_CHOOSER: &str = "[portal]\nDBusName=x\nInterfaces=org.freedesktop.impl.portal.Secret\nUseIn=gnome\n";
+
+/// A `.portal` file of a backend with a file chooser, for `use_in`.
+fn chooser(use_in: &str) -> String {
+    format!(
+        "[portal]\nDBusName=x\nInterfaces=org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.FileChooser;\n\
+         UseIn={}\n",
+        use_in
+    )
+}
 
 fn portal_host() -> Fake {
     Fake::default()
@@ -250,8 +260,8 @@ fn backend_none_installed_fails() {
 #[test]
 fn backend_from_desktop_config_passes() {
     let f = portal_host()
-        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\nDBusName=x\n")
-        .file(&format!("{}/wlr.portal", PORTALS), "[portal]\nDBusName=y\n")
+        .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
+        .file(&format!("{}/wlr.portal", PORTALS), NO_CHOOSER)
         .file(
             "/etc/xdg/xdg-desktop-portal/sway-portals.conf",
             "[preferred]\ndefault=wlr;gtk\n",
@@ -266,7 +276,7 @@ fn backend_from_desktop_config_passes() {
 fn backend_dir_from_nix_variable() {
     let f = portal_host()
         .env("NIX_XDG_DESKTOP_PORTAL_DIR", "/run/current/portals")
-        .file("/run/current/portals/gtk.portal", "[portal]\nUseIn=sway\n");
+        .file("/run/current/portals/gtk.portal", &chooser("sway"));
     let i = portal_backend(&f);
     assert_eq!(i.status, Status::Pass, "{:?}", i);
     assert!(i.detail.contains("UseIn"));
@@ -275,7 +285,7 @@ fn backend_dir_from_nix_variable() {
 #[test]
 fn backend_default_not_installed_warns() {
     let f = portal_host()
-        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
         .file(
             "/home/u/.config/xdg-desktop-portal/portals.conf",
             "[preferred]\ndefault=kde\n",
@@ -287,7 +297,7 @@ fn backend_default_not_installed_warns() {
 
 #[test]
 fn backend_without_config_or_usein_warns() {
-    let f = portal_host().file(&format!("{}/gtk.portal", PORTALS), "[portal]\nUseIn=gnome\n");
+    let f = portal_host().file(&format!("{}/gtk.portal", PORTALS), &chooser("gnome"));
     let i = portal_backend(&f);
     assert_eq!(i.status, Status::Warn, "{:?}", i);
     assert!(i.detail.contains("sway"));
@@ -296,7 +306,7 @@ fn backend_without_config_or_usein_warns() {
 #[test]
 fn backend_config_without_default_passes() {
     let f = portal_host()
-        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
         .file(
             "/etc/xdg/xdg-desktop-portal/portals.conf",
             "[preferred]\norg.freedesktop.impl.portal.Background=gtk\n",
@@ -310,7 +320,7 @@ fn backend_config_directory_order_first() {
     // and tries <desktop>-portals.conf, then portals.conf, in it: the
     // user's portals.conf wins over sway-portals.conf in /etc/xdg
     let f = portal_host()
-        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
         .file(
             "/home/u/.config/xdg-desktop-portal/portals.conf",
             "[preferred]\ndefault=kde\n",
@@ -329,13 +339,56 @@ fn backend_config_directory_order_first() {
 
     // within one directory the desktop file comes first
     let f = portal_host()
-        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
         .file("/etc/xdg/xdg-desktop-portal/portals.conf", "[preferred]\ndefault=kde\n")
         .file(
             "/etc/xdg/xdg-desktop-portal/sway-portals.conf",
             "[preferred]\ndefault=gtk\n",
         );
     assert_eq!(portal_backend(&f).status, Status::Pass);
+}
+
+/// The advice names a backend with a file chooser, and a default without
+/// one does not pass.
+#[test]
+fn backend_without_a_file_chooser_is_no_default() {
+    let conf = "/home/u/.config/xdg-desktop-portal/portals.conf";
+    let f = || {
+        portal_host()
+            .file(&format!("{}/a-secrets.portal", PORTALS), NO_CHOOSER)
+            .file(&format!("{}/gtk.portal", PORTALS), &chooser("gnome"))
+    };
+    let hosts = [
+        f(),
+        f().file(conf, "[preferred]\ndefault=wlr\n"),
+        f().file(conf, "[preferred]\ndefault=a-secrets\n"),
+        f().file(
+            conf,
+            "[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser=a-secrets\n",
+        ),
+    ];
+    for h in hosts {
+        let i = portal_backend(&h);
+        assert_eq!(i.status, Status::Warn, "{:?}", i);
+        assert!(has_fix(&i, "xdg.portal.config.common.default = [ \"gtk\" ]"), "{:?}", i);
+        assert!(has_fix(&i, "default=gtk"), "{:?}", i);
+    }
+    for ok in [
+        "[preferred]\ndefault=gtk\n",
+        "[preferred]\ndefault=a-secrets;gtk\n",
+        "[preferred]\ndefault=*\n",
+        "[preferred]\ndefault=a-secrets\norg.freedesktop.impl.portal.FileChooser=gtk\n",
+    ] {
+        let i = portal_backend(&f().file(conf, ok));
+        assert_eq!(i.status, Status::Pass, "{}: {:?}", ok, i);
+    }
+    // UseIn= of a backend without one, and no backend that has one
+    let f = portal_host()
+        .env("XDG_CURRENT_DESKTOP", "GNOME")
+        .file(&format!("{}/a-secrets.portal", PORTALS), NO_CHOOSER);
+    let i = portal_backend(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(has_fix(&i, "xdg.portal.extraPortals"), "{:?}", i);
 }
 
 // --- Wayland
@@ -723,7 +776,7 @@ fn run_and_format() {
         .socket("/run/user/1000/pulse/native")
         .env("XDG_CURRENT_DESKTOP", "sway")
         .env("XDG_DATA_DIRS", "/run/sw/share")
-        .file(&format!("{}/wlr.portal", PORTALS), "[portal]\nUseIn=sway\n")
+        .file(&format!("{}/wlr.portal", PORTALS), &chooser("sway"))
         .file("/proc/net/tcp", TCP_HEADER);
     f.release = "6.12.1".into();
     f.globals = Some(Ok(vec!["wp_security_context_manager_v1".into()]));

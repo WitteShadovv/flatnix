@@ -610,11 +610,22 @@ fn config_dirs(h: &dyn Host) -> Vec<String> {
     v
 }
 
-/// The installed backends: name (the `.portal` file's stem) and its
-/// `UseIn=` desktops. xdg-desktop-portal reads them from the directory in
+const FILE_CHOOSER: &str = "org.freedesktop.impl.portal.FileChooser";
+
+/// An installed backend (a `.portal` file).
+struct Backend {
+    /// The desktops in `UseIn=`, in lower case.
+    use_in: Vec<String>,
+    /// `Interfaces=` lists the file chooser. A backend for secrets or screen
+    /// casts alone cannot be the default.
+    file_chooser: bool,
+}
+
+/// The installed backends by name, the `.portal` file's stem.
+/// xdg-desktop-portal reads them from the directory in
 /// `NIX_XDG_DESKTOP_PORTAL_DIR` (nixpkgs) or `XDG_DESKTOP_PORTAL_DIR`, else
 /// from `<data dir>/xdg-desktop-portal/portals`.
-fn backends(h: &dyn Host) -> BTreeMap<String, Vec<String>> {
+fn backends(h: &dyn Host) -> BTreeMap<String, Backend> {
     let dirs: Vec<String> = match ["NIX_XDG_DESKTOP_PORTAL_DIR", "XDG_DESKTOP_PORTAL_DIR"]
         .iter()
         .find_map(|k| h.env(k).filter(|s| !s.is_empty()))
@@ -634,24 +645,35 @@ fn backends(h: &dyn Host) -> BTreeMap<String, Vec<String>> {
             if out.contains_key(stem) {
                 continue;
             }
-            let use_in = h
-                .read(&format!("{}/{}", d, n))
-                .and_then(|t| {
-                    t.lines()
-                        .find_map(|l| l.trim().strip_prefix("UseIn=").map(|v| split_list(v, ';')))
-                })
-                .unwrap_or_default();
-            out.insert(stem.to_string(), use_in.iter().map(|d| d.to_lowercase()).collect());
+            let text = h.read(&format!("{}/{}", d, n)).unwrap_or_default();
+            let list = |key: &str| {
+                text.lines()
+                    .find_map(|l| {
+                        Some(split_list(
+                            l.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?,
+                            ';',
+                        ))
+                    })
+                    .unwrap_or_default()
+            };
+            let b = Backend {
+                use_in: list("UseIn").iter().map(|d| d.to_lowercase()).collect(),
+                file_chooser: list("Interfaces").iter().any(|i| i == FILE_CHOOSER),
+            };
+            out.insert(stem.to_string(), b);
         }
     }
     out
 }
 
-/// The `default=` of the first `<desktop>-portals.conf` or `portals.conf`
-/// xdg-desktop-portal would read, as `(path, backends)`: the user's
+/// The `[preferred]` backends of a portals.conf, by interface or `default`.
+type Preferred = BTreeMap<String, Vec<String>>;
+
+/// The first `<desktop>-portals.conf` or `portals.conf`
+/// xdg-desktop-portal would read, as `(path, preferred)`: the user's
 /// configuration directory first, then XDG_CONFIG_DIRS, /etc and the data
 /// directories, and in each the desktop files before `portals.conf`.
-fn portal_config(h: &dyn Host, desktops: &[String]) -> Option<(String, Vec<String>)> {
+fn portal_config(h: &dyn Host, desktops: &[String]) -> Option<(String, Preferred)> {
     let mut dirs: Vec<String> = config_dirs(h);
     dirs.extend(data_dirs(h));
     let mut names: Vec<String> = desktops.iter().map(|d| format!("{}-portals.conf", d)).collect();
@@ -663,21 +685,17 @@ fn portal_config(h: &dyn Host, desktops: &[String]) -> Option<(String, Vec<Strin
             let p = format!("{}/xdg-desktop-portal/{}", d.trim_end_matches('/'), n);
             let Some(t) = h.read(&p) else { continue };
             let mut in_pref = false;
-            let mut default = vec![];
+            let mut preferred = Preferred::new();
             for l in t.lines().map(str::trim) {
                 if l.starts_with('[') {
                     in_pref = l == "[preferred]";
                 } else if in_pref {
-                    if let Some(v) = l
-                        .strip_prefix("default")
-                        .map(str::trim_start)
-                        .and_then(|r| r.strip_prefix('='))
-                    {
-                        default = split_list(v, ';');
+                    if let Some((k, v)) = l.split_once('=').filter(|_| !l.starts_with('#')) {
+                        preferred.insert(k.trim_end().to_string(), split_list(v, ';'));
                     }
                 }
             }
-            return Some((p, default));
+            return Some((p, preferred));
         }
     }
     None
@@ -705,18 +723,51 @@ pub fn portal_backend(h: &dyn Host) -> Item {
             Some(PORTAL_FIX.into()),
         );
     }
-    let config_fix = |what: &str| {
-        format!(
+    let for_desktop = |b: &Backend| b.use_in.iter().any(|u| desktops.contains(u));
+    let choosers = || installed.iter().filter(|(_, b)| b.file_chooser);
+    let config_fix = |what: &str| match choosers().find(|(_, b)| for_desktop(b)).or_else(|| choosers().next()) {
+        Some((name, _)) => format!(
             "{}: NixOS: xdg.portal.config.common.default = [ \"{}\" ] (or xdg.portal.config.<desktop>). \
              Elsewhere a portals.conf with [preferred] default={}",
-            what, names[0], names[0]
-        )
+            what, name, name
+        ),
+        None => format!("no installed backend offers a file chooser. {}", PORTAL_FIX),
     };
-    if let Some((path, default)) = portal_config(h, &desktops) {
+    if let Some((path, preferred)) = portal_config(h, &desktops) {
+        let default = preferred.get("default").cloned().unwrap_or_default();
+        // the line for the file chooser wins over the default
+        let (key, chooser) = match preferred.get(FILE_CHOOSER) {
+            Some(l) => (FILE_CHOOSER, l),
+            None => ("default", &default),
+        };
+        let offered = chooser.iter().any(|b| {
+            installed
+                .get(b)
+                .map_or(b == "*" && choosers().next().is_some(), |b| b.file_chooser)
+        });
         let usable: Vec<&String> = default
             .iter()
             .filter(|b| b.as_str() == "*" || installed.contains_key(b.as_str()))
             .collect();
+        if !offered && !chooser.is_empty() && (key == FILE_CHOOSER || !usable.is_empty()) {
+            return item(
+                Status::Warn,
+                BACKEND,
+                format!(
+                    "{} sets {}={}, which offers no file chooser, so apps may not be able to open files \
+                     (installed: {})",
+                    path,
+                    key,
+                    chooser.join(";"),
+                    names.join(", ")
+                ),
+                Some(config_fix(if key == FILE_CHOOSER {
+                    "remove that line and name a backend with a file chooser"
+                } else {
+                    "name a backend with a file chooser"
+                })),
+            );
+        }
         if !usable.is_empty() {
             return item(
                 Status::Pass,
@@ -760,10 +811,10 @@ pub fn portal_backend(h: &dyn Host) -> Item {
     }
     let matching: Vec<&str> = installed
         .iter()
-        .filter(|(_, use_in)| use_in.iter().any(|u| desktops.contains(u)))
+        .filter(|(_, b)| for_desktop(b))
         .map(|(n, _)| n.as_str())
         .collect();
-    if !matching.is_empty() {
+    if choosers().any(|(_, b)| for_desktop(b)) {
         return item(
             Status::Pass,
             BACKEND,
@@ -779,7 +830,7 @@ pub fn portal_backend(h: &dyn Host) -> Item {
         Status::Warn,
         BACKEND,
         format!(
-            "backends installed ({}), but no portals.conf and none declares {} in UseIn=: \
+            "backends installed ({}), but no portals.conf, and none with a file chooser declares {} in UseIn=: \
              xdg-desktop-portal may pick none",
             names.join(", "),
             desk
