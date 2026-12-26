@@ -1060,9 +1060,10 @@ the fields of each entry.
     `--persist` directory. It also does not start if the link leads to a file or if
     the app could replace a part of the path, such as another link on the way.
   - An app that can write your whole home starts with a warning instead and may
-    still reach the directory. If the link leads to where the app keeps its data,
-    the launcher does not hide it from this app. Otherwise everything that the app
-    saves there would be lost.
+    still reach the directory. The launcher does not hide it from this app if the
+    link leads to the whole data directory, to `data`, `config`, `cache` or
+    `.local/state` in it or to a `--persist` directory. Otherwise everything that
+    the app saves there would be lost.
   - The hidden directories are also empty in your font, icon and theme
     directories. If such a link leads to a whole font, icon or theme directory,
     apps do not get that one and the launcher prints a warning.

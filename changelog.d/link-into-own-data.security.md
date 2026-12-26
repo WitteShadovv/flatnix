@@ -4,7 +4,8 @@
   only if one of these directories is such a link. An app does not start if the
   link leads to its whole data directory or to `data` or `config` in it. It also
   does not start if it could replace a part of the path. The message names the
-  link to remove. Apps that can write your whole home start with a warning and may
+  link to remove. If the link leads to another directory in the app's data, the app
+  sees that one empty and what it saves there is gone when it exits. Apps that can write your whole home start with a warning and may
   still reach the directory. An `extraBinds` entry of yours can still show the data
   of cli tools through such a link.
 - Apps can no longer read these directories if a link to them leads into your font,
