@@ -342,11 +342,43 @@ let
     };
   portalWarning = "no xdg-desktop-portal is enabled";
 
+  # NixOS `apps` entries for an app in home.packages and for two that
+  # launchers there fetch (as in tests/eval/warnings.nix): vlc's starts it in
+  # the wrapper of alice's settings, flameshot's without flatnix
   nixosAppForHm = nixosWith {
     security.flatnix = {
       enable = true;
-      apps.gnome-calculator.permissions = [ "--share=network" ];
+      apps = lib.genAttrs [ "gnome-calculator" "vlc" "flameshot" ] (_: {
+        permissions = [ "--share=network" ];
+      });
     };
+    home-manager.users.alice =
+      { config, ... }:
+      let
+        launcher =
+          package: passthru:
+          pkgs.runCommand "deferred-${lib.getName package}" {
+            passthru = {
+              deferred = {
+                name = lib.getName package;
+                inherit package;
+              };
+            }
+            // passthru;
+          } "mkdir $out";
+        wrapper = config.security.flatnix.wrapPackage pkgs.vlc;
+      in
+      {
+        home.packages = [
+          (launcher pkgs.vlc {
+            deferredFlatnixRecipe = pkgs.writeText "deferred-recipe" (json {
+              wrapper = wrapper.drvAttrs;
+            });
+          })
+          (launcher pkgs.flameshot { })
+        ];
+        security.flatnix.exclude = [ "deferred-vlc" ];
+      };
   };
 
   rawUnit =
@@ -467,6 +499,12 @@ in
     assert lib.assertMsg (
       count "match no installed package" nixosAppForHm.config.warnings == 0
     ) "eval-home-manager-guards: a NixOS apps key for a home.packages app is reported unmatched";
+    assert lib.assertMsg
+      (
+        count ''apps."vlc"'' nixosAppForHm.config.warnings == 0
+        && count ''apps."flameshot" (installed: "deferred-flameshot")'' nixosAppForHm.config.warnings == 1
+      )
+      "eval-home-manager-guards: a NixOS apps key for an app that a launcher in home.packages fetches: ${toString nixosAppForHm.config.warnings}";
     assert lib.assertMsg
       (
         count rawWarning (alice (rawUnit "${pkgs.flameshot}/bin/flameshot")).warnings == 1
