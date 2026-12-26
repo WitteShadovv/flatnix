@@ -309,6 +309,12 @@ never writes profiles.
 from `$NIX_ATTRS_JSON_FILE` and writes every output itself: a directory, or
 for a passthrough decision a symlink to the corresponding original output.
 
+A file name or string from a package can hold bytes that are not UTF-8. The
+profile, the manifest and `report.json` have the text `\udcXX` for such a byte.
+`report.txt` and the build log print it the same way, and they escape line
+breaks and other control characters. They put a name with spaces or parentheses
+in quotes.
+
 ### Classification JSON
 
 `classify` prints it, and the wrapper's primary output carries it as
@@ -439,6 +445,13 @@ zypak and FHS mode add.
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
+  "unwrappedMembers": [],             // packages in this one that stay as they are: [{ package: <store path>,
+                                      //  reason, files }] (excluded, already-wrapped, a passthrough group's, ...).
+                                      //  files: system units, systemd hooks and native messaging hosts of it.
+                                      //  The package itself is listed if only its own app is passed through
+  "systemUnits": [],                  // files in lib/systemd/system that stay and run outside the sandbox
+  "leftOut": [],                      // [{ file, reason }]: system units, systemd hooks and native messaging
+                                      // hosts that the wrapper does not have (security-tradeoffs.md 5.8)
   "droppedPropagated": [],
   "swept": [],                        // launch points and host-loaded trees removed (architecture.md 5.4)
   "exports": [],                      // export sanitisation (architecture.md 5.4.1):
@@ -874,6 +887,18 @@ A wrapped package's row has `foreignWrappers`, the builder's list
 when the package itself is in it, and
 `CHECK: leaves alone flatnix wrappers that this configuration did not make: <names>`
 for the others.
+
+It also has `unwrappedMembers`, `systemUnits` and `leftOut` from the manifest.
+`report.txt` adds `CHECK: <name> stays UNSANDBOXED (<reason>)` for a member,
+with its `files`. It is a `NOTE` if the reason is `excluded`, `disabled` or
+`unmatched`. Without `files` there is no such line for `desktop-component` and
+`chromium-own-sandbox`, which have a line of their own. A member that is a
+flatnix wrapper itself (`already-wrapped`) has a line only if systemd can start
+files of it:
+`CHECK: systemd can start these files of the flatnix wrapper <name> outside the sandbox: <files>`.
+It also adds `CHECK: system units <files> run outside the sandbox`,
+`CHECK: left out of the wrapper: <files>` for systemd's files and
+`NOTE: left out of the wrapper: native messaging hosts <files>`.
 
 App IDs land in `sharedAppIds` when two unmatched packages have the same
 `pname`, or when a package claims another package's own ID. Such packages

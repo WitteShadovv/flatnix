@@ -1373,7 +1373,8 @@ symlink is replaced by the file).
     Desktop Entry quoting rules, rebuild, wrap file codes). Other codes are
     kept.
   - `TryExec=` is rewritten to the wrapper's `$out/bin/<name>` if one exists,
-    else removed.
+    else removed. In the other launch files below a bare name stays, since
+    nothing runs it.
   - `X-Flatpak=<appId>` is added to every rewritten desktop file (Flatpak
     exports do this; KDE and gnome-shell use it to map windows to apps).
   - `DBusActivatable=true` is kept only if the group's D-Bus service for
@@ -1420,7 +1421,9 @@ symlink is replaced by the file).
     with the same rules as for a plain unit (wrap.py `scan_unit_dir`). Only a
     link to a unit next to it stays a link, since it is another name for that
     unit. A unit linked from a package that no app claims counts as the
-    package's own.
+    package's own. If the package's own app has `enable = false`, the unit
+    goes to another sandboxed app in the package and starts in that app's
+    sandbox. The passthrough app keeps only its own units.
   - **Last check.** When the wrapper is finished, wrap.py `check_units` follows
     every unit and drop-in in it as systemd would. It removes and lists what
     does not start through the launcher.
@@ -1476,6 +1479,24 @@ symlink is replaced by the file).
     nothing to configure; if such a socket is needed, define the unit in
     your own configuration (`systemd.user.sockets`) after checking the
     path.
+* **System units** (`lib/systemd/system`) of a sandboxed group are not
+  rewritten, because the launcher needs a user's session. A unit stays as it
+  is and is listed in the manifest's `systemUnits`. The report marks it
+  `CHECK`. These files are left out and listed in `leftOut` (wrap.py
+  `classify_system_files`):
+  - a unit that starts one of the group's programs, by path or by name.
+    Without `extraPackagesToWrap` a package with a unit that names any of its
+    files is a system component (§5.1 rule 3).
+  - `.wants/`, `.requires/` and `.upholds/` links, and drop-ins for a unit
+    that the package does not ship, as for user units
+  - the programs in `lib/systemd/system-generators`,
+    `system-environment-generators`, `system-sleep` and `system-shutdown`,
+    which systemd runs as root on its own
+
+  The files of an excluded or passthrough member stay and are listed with it
+  in `unwrappedMembers`.
+  [security-tradeoffs.md 5.8](security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package)
+  has the reasons.
 * **Code that host programs load** is removed for sandboxed groups (Flatpak
   exports none of it; the app itself runs from its original store paths and
   keeps it): shell start-up and completion scripts (`share/fish`,
@@ -1486,8 +1507,8 @@ symlink is replaced by the file).
   `lib/{ladspa,lv2,dssi,vst,vst3,lxvst,clap}`, `lib/mozilla/{plugins,pkcs11-modules}`),
   file-manager and shell extensions (`lib/nautilus`, `share/nautilus-python`,
   `share/gnome-shell/extensions`), `share/p11-kit/modules`,
-  `share/ibus/component`, systemd user generators and `environment.d`,
-  Vulkan layer and driver manifests
+  `share/ibus/component`, systemd generators, sleep and shutdown
+  hooks, and `environment.d`, Vulkan layer and driver manifests
   (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
   `etc/xdg/vulkan`: the Vulkan loader reads them from `XDG_DATA_DIRS` and
   `XDG_CONFIG_DIRS` and loads the library each one names into every Vulkan
@@ -1587,13 +1608,18 @@ symlink is replaced by the file).
   rewrote stay, the unit directories, and icons, metainfo and man pages
   as they are. Every other file of the group there is removed (thumbnailers,
   toolkit settings, default-handler lists, portal preferences, GSettings
-  schemas, translations and so on). A final fail-closed sweep over small
+  schemas, translations and so on). A relative link that stays and leads to a
+  removed file gets the original file as its target, if that file is plain
+  data (`reconnect_links`). A final fail-closed sweep over small
   text files in `share/`, `etc/` and `lib/**/native-messaging-hosts`
   removes anything with an `Exec*=`/`TryExec=` line that names a
   sandboxed group's store path, and every file of a sandboxed group in
   `etc/` or `share/` (but its unit directories) with any such line that
-  nothing rewrote. Browser native-messaging manifests whose `"path"` is a
-  group bin are pointed at the wrapper script; others are removed.
+  nothing rewrote. Browser native-messaging manifests in
+  `lib/*/native-messaging-hosts`, or one directory deeper, are read as JSON.
+  If `"path"` is a group bin, it is pointed at the wrapper script. Every other
+  file of a sandboxed group there is removed, also if it names a program of
+  another package or `/bin/sh`.
   Removals are listed in the manifest's `exports` or `swept` and the
   profile's `match.dropped`.
 * `Icon=` is kept. Icons are read on the host side.
@@ -2019,10 +2045,11 @@ portal must agree on `XDG_RUNTIME_DIR`. On NixOS both are `/run/user/$UID`.
 2. **Allocate**: loop: `id = getrandom u32` as decimal; `mkdir(base/id, 0755)`;
    on `EEXIST` retry, on anything else fail. Create `id/.ref` (O_CREAT,
    0644, empty) and take `F_SETLK F_RDLCK` on it, held on an fd that is
-   `O_CLOEXEC`. The launcher releases it once `bwrap` has exec'd (§6.12;
-   fcntl locks are not inherited by the forked child), and `bwrap`'s
-   `--lock-file` takes it again. The window is safe because of the 3-second mtime grace in
-   step 1, which Flatpak relies on too. flatnix uses numeric IDs so that its
+   `O_CLOEXEC`. The launcher keeps the lock until the sandbox has exited
+   (§6.12), like the per-app lock of item 7. `bwrap`'s `--lock-file` takes a
+   second read lock, but only after all mounts. On a loaded machine that can
+   be later than the 3-second mtime grace in step 1, which Flatpak relies
+   on. flatnix uses numeric IDs so that its
    instances are indistinguishable from Flatpak instances to the portal,
    the Background portal, `flatpak ps` and Flatpak's GC.
 3. `id-private/` (0700) holds `run-environ` (0400, the caller's environ,
@@ -2123,7 +2150,11 @@ B  --unshare-user --disable-userns   (only if bwrap is not setuid; else nothing)
             (a directory), pkcs11 socket = <runtime dir>/.flatpak-helper/pkcs11-flatpak-<pid> (a socket),
             both lstat-checked, owned by the user, no symlinks; any other path in the reply is ignored
             with a warning (whoever owns the name must not choose host paths to mount)
-            else --ro-bind /etc/{resolv.conf,host.conf,hosts,gai.conf} (each if exists)
+            else --ro-bind /etc/{host.conf,hosts,gai.conf} (each if exists) and, after D,
+            [+] --ro-bind <base>/<id>-private/monitor /run/host/monitor --symlink /run/host/monitor/resolv.conf
+            /etc/resolv.conf: a copy the launcher updates while the sandbox runs (run/monitor.rs). A bind
+            of the file would stay on the old one when a network manager renames a new one over it.
+            With an extraBinds entry for /etc/resolv.conf it is a plain --ro-bind below that entry
 C  (ld.so.conf / ld.so.cache)                                                              [−] not needed with Nix RPATHs
 D  --ro-bind <base>/<id> /run/flatpak/.flatpak/<id> --lock-file /run/flatpak/.flatpak/<id>/.ref  [=]
    --perms 0600 --file <fd1> /.flatpak-info --ro-bind-data <fd2> /.flatpak-info             [=]
@@ -2998,20 +3029,58 @@ breaks the usual process contract with its caller:
 flatnix-run therefore keeps the caller's process group and supervises `bwrap`
 (`launcher/src/run/supervise.rs`):
 
-1. **Process group.** The child execs `bwrap` in a new process group (the
-   CVE mitigation is kept: the launcher and its callers are outside it). If
-   the launcher was in its controlling terminal's foreground group, that
-   group becomes the foreground group (`tcsetpgrp`), so a TUI app reads and
-   receives ^C, ^\ and ^Z directly; the terminal is handed back when the
-   sandbox exits. `bwrap` runs without `--new-session`, so the app keeps its
-   controlling terminal.
+1. **Process group and terminal.** The child execs `bwrap` in a new process
+   group. The launcher and its callers are outside it, so the CVE mitigation is
+   kept. `bwrap` runs without `--new-session`, so the app keeps its controlling
+   terminal. Two rules say when the sandbox's group gets that terminal
+   (`tcsetpgrp`). Both apply only while the launcher's own group has it:
+
+   * At the start and after `fg`, if stdin is a terminal or a file and stdout
+     is not a pipe. A TUI app then reads and receives ^C, ^\ and ^Z directly.
+     A file does not count if SIGINT is ignored. Shells start `app <file &` in
+     a script like that, and the script may read the terminal next to it.
+   * When the app uses it. The kernel stops the sandbox with SIGTTIN or
+     SIGTTOU, and the launcher hands the terminal over and continues it. Some
+     apps catch the signal, clean up and then stop themselves. The launcher
+     waits up to a second for that.
+
+   The launcher takes the terminal back when the sandbox stops or exits. Until
+   the sandbox has it, ^C and ^Z reach the app through item 2. The cases:
+
+   | Command | Who has the terminal |
+   |---|---|
+   | `app`, `app <in >out` | the app, from the start |
+   | `app \| less`, `x=$(app \| fzf)` | the pager or chooser, until the app uses the terminal |
+   | `x=$(app)`, `seq 9 \| app` | the app, once it uses the terminal |
+   | `app1 \| app2`, both sandboxed | whichever app uses it first, until it exits |
+   | `app \| cat &` | the shell. After `fg` the app, once it uses the terminal |
+   | `app & read x`, `app <file & read x` in a script | the script, until the app uses the terminal |
+
+   An app keeps the terminal until it exits. So in `app | less` the pager stays
+   stopped if the app asked for a password first. If `app1` and `app2` ask at
+   the same time, the second one stays stopped until `fg`, and in a script it
+   hangs.
+
+   The second rule needs an app that stops. One that handles SIGTTIN or
+   SIGTTOU itself and goes on gets an error from the terminal, for example at
+   the password prompt of `openssl`. Such a prompt works in `openssl ...` and
+   `openssl ... <in >out`. It fails in a pipe, in `$(...)` and with /dev/null
+   as stdin.
+
+   In a PID namespace the launcher may not see its own process group
+   (`getpgrp()` is 0). The rules still hold, because the kernel tells whether
+   the group has the terminal: with SIGTTIN blocked, a read of 0 bytes fails
+   in the background. The launcher cannot give the terminal back to such a
+   group. A shell with job control takes it back itself.
 2. **Signals.** SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM,
    SIGWINCH and SIGTSTP sent to the launcher are forwarded to the sandbox's
-   process group, SIGCONT too (after handing the terminal back if the
-   launcher is in the foreground). A signal the caller left ignored stays
-   ignored and is inherited, as it would be across exec. SIGKILL cannot be
-   forwarded: like SIGKILL to `flatpak run`'s `bwrap`, it leaves the app
-   running.
+   process group. SIGCONT is too, after the first rule of item 1. A signal the
+   caller left ignored stays ignored and is inherited, as it would be across
+   exec. SIGTTIN and SIGTTOU are the exception: if the launcher keeps a
+   terminal it could hand over, the sandbox starts with their default action.
+   Interactive bash ignores both in `$(...)`, and the second rule needs them.
+   SIGKILL cannot be forwarded and leaves the app running, like SIGKILL to
+   `flatpak run`'s `bwrap`.
 3. **Outliving `bwrap`.** A signal kills the outer `bwrap`, but the app may
    handle it (or ignore ^C). The launcher is a child subreaper
    (`PR_SET_CHILD_SUBREAPER`), so the sandbox's pid 1 is reparented to it,
@@ -3022,17 +3091,18 @@ flatnix-run therefore keeps the caller's process group and supervises `bwrap`
    restored for `bwrap`. The caller's "the launcher exited" therefore always
    means "the sandbox exited" (except after SIGKILL). Sandbox processes that double-fork stay inside the pid
    namespace and die with its pid 1.
-4. **Job control.** When `bwrap` stops with a job-control signal (^Z or
-   SIGTSTP to the sandbox's group, SIGTTIN, SIGTTOU), the launcher takes the
-   terminal back and stops itself with SIGSTOP, so the shell sees a stopped
-   job; `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
+4. **Job control.** `bwrap` can stop with a job-control signal (^Z or SIGTSTP
+   to the sandbox's group, or SIGTTIN and SIGTTOU in a background job). The
+   launcher then takes the terminal back and stops itself with SIGSTOP, so the
+   shell sees a stopped job. `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
    sandbox's group is not mirrored, so a tool that later continues only
-   the sandbox does not leave the launcher stopped.
-5. **Exit status.** `bwrap`'s exit status (the app's code, or 128+N if the
-   app died of signal N). If `bwrap` itself was killed, the exit code of the
-   reparented sandbox pid 1, which is what `bwrap` would have reported; if
-   that is unavailable, the launcher dies of the same signal (no core
-   dump), so the caller sees the same wait status as with an exec.
+   the sandbox does not leave the launcher stopped. In `app | cat`, ^Z typed
+   while the app has the terminal does not reach `cat`. A second ^Z stops it.
+5. **Exit status.** This is `bwrap`'s exit status (the app's code, or 128+N if
+   the app died of signal N). If `bwrap` itself was killed, it is the exit code
+   of the reparented sandbox pid 1, which `bwrap` would have reported. If that
+   is unavailable, the launcher dies of the same signal without a core dump.
+   The caller then sees the same wait status as with an exec.
 6. **Landlock** (§6.9). The child's last steps before `execve(bwrap)` are
    `PR_SET_NO_NEW_PRIVS` and `landlock_restrict_self` with the ruleset the
    launcher created; a failure is reported over the same pipe and the
@@ -3042,8 +3112,9 @@ flatnix-run therefore keeps the caller's process group and supervises `bwrap`
    not scoped. Inside, `kill(0, sig)` still reaches the sandbox's own group.
 7. **Descriptors.** After `bwrap` has exec'd (reported over a CLOEXEC pipe;
    an `execve` failure is still exit 126) the launcher closes every fd it
-   passed to `bwrap` and the per-app lock, so the D-Bus proxy (whose sync fd
-   the sandbox holds) exits with the sandbox, not with the launcher.
+   passed to `bwrap`, so the D-Bus proxy (whose sync fd the sandbox holds)
+   exits with the sandbox, not with the launcher. The launcher keeps the
+   locks on the instance's and the app's `.ref` (§6.1).
 8. **D-Bus proxy.** [+] The launcher keeps a pidfd of the proxy's `bwrap`
    (taken when the proxy starts, §6.7) and polls it together with a
    signalfd of the signals it waits for. When the proxy's `bwrap` exits

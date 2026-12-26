@@ -60,15 +60,15 @@ numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 29 | about 15,800 |
+| Launcher | 30 | about 16,400 |
 | D-Bus proxy | 3 | about 1,700 |
 | Spawn and shim | 16 | about 4,200 |
 | Seccomp | 3 | about 900 |
-| Builder | 13 | about 10,100 |
+| Builder | 14 | about 11,100 |
 | Curated data | 6 | about 900 |
 | Module guards | 8 | about 5,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 81 | about 41,400 |
+| **Total** | 83 | about 42,400 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -111,6 +111,7 @@ restriction.
 | `launcher/src/run/netns.rs` | per-app network control (`options.network`) |
 | `launcher/src/run/landlock.rs` | the Landlock IPC scoping applied before `bwrap` runs |
 | `launcher/src/run/instance.rs` | instance IDs, the `.ref` lock (I6) and the per-app runtime directories |
+| `launcher/src/run/monitor.rs` | the sandbox's copy of `/etc/resolv.conf` without flatpak-session-helper, written by the supervising launcher |
 | `launcher/src/run/supervise.rs` | `bwrap` in its own process group, signal forwarding and the end of the sandbox |
 | `launcher/src/run/host.rs` | which host store paths (drivers, fonts, icon farms) are mounted in addition to the closure (I5) |
 | `launcher/src/run/storelinks.rs` | read-only binds of host paths whose symbolic links lead into the store |
@@ -218,6 +219,7 @@ starts nothing on the host except the app's own wrapper.
 | `lib/mkprofile/flatnix_mkprofile/narrowing.py` | which broad Flathub grants `strictness = "narrowed"` replaces (off by default) |
 | `lib/mkprofile/flatnix_mkprofile/exports.py` | the export rules for desktop files, D-Bus services, units and other launch points |
 | `lib/mkprofile/flatnix_mkprofile/keyfile.py` | how the exported key files are read and rewritten |
+| `lib/mkprofile/flatnix_mkprofile/untrusted.py` | how files, file names and strings from a package are read, resolved and printed, whatever bytes they hold |
 | `lib/mkprofile/flatnix_mkprofile/component.py` | desktop-component detection, which leaves a package unsandboxed |
 | `lib/mkprofile/flatnix_mkprofile/engine.py` | Chromium, Electron and Gecko detection, which sets the Chromium sandbox handling |
 | `lib/mkprofile/flatnix_mkprofile/wrapcli.py` | a CLI sandbox's profile and the build-time refusal of its binds |
