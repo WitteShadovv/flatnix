@@ -1037,9 +1037,15 @@ the fields of each entry.
     then only the files in it are links.
   - A tool in cli mode does not start in a project that such a link leads into,
     even if the directory is missing there.
-  - Filesystem grants are checked the same way for links to `~/.var/app` and
-    `~/.var/cli`, where the other apps and tools keep their data. `extraBinds` and
-    cli `binds` are not. Do not bind a directory that such a link leads into.
+  - Filesystem grants and cli projects are checked the same way for links to
+    `~/.var/app` and `~/.var/cli`, where the other apps and tools keep their data.
+    `extraBinds` and cli `binds` are not. Do not bind a directory that such a link
+    leads into.
+  - A grant such as `xdg-data/foo` is mounted a second time in the app's own data
+    directory. The hidden directories are empty there too.
+  - Two places are not checked. One is the app's own data directory, which it can
+    always write. The other is your font, icon and theme directories, which every
+    app can read. Do not let a link to a hidden directory lead there.
   - A directory that belongs to you counts as writable even if its mode says
     otherwise, because the app could change the mode. This does not apply on a
     read-only mount. In a writable directory the app can also replace the
@@ -1091,6 +1097,8 @@ the fields of each entry.
   `a_project_that_a_link_leads_into_is_refused`,
   `a_directory_that_a_grant_creates_is_checked_too`,
   `links_to_the_data_of_other_apps_are_checked`,
+  `the_second_mount_of_a_grant_hides_the_same_directories`,
+  `a_grant_through_a_link_is_checked_where_it_is_shared`,
   `a_hidden_directory_in_another_one_hides_both`,
   `a_link_to_a_name_that_is_not_utf8_is_not_left_to_the_app`,
   `both_flatpak_directories_are_hidden`), `vm-sandbox` for `filesystems=host`

@@ -21,9 +21,14 @@
   could direct the data of other apps to a directory of its own. If you share
   your whole home and `~/.var` is a link, you now see a warning.
 - `~/.var/cli` is now also hidden from GUI apps if it is a link to a directory
-  that they can access.
+  that they can access. This and `~/.var/app` also stay hidden where a grant such
+  as `xdg-data/foo` is mounted a second time in the app's own directory. In 0.3.6
+  an app could read and change the data of others there.
+- A cli tool no longer starts in a project that `~/.var/app` leads into. In 0.3.6
+  it could read and change the data of your apps.
 - `$FLATPAK_USER_DIR` now stays hidden if `~/.local/share/flatpak` leads to a
   directory in it. In 0.3.6 an app with access to the disk could write there.
 - A `:create` grant no longer leaves Flatpak's directory to the app if a link
   leads to a missing directory in it. A link to a name that is not UTF-8 makes
-  the grant read-only.
+  the grant read-only. A grant through a link with `..` is now checked at the
+  directory that the app gets.
