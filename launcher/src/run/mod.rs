@@ -1333,6 +1333,26 @@ fn shares_whole_home(
     whole.into_iter().any(|fs| trial.shares(fs, &home))
 }
 
+/// The data directory of the ID that Flathub renamed the app from, which a
+/// launch shares with the app (run/appdata.rs). With `modify` it is moved to
+/// the new ID if that has none.
+/// [+] Nothing in an ephemeral run: it neither moves nor shows the real data.
+fn previous_dirs(profile: &Profile, h: &Host, ephemeral: bool, modify: bool) -> appdata::Outcome {
+    match &profile.match_.eol_rebased_from {
+        Some(old) if !ephemeral && profile.cli.is_none() => {
+            let installs = flatpak_installations(&h.data_home);
+            appdata::migrate(
+                &format!("{}/.var/app", h.home),
+                &profile.app_id,
+                std::slice::from_ref(old),
+                modify,
+                &|id| installed_flatpak(id, &installs).is_some(),
+            )
+        }
+        _ => appdata::Outcome::default(),
+    }
+}
+
 /// The directories that an app keeps its data in, relative to its data
 /// directory: those that every launch creates, and the persistent ones.
 fn used_dirs(ctx: &Context, is_cli: bool) -> Vec<&str> {
@@ -1914,9 +1934,11 @@ fn prepare_full(
     let exposed = rl.iter().flat_map(|r| &r.exposes).filter(|e| e.writable);
     let project = cli_st.iter().map(|c| c.project.root.clone());
     let also: Vec<String> = project.chain(exposed.map(|e| e.dest.clone())).collect();
-    let mut own_paths = Own {
+    // they are moved only later, when the app is about to start
+    let previous = previous_dirs(&profile, &h, ephemeral, false).expose;
+    let own_paths = Own {
         dir: (!ephemeral).then_some(app_id_dir.as_str()),
-        previous: &[],
+        previous: &previous,
         also: &also,
     };
     for w in limit_grants(&mut ctx, &profile, &h, &special, &own_paths, dry) {
@@ -2231,14 +2253,7 @@ fn prepare_full(
     // [+] Not in an ephemeral run: it neither moves nor shows the real data.
     let previous_app_id_dirs = match (&cli_st, &profile.match_.eol_rebased_from) {
         (None, Some(old)) if !ephemeral => {
-            let installs = flatpak_installations(&h.data_home);
-            let o = appdata::migrate(
-                &format!("{}/.var/app", h.home),
-                &app_id,
-                std::slice::from_ref(old),
-                !dry,
-                &|id| installed_flatpak(id, &installs).is_some(),
-            );
+            let o = previous_dirs(&profile, &h, ephemeral, !dry);
             for w in &o.warnings {
                 crate::warn(w);
             }
@@ -2348,7 +2363,6 @@ fn prepare_full(
         .cloned()
         .collect();
     let over = over_own_data(&h, &own, &used_dirs(&ctx, is_cli));
-    own_paths.previous = &previous_app_id_dirs;
     let whole_home = shares_whole_home(&ctx, &profile, &h, &special, &own_paths);
     for w in check_own_dirs(&h, &own, &over, whole_home, dry)? {
         crate::warn(&w);
