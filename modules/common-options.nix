@@ -657,9 +657,10 @@ let
             launcher prints a notice and protects none). Deeper repositories
             are not protected. A symbolic link on the way refuses the
             launch, for example a linked `.claude/skills`. An agent cannot
-            write skills in a project that has some. Set a shorter list to drop entries (the default is the list
-            in `lib/cli-host-executed.nix` of the flatnix source), or `[ ]`
-            to turn the protection off (the report then flags the entry).
+            write skills in a project that has some. Set a shorter list to
+            drop entries (the default is the list in
+            `lib/cli-host-executed.nix` of the flatnix source), or `[ ]` to
+            turn the protection off (the report then flags the entry).
             This is not a boundary: "Residual host escape: code you run
             later" in docs/cli-sandbox.md lists what no list of paths covers.
           '';

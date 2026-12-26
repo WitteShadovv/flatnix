@@ -35,7 +35,8 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
   - **Files that a protected file names**, such as a script elsewhere in the
     project that a hook calls, or a plugin marketplace in the project.
   - **Lists of what an agent may do without asking**, such as
-    `.cursor/permissions.json`, and the instructions an agent reads.
+    `.cursor/permissions.json`, the skills of other agents than Claude Code,
+    and the instructions an agent reads.
   - **Other files the tool adds.** Examples are a `config.worktree` (when
     `extensions.worktreeConfig` is on), a half-finished rebase with `exec`
     lines, and a nested repository recorded as a gitlink in the index. A plain

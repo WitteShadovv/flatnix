@@ -306,12 +306,12 @@ the file. The vendors' documentation, read in December 2026, says:
 
 | Agent | What runs, and what it asks | Source |
 |---|---|---|
-| Claude Code, settings | Hooks, `env` and helper commands such as `apiKeyHelper` in both settings files. One trust question covers the folder and the folders below it, and `claude -p` shows none. `claude -p` also starts the servers of `.mcp.json` without asking. An interactive session asks once per server, by name | [permissions](https://code.claude.com/docs/en/permissions#what-runs-before-you-trust-a-folder), [hooks](https://code.claude.com/docs/en/hooks), [MCP](https://code.claude.com/docs/en/mcp) |
+| Claude Code, settings | Hooks, `env` and helper commands such as `apiKeyHelper` in both settings files. One trust question covers the whole repository, or the folder and those below it outside of one, and `claude -p` shows none. `claude -p` also starts the servers of `.mcp.json` without asking. An interactive session asks once per server, by name | [permissions](https://code.claude.com/docs/en/permissions#what-runs-before-you-trust-a-folder), [hooks](https://code.claude.com/docs/en/hooks), [MCP](https://code.claude.com/docs/en/mcp) |
 | Claude Code, skills, subagents and commands | A folder in `.claude/skills` can be a plugin. It loads when a session starts in a trusted folder, with its hooks. A skill or a command brings hooks and `allowed-tools`, which apply once you or the agent use it, with `claude -p` in a folder you never trusted too. The hooks and MCP servers of a subagent need the folder trusted | [plugins](https://code.claude.com/docs/en/plugins/loading), [skills](https://code.claude.com/docs/en/skills), [subagents](https://code.claude.com/docs/en/sub-agents) |
 | Claude Code, desktop app | The commands in `.claude/launch.json`. The agent starts these servers to check its changes. The documentation names no question for them | [preview servers](https://code.claude.com/docs/en/desktop#configure-preview-servers) |
 | Codex | MCP servers in `.codex/config.toml`, once the project is trusted. It asks again when the definition of a hook changes. Nothing says that it does for the script the hook names | [configuration](https://learn.chatgpt.com/docs/config-file/config-advanced), [hooks](https://learn.chatgpt.com/docs/hooks), [MCP](https://learn.chatgpt.com/docs/extend/mcp) |
 | Gemini CLI | MCP servers and `tools.discoveryCommand` in `.gemini/settings.json`, after at most one trust question for the folder. The page on trusted folders says that this question is off by default, the settings reference says that it is on. It warns when the name or command of a hook changes. Nothing says that it does for the script | [trusted folders](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/trusted-folders.md), [settings](https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/configuration.md), [hooks](https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/index.md) |
-| Grok Build, desktop app (Cursor's documentation leads here) | Hooks in `.cursor/hooks.json`, in a trusted workspace. The trust question is off by default. The commands in `.cursor/worktrees.json` run in each new worktree, and the documentation names no question for them. It asks about every MCP server | [hooks](https://docs.grok.com/build/agents-window/hooks), [security](https://docs.grok.com/build/agents-window/agent/security), [worktrees](https://docs.grok.com/build/agents-window/configuration/worktrees) |
+| Grok Build, desktop app (Cursor's documentation leads here) | Hooks in `.cursor/hooks.json`, in a trusted workspace. The trust question is off by default. The commands in `.cursor/worktrees.json` run in each new worktree, and the documentation names no question for them. It asks about every MCP server. It also runs the hooks of Claude Code | [hooks](https://docs.grok.com/build/agents-window/hooks), [Claude Code's hooks](https://docs.grok.com/build/agents-window/reference/third-party-hooks), [security](https://docs.grok.com/build/agents-window/agent/security), [worktrees](https://docs.grok.com/build/agents-window/configuration/worktrees) |
 | Grok Build, terminal (`grok`) | Hooks, plugins, MCP and language servers in `.grok`, after one trust question for the folder. It also reads the MCP servers of `.cursor/mcp.json` and `.mcp.json` and the hooks of Claude Code and Cursor | [hooks](https://docs.grok.com/build/features/hooks), [MCP](https://docs.grok.com/build/features/mcp-servers), [plugins](https://docs.grok.com/build/features/skills-plugins-marketplaces) |
 | Copilot CLI | Hooks in `.github/hooks`, in `.github/copilot/settings.json` and `settings.local.json` and in Claude Code's two settings files. MCP servers in `.mcp.json` and `.github/mcp.json`, language servers in `.github/lsp.json`. Custom agents in `.github/agents` and `.claude/agents` bring hooks and MCP servers of their own. One trust question covers the folder | [hooks](https://docs.github.com/en/copilot/reference/hooks-reference), [MCP](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers), [language servers](https://docs.github.com/en/copilot/concepts/customizations/lsp-servers), [custom agents](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) |
 | opencode | MCP servers in `opencode.json` and `opencode.jsonc` connect automatically, and plugins in `.opencode/plugins` load. The only question the documentation names is for plugins with an interface in the desktop app | [configuration](https://opencode.ai/docs/config), [plugins](https://opencode.ai/docs/plugins), [MCP](https://opencode.ai/docs/mcp-servers) |
@@ -348,15 +348,22 @@ These stay out:
   to `projectReadOnly`.
 - Skills and subagents of other agents (`.agents/skills`, `.cursor/skills`,
   `.cursor/agents`, `.github/skills`). Their documentation names no hooks or
-  servers in them. They can still tell the agent to run something.
+  servers in them. They can still tell the agent to run something, and in
+  Copilot CLI a skill can [approve
+  tools](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
+  such as the shell for itself. Add them to `projectReadOnly` if you use it on
+  the host.
 - Lists of what an agent may do without asking, such as
-  `.cursor/permissions.json`. They hold no commands, but they make the next
-  session ask less.
+  `.cursor/permissions.json` and `.cursor/sandbox.json`. They hold no commands,
+  but they make the next session ask less.
+- Checkouts deeper in the project, such as Claude Code's worktrees in
+  `.claude/worktrees`. Each has project files of its own.
 - `.claude/workflows` and Copilot CLI's `.github/extensions`. The agent asks
   before it runs the workflow or starts the extension.
 - `.vscode` and other editor files (§9.3).
-- Instructions such as `CLAUDE.md` and `AGENTS.md`. They run nothing by
-  themselves, but they steer the next agent. Review them too.
+- Instructions such as `CLAUDE.md` and `AGENTS.md`, and the saved prompts in
+  `.claude/scheduled_tasks.json`. They run nothing by themselves, but they
+  steer the next agent. Review them too.
 
 An agent that needs to write its own directory in the project, for example to
 install the dependencies of a plugin, gets an error there. Drop the entry for
@@ -1592,9 +1599,9 @@ is in
 
 Each entry directly in `/etc/nix` whose resolved target is a regular file
 every user can read is bound read-only at `/etc/nix/<name>`, from that
-target. So `nix` inside reads the same `nix.conf` as on the host, with its
-`experimental-features` and substituters. Every
-user can also search each directory above the target. The files are bound one
+target. "Can read" includes the directories above the target, which every user
+must be able to search. So `nix` inside reads the same `nix.conf` as on the
+host, with its `experimental-features` and substituters. The files are bound one
 by one, because on NixOS `/etc/nix/nix.conf`, `registry.json` and `machines` are
 links into `/etc/static`. The sandbox does not have that directory, and it
 stays a reserved destination for `binds`. Binding `/etc/nix` as a whole
@@ -1614,8 +1621,8 @@ These are left out:
   `netrc` of mode 0600 or 0640, a signing key, a secret managed outside
   the store. The same goes for a file in a directory that others cannot
   search, whatever its own mode, such as a link into a home directory of mode
-  0700. On the host the client only reads such a file when your user may. The daemon (root) reads its own `netrc-file` for substitution
-  either way.
+  0700. On the host the client only reads such a file when your user may. The
+  daemon (root) reads its own `netrc-file` for substitution either way.
 * Directories.
 * Files outside `/etc/nix` that `nix.conf` includes.
 

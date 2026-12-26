@@ -70,8 +70,8 @@
   ".claude/agents"
   ".claude/commands"
   # The servers that Claude Code's desktop app starts to check a change. The
-  # rest of .claude (worktrees, plans, memory, rules) holds no commands and
-  # stays writable.
+  # rest of .claude stays writable: plans, memory and rules hold no commands,
+  # and the checkouts in .claude/worktrees are too deep for this list.
   ".claude/launch.json"
   # MCP servers are commands. `claude -p` and Copilot CLI in a trusted folder
   # start them without a question.

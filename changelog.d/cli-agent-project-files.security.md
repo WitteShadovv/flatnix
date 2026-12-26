@@ -3,8 +3,9 @@
   `.claude/settings.json`, and the next agent started in that project without
   a sandbox ran it on the host. The default list gains the settings, hooks,
   MCP servers and plugins of Claude Code, Codex, Gemini CLI, Grok Build and
-  Cursor, Copilot CLI and opencode. They are read-only inside when they exist at launch, and reported
-  at exit when they appear. What to know when you update:
+  Cursor, Copilot CLI and opencode. They are read-only inside when they exist
+  at launch, and reported at exit when they appear. What to know when you
+  update:
   - Claude Code can't save an approval ("don't ask again") in an existing
     `.claude/settings.local.json` from inside the sandbox.
   - An agent can't write Claude Code skills, subagents or commands from inside
