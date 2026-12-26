@@ -1085,6 +1085,47 @@ fn previous_id_directory_links() {
     assert_eq!(run(&["~/.var/app"]).1, FsMode::None);
 }
 
+/// A grant counts for the directory that it was found to hold. The app may
+/// have put another one at the path since, or the path may lead nowhere.
+#[test]
+fn a_grant_counts_only_for_what_the_exports_show() {
+    let d = tmp("trial");
+    let h = host(&d.0);
+    let at = |rel: &str| format!("{}/{}", d.0, rel);
+    mkdirs(&d.0, &["disk/plain", "home/sub"]);
+    symlink(&h.home, at("disk/link")).unwrap();
+    let mut ctx = Context::default();
+    ctx.filesystems.push((at("disk/plain"), FsMode::ReadWrite));
+    let example = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
+    let mut profile: serde_json::Value = serde_json::from_str(example).unwrap();
+    profile["permissions"]["extraBinds"] = serde_json::json!([]);
+    std::fs::write(at("profile.json"), profile.to_string()).unwrap();
+    let profile = Profile::load(&at("profile.json")).unwrap();
+    let own = Own {
+        dir: None,
+        previous: &[],
+        also: &[],
+    };
+    let special = BTreeMap::new();
+    let shares = |fs: &str, dir: &str| Trial::new(&ctx, &profile, &h, &special, &own).shares(fs, dir);
+    let (plain, link, gone) = (at("disk/plain"), at("disk/link"), at("disk/gone"));
+    for (fs, dir, want) in [
+        (&link, &h.home, true),
+        (&link, &at("home/sub"), true),
+        // the link was there and is a directory now
+        (&plain, &h.home, false),
+        (&plain, &plain, true),
+        // only a directory below the one that was found
+        (&plain, &at("disk"), false),
+        // the link was there and nothing is now
+        (&gone, &h.home, false),
+        // the launch creates it
+        (&gone, &gone, true),
+    ] {
+        assert_eq!(shares(fs, dir), want, "{} for {}", fs, dir);
+    }
+}
+
 /// A bind can make a place writable that no grant reaches, and `:create`
 /// follows the links a grant would.
 #[test]
