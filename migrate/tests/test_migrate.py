@@ -806,6 +806,25 @@ class Cli(Env):
         self.assertIn(b"nothing copied", os.read(ours, 4096))
         self.assertFalse(os.path.exists(self.h(".var")))
 
+    def test_closed_or_full_stdout(self):
+        self.mk(".config/editor/a", "a")
+        cmd = [sys.executable, "-I", "-B", SCRIPT, "--config", self.config_file]
+        for args in (["--list"], ["--version"], ["-y", "editor", self.h(".config/editor")]):
+            r, w = os.pipe()
+            os.close(r)
+            p = subprocess.run(cmd + args, stdout=w, stderr=subprocess.PIPE, env=os.environ)
+            os.close(w)
+            # quietly, as the flatnix command
+            self.assertEqual((p.returncode, p.stderr), (141, b""), args)
+            with open("/dev/full", "w") as full:
+                p = subprocess.run(cmd + args, stdout=full, stderr=subprocess.PIPE, env=os.environ)
+            self.assertEqual(p.returncode, 1, args)
+            self.assertEqual(
+                p.stderr, b"flatnix-migrate: cannot write the output: No space left on device\n"
+            )
+        # the plan could not be shown, so nothing was copied
+        self.assertFalse(os.path.exists(self.h(".var")))
+
     def test_usage_errors(self):
         # a bad command line exits 125 (as flatnix-run and flatnix-shell)
         for args in (

@@ -14,7 +14,8 @@
 # Exit status: 0 when it copied, the user declined, or it was a dry run
 # that found nothing in the way; 1 when it refused or failed (a dry run
 # with files in the way, no app index, an unknown app); 125 for a bad
-# command line (as flatnix-run and flatnix-shell); 130 when interrupted.
+# command line (as flatnix-run and flatnix-shell); 130 when interrupted; 141
+# when the reader of its output closed the pipe (as flatnix).
 #
 # APP is an app ID or a package or program name of an installed flatnix app,
 # looked up in the store-backed app index (/etc/flatnix/apps.json, the Home
@@ -59,8 +60,9 @@ DEFAULT_CONFIG = {"indexes": ["/etc/flatnix/apps.json"], "storeDir": "/nix/store
 VERSION = "0.3.0"
 # exit status of a bad command line (as flatnix-run and flatnix-shell)
 EXIT_USAGE = 125
-# 128 + SIGINT, as a shell reports it
+# 128 + SIGINT and 128 + SIGPIPE, as a shell reports them
 EXIT_INTERRUPTED = 130
+EXIT_PIPE = 141
 
 # (environment variable, default below $HOME, directory below ~/.var/app/<id>,
 # the Flatpak filesystem prefix that binds a host subdirectory over it)
@@ -96,6 +98,11 @@ def shown(text):
 
 def say(line):
     print(shown(line))
+
+
+def flush():
+    if sys.stdout is not None:  # started with it closed
+        sys.stdout.flush()
 
 
 def warn(msg):
@@ -757,11 +764,25 @@ class ArgParser(argparse.ArgumentParser):
 
 
 def main(argv=None):
+    """migrate(), and what remains of its output. A full or closed stdout
+    is an error of its own, not Python's message and status on exit."""
     try:
-        return migrate(argv)
+        try:
+            return migrate(argv)
+        finally:  # also when argparse exits (--help)
+            flush()
     except KeyboardInterrupt:
         warn("interrupted. What was copied until then stays")
         return EXIT_INTERRUPTED
+    except OSError as e:
+        if e.filename is not None:
+            raise
+        # what is still buffered would fail again on exit
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        if isinstance(e, BrokenPipeError):
+            return EXIT_PIPE
+        warn(f"cannot write the output: {e.strerror}")
+        return 1
 
 
 def migrate(argv):
@@ -770,7 +791,7 @@ def migrate(argv):
         description="Copy existing data of an app into its flatnix directory ~/.var/app/<appId>"
         " (copies and never moves, never replaces existing files without --force).",
         epilog="Exit status: 0 copied, declined or dry run. 1 refused or failed."
-        " 125 bad command line. 130 interrupted.",
+        " 125 bad command line. 130 interrupted. 141 the output's reader closed it.",
     )
     ap.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     ap.add_argument("--list", action="store_true", help="list the installed flatnix apps")
@@ -865,6 +886,8 @@ def migrate(argv):
             if answer not in ("y", "yes"):
                 print("nothing copied")
                 return 0
+        # a plan that nobody could read is an error before anything is copied
+        flush()
         try:
             for j in jobs:
                 j.run(home, app.app_id, a.force, False, root)
@@ -876,7 +899,9 @@ def migrate(argv):
         warn(str(e))
         return 1
     except OSError as e:
-        warn(f"{e.filename or ''}: {e.strerror}" if e.filename else str(e))
+        if e.filename is None:
+            raise  # the output (main)
+        warn(f"{e.filename}: {e.strerror}")
         return 1
 
 
