@@ -578,13 +578,41 @@ pub fn access_rx(path: &str) -> bool {
     }
 }
 
-/// Whether this process may create or rename entries in directory `path`.
-pub fn access_w(path: &str) -> bool {
-    match CString::new(path) {
-        // SAFETY: valid C string.
-        Ok(c) => unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 },
-        Err(_) => false,
+/// Whether this process may create or rename entries in directory `path`,
+/// or why not.
+pub fn may_write(path: &str) -> io::Result<()> {
+    let c = CString::new(path)?;
+    // SAFETY: valid C string.
+    match unsafe { libc::access(c.as_ptr(), libc::W_OK) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
+}
+
+/// [+] True if this user can write `path`, or owns it and so can allow it
+/// with chmod. On a read-only mount chmod fails too.
+pub fn can_become_writable(path: &str) -> bool {
+    if may_write(path).is_ok() {
+        return true;
+    }
+    let Ok(fd) = open_fd(path, libc::O_PATH | libc::O_CLOEXEC, 0) else {
+        return false;
+    };
+    // SAFETY: geteuid has no preconditions.
+    fstat(fd.as_raw_fd()).is_some_and(|s| s.st_uid == unsafe { libc::geteuid() })
+        && !crate::spawn::sys::fd_on_readonly_mount(fd.as_raw_fd()).unwrap_or(false)
+}
+
+/// [+] Whether something is mounted at `path`. A mount point cannot be
+/// renamed or removed, whoever can write the directory above it.
+pub fn is_mount_point(path: &str) -> bool {
+    let Ok(c) = CString::new(path) else { return false };
+    let flags = libc::AT_SYMLINK_NOFOLLOW | libc::AT_NO_AUTOMOUNT;
+    // SAFETY: zeroed statx is a valid out-parameter.
+    let mut st: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: valid pointers.
+    let r = unsafe { libc::statx(libc::AT_FDCWD, c.as_ptr(), flags, 0, &mut st) };
+    r == 0 && st.stx_attributes & libc::STATX_ATTR_MOUNT_ROOT as u64 != 0
 }
 
 /// mkdir -p with mode for newly created components.
@@ -807,6 +835,40 @@ pub(crate) mod tests {
         '\u{85}',
         '\u{9f}',
     ];
+
+    /// Files that leave the next program few numbers below its limit move
+    /// above it, and the others stay where they are.
+    #[test]
+    fn make_room_moves_files_above_the_old_limit() {
+        let limit = |n: libc::rlim_t| {
+            // never dropped: that would set the limit of the whole test process
+            std::mem::ManuallyDrop::new(FileLimit(libc::rlimit {
+                rlim_cur: n,
+                rlim_max: n,
+            }))
+        };
+        let numbers = |fds: &[OwnedFd]| fds.iter().map(|f| f.as_raw_fd()).collect::<Vec<_>>();
+        let mut fds: Vec<OwnedFd> = (0..4)
+            .map(|_| OwnedFd::from(std::fs::File::open("/dev/null").unwrap()))
+            .collect();
+        let before = numbers(&fds);
+        limit(132).make_room(&mut fds).unwrap();
+        assert_eq!(numbers(&fds), before);
+        limit(131).make_room(&mut fds).unwrap();
+        for fd in &fds {
+            assert!(fd.as_raw_fd() >= 131, "{:?}", numbers(&fds));
+            // SAFETY: plain syscall on an open descriptor.
+            let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags, libc::FD_CLOEXEC);
+        }
+    }
+
+    #[test]
+    fn mount_points() {
+        assert!(is_mount_point("/proc"));
+        assert!(!is_mount_point("/proc/self"));
+        assert!(!is_mount_point("/does/not/exist"));
+    }
 
     #[test]
     fn path_characters_like_flatpak() {
