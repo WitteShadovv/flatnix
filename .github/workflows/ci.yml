@@ -2,8 +2,8 @@
 # lock file) and nixos-26.11, and push what was built (the launcher, the seccomp
 # filters, the VM test closures) to the Cachix cache named by the repository
 # variable CACHIX_NAME (secret CACHIX_AUTH_TOKEN). Only a run of reviewed code
-# pushes there: a push to main or development, the daily run, or a manual run
-# on main or development. Pull requests, manual runs on other branches and the
+# pushes there: a push to main, the daily run, or a manual run on main or
+# development. Pull requests, manual runs on other branches and the
 # database update's proposed commit only read it, and push to the optional
 # CI-only cache CACHIX_CI_NAME (secret CACHIX_CI_AUTH_TOKEN) when both are
 # set. CONTRIBUTING.md (Binary caches in CI) explains why.

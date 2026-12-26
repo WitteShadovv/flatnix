@@ -20,8 +20,9 @@ lines.
 ## From unsandboxed apps
 
 Once `security.flatnix.enable = true` is set, the GUI apps in the declarative
-package lists run sandboxed, except the
-[built-in excludes and desktop components](flatpak-comparison.md#what-stays-unsandboxed).
+package lists run sandboxed. A few
+[stay unsandboxed](flatpak-comparison.md#what-stays-unsandboxed), mainly the
+built-in excludes.
 Each sandboxed app keeps its settings and data in `~/.var/app/<appId>`, so it
 starts empty the first time. What it wrote to `~/.config/<x>` before is still
 there, but the app no longer sees it.
@@ -109,8 +110,8 @@ Notes:
 - **Paths.** `extraBinds` takes absolute paths, `~/…` (your home) and
   `$XDG_RUNTIME_DIR/…`, expanded at launch. It refuses `/`, the whole home
   directory, `/run`, the runtime directory itself and the sandbox's own
-  sockets ([Permission syntax](configuration.md#permission-syntax)). nixpak's
-  `sloth` values have no equivalent beyond these prefixes.
+  sockets ([Extra binds](configuration.md#extra-binds)). nixpak's `sloth`
+  values have no equivalent beyond these prefixes.
 - **X11.** nix-bwrapper's `sockets.x11` starts a separate
   `xwayland-satellite` for the app. flatnix's `--socket=x11` gives the host's
   X server instead, which is weaker for X11-only apps

@@ -11,7 +11,7 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 
 | Attribute | What it is |
 |---|---|
-| `wrapPackage { package, appId?, permissions?, replacePermissions?, extraBinds?, environment?, envPassthrough?, spawn?, chromiumSandbox?, hostTheming?, x11?, landlock?, dynamicLauncher?, allowUserNamespaces?, strictness?, policy?, desktopComponents?, force?, userLauncher?, overrides?, options?, hostClosures?, tools?, chromiumSandboxDefaults?, fhs? }` | the wrapper derivation, without the evaluation-time identity rules |
+| `wrapPackage { package, appId?, permissions?, replacePermissions?, extraBinds?, environment?, envPassthrough?, spawn?, chromiumSandbox?, hostTheming?, x11?, landlock?, ioUring?, dynamicLauncher?, allowUserNamespaces?, acknowledgedBroadGrants?, strictness?, ephemeral?, limits?, network?, audio?, notifyBlocked?, policy?, desktopComponents?, force?, userLauncher?, overrides?, options?, hostClosures?, tools?, chromiumSandboxDefaults?, fhs?, broadGrantsCheck?, permissionOrigins? }` | the wrapper derivation, without the evaluation-time identity rules |
 | `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip` unless in `extraPackagesToWrap`, a wrapper made with this `cfg` or listed in `cfg.knownWrappers`, Home Manager's environment by the exact name `home-manager-path` or with `cfg.homeManagerPaths` by a store path in that list, excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function |
 | `mkProfile args` | profiles only: `$out/<appId>.profile.json`, `<appId>.closure` and `manifest.json`, at the top of `$out` |
 | `resolveAppId { package, appId?, overrides?, policy? }` | the classification as JSON: decision, groups, app IDs, match methods |
@@ -43,7 +43,7 @@ only python3.
 | `narrowing.py` | `strictness = "narrowed"`: the grant rules of `data/narrowing.json` and their validation (docs/security-tradeoffs.md 4.14) |
 | `fhs.py` | FHS mode: which program each launcher of a `buildFHSEnv` package runs (architecture.md 5.10, 6.14) |
 | `wrapcli.py` | the builder of a CLI sandbox wrapper (docs/cli-sandbox.md 6.4) |
-| `cli.py` | the subcommands `wrap`, `wrap-cli`, `classify`, `parse-finish-args`, `check-profile`, `report` and `fhs-launchers` |
+| `cli.py` | the subcommands `wrap`, `wrap-cli`, `classify`, `parse-finish-args`, `check-profile`, `report`, `cli-report` and `fhs-launchers` |
 
 ## Data
 
@@ -292,13 +292,14 @@ derivation, `multiArch`, and the package's bwrap options.
 - A multi-arch root adds the layer `nix-fhs:multiarch`. While it is in
   effect, the manifest's `fhs.multiarchFilter` and a report `CHECK` say so,
   because that filter has no socket-family filtering.
-- The report's multiarch `CHECK` is not limited to FHS mode
+- The report's multiarch line is not limited to FHS mode
   (docs/security-tradeoffs.md 1.3). Whichever layer grants `multiarch` (the
   matched Flathub entry, nix-overrides, `nix-fhs:multiarch`,
   `apps.<name>.permissions`), the group's `multiarch.from` in the manifest
   lists the layers that granted it while it is in effect
   (`wrap.multiarch_granted_by`). A `--disallow=multiarch` drops the layers
-  before it. The report says `CHECK` once per group and names them.
+  before it. The report has one line per group that names them. It is a
+  `CHECK` when a `nix-` layer granted it and a `NOTE` otherwise.
 - The profile's `fhs` object gets `rootfs`, `init`, `ldSoConf`, `glibcEtc`,
   `launcherInits`, `multiArch` and `dropped`. `dropped` holds the package's
   bwrap options, which are never applied. Any of them makes the report say
@@ -350,7 +351,7 @@ FHS root are not searched: the root grants multiarch.
   when there may be more, and `onlyIf` (the conditions) when multiarch is
   granted only by `if:multiarch:<cond>`. It is `null` when no search ran.
 - The report says `CHECK: <path> is a 32-bit program: ...` for each of them
-  (`cli.compat_checks`), and one more `CHECK` when the list is not empty and
+  (`cli.compat_checks`), and one `NOTE` when the list is not empty and
   `cut` is set. The profile does not change, and nothing is said when the
   list is empty.
 - The search uses the bounds of the other program scans: at most

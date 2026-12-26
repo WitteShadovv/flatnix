@@ -29,7 +29,7 @@ the DynamicLauncher portal. With it, an app can add menu entries that run
 Apps that add their own menu entries need the option, such as browsers'
 "install as app" and launchers for games or shortcuts. Without it they report
 that the portal refused. Set it only for an app whose launchers you want. The
-report marks that app with a `CHECK`.
+report marks that app with a `NOTE`.
 
 Every other portal stays reachable, and so does the DynamicLauncher portal's
 `version` property. This includes interfaces of a host portal newer than
@@ -43,14 +43,14 @@ The launchers start the app only through the `flatpak` shim (below). While the
 shim is off, they reach the real `flatpak`. They then don't start, or they start
 an installed Flatpak of the same ID with that Flatpak's permissions
 ([security-tradeoffs.md §3.1](security-tradeoffs/03-portals-and-process-creation.md#31-dynamiclauncher-is-opt-in)).
-The build warns and names every app with the option, and the app's `CHECK` line
-says that the shim is off. Turn the shim on or remove the option to clear the
-warning.
+The build warns and names every app with the option, and the app's report line
+becomes a `CHECK` that says that the shim is off. Turn the shim on or remove the
+option to clear the warning.
 
 Standalone Home Manager with the default `flatpakShim.enable = null` finds a
 host `flatpak` only at run time. There the activation warning about a host
-`flatpak` names these apps. The build does not warn and the `CHECK` line stays
-unchanged.
+`flatpak` names these apps. The build does not warn and the report line stays a
+`NOTE`.
 
 Without the option, some session-bus `talk` or `own` grants are lowered to
 `see`, with a warning at launch. These are the grants that cover the portal's

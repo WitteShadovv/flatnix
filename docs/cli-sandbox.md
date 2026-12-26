@@ -78,8 +78,9 @@ comes from the options you set.
 > there runs outside the sandbox. By default flatnix makes the well-known
 > files read-only at the project root
 > ([`protectHostExecuted`](#files-your-host-runs-by-itself-protecthostexecuted)).
-> No list covers files the tool adds or repositories below the project
-> root. See [What the tool can still do](#what-the-tool-can-still-do).
+> Repositories directly below the root are covered too if there are at most 32.
+> Files the tool adds and deeper repositories are not. See
+> [What the tool can still do](#what-the-tool-can-still-do).
 
 ### Choosing the project directory
 
@@ -419,8 +420,9 @@ of sandbox.
 The project is writable, and programs on the host run some project files
 by themselves. By default the well-known ones at the project root are
 read-only (`protectHostExecuted`, §5.4). This is the one built-in list and
-the one exception to §2. Files the tool adds and repositories below the
-project root are not covered (§4.3).
+the one exception to §2. The same files in directories directly below the root
+are covered too, if there are at most 32 such directories. Files the tool adds
+and deeper repositories are not (§4.3).
 
 Out of scope: sandboxing every terminal program by default, network
 filtering by destination (§10), and macOS.
@@ -696,7 +698,7 @@ grant in `permissions` (§6.1).
 | `allowSshAgent` | Use every key in your agent, for any host, for as long as it runs. The tool cannot read the keys. It can log in and sign, for example git commits and tags (`gpg.format = ssh`). Prefer an agent with only a deploy key, or confirm-on-use keys (`ssh-add -c`). The report marks it `CHECK`. |
 | `allowUserNamespaces` | Create user, mount, pid and network namespaces. This exposes the kernel's user-namespace attack surface, historically a frequent source of local privilege escalations. It also uses a flatnix-only seccomp variant and not Flatpak's filter. That variant refuses netfilter configuration and io_uring. A tool that sets up a firewall in its own network namespace fails at that step, and one that requires io_uring fails. The tool cannot undo the outer sandbox's mounts, because they are locked in a nested namespace. |
 | `portals` | Call xdg-desktop-portal interfaces as app `org.flatnix.cli.<name>` (open URLs, notifications, the file chooser). Each portal applies its own consent. |
-| `permissions` | Anything a Flatpak finish-arg grants (§6.1), with the same meaning as for GUI apps. The report marks host-escape grants and runtime-directory grants with a `CHECK`, as the GUI report does for `apps.<name>.permissions`. Host-escape grants are the names, sockets and paths that the GUI builder never takes from Flathub (security-tradeoffs.md §4.3). |
+| `permissions` | Anything a Flatpak finish-arg grants (§6.1), with the same meaning as for GUI apps. The report marks host-escape grants and runtime-directory grants with a `CHECK`. Host-escape grants are the names, sockets and paths that the GUI builder never takes from Flathub (security-tradeoffs.md §4.3). |
 
 ### 4.5 Invariants
 
