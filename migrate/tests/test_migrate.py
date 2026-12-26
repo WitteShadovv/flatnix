@@ -7,10 +7,12 @@
 # store holding the app index and the profiles.
 
 import contextlib
+import errno
 import io
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -468,11 +470,115 @@ class Copy(Env):
         os.symlink(self.home, self.home + "/link")
         with self.assertRaises(M.MigrateError):
             M.open_resolved_dir(self.home + "/link")
+        # a directory on the way that can be entered, but not listed
+        up = self.home + "/up"
+        os.makedirs(up + "/in")
+        os.chmod(up, 0o311)
+        try:
+            fd = M.open_resolved_dir(up + "/in")
+            self.assertEqual(os.listdir(fd), [])
+            os.close(fd)
+        finally:
+            os.chmod(up, 0o755)
+        os.close(M.open_resolved_dir("/"))
 
     def test_source_containing_the_app_dir(self):
         rc, _, err = self.run_main("-n", "--to", "config/x", "editor", self.home)
         self.assertEqual(rc, 1)
         self.assertIn("contains or is inside", err)
+
+    def test_full_disk_leaves_no_unfinished_file(self):
+        """The unfinished file is removed, and the message names it."""
+        dst = "~/.var/app/org.example.Editor/config/editor/run.sh"
+        real_write, n = os.write, []
+
+        def write(fd, data):
+            if n:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            n.append(1)
+            return real_write(fd, data[:3])
+
+        d = self.app_dir() + "/config/editor"
+        src = self.h(".config/editor")
+        for args in ((), ("--force",)):
+            n.clear()
+            with mock.patch.object(os, "write", write):
+                rc, _, err = self.run_main("-y", *args, "editor", src)
+            self.assertEqual(rc, 1)
+            self.assertIn(f"{dst}: No space left on device", err)
+            self.assertIn("What was copied until then stays", err)
+            # what was copied before it stays
+            self.assertEqual(sorted(os.listdir(d))[:2], ["abs-link", "current.css"])
+            left = [f for f in os.listdir(d) if f.startswith(".flatnix-migrate-")]
+            self.assertEqual(left, [])
+            if not args:
+                self.assertNotIn("run.sh", os.listdir(d))
+                self.mk(d + "/run.sh", "app's own")
+        self.assertEqual(self.read(d + "/run.sh"), "app's own")
+
+    @unittest.skipIf(os.getuid() == 0, "root can read everything")
+    def test_unreadable_sources_are_in_the_plan(self):
+        secret = self.h(".config/editor/themes/dark.css")
+        closed = self.h(".config/editor/closed")
+        os.mkdir(closed)
+        os.chmod(secret, 0)
+        os.chmod(closed, 0)
+        self.addCleanup(os.chmod, closed, 0o700)
+        for args in (("-n",), ("-y",)):
+            rc, out, err = self.run_main(*args, "editor", self.h(".config/editor"))
+            self.assertEqual(rc, 1)
+            for p in ("themes/dark.css", "closed"):
+                self.assertIn(f"UNREADABLE: ~/.config/editor/{p} (Permission denied)", out)
+            self.assertIn("othing copied", out + err)
+            self.assertFalse(os.path.exists(self.h(".var")))
+        os.chmod(secret, 0o600)
+        os.chmod(closed, 0o700)
+        rc, out, err = self.run_main("-y", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 0, out + err)
+
+    @unittest.skipIf(os.getuid() == 0, "root can write everywhere")
+    def test_errors_name_the_whole_path(self):
+        os.mkdir(self.h(".var"), 0o500)
+        rc, _, err = self.run_main("-y", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 1)
+        self.assertIn("flatnix-migrate: ~/.var/app: Permission denied", err)
+
+    def test_the_data_directory_may_be_behind_a_link(self):
+        """~/.var or ~/.var/app as a link to another disk, as flatnix-run
+        follows it. Below it no link is followed."""
+        src = self.h(".config/editor")
+        for link, made in ((".var", ""), (".var", "app"), (".var/app", "")):
+            with self.subTest(link=link, made=made):
+                disk = os.path.join(self.tmp.name, "disk", link, made or "-")
+                os.makedirs(os.path.join(disk, made))
+                if "/" in link:
+                    os.mkdir(self.h(".var"))
+                os.symlink(disk, self.h(link))
+                app = os.path.join(disk, "" if link == ".var/app" else "app", "org.example.Editor")
+                rc, out, err = self.run_main("-y", "editor", src)
+                self.assertEqual(rc, 0, out + err)
+                self.assertEqual(self.read(app + "/config/editor/run.sh"), "#!/bin/sh\n")
+                self.assertIn("-> ~/.var/app/org.example.Editor/config/editor", out)
+                # the app's directory is found through the link
+                rc, _, err = self.run_main("-n", "--to", "config/x", "editor", disk)
+                self.assertEqual(rc, 1)
+                self.assertIn("contains or is inside", err)
+                rc, out, err = self.run_main("-y", "--from-app-id", "org.example.Editor", "viewer")
+                self.assertEqual(rc, 0, out + err)
+                # a link of the app's own directory is still refused
+                shutil.rmtree(app)
+                os.symlink(self.h("dir"), app)
+                os.makedirs(self.h("dir"), exist_ok=True)
+                rc, _, err = self.run_main("-y", "editor", src)
+                self.assertEqual(rc, 1)
+                self.assertIn("not a directory", err)
+                self.assertEqual(os.listdir(self.h("dir")), [])
+                os.unlink(self.h(link))
+        # a link to nothing
+        os.symlink(self.h("gone"), self.h(".var/app"))
+        rc, _, err = self.run_main("-y", "editor", src)
+        self.assertEqual(rc, 1)
+        self.assertIn("~/.var/app exists and is not a directory", err)
 
     def test_missing_source(self):
         rc, _, err = self.run_main("-n", "editor", self.h(".config/nothing"))
@@ -574,10 +680,10 @@ class Races(Env):
         its lstat check."""
 
         class Hooked(M.Copier):
-            def copy_file(self, src_fd, name, dst_fd, dst_name, st):
+            def copy_file(self, src_fd, name, dst_fd, dst_name, *rest):
                 if before_copy_file:
                     before_copy_file(src_fd, name, dst_fd, dst_name)
-                return super().copy_file(src_fd, name, dst_fd, dst_name, st)
+                return super().copy_file(src_fd, name, dst_fd, dst_name, *rest)
 
             def open_dir(self, parent_fd, name, mode, disp, infra=False):
                 if before_open is None or name != target or self.dry:
@@ -640,8 +746,9 @@ class Races(Env):
         def plant(_src_fd, _name, dst_fd, dst_name):
             os.symlink(self.h("victim/file"), dst_name, dir_fd=dst_fd)
 
-        with self.assertRaises(FileExistsError):
+        with self.assertRaisesRegex(M.MigrateError, "/editor/a: File exists"):
             self.run_hooked(self.job(), before_copy_file=plant)
+        self.assertTrue(os.path.islink(self.app_dir() + "/config/editor/a"))
         self.assertEqual(self.read("victim/file"), "victim data")
 
     def test_destination_dir_turned_into_a_link(self):
@@ -687,6 +794,57 @@ class Cli(Env):
         r = self.cli("--yes", "org.example.Editor", self.h(".config/editor"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.read(".var/app/org.example.Editor/config/editor/a"), "a")
+
+    def test_interrupted_at_the_prompt(self):
+        self.mk(".config/editor/a", "a")
+        ours, theirs = os.openpty()
+        self.addCleanup(os.close, ours)
+        p = subprocess.Popen(
+            [sys.executable, "-I", "-B", SCRIPT, "--config", self.config_file]
+            + ["editor", self.h(".config/editor")],
+            stdin=theirs,
+            stdout=theirs,
+            stderr=subprocess.PIPE,
+            env={"HOME": self.home},
+        )
+        os.close(theirs)
+        out = b""
+        while b"[y/N]" not in out:
+            out += os.read(ours, 4096)
+        # A signal between the prompt and the read is only seen after the read,
+        # so a slow machine can need a second one, as a person would press it.
+        for _ in range(12):
+            p.send_signal(signal.SIGINT)
+            try:
+                _, err = p.communicate(timeout=5)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        else:
+            p.kill()
+            self.fail("still waits at the prompt")
+        self.assertEqual((p.returncode, err), (130, b""))
+        self.assertIn(b"nothing copied", os.read(ours, 4096))
+        self.assertFalse(os.path.exists(self.h(".var")))
+
+    def test_closed_or_full_stdout(self):
+        self.mk(".config/editor/a", "a")
+        cmd = [sys.executable, "-I", "-B", SCRIPT, "--config", self.config_file]
+        for args in (["--list"], ["--version"], ["-y", "editor", self.h(".config/editor")]):
+            r, w = os.pipe()
+            os.close(r)
+            p = subprocess.run(cmd + args, stdout=w, stderr=subprocess.PIPE, env=os.environ)
+            os.close(w)
+            # quietly, as the flatnix command
+            self.assertEqual((p.returncode, p.stderr), (141, b""), args)
+            with open("/dev/full", "w") as full:
+                p = subprocess.run(cmd + args, stdout=full, stderr=subprocess.PIPE, env=os.environ)
+            self.assertEqual(p.returncode, 1, args)
+            self.assertEqual(
+                p.stderr, b"flatnix-migrate: cannot write the output: No space left on device\n"
+            )
+        # the plan could not be shown, so nothing was copied
+        self.assertFalse(os.path.exists(self.h(".var")))
 
     def test_usage_errors(self):
         # a bad command line exits 125 (as flatnix-run and flatnix-shell)

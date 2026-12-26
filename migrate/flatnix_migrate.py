@@ -14,7 +14,8 @@
 # Exit status: 0 when it copied, the user declined, or it was a dry run
 # that found nothing in the way; 1 when it refused or failed (a dry run
 # with files in the way, no app index, an unknown app); 125 for a bad
-# command line (as flatnix-run and flatnix-shell).
+# command line (as flatnix-run and flatnix-shell); 130 when interrupted; 141
+# when the reader of its output closed the pipe (as flatnix).
 #
 # APP is an app ID or a package or program name of an installed flatnix app,
 # looked up in the store-backed app index (/etc/flatnix/apps.json, the Home
@@ -59,6 +60,9 @@ DEFAULT_CONFIG = {"indexes": ["/etc/flatnix/apps.json"], "storeDir": "/nix/store
 VERSION = "0.3.0"
 # exit status of a bad command line (as flatnix-run and flatnix-shell)
 EXIT_USAGE = 125
+# 128 + SIGINT and 128 + SIGPIPE, as a shell reports them
+EXIT_INTERRUPTED = 130
+EXIT_PIPE = 141
 
 # (environment variable, default below $HOME, directory below ~/.var/app/<id>,
 # the Flatpak filesystem prefix that binds a host subdirectory over it)
@@ -73,6 +77,7 @@ APP_DIR_MODE = 0o755
 COPY_CHUNK = 1 << 20
 
 O_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+O_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 
 
 class MigrateError(Exception):
@@ -93,6 +98,11 @@ def shown(text):
 
 def say(line):
     print(shown(line))
+
+
+def flush():
+    if sys.stdout is not None:  # started with it closed
+        sys.stdout.flush()
 
 
 def warn(msg):
@@ -384,23 +394,35 @@ def open_resolved_dir(path):
     one component at a time with O_NOFOLLOW: a component that is a symbolic
     link now was swapped in after the check (a writable source location),
     and is refused instead of followed."""
-    fd = os.open("/", O_DIR)
+    names = [n for n in path.split("/") if n]
+    # O_PATH: a directory on the way needs no read permission
+    fd = os.open("/", O_DIR | (os.O_PATH if names else 0))
     try:
-        for name in path.split("/"):
-            if not name:
-                continue
+        for i, name in enumerate(names):
             try:
-                nfd = os.open(name, O_DIR, dir_fd=fd)
+                nfd = os.open(name, O_DIR | (os.O_PATH if i + 1 < len(names) else 0), dir_fd=fd)
             except OSError as e:
                 if e.errno in (errno.ELOOP, errno.ENOTDIR):
                     raise MigrateError(f"{path} changed while copying. Stopped") from e
-                raise
+                raise MigrateError(f"{path}: {e.strerror}") from e
             os.close(fd)
             fd = nfd
     except BaseException:
         os.close(fd)
         raise
     return fd
+
+
+def data_root(home):
+    """~/.var/app as (directory, names): the deepest of ~/.var/app, ~/.var
+    and ~ that exists, and the names missing below it. Links are resolved
+    here, once, as flatnix-run follows them; below it none is followed."""
+    names = (".var", "app")
+    for n in (2, 1, 0):
+        d = os.path.realpath(os.path.join(home, *names[:n]))
+        if os.path.isdir(d):
+            return d, names[n:]
+    raise MigrateError(f"{home} is not a directory")
 
 
 def lstat_at(dir_fd, name):
@@ -442,6 +464,7 @@ class Copier:
         self.conflicts = []
         self.blocked = []
         self.skipped = []
+        self.unreadable = []
         self.outside_links = []
         self.tmp_n = 0
 
@@ -459,9 +482,22 @@ class Copier:
             raise MigrateError(f"{disp} appeared while copying. Stopped")
         getattr(self, kind).append(disp)
 
+    def cannot_read(self, disp, e):
+        """A source entry that cannot be read: listed in the plan. While
+        copying, it stops the copy."""
+        if not self.dry:
+            raise MigrateError(f"{disp}: {e.strerror}") from e
+        self.unreadable.append((disp, e.strerror))
+
     def open_dir(self, parent_fd, name, mode, disp, infra=False):
         """(fd, created) of the directory `name` in parent_fd, created if
         missing. fd is None in a dry run if it does not exist yet."""
+        try:
+            return self.open_dir_at(parent_fd, name, mode, disp, infra)
+        except OSError as e:
+            raise MigrateError(f"{disp}: {e.strerror}") from e
+
+    def open_dir_at(self, parent_fd, name, mode, disp, infra):
         ex = lstat_at(parent_fd, name)
         if ex is not None and not stat.S_ISDIR(ex.st_mode):
             if infra:
@@ -501,23 +537,38 @@ class Copier:
                 self.replaced.append(disp)
         if self.dry or parent_fd is None:
             return
-        if ex is None:
-            create(parent_fd, name)
-            return
-        tmp = self.tmp_name()
-        create(parent_fd, tmp)
         try:
-            os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-        except OSError:
-            os.unlink(tmp, dir_fd=parent_fd)
-            raise
+            if ex is None:
+                create(parent_fd, name)
+                return
+            tmp = self.tmp_name()
+            create(parent_fd, tmp)
+            try:
+                os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            except BaseException:
+                os.unlink(tmp, dir_fd=parent_fd)
+                raise
+        except OSError as e:
+            raise MigrateError(f"{disp}: {e.strerror}") from e
 
     # -- the tree ---------------------------------------------------------
 
     def copy(self, src_fd, name, dst_fd, dst_name, disp_src, disp_dst, dir_rel=None):
         """Copy the entry `name`. dir_rel: its directory relative to the top
         of the copied tree (None: it is the top)."""
-        st = os.stat(name, dir_fd=src_fd, follow_symlinks=False)
+        sfd = None
+        try:
+            st = os.stat(name, dir_fd=src_fd, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                sfd = os.open(name, O_DIR, dir_fd=src_fd)
+                children = sorted(os.listdir(sfd))
+            elif stat.S_ISREG(st.st_mode) and self.dry:
+                os.close(os.open(name, O_FILE, dir_fd=src_fd))
+        except OSError as e:
+            if sfd is not None:
+                os.close(sfd)
+            self.cannot_read(disp_src, e)
+            return
         if stat.S_ISLNK(st.st_mode):
             target = os.readlink(name, dir_fd=src_fd)
             if dir_rel is None or link_leaves_tree(target, dir_rel):
@@ -531,11 +582,10 @@ class Copier:
         elif stat.S_ISDIR(st.st_mode):
             self.dirs += 1
             own = "" if dir_rel is None else (f"{dir_rel}/{name}" if dir_rel else name)
-            sfd = os.open(name, O_DIR, dir_fd=src_fd)
             try:
                 dfd, created = self.open_dir(dst_fd, dst_name, 0o700, disp_dst)
                 try:
-                    for child in sorted(os.listdir(sfd)):
+                    for child in children:
                         self.copy(
                             sfd,
                             child,
@@ -558,26 +608,24 @@ class Copier:
             self.size += st.st_size
 
             def mkfile(fd, n):
-                self.copy_file(src_fd, name, fd, n, st)
+                self.copy_file(src_fd, name, fd, n, st, disp_src)
 
             self.place(dst_fd, dst_name, disp_dst, mkfile)
         else:
             self.skipped.append(f"{disp_src} (not a file, directory or symbolic link)")
 
-    def copy_file(self, src_fd, name, dst_fd, dst_name, st):
+    def copy_file(self, src_fd, name, dst_fd, dst_name, st, disp_src):
         try:
-            sfd = os.open(
-                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=src_fd
-            )
+            sfd = os.open(name, O_FILE, dir_fd=src_fd)
         except OSError as e:
             # a symbolic link (O_NOFOLLOW) or nothing where the file was
             if e.errno in (errno.ELOOP, errno.ENOENT):
-                raise MigrateError(f"{name} changed while copying. Stopped") from e
-            raise
+                raise MigrateError(f"{disp_src} changed while copying. Stopped") from e
+            raise MigrateError(f"{disp_src}: {e.strerror}") from e
         try:
             now = os.fstat(sfd)
             if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
-                raise MigrateError(f"{name} changed while copying. Stopped")
+                raise MigrateError(f"{disp_src} changed while copying. Stopped")
             dfd = os.open(
                 dst_name,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -585,17 +633,22 @@ class Copier:
                 dir_fd=dst_fd,
             )
             try:
-                while True:
-                    buf = os.read(sfd, COPY_CHUNK)
-                    if not buf:
-                        break
-                    view = memoryview(buf)
-                    while view:
-                        view = view[os.write(dfd, view) :]
-                os.fchmod(dfd, now.st_mode & 0o777)
-                os.utime(dfd, ns=(now.st_atime_ns, now.st_mtime_ns))
-            finally:
-                os.close(dfd)
+                try:
+                    while True:
+                        buf = os.read(sfd, COPY_CHUNK)
+                        if not buf:
+                            break
+                        view = memoryview(buf)
+                        while view:
+                            view = view[os.write(dfd, view) :]
+                    os.fchmod(dfd, now.st_mode & 0o777)
+                    os.utime(dfd, ns=(now.st_atime_ns, now.st_mtime_ns))
+                finally:
+                    os.close(dfd)
+            except BaseException:
+                # a full disk, an interrupt: no unfinished file stays
+                os.unlink(dst_name, dir_fd=dst_fd)
+                raise
         finally:
             os.close(sfd)
 
@@ -607,8 +660,10 @@ class Job:
         self.src = src
         self.dest_rel = dest_rel
 
-    def run(self, home, app_id, force, dry):
+    def run(self, home, app_id, force, dry, root=None):
+        """root: data_root(home), if the caller has it already."""
         c = Copier(force, dry)
+        base, missing = root or data_root(home)
         parts = check_rel(self.dest_rel, "the destination")
         disp_app = f"~/.var/app/{app_id}"
         src_parent = open_resolved_dir(os.path.dirname(self.src))
@@ -616,12 +671,12 @@ class Job:
         try:
             if lstat_at(src_parent, os.path.basename(self.src)) is None:
                 raise MigrateError(f"{self.src} does not exist")
-            fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            fd = open_resolved_dir(base)
             fds.append(fd)
-            disp = "~"
+            disp = "/".join(("~", ".var", "app")[: 3 - len(missing)])
             # ~/.var/app/<id>, then the directories of the destination
             # (config, data, ...: created as flatnix-run does)
-            chain = [(n, APP_DIR_MODE) for n in (".var", "app", app_id)]
+            chain = [(n, APP_DIR_MODE) for n in (*missing, app_id)]
             sub_infra = {"config", "data", "cache", ".local", ".local/state"}
             for i, n in enumerate(parts[:-1]):
                 chain.append((n, APP_DIR_MODE if "/".join(parts[: i + 1]) in sub_infra else 0o700))
@@ -638,7 +693,7 @@ class Job:
                 os.path.basename(self.src),
                 fd,
                 parts[-1],
-                self.src,
+                tilde(self.src, home),
                 f"{disp_app}/{self.dest_rel}",
             )
         finally:
@@ -656,12 +711,12 @@ def human(n):
     return str(n)
 
 
-def from_app_id_jobs(old_id, app, home):
+def from_app_id_jobs(old_id, app, data_dir):
     """The jobs of --from-app-id: each entry of ~/.var/app/OLD_ID to the
     same name in the app's directory."""
     if old_id == app.app_id:
         raise MigrateError(f"{old_id} is the app's current ID: nothing to copy")
-    old_dir = os.path.join(os.path.realpath(home), ".var", "app", old_id)
+    old_dir = os.path.join(data_dir, old_id)
     try:
         st = os.lstat(old_dir)
     except FileNotFoundError:
@@ -689,13 +744,15 @@ def print_plan(app, jobs, plans, home):
             say(f"  replace: {p} (--force)")
         for p in c.blocked:
             say(f"  BLOCKED: {p} is a directory where the source has a file or link")
+        for p, why in c.unreadable:
+            say(f"  UNREADABLE: {p} ({why})")
         for p, t in c.outside_links:
             say(
-                f"  note: {tilde(p, home)} -> {t} points outside what is copied."
+                f"  note: {p} -> {t} points outside what is copied."
                 " Copied as a link, not followed (the app may not see its target)"
             )
         for p in c.skipped:
-            say(f"  skipped: {tilde(p, home)}")
+            say(f"  skipped: {p}")
 
 
 class ArgParser(argparse.ArgumentParser):
@@ -707,12 +764,34 @@ class ArgParser(argparse.ArgumentParser):
 
 
 def main(argv=None):
+    """migrate(), and what remains of its output. A full or closed stdout
+    is an error of its own, not Python's message and status on exit."""
+    try:
+        try:
+            return migrate(argv)
+        finally:  # also when argparse exits (--help)
+            flush()
+    except KeyboardInterrupt:
+        warn("interrupted. What was copied until then stays")
+        return EXIT_INTERRUPTED
+    except OSError as e:
+        if e.filename is not None:
+            raise
+        # what is still buffered would fail again on exit
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        if isinstance(e, BrokenPipeError):
+            return EXIT_PIPE
+        warn(f"cannot write the output: {e.strerror}")
+        return 1
+
+
+def migrate(argv):
     ap = ArgParser(
         prog="flatnix-migrate",
         description="Copy existing data of an app into its flatnix directory ~/.var/app/<appId>"
         " (copies and never moves, never replaces existing files without --force).",
         epilog="Exit status: 0 copied, declined or dry run. 1 refused or failed."
-        " 125 bad command line.",
+        " 125 bad command line. 130 interrupted. 141 the output's reader closed it.",
     )
     ap.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     ap.add_argument("--list", action="store_true", help="list the installed flatnix apps")
@@ -762,8 +841,10 @@ def main(argv=None):
         if not home.startswith("/"):
             raise MigrateError(f"HOME is not absolute: {home!r}")
         app = resolve_app(a.app, config, home)
-        app_dir = os.path.join(os.path.realpath(home), ".var", "app", app.app_id)
-        jobs = [] if a.from_app_id is None else from_app_id_jobs(a.from_app_id, app, home)
+        root = data_root(home)
+        data_dir = os.path.join(root[0], *root[1])
+        app_dir = os.path.join(data_dir, app.app_id)
+        jobs = [] if a.from_app_id is None else from_app_id_jobs(a.from_app_id, app, data_dir)
         for p in a.paths:
             src = source_path(p)
             if is_below(app_dir, src) or is_below(src, app_dir):
@@ -774,10 +855,12 @@ def main(argv=None):
             for k in jobs[i + 1 :]:
                 if is_below(j.dest_rel, k.dest_rel) or is_below(k.dest_rel, j.dest_rel):
                     raise MigrateError(f"{j.src} and {k.src} overlap in the app's directory")
-        plans = [j.run(home, app.app_id, a.force, dry=True) for j in jobs]
+        plans = [j.run(home, app.app_id, a.force, True, root) for j in jobs]
         print_plan(app, jobs, plans, home)
         if any(c.blocked for c in plans):
             raise MigrateError("a directory is in the way. Nothing copied")
+        if any(c.unreadable for c in plans):
+            raise MigrateError("not every file can be read. Nothing copied")
         if any(c.conflicts for c in plans):
             if a.dry_run:
                 print("dry run: nothing copied (refused without --force: files exist)")
@@ -792,23 +875,33 @@ def main(argv=None):
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
                 print("dry run (no terminal to ask): nothing copied. --yes copies it")
                 return 0
-            print(f"Close {app.app_id} before copying. Copy? [y/N] ", end="", flush=True)
             try:
+                print(f"Close {app.app_id} before copying. Copy? [y/N] ", end="", flush=True)
                 answer = input().strip().lower()
             except EOFError:
                 answer = ""
+            except KeyboardInterrupt:
+                print("\nnothing copied")
+                return EXIT_INTERRUPTED
             if answer not in ("y", "yes"):
                 print("nothing copied")
                 return 0
-        for j in jobs:
-            j.run(home, app.app_id, a.force, dry=False)
+        # a plan that nobody could read is an error before anything is copied
+        flush()
+        try:
+            for j in jobs:
+                j.run(home, app.app_id, a.force, False, root)
+        except MigrateError as e:
+            raise MigrateError(f"{e}. What was copied until then stays") from e
         print("copied")
         return 0
     except MigrateError as e:
         warn(str(e))
         return 1
     except OSError as e:
-        warn(f"{e.filename or ''}: {e.strerror}" if e.filename else str(e))
+        if e.filename is None:
+            raise  # the output (main)
+        warn(f"{e.filename}: {e.strerror}")
         return 1
 
 

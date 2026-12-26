@@ -397,6 +397,59 @@ fn flatpak_override_restriction_cannot_undo_the_x11_policy() {
     assert!(stderr(&o).contains("socket wayland"), "{}", stderr(&o));
 }
 
+/// An override that grants X11 takes nothing from an app that has it as a
+/// fallback. One that takes X11 away still does.
+#[test]
+fn flatpak_override_that_grants_x11_keeps_the_fallback() {
+    let e = Env::new("fpx11grant");
+    let file = format!("fp-user/overrides/{}", APP);
+    for (sockets, want) in [
+        ("x11;", "sockets=fallback-x11;wayland;\n"),
+        ("x11;!fallback-x11;", "sockets=wayland;\n"),
+        ("!x11;", "sockets=wayland;\n"),
+        ("!x11;!fallback-x11;", "sockets=wayland;\n"),
+    ] {
+        e.put(&file, &format!("[Context]\nsockets={}\n", sockets));
+        let o = e.show();
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(stdout(&o).contains(want), "{}: {}", sockets, stdout(&o));
+        let narrowed = want.contains("fallback");
+        assert_eq!(
+            !stderr(&o).contains("restrict:"),
+            narrowed,
+            "{}: {}",
+            sockets,
+            stderr(&o)
+        );
+    }
+    // of two files the one for the app wins over the global one, as in Flatpak
+    e.put(&file, "[Context]\nsockets=x11;\n");
+    e.put("fp-user/overrides/global", "[Context]\nsockets=!fallback-x11;\n");
+    let o = e.show();
+    assert!(stdout(&o).contains("sockets=fallback-x11;wayland;\n"), "{}", stdout(&o));
+    e.put(&file, "[Context]\nsockets=!x11;\n");
+    e.put("fp-user/overrides/global", "[Context]\nsockets=x11;\n");
+    let o = e.show();
+    assert!(stdout(&o).contains("sockets=wayland;\n"), "{}", stdout(&o));
+}
+
+/// The message for a broken override file has the command that removes it.
+#[test]
+fn malformed_flatpak_override_names_its_reset_command() {
+    for (dir, name, reset) in [
+        ("fp-user", APP, format!("flatpak override --user --reset {}", APP)),
+        ("fp-user", "global", "flatpak override --user --reset".into()),
+        ("fp-sys", APP, format!("flatpak override --system --reset {}", APP)),
+        ("fp-sys", "global", "flatpak override --system --reset".into()),
+    ] {
+        let e = Env::new("reset");
+        e.put(&format!("{}/overrides/{}", dir, name), "garbage\n");
+        let o = e.show();
+        assert_eq!(o.status.code(), Some(125));
+        assert!(stderr(&o).contains(&format!("({})", reset)), "{}", stderr(&o));
+    }
+}
+
 #[test]
 fn malformed_flatpak_override_fails_closed() {
     let prof_arg = |e: &Env| e.p("profile.json").to_str().unwrap().to_string();

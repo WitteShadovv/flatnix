@@ -602,7 +602,7 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
         if *a != p.flatpak_info.arch {
             return Err(Error::usage(format!(
                 "{} is built for {} only, not {}",
-                r.app_id, p.flatpak_info.arch, a
+                p.app_id, p.flatpak_info.arch, a
             )));
         }
     }
@@ -621,8 +621,9 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
     let mut out = String::new();
     if !r.shows_parts() {
         let lines = [
-            ("ID", r.app_id.clone()),
-            ("Ref", app_ref(&r.app_id, p)),
+            // not `r.app_id`: `flatnix info` takes a package name too
+            ("ID", p.app_id.clone()),
+            ("Ref", app_ref(&p.app_id, p)),
             ("Arch", p.flatpak_info.arch.clone()),
             ("Branch", p.flatpak_info.branch.clone()),
             ("Version", p.match_.package.version.clone().unwrap_or_default()),
@@ -641,7 +642,7 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
         return Ok(out);
     }
     if r.show_ref {
-        out.push_str(&app_ref(&r.app_id, p));
+        out.push_str(&app_ref(&p.app_id, p));
         out.push('\n');
     }
     if r.show_location {
@@ -852,12 +853,37 @@ impl Checker<'_> {
             .find(|p| is_executable(p))
     }
 
+    /// coreutils' env, not any program with that name.
+    fn is_env(&self, prog: &str) -> bool {
+        matches!(prog, "env" | "/usr/bin/env" | "/run/current-system/sw/bin/env")
+            || shim::in_store_dir(self.store_dir, prog) && prog.ends_with("/bin/env")
+    }
+
     /// How an `Exec` line starts: flatnix-run itself, or a program that is
-    /// a launch script (by path, or the first one on PATH).
+    /// a launch script (by path, or the first one on PATH). `env` and the
+    /// variables it sets come before the program.
     fn exec_starts(&self, exec: &str) -> Starts {
         let Ok(argv) = gshell::parse_argv(exec) else {
             return Starts::Nothing;
         };
+        let mut argv = argv.as_slice();
+        let mut sets_path = false;
+        if argv.first().is_some_and(|p| self.is_env(p)) {
+            let vars = argv[1..].iter().take_while(|a| a.contains('=') && !a.starts_with('-'));
+            let n = vars.clone().count();
+            sets_path = vars.clone().any(|a| a.starts_with("PATH="));
+            // variables that load code of their own into the program
+            if vars
+                .into_iter()
+                .any(|a| a.starts_with("LD_") || a.starts_with("BASH_ENV="))
+            {
+                return Starts::Unsandboxed;
+            }
+            // `env` alone, or with options, is the program itself
+            if argv.get(1 + n).is_some_and(|a| !a.starts_with('-')) {
+                argv = &argv[1 + n..];
+            }
+        }
         let Some(prog) = argv.first() else {
             return Starts::Nothing;
         };
@@ -866,6 +892,8 @@ impl Checker<'_> {
         }
         let path = if prog.contains('/') {
             Some(prog.clone())
+        } else if sets_path {
+            None // looked up on a PATH of its own
         } else {
             self.which(prog)
         };

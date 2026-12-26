@@ -518,7 +518,8 @@ fields of each entry.
     conditional, but it never adds a condition the profile does not have.
     `devices=!all;if:all:true;` over `if:all:!has-input-device` leaves `all`
     off, where Flatpak would grant it. Removing `fallback-x11` does not widen
-    `x11`.
+    `x11`. A grant of `x11` leaves `fallback-x11` as it is. In the app's own
+    file it also replaces a `!fallback-x11` of the global one, as in Flatpak.
   - The X11 policy (2.1) is applied both before and after the override files.
     So the files narrow what the launch would get without them. Removing
     `wayland` does not turn the `fallback-x11` the policy made of a
@@ -567,6 +568,7 @@ fields of each entry.
     `malformed_flatpak_override_fails_closed`,
     `flatpak_override_cannot_grant_through_a_conditional`,
     `flatpak_override_restriction_cannot_undo_the_x11_policy`,
+    `flatpak_override_that_grants_x11_keeps_the_fallback`,
     `flatpak_override_grants_are_named_not_applied` (the warning and the list
     for filesystem, bus-name, permission and environment grants, none for a
     file with restrictions only, exit 125 for a broken one) and

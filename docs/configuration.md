@@ -356,8 +356,8 @@ If GLib can't parse such a file or finds an invalid value, the launch stops
 with exit status 125 and names the file and line. `flatpak run` does the same.
 Starting without the file could drop a restriction such as `!network`. flatnix
 also stops when the file exists but can't be read, where Flatpak would ignore
-it. Fix the file, or remove it with `flatpak override --reset <appId>`. Add
-`--user` for your own overrides. [architecture.md
+it. Fix the file, or remove it with the command in the message. For your own
+file it is `flatpak override --user --reset <appId>`. [architecture.md
 §6.11](architecture.md#611-hardening-beyond-flatpak-all-) describes the
 trade-off.
 
@@ -1606,21 +1606,26 @@ directory:
 - **It keeps existing files.** The app may have written its own defaults on
   its first start. Files that exist in the app's directory are replaced only
   with `--force`. Without it, one existing file means that nothing is
-  copied. Directories are merged. The check happens before copying. If the
-  copy fails part way, because the disk is full or the app writes at the
-  same time, what was copied until then stays. Nothing is rolled back.
+  copied. Directories are merged. The check happens before copying.
+- **It stops if it cannot read something.** The plan marks such files and
+  directories as `UNREADABLE`, and nothing is copied.
+- **It does not roll back.** The copy can fail part way, because the disk is
+  full or the app writes at the same time. The message then names the file.
+  That file is removed, and what was copied before it stays. Run the command
+  again with `--force`.
 - **It copies symbolic links as links**, with the same target, and never
   follows them. A link can point outside what is copied, for example an
   absolute path, `../..` or a dotfile manager's link. The sandbox usually does
   not contain its target. The plan lists each one. To copy what such a link
   points to, name the target and choose the destination with `--to`.
 
-The app can write its own directory, so `flatnix-migrate` opens nothing
-there through a symbolic link. A link at `~/.var/app/<appId>` or at its
-`config`, `data`, `cache` or `.local/state` directory is refused. Without
-`--force` a link anywhere in the destination is refused. With `--force` a
-link inside the copied tree is replaced by a directory or a file, never
-written through.
+`~/.var` and `~/.var/app` can be links, for example to another disk. The copy
+goes where they lead, as when the app starts. The app can write its own
+directory, so `flatnix-migrate` opens nothing there through a symbolic link. A
+link at `~/.var/app/<appId>` or at its `config`, `data`, `cache` or
+`.local/state` directory is refused. Without `--force` a link anywhere in the
+destination is refused. With `--force` a link inside the copied tree is
+replaced by a directory or a file, never written through.
 
 ### Before you copy
 

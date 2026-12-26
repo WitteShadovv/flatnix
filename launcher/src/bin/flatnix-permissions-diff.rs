@@ -29,6 +29,11 @@ fn die(msg: &str) -> ! {
     std::process::exit(2);
 }
 
+fn die_usage(msg: Option<&str>) -> ! {
+    flatnix::usage_error(msg, USAGE);
+    std::process::exit(2);
+}
+
 fn write_manifest(args: &[String]) -> i32 {
     let mut out = None;
     let mut roots = None;
@@ -50,11 +55,11 @@ fn write_manifest(args: &[String]) -> i32 {
             "--arch" => arch = Some(val()),
             "--db-generated" => generated = Some(val()),
             "--installed" => installed = Some(val()),
-            _ => die(&format!("unknown argument {}\n{}", a, USAGE)),
+            _ => die_usage(Some(&format!("unknown argument {}", a))),
         }
     }
     let (Some(out), Some(roots)) = (out, roots) else {
-        die(USAGE)
+        die_usage(None)
     };
     let roots: Vec<String> = std::fs::read_to_string(&roots)
         .unwrap_or_else(|e| die(&format!("{}: {}", roots, e)))
@@ -100,12 +105,12 @@ fn main() {
             "--json" => json = true,
             "--exit-code" => exit_code = true,
             "--activation" => activation = true,
-            s if s.starts_with("--") => die(&format!("unknown option {}\n{}", s, USAGE)),
+            s if s.starts_with('-') => die_usage(Some(&format!("unknown option {}", s))),
             _ => paths.push(a.clone()),
         }
     }
     if paths.is_empty() || paths.len() > 2 || (activation && paths.len() != 2) {
-        die(USAGE);
+        die_usage(None);
     }
     let old_path = paths[0].clone();
     let new_path = paths.get(1).cloned().unwrap_or_else(|| "/run/current-system".into());

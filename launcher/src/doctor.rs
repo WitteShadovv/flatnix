@@ -94,8 +94,8 @@ pub trait Host {
     fn reports(&self) -> Vec<(String, String)>;
     /// `(path, text)` of the installed permission manifests (store files only).
     fn manifests(&self) -> Vec<(String, String)>;
-    /// The lines of `flatnix check`: unsandboxed copies that come first.
-    fn shadows(&self) -> Vec<String>;
+    /// What `flatnix check` finds: unsandboxed copies that come first.
+    fn shadows(&self) -> Vec<crate::inspect::Shadow>;
     /// A file's modification time, seconds since the epoch.
     fn mtime(&self, path: &str) -> Option<u64>;
     /// The calling user's home directory in the user database (passwd).
@@ -610,11 +610,24 @@ fn config_dirs(h: &dyn Host) -> Vec<String> {
     v
 }
 
-/// The installed backends: name (the `.portal` file's stem) and its
-/// `UseIn=` desktops. xdg-desktop-portal reads them from the directory in
+const FILE_CHOOSER: &str = "org.freedesktop.impl.portal.FileChooser";
+
+/// An installed backend (a `.portal` file).
+struct Backend {
+    /// The desktops in `UseIn=`, in lower case.
+    use_in: Vec<String>,
+    /// `Interfaces=` lists the file chooser. A backend for secrets or screen
+    /// casts alone cannot be the default.
+    file_chooser: bool,
+    /// The gtk backend, which xdg-desktop-portal takes as a last resort.
+    gtk: bool,
+}
+
+/// The installed backends by name, the `.portal` file's stem.
+/// xdg-desktop-portal reads them from the directory in
 /// `NIX_XDG_DESKTOP_PORTAL_DIR` (nixpkgs) or `XDG_DESKTOP_PORTAL_DIR`, else
 /// from `<data dir>/xdg-desktop-portal/portals`.
-fn backends(h: &dyn Host) -> BTreeMap<String, Vec<String>> {
+fn backends(h: &dyn Host) -> BTreeMap<String, Backend> {
     let dirs: Vec<String> = match ["NIX_XDG_DESKTOP_PORTAL_DIR", "XDG_DESKTOP_PORTAL_DIR"]
         .iter()
         .find_map(|k| h.env(k).filter(|s| !s.is_empty()))
@@ -634,24 +647,36 @@ fn backends(h: &dyn Host) -> BTreeMap<String, Vec<String>> {
             if out.contains_key(stem) {
                 continue;
             }
-            let use_in = h
-                .read(&format!("{}/{}", d, n))
-                .and_then(|t| {
-                    t.lines()
-                        .find_map(|l| l.trim().strip_prefix("UseIn=").map(|v| split_list(v, ';')))
-                })
-                .unwrap_or_default();
-            out.insert(stem.to_string(), use_in.iter().map(|d| d.to_lowercase()).collect());
+            let text = h.read(&format!("{}/{}", d, n)).unwrap_or_default();
+            let list = |key: &str| {
+                text.lines()
+                    .find_map(|l| {
+                        Some(split_list(
+                            l.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?,
+                            ';',
+                        ))
+                    })
+                    .unwrap_or_default()
+            };
+            let b = Backend {
+                use_in: list("UseIn").iter().map(|d| d.to_lowercase()).collect(),
+                file_chooser: list("Interfaces").iter().any(|i| i == FILE_CHOOSER),
+                gtk: list("DBusName") == ["org.freedesktop.impl.portal.desktop.gtk"],
+            };
+            out.insert(stem.to_string(), b);
         }
     }
     out
 }
 
-/// The `default=` of the first `<desktop>-portals.conf` or `portals.conf`
-/// xdg-desktop-portal would read, as `(path, backends)`: the user's
+/// The `[preferred]` backends of a portals.conf, by interface or `default`.
+type Preferred = BTreeMap<String, Vec<String>>;
+
+/// The first `<desktop>-portals.conf` or `portals.conf`
+/// xdg-desktop-portal would read, as `(path, preferred)`: the user's
 /// configuration directory first, then XDG_CONFIG_DIRS, /etc and the data
 /// directories, and in each the desktop files before `portals.conf`.
-fn portal_config(h: &dyn Host, desktops: &[String]) -> Option<(String, Vec<String>)> {
+fn portal_config(h: &dyn Host, desktops: &[String]) -> Option<(String, Preferred)> {
     let mut dirs: Vec<String> = config_dirs(h);
     dirs.extend(data_dirs(h));
     let mut names: Vec<String> = desktops.iter().map(|d| format!("{}-portals.conf", d)).collect();
@@ -663,21 +688,17 @@ fn portal_config(h: &dyn Host, desktops: &[String]) -> Option<(String, Vec<Strin
             let p = format!("{}/xdg-desktop-portal/{}", d.trim_end_matches('/'), n);
             let Some(t) = h.read(&p) else { continue };
             let mut in_pref = false;
-            let mut default = vec![];
+            let mut preferred = Preferred::new();
             for l in t.lines().map(str::trim) {
                 if l.starts_with('[') {
                     in_pref = l == "[preferred]";
                 } else if in_pref {
-                    if let Some(v) = l
-                        .strip_prefix("default")
-                        .map(str::trim_start)
-                        .and_then(|r| r.strip_prefix('='))
-                    {
-                        default = split_list(v, ';');
+                    if let Some((k, v)) = l.split_once('=').filter(|_| !l.starts_with('#')) {
+                        preferred.insert(k.trim_end().to_string(), split_list(v, ';'));
                     }
                 }
             }
-            return Some((p, default));
+            return Some((p, preferred));
         }
     }
     None
@@ -705,18 +726,72 @@ pub fn portal_backend(h: &dyn Host) -> Item {
             Some(PORTAL_FIX.into()),
         );
     }
-    let config_fix = |what: &str| {
-        format!(
+    let for_desktop = |b: &Backend| b.use_in.iter().any(|u| desktops.contains(u));
+    let choosers = || installed.iter().filter(|(_, b)| b.file_chooser);
+    let config_fix = |what: &str| match choosers().find(|(_, b)| for_desktop(b)).or_else(|| choosers().next()) {
+        Some((name, _)) => format!(
             "{}: NixOS: xdg.portal.config.common.default = [ \"{}\" ] (or xdg.portal.config.<desktop>). \
              Elsewhere a portals.conf with [preferred] default={}",
-            what, names[0], names[0]
-        )
+            what, name, name
+        ),
+        None => format!("no installed backend offers a file chooser. {}", PORTAL_FIX),
     };
-    if let Some((path, default)) = portal_config(h, &desktops) {
+    if let Some((path, preferred)) = portal_config(h, &desktops) {
+        let default = preferred.get("default").cloned().unwrap_or_default();
+        // the line for the file chooser wins over the default
+        let (key, chooser) = match preferred.get(FILE_CHOOSER) {
+            Some(l) => (FILE_CHOOSER, l),
+            None => ("default", &default),
+        };
+        // portals.conf(5): `none` provides no portal for the interface
+        let none = |l: &[String]| l.iter().any(|b| b == "none");
+        let one_of = |l: &[String]| {
+            l.iter().any(|b| {
+                installed
+                    .get(b)
+                    .map_or(b == "*" && choosers().next().is_some(), |b| b.file_chooser)
+            })
+        };
+        // xdg-desktop-portal's find_portal_implementation: the line for the
+        // interface, the default, UseIn=, the gtk backend. `none` ends it.
+        let offered = !none(chooser)
+            && (one_of(chooser)
+                || !none(&default) && (one_of(&default) || choosers().any(|(_, b)| b.gtk || for_desktop(b))));
+        if none(&default) && preferred.values().all(|l| l.is_empty() || none(l)) {
+            return item(
+                Status::Warn,
+                BACKEND,
+                format!(
+                    "{} sets default=none and no backend for an interface, which turns the portals off (installed: {})",
+                    path,
+                    names.join(", ")
+                ),
+                Some(config_fix("name a backend")),
+            );
+        }
         let usable: Vec<&String> = default
             .iter()
-            .filter(|b| b.as_str() == "*" || installed.contains_key(b.as_str()))
+            .filter(|b| matches!(b.as_str(), "*" | "none") || installed.contains_key(b.as_str()))
             .collect();
+        if !offered && !chooser.is_empty() && (key == FILE_CHOOSER || !usable.is_empty()) {
+            return item(
+                Status::Warn,
+                BACKEND,
+                format!(
+                    "{} sets {}={}, which offers no file chooser, so apps may not be able to open files \
+                     (installed: {})",
+                    path,
+                    key,
+                    chooser.join(";"),
+                    names.join(", ")
+                ),
+                Some(config_fix(if key == FILE_CHOOSER {
+                    "remove that line and name a backend with a file chooser"
+                } else {
+                    "name a backend with a file chooser"
+                })),
+            );
+        }
         if !usable.is_empty() {
             return item(
                 Status::Pass,
@@ -760,10 +835,10 @@ pub fn portal_backend(h: &dyn Host) -> Item {
     }
     let matching: Vec<&str> = installed
         .iter()
-        .filter(|(_, use_in)| use_in.iter().any(|u| desktops.contains(u)))
+        .filter(|(_, b)| for_desktop(b))
         .map(|(n, _)| n.as_str())
         .collect();
-    if !matching.is_empty() {
+    if !matching.is_empty() && choosers().any(|(_, b)| b.gtk || for_desktop(b)) {
         return item(
             Status::Pass,
             BACKEND,
@@ -779,7 +854,7 @@ pub fn portal_backend(h: &dyn Host) -> Item {
         Status::Warn,
         BACKEND,
         format!(
-            "backends installed ({}), but no portals.conf and none declares {} in UseIn=: \
+            "backends installed ({}), but no portals.conf, and none with a file chooser declares {} in UseIn=: \
              xdg-desktop-portal may pick none",
             names.join(", "),
             desk
@@ -1268,21 +1343,36 @@ pub fn shadows(h: &dyn Host) -> Item {
             None,
         );
     }
-    let first = found[0].trim_end();
+    let line = crate::inspect::format_check(&found[..1]);
+    let first = line.trim_end();
     let more = if found.len() > 1 {
         format!(" (and {} more)", found.len() - 1)
     } else {
         String::new()
     };
+    // a file in the user's data directory was written there, not installed
+    let data = format!("{}/", data_dirs(h)[0].trim_end_matches('/'));
+    let (own, installed): (Vec<_>, Vec<_>) = found.iter().partition(|s| s.first.starts_with(&data));
+    let mut fix = vec![];
+    if !installed.is_empty() {
+        fix.push(
+            "remove the imperative install (nix profile remove, nix-env -e) or the per-user package. \
+             `flatnix check` lists every copy"
+                .to_string(),
+        );
+    }
+    if !own.is_empty() {
+        let files: Vec<&str> = own.iter().map(|s| s.first.as_str()).collect();
+        fix.push(format!(
+            "remove {} from your data directory, or start the sandboxed program in its Exec=",
+            files.join(", ")
+        ));
+    }
     item(
         Status::Fail,
         SHADOWS,
         format!("{}{}", first, more),
-        Some(
-            "remove the imperative install (nix profile remove, nix-env -e) or the per-user package. \
-             `flatnix check` lists every copy"
-                .into(),
-        ),
+        Some(fix.join(". Also ")),
     )
 }
 
@@ -1351,7 +1441,7 @@ pub fn old_overrides(h: &dyn Host) -> Item {
         Some(match &new {
             Some(n) => format!(
                 "check that you wrote each file (an app that could write {} may have), then move it to {}. \
-                 Only apps with runtimeOverrides = true read them \
+                 They are read only with security.flatnix.runtimeOverrides = true \
                  (docs/security-tradeoffs/04-identity-permissions-and-data.md 4.7)",
                 old, n
             ),
@@ -1569,20 +1659,16 @@ impl Host for System<'_> {
     fn realpath(&self, path: &str) -> Option<String> {
         crate::util::realpath(path)
     }
-    fn shadows(&self) -> Vec<String> {
+    fn shadows(&self) -> Vec<crate::inspect::Shadow> {
         let search = crate::inspect::SearchPath::from_env(&|k| std::env::var(k).ok());
         let user = crate::shim::user_name();
-        let found = crate::inspect::check(
+        crate::inspect::check(
             &search,
             &self.cfg.indexes,
             &self.cfg.store_dir,
             user.as_deref(),
             &mut |m| crate::warn(&m),
-        );
-        if found.is_empty() {
-            return vec![];
-        }
-        crate::inspect::format_check(&found).lines().map(String::from).collect()
+        )
     }
 }
 
