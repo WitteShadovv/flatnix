@@ -422,6 +422,15 @@ fn flatpak_override_that_grants_x11_keeps_the_fallback() {
             stderr(&o)
         );
     }
+    // of two files the one for the app wins over the global one, as in Flatpak
+    e.put(&file, "[Context]\nsockets=x11;\n");
+    e.put("fp-user/overrides/global", "[Context]\nsockets=!fallback-x11;\n");
+    let o = e.show();
+    assert!(stdout(&o).contains("sockets=fallback-x11;wayland;\n"), "{}", stdout(&o));
+    e.put(&file, "[Context]\nsockets=!x11;\n");
+    e.put("fp-user/overrides/global", "[Context]\nsockets=x11;\n");
+    let o = e.show();
+    assert!(stdout(&o).contains("sockets=wayland;\n"), "{}", stdout(&o));
 }
 
 /// The message for a broken override file has the command that removes it.

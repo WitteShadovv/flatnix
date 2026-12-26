@@ -1110,7 +1110,8 @@ impl Context {
         let sockets_before = self.sockets.clone();
         // `fallback-x11` allows X11 in a session without Wayland. Merging a
         // grant of `x11` drops it, which takes nothing away as long as `f`
-        // allows X11 there. `!fallback-x11` stays in `f` and does.
+        // allows X11 there. `!fallback-x11` stays in `f` and does, unless a
+        // later file grants `x11`.
         let keeps_fallback = !f.sockets.0.contains_key("fallback-x11")
             && f.sockets.0.get("x11").is_some_and(|x11| {
                 [false, true]
