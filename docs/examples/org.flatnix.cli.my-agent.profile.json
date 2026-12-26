@@ -85,7 +85,11 @@
       "path": null,
       "rootMarkers": [],
       "readOnly": [],
-      "readOnlyIfPresent": [".git/config", ".git/config.worktree", ".git/hooks", ".git/commondir", ".envrc", ".direnv"]
+      "readOnlyIfPresent": [
+        ".git/config", ".git/config.worktree", ".git/hooks", ".git/commondir", ".envrc", ".direnv",
+        ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks", ".mcp.json", ".codex", ".gemini", ".cursor/hooks.json",
+        ".cursor/hooks", ".github/hooks", ".github/copilot", ".github/mcp.json", "opencode.json", "opencode.jsonc", ".opencode"
+      ]
     },
     "sessionBus": false,
     "nixStore": "closure",

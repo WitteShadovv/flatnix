@@ -152,6 +152,18 @@ to the sandboxed tool. The default:
 | `.git/commondir` | git loads the configuration and hooks of the directory it names. A main repository has none, so this entry mostly makes a new one show up in the check at exit |
 | `.envrc` | direnv runs it on `cd`, once allowed or at once under a trusted prefix |
 | `.direnv` | direnv's directory. Extensions such as nix-direnv load cached environments from it without a new `direnv allow`, and `layout` puts its `bin` directories on `PATH` |
+| `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks` | hooks and helper commands of Claude Code, and the scripts they name. Copilot CLI runs the hooks too |
+| `.mcp.json` | MCP servers, which are commands. `claude -p` and Copilot CLI start them |
+| `.codex` | MCP servers of Codex, and its hook scripts |
+| `.gemini` | MCP servers, a tool discovery command and hook scripts of Gemini CLI |
+| `.cursor/hooks.json`, `.cursor/hooks` | hooks of Cursor |
+| `.github/hooks`, `.github/copilot`, `.github/mcp.json` | hooks and MCP servers of Copilot CLI |
+| `opencode.json`, `opencode.jsonc`, `.opencode` | MCP servers and plugins of opencode |
+
+The agents' files are on the list for one case. An agent works in the
+sandbox, adds a hook to the project's settings, and you later start an agent
+in the same project without a sandbox. [Project files of coding
+agents](#project-files-of-coding-agents) has the reasons and the sources.
 
 Each path that exists when the sandbox starts is read-only inside. This
 applies at the project root and in the directories directly below it. The
@@ -165,6 +177,16 @@ Commands that change the repository's configuration fail inside, such as
 quietly. `git switch <remote-branch>`, `git checkout -b x origin/main` and
 `git push -u` print "could not write config file" but exit 0. `git switch`
 still says "set up to track", although git recorded no upstream.
+
+A tracked file on the list, such as `.claude/settings.json`, stays as it is
+when git changes branches inside. If the branches differ there, `git switch`
+prints "unable to unlink old '.claude/settings.json': Device or resource
+busy" and exits 0. The file keeps its old content and shows up as modified.
+Do not commit it then. Switch such branches on the host.
+
+A program that replaces a protected file gets an error, and the file stays
+as it was. Opening it for writing fails with "Read-only file system". Writing
+a temporary file and renaming it fails with "Device or resource busy".
 
 In a linked worktree or a submodule checkout, `.git` is a file. That file
 is read-only, so the tool cannot point it at a git directory of its own.
@@ -186,14 +208,16 @@ When the sandbox has exited, the launcher looks at the missing paths again.
 It prints one line for each path that appeared while the tool ran:
 
 ```
-flatnix-run: .git appeared in /home/me/proj while the tool ran: it is a path of protectHostExecuted, ...
+flatnix-run: .envrc appeared in /home/me/proj while the tool ran: it is a path of protectHostExecuted, ...
+flatnix-run: .git appeared in /home/me/proj while the tool ran: it has .git/config, .git/hooks, on the list of protectHostExecuted, ...
 ```
 
-It does the same for a new `<dir>/.git`, `<dir>/.envrc` or `<dir>/.direnv`
-directly below the root (the first component of each entry). So you are
-told if the tool ran `git init` or wrote an `.envrc` or a
-`.git/commondir`. Before you run git or `cd` into the directory on the
-host, inspect what appeared. Or run git there inside `flatnix-shell`.
+It does the same in the directories directly below the root. So you are
+told if the tool ran `git init`, or wrote an `.envrc`, a `.git/commondir` or
+an agent's settings. A new directory without any path of the list is not
+reported, such as a `.github` that holds only workflows. Before you run git
+or an agent there or `cd` into the directory on the host, inspect what
+appeared. Or run git there inside `flatnix-shell`.
 
 The check has limits:
 
@@ -209,9 +233,8 @@ The check has limits:
   until you restore the permissions.
 
 The paths also apply one level down. A directory directly below the project
-root gets the same protection if it has the first component of an entry. By
-default that is `.git`, `.envrc` or `.direnv`. Again only existing paths
-are covered. If you start the tool in a directory of checkouts (`cd
+root gets the same protection if it has one of the paths. Again only existing
+paths are covered. If you start the tool in a directory of checkouts (`cd
 ~/src`), each `repo/.git/config` and `repo/.git/hooks` is read-only. This
 has side effects:
 
@@ -220,10 +243,11 @@ has side effects:
 - `rename` fails with `EXDEV` between two of them, and between one of them
   and the rest of the project. `git mv web/x api/x` fails inside the
   sandbox. `mv` copies instead. The packages of a monorepo are affected
-  too if they have `.git`, `.envrc` or `.direnv`.
+  too if they have one of the paths, for example an `.mcp.json`.
 - At most 32 such directories are covered, because each one costs a few
   mounts. With more, none of them is covered, and the launcher prints a
-  notice that names them.
+  notice that names them. Only directories in which a path of the list exists
+  count.
 
 Repositories deeper down (`~/src/group/repo`) are not covered. Start the
 tool inside the repository you work on.
@@ -232,7 +256,10 @@ If a symbolic link sits at one of the paths, the launcher refuses to
 start. It cannot protect the path, and a sandboxed tool may have planted
 the link. Check where it points and remove it. This applies one level down
 too. A monorepo whose packages link `.envrc` to the root's
-(`svc/.envrc -> ../.envrc`) does not start with the default list.
+(`svc/.envrc -> ../.envrc`) does not start with the default list. Neither
+does a project whose `.claude` or `.mcp.json` is a link. If the link is
+yours, drop the entry for that project's sandbox, as shown below. A link
+inside a protected directory is fine, but its target stays writable.
 
 Mercurial is not on the list. hg reads several files that the tool can
 add next to `.hg/hgrc`: `hgrc-not-shared`, and a `sharedpath` with
@@ -247,6 +274,68 @@ To shorten the list or turn it off:
 security.flatnix.cli.my-agent.protectHostExecuted = [ ".git/config" ".git/hooks" ]; # fewer
 security.flatnix.cli.my-agent.protectHostExecuted = [ ];  # off (the report flags it)
 ```
+
+To drop one entry and keep the rest, start from the list in the flatnix
+source (`inputs.flatnix` is the flake input):
+
+```nix
+security.flatnix.cli.my-agent.protectHostExecuted =
+  lib.remove ".claude/settings.local.json"
+    (import "${inputs.flatnix}/lib/cli-host-executed.nix");
+```
+
+#### Project files of coding agents
+
+An entry is on the list if the agent runs a command from it when it starts
+or works in the project, without a question or after one question for the
+whole folder. You answered that question before the sandboxed tool changed
+the file. The vendors' documentation, read in December 2026, says:
+
+| Agent | What runs, and what it asks | Source |
+|---|---|---|
+| Claude Code | Hooks, `env` and helper commands such as `apiKeyHelper` in both settings files. One trust question covers the folder and the folders below it, and `claude -p` shows none. `claude -p` also starts the servers of `.mcp.json` without asking. An interactive session asks once per server, by name | [permissions](https://code.claude.com/docs/en/permissions#what-runs-before-you-trust-a-folder), [hooks](https://code.claude.com/docs/en/hooks), [MCP](https://code.claude.com/docs/en/mcp) |
+| Codex | MCP servers in `.codex/config.toml`, once the project is trusted. It asks again when the definition of a hook changes. Nothing says that it does for the script the hook names | [configuration](https://developers.openai.com/codex/config-advanced), [hooks](https://developers.openai.com/codex/hooks), [MCP](https://developers.openai.com/codex/mcp) |
+| Gemini CLI | MCP servers and `tools.discoveryCommand` in `.gemini/settings.json`, after one trust question for the folder. It warns when the name or command of a hook changes. Nothing says that it does for the script | [trusted folders](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/trusted-folders.md), [hooks](https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/index.md) |
+| Cursor | Hooks in `.cursor/hooks.json`, in a trusted workspace. The trust question is off by default | [hooks](https://cursor.com/docs/hooks), [security](https://cursor.com/docs/agent/security) |
+| Copilot CLI | Hooks in `.github/hooks`, in `.github/copilot/settings.json` and `settings.local.json` and in Claude Code's two settings files. MCP servers in `.mcp.json` and `.github/mcp.json`. One trust question covers the folder | [hooks](https://docs.github.com/en/copilot/reference/hooks-configuration), [MCP](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers) |
+| opencode | MCP servers in `opencode.json` and `opencode.jsonc` connect automatically, and plugins in `.opencode/plugins` load. The documentation names no question | [configuration](https://opencode.ai/docs/config), [plugins](https://opencode.ai/docs/plugins), [MCP](https://opencode.ai/docs/mcp-servers) |
+
+`.codex`, `.gemini` and `.opencode` are protected as a whole. One entry then
+also covers files in them that do not exist yet. `.claude`, `.cursor` and
+`.github` also hold files that a tool writes while it works, so only the
+paths in the table are.
+
+**`.claude/settings.local.json`.** Claude Code writes this file when you
+answer "Yes, and don't ask again". Inside the sandbox it cannot save the
+approval once the file exists. It is on the list anyway. The file can hold the
+same hooks as `settings.json`. A saved approval also works for a session on
+the host, which then runs the command without asking. If you want approvals to
+be saved, drop the entry as shown above. Then look at the file before you
+start Claude Code on the host.
+
+These stay out:
+
+- Skills, commands and subagents (`.claude/skills`, `.claude/commands`,
+  `.claude/agents` and the same directories of other agents). They run
+  nothing at the start. But a skill can bring hooks and approve its own
+  commands, and the agent can choose to use it. They are ordinary project
+  content that agents are asked to write, and they are often links. Review
+  them like code. If your projects have them and no tool should change them,
+  add them:
+
+  ```nix
+  security.flatnix.cli.my-agent.projectReadOnly = [ ".claude/skills" ];
+  ```
+
+- `.cursor/mcp.json` and Copilot CLI's `.github/extensions`. The agent asks
+  before it uses the server or starts the extension.
+- `.vscode` and other editor files (§9.3).
+- Instructions such as `CLAUDE.md` and `AGENTS.md`. They run nothing by
+  themselves, but they steer the next agent. Review them too.
+
+An agent that needs to write its own directory in the project, for example to
+install the dependencies of a plugin, gets an error there. Drop the entry for
+that sandbox, or do that step on the host.
 
 ### Describing your projects
 
@@ -464,11 +553,12 @@ option you set. The CLI sandbox meets this rule as follows.
 
 The exception is `protectHostExecuted`. It has a built-in default list
 (`lib/cli-host-executed.nix`) of project-relative paths that widespread
-host programs run or obey without being asked: `.git/config`,
-`.git/config.worktree`, `.git/hooks`, `.git/commondir`, `.envrc`,
-`.direnv`. The list is allowed because these files belong to
+host programs run or obey without being asked: git's configuration and
+hooks, direnv's files, and the project settings from which coding agents run
+commands. The list is allowed because these files belong to
 security-critical programs on the host, which the sandbox exists to
-protect. They do not configure the sandboxed tool.
+protect. They do not configure the sandbox. A coding agent's file is there
+because of the copy that runs on the host, whichever tool the sandbox holds.
 
 The list is data in one Nix file. The launcher and the builder only see a
 list of paths ("read-only if present", §5.4). They parse no file format
@@ -476,7 +566,8 @@ and follow no `.git` file. An entry belongs on the list only if both are
 true:
 
 * A widespread host program executes code from it on its own (prompt,
-  `cd`, any command in the project).
+  `cd`, any command in the project, the start of an agent there), without a
+  question or after one question for the whole folder.
 * It is not ordinary project content.
 
 You can shorten or empty the list.
@@ -610,15 +701,16 @@ The tool writes files that you, or programs on the host acting for you,
 later run. This is the main residual risk. No sandbox around the tool can
 close it.
 
-Host programs run some project files implicitly. Git is the common case.
-The repository's `config` (`core.fsmonitor`, `core.pager`,
-`core.sshCommand`, filter and diff drivers, aliases) and `hooks/*` run
-commands. Often a shell prompt triggers them, because it calls git on every
-`cd`. `protectHostExecuted` (by default) and `projectReadOnly` (§5.4) make
-such files read-only, but only the paths they name. Files the tool adds can
-still get code run on the host. A list of paths cannot cover them. For
-example, masking a missing `commondir` breaks git on the host, which then
-fails to read it. The cases are:
+Host programs run some project files implicitly. Git is the common case. The
+repository's `config` (`core.fsmonitor`, `core.pager`, `core.sshCommand`,
+filter and diff drivers, aliases) and `hooks/*` run commands. Often a shell
+prompt triggers them, because it calls git on every `cd`. A coding agent does
+the same with the hooks and MCP servers in its project settings.
+`protectHostExecuted` (by default) and `projectReadOnly` (§5.4) make such
+files read-only, but only the paths they name. Files the tool adds can still
+get code run on the host. A list of paths cannot cover them. For example,
+masking a missing `commondir` breaks git on the host, which then fails to read
+it. The cases are:
 
 * With a new `commondir` file, git loads the configuration and hooks of a
   directory the tool made. A new `.git/commondir` at the root or in a
@@ -651,9 +743,9 @@ fails to read it. The cases are:
   than 32 directories below the root have something to protect. The
   launcher prints a notice in that second case. `projectRootMarkers` does
   not help when the root has no marker.
-* The tool can create a missing default path, such as `.envrc` or `.git`
-  (§5.4). The launcher reports it when the sandbox exits, but a host
-  program can run it before then.
+* The tool can create a missing default path, such as `.envrc`, `.git` or
+  `.claude/settings.json` (§5.4). The launcher reports it when the sandbox
+  exits, but a host program can run it before then.
 
 Git's own `diff.ignoreSubmodules = dirty` stops the `git status` trigger
 of the gitlink case, but not `git diff`. With `all`, a check with git 2.56
@@ -863,13 +955,13 @@ you `cd` in a project a tool has written.
 Two options name project-relative paths that are made read-only.
 
 `protectHostExecuted` names files that host programs run or obey by
-themselves. The default is the list in `lib/cli-host-executed.nix` (§2):
-`.git/config`, `.git/config.worktree`, `.git/hooks`, `.git/commondir`,
-`.envrc`, `.direnv`. Only paths that exist at launch are protected. A
-missing one gets no mount and is checked again at exit (below). You can
-shorten the list or set `[ ]`. The report then flags the entry (`CHECK:
-host-executed paths writable: …`). There is no warning, because turning
-the documented default off is your choice.
+themselves. The default is the list in `lib/cli-host-executed.nix` (§2, [Files
+your host runs by
+itself](#files-your-host-runs-by-itself-protecthostexecuted)). Only paths that
+exist at launch are protected. A missing one gets no mount and is checked
+again at exit (below). You can shorten the list or set `[ ]`. The report then
+flags the entry (`CHECK: host-executed paths writable: …`). There is no
+warning, because turning the documented default off is your choice.
 
 `projectReadOnly` (default `[ ]`) names further paths of your own, such as
 a `mise.toml` the shell trusts or the directory `core.hooksPath` names. A
@@ -946,19 +1038,19 @@ and accept the mount point.
 #### Directories directly below the root
 
 The root may be a directory of checkouts, or a repository may hold another
-one. The launcher reads the root once (`readdir`, no link followed). It
-looks in each directory there for the first component of each
-`protectHostExecuted` entry (`.git`, `.envrc`, `.direnv` by default). A
+one. The launcher reads the root once (`readdir`, no link followed). It looks
+in each directory there for the first component of each `protectHostExecuted`
+entry (`.git`, `.envrc`, `.claude`, `.mcp.json` and others by default). A
 directory that has one gets every entry below it, as the root does
 (`repo/.git/config`, `repo/.git/hooks`, `repo/.envrc`, ...). It is the same
 list with a prefix, so the launcher needs to know no names. The walk is the
-same too. Only existing paths count, so nothing is created on the host, and
-a symbolic link refuses the launch.
+same too. Only existing paths count, so nothing is created on the host, and a
+symbolic link refuses the launch.
 
 A directory there that cannot be searched refuses the launch if you own
 it, because the tool could have made it so. Otherwise it is skipped.
 Examples are `lost+found` and another user's directory, which the tool
-cannot write either. The root's own `.git`, `.envrc` and `.direnv` are
+cannot write either. The root's own `.git`, `.envrc` and the like are
 paths of the list. They do not count as directories below the root and are
 not looked into.
 
@@ -970,26 +1062,31 @@ read still lets host git into `repo/.git`. Without the refusal, a later
 session would leave every repository below the root writable and say
 nothing.
 
-At most 32 directories are covered. The launcher holds an open file
-descriptor for every bind until it starts bubblewrap. Each directory adds
-up to eight with the default list: the directory, `.git`, and one per
-entry that exists. With more than 32, none of them is covered. The
-launcher then prints a notice naming them (the first three, then a count),
+At most 32 directories are covered. The launcher holds an open file descriptor
+for every bind until it starts bubblewrap, and raises its limit of open files
+for that. Each directory adds up to 25 with the default list: the directory,
+`.git`, `.claude`, `.cursor` and `.github`, and one per entry that exists. A
+repository without agent files adds four or five as before. In the worst case
+that is about 2500 of the 9000 arguments bubblewrap takes. A directory in
+which no entry exists, such as one with a `.github` that holds only workflows,
+costs no mount and does not count. With more than 32, none of them is covered.
+The launcher then prints a notice naming them (the first three, then a count),
 whatever the root has. A directory whose name is not valid UTF-8 is never
-covered and is named in the same notice. A tool can create directories
-with `.git` or `.envrc` to push the count over 32. The session that created
-them reports them at exit, and every later launch prints the notice. To
-avoid the limit, start the tool inside a repository, which makes that
-repository the project.
+covered and is named in the same notice. A tool can create directories with
+`.git` or `.envrc` to push the count over 32. The session that created them
+reports them at exit, and every later launch prints the notice. To avoid the
+limit, start the tool inside a repository, which makes that repository the
+project.
 
 The costs are:
 
-* One `readdir` of the root, one `lstat` per entry there, and one per first
-  component of the list (three by default). This runs at launch and again
-  for the check at exit (below). A root with very many entries, such as a
-  large flat data directory, pays it twice.
-* Up to eight more binds per covered directory.
-* The covered directories and their `.git` become mount points. The tool
+* One `readdir` of the root, one `lstat` per entry there, and in each
+  directory one per first component of the list (12 by default). This runs at
+  launch and again for the check at exit (below). A root with very many
+  entries, such as a large flat data directory, pays it twice.
+* Up to 25 more binds per covered directory.
+* The covered directories and the directories above an entry in them, such as
+  `.git`, become mount points. The tool
   cannot rename or delete them (`EBUSY`), rename files between them
   (`EXDEV`) or run `git config` in them.
 
@@ -1010,6 +1107,9 @@ exit code and for a signal that killed the sandbox. It prints one line on
 stderr for each path that exists now, at most eight and then a count. The
 rules are:
 
+* A new directory on the way to an entry (`.claude` for
+  `.claude/settings.json`) is reported only if an entry exists in it. The
+  line names the entries.
 * A `.git` file (`gitdir: ...`) or a dangling link is reported like a
   `.git` directory.
 * A path that cannot be checked is reported with the error. This is when
@@ -1674,7 +1774,7 @@ module, declared in `modules/common-options.nix`. It is independent of
 | `shell` | package | `pkgs.bashInteractive` | `$SHELL` inside and `flatnix-shell`'s default command (`meta.mainProgram`, else `bin/<pname>`) |
 | `projectDir` | `"cwd"` or an absolute path (string) | `"cwd"` | §5.3 |
 | `projectRootMarkers` | listOf str (file names) | `[ ]` | names that mark a project root (§5.3) |
-| `protectHostExecuted` | listOf str | `.git/config` `.git/config.worktree` `.git/hooks` `.git/commondir` `.envrc` `.direnv` | paths relative to the project root that host programs run by themselves, read-only when they exist (§5.4). This is the one built-in list (§2). `[ ]` turns it off |
+| `protectHostExecuted` | listOf str | the list in `lib/cli-host-executed.nix`: files of git, direnv and coding agents | paths relative to the project root that host programs run by themselves, read-only when they exist (§5.4). This is the one built-in list (§2). `[ ]` turns it off |
 | `projectReadOnly` | listOf str | `[ ]` | further project-relative paths made read-only, masked when missing (§5.4) |
 | `homePerProject` | bool | `false` | §5.2 |
 | `network` | bool | `false` | §5.7 |
@@ -1809,7 +1909,8 @@ file.
                "rootMarkers": [],             // file names, set by the user
                "readOnly": [],                // masked when missing
                "readOnlyIfPresent": [ ".git/config", ".git/config.worktree", ".git/hooks",
-                                      ".git/commondir", ".envrc", ".direnv" ] },  // protectHostExecuted
+                                      ".git/commondir", ".envrc", ".direnv",
+                                      ".claude/settings.json" /* … */ ] },  // protectHostExecuted
   "sessionBus": false,                        // computed at build time: portals or a sessionBus policy
   "nixStore": "closure",                      // closure | all
   "nixDaemon": false,
@@ -1858,6 +1959,7 @@ units of the package are not exported. The manifest has `"decision":
 | keep the Flatpak identity (`/.flatpak-info`, instance directory) | a non-Flatpak "light" mode | Invariants I1, I3 and I6 and `flatpak ps` keep working. Portals identify the tool when `portals` is set. |
 | no built-in project format: `projectRootMarkers`, `projectReadOnly` and `binds` set by the user | search for the git root, protect git's configuration and hooks and bind `~/.gitconfig` by default | This is the rule of §2. The tool can also bypass built-in protection of git's layout with files it adds (§4.3), so it would promise more than it holds. |
 | one built-in list, `protectHostExecuted`, as plain paths "read-only if present" | no default and a module warning, a mandatory option, read-only dot-directories at the root, or resolving `.git` files, `commondir` and submodule git directories in the launcher | It is safe by default for the common case (§2). Plain paths keep the launcher free of any file format. Resolving git's indirections does not hold anyway, because a gitlink or a planted `commondir` reach the same trigger. |
+| project settings of coding agents on the list, `.claude/settings.local.json` too | only git and direnv, or all of `.claude`, `.cursor` and `.github` | A hook planted there runs outside the sandbox with the next agent on the host. The local file holds the same hooks, and approvals saved there apply on the host. Whole directories would block files that agents and people write in them at work. |
 | missing `protectHostExecuted` paths are not masked | an empty read-only directory or file as a placeholder, or removing the placeholder on exit | A mount point stays in the project on the host and changes how git and direnv see it. Removing it would lift another sandbox's mask (§9.4). |
 | missing paths that appear while the tool runs are reported at exit | nothing, or a mask (above) | The launcher waits for the sandbox anyway. A few `lstat` calls and one `readdir` tell you which new repository or `.envrc` to inspect. This is detection only (§5.4). |
 | `protectHostExecuted` also in up to 32 directories directly below the root | only a notice, or a recursive walk | A directory of checkouts is a common place to start a tool. One level costs one `readdir`. Deeper walks cost launch time and mounts, and each mount holds a file descriptor until bubblewrap starts. |
@@ -1912,12 +2014,13 @@ Entries:
 | `agent-offline` (defaults) from `~/proj/sub` | The project is `~/proj/sub`. `~/proj/.git` and a git configuration are not visible. |
 | `~/proj-wt` | The main checkout's git directory is not visible (no `.git` file is followed). `git status` fails. |
 | `.git/config`, `.git/hooks/pre-commit`, a new hook, `mv .git`, `.envrc`, `mv .envrc`, `.direnv/profile.rc`, a new file in `.direnv` (default `protectHostExecuted`) | `EROFS` (`EBUSY` for the renames). Host files are unchanged. `git add` and `git commit` work. |
+| `~/proj7` with `.claude/settings.json`, `.claude/hooks/check.sh` and `.mcp.json` | Writing them is `EROFS`. A temporary file renamed over them is `EBUSY`, and leaves them unchanged on the host. Other files in `.claude` are writable. |
 | `~/proj-wt` and a submodule checkout `~/proj/mod` as the project | Their `.git` file is `EROFS` and cannot be moved. `.git/config` below it fails. |
 | a linked worktree `~/proj/wt-in` inside the project | `git config` there fails (common configuration read-only). `git commit` there works. |
 | `~/proj5` without any of the paths | Nothing appears in it on the host after a launch. The tool can create `.envrc` (§5.4). |
 | a link `~/proj5/.direnv -> /tmp` | Exit 125. The message says the link may have been planted and does not suggest dropping the entry. |
 | `~/ws` (no `.git`) with the repository `~/ws/repo1` and `~/ws/env1/.envrc` | `repo1/.git/config`, a new hook and `env1/.envrc` are `EROFS`, and `repo1` cannot be moved. Other files in `repo1`, `env1` and `notes` are writable. Host files are unchanged, and there is no notice. From `~/ws/repo1` its `.git/config` is `EROFS`. |
-| `~/proj6` without `.git` or `.envrc` | A session that only writes ordinary files prints nothing at exit. One that writes `.envrc` and runs `git init` and `git init sub` gets a line each for `.envrc`, `.git` and `sub/.git`. A new `late/.git` is reported also when `timeout -s TERM` ends the session. The next session finds them protected and reports nothing. |
+| `~/proj6` without `.git` or `.envrc` | A session that only writes ordinary files prints nothing at exit. One that writes `.envrc` and runs `git init` and `git init sub` gets a line each for `.envrc`, `.git` and `sub/.git`. A new `.github` with only a workflow gets none. A new `late/.git` is reported also when `timeout -s TERM` ends the session. The next session finds them protected and reports nothing. |
 | `agent-open` (`protectHostExecuted = [ ]`) | a new hook, `.envrc` and `git config --local` are written to the host |
 | `cd ~/proj/notes` (a link to `~/.ssh`) and `flatnix-shell ~/proj/notes` | Exit 125. A link inside the project is accepted. |
 | `cd /tmp`, `cd /var/tmp`, `flatnix-shell /tmp`, `flatnix-shell /var` | Exit 125 (a directory every user can write, or one that holds such a directory). A directory of alice's own below `/tmp` is accepted. |
@@ -2118,7 +2221,11 @@ These are not on the list:
   only select drivers that a configuration defines. Git ignores `update =
   !command` and refuses `ext::` URLs from `.gitmodules`.
 * `.vscode/` and other editor files. Editors ask before they trust a
-  workspace.
+  workspace. Some come with that question turned off, such as
+  [Cursor](https://cursor.com/docs/agent/security). Turn it on there, or add
+  `.vscode/tasks.json` to `projectReadOnly`.
+* Skills, commands and subagents of coding agents ([Project files of coding
+  agents](#project-files-of-coding-agents)).
 * `.tool-versions`. It holds versions and no commands.
 * Files of less common tools that run project configuration, such as mise
   and other version-control systems. Add them to `projectReadOnly`.

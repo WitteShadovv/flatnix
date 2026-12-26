@@ -5,6 +5,8 @@ ops JSON      run the operations of the JSON list and print one line
               `OPS <json>` with one result per operation:
                 ["read", path]            content (str) or "ERR:<errno name>"
                 ["write", path, text]     "OK" or "ERR:<errno name>"
+                ["replace", path, text]   write a temporary file next to it and
+                                          rename it over path: "OK" or "ERR:..."
                 ["mkdir", path]           "OK" or "ERR:..."
                 ["exists", path]          bool (lstat)
                 ["listdir", path]         sorted names or "ERR:..."
@@ -57,6 +59,16 @@ def op(o: list) -> object:
         if k == "write":
             with open(o[1], "w") as f:
                 f.write(o[2])
+            return "OK"
+        if k == "replace":
+            tmp = o[1] + ".tmp"
+            with open(tmp, "w") as f:
+                f.write(o[2])
+            try:
+                os.rename(tmp, o[1])
+            finally:
+                if os.path.lexists(tmp):
+                    os.unlink(tmp)
             return "OK"
         if k == "mkdir":
             os.makedirs(o[1], exist_ok=True)

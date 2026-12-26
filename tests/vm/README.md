@@ -1008,6 +1008,12 @@ project without the default paths nothing is left on the host after a launch
 (`.direnv -> /tmp`) exits 125 with a message that says it may have been
 planted and does not suggest dropping the entry.
 
+In a project with `.claude/settings.json`, `.claude/hooks/check.sh`, `.codex`
+and `.mcp.json` these are `EROFS`, a temporary file renamed over them is
+`EBUSY`, and they are unchanged on the host. Other files in `.claude` stay
+writable. At exit a new `.claude/settings.local.json` is reported, a new
+`.github` with only a workflow is not.
+
 Started in a directory of checkouts (`~/ws` with `~/ws/repo1/.git`, no
 `.git` of its own) the protected files of `repo1` are `EROFS` too, the rest
 stays writable and the launcher prints no notice. Started in `repo1` its

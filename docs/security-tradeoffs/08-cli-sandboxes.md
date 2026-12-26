@@ -12,7 +12,8 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
 
 - **What.** The project directory is read-write. Some host programs run or obey
   project files by themselves. git reads the repository configuration, hooks
-  and `commondir`, and direnv reads `.envrc` and `.direnv`.
+  and `commondir`, and direnv reads `.envrc` and `.direnv`. Coding agents run
+  the hooks and MCP servers in their project settings.
   `protectHostExecuted` makes the well-known ones read-only when they exist at
   launch, at the project root and in up to 32 directories directly below it.
   When the sandbox exits, the launcher reports the ones that were missing at
@@ -29,6 +30,11 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     hooks of a directory the tool made. They are reported at exit, but a host
     program can run them before, such as a git-aware prompt in another
     terminal. A launcher killed with `SIGKILL` reports nothing.
+    The same goes for the settings of a coding agent, such as
+    `.claude/settings.json`.
+  - **Skills, commands and subagents of coding agents**, such as
+    `.claude/skills`. They run nothing at the start, but a skill can bring hooks
+    and approve its own commands once the agent uses it.
   - **Other files the tool adds.** Examples are a `config.worktree` (when
     `extensions.worktreeConfig` is on), a half-finished rebase with `exec`
     lines, and a nested repository recorded as a gitlink in the index. A plain
@@ -59,28 +65,40 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
   What stops working inside the sandbox:
   - Commands that change the repository's configuration fail, at the root and
     in the repositories directly below it. Setting an upstream fails quietly.
+  - Saving an approval in `.claude/settings.local.json` ("Yes, and don't ask
+    again"), once the file exists. The same goes for an MCP server that the
+    tool wants to add to the project.
+  - `git switch` to a branch with another version of a protected tracked file.
+    Git prints an error, exits 0 and leaves the old version, which then shows up
+    as modified.
   - The covered directories directly below the root are mount points, so the
     tool can't rename or delete them. Renaming a file between two of them, or
     between one of them and the rest of the project, fails with `EXDEV`. `git
     mv web/x api/x` fails, while `mv` copies instead.
   - A symbolic link at one of the paths refuses the launch, at the root and one
-    level down (`svc/.envrc -> ../.envrc`).
+    level down (`svc/.envrc -> ../.envrc`). A `.claude` directory that is a link
+    does too.
   - A project root that can't be listed refuses the launch. A tool can cause
     this with `chmod`. At exit the launcher says that it could not list the
     root.
 - **Default.** `.git/config`, `.git/config.worktree`, `.git/hooks`,
-  `.git/commondir`, `.envrc`, `.direnv`, at the root and in up to 32
-  directories directly below it that have `.git`, `.envrc` or `.direnv`. The
-  check at exit is always on while the list is not empty. Mercurial is not on
-  the list.
+  `.git/commondir`, `.envrc` and `.direnv`. For coding agents
+  `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks`,
+  `.mcp.json`, `.codex`, `.gemini`, `.cursor/hooks.json`, `.cursor/hooks`,
+  `.github/hooks`, `.github/copilot`, `.github/mcp.json`, `opencode.json`,
+  `opencode.jsonc` and `.opencode`. They apply at the root and in up to 32
+  directories directly below it that have one of them. The check at exit is
+  always on while the list is not empty. Mercurial is not on the list.
 - **Who is affected.** Every CLI sandbox.
   - Tools started in a directory of checkouts can't change those checkouts' git
     configuration.
-  - Tools started in a monorepo whose top-level directories have `.git`,
-    `.envrc` or `.direnv` can't move files between those directories with `git
+  - Tools started in a monorepo whose top-level directories have one of the
+    paths can't move files between those directories with `git
     mv`.
   - The sandbox does not start in a monorepo whose top-level directories link
-    their `.envrc` to the root's.
+    their `.envrc` to the root's, or in a project that links its agent settings.
+  - An agent that changes its own project settings. It gets an error and the
+    file stays as it was.
 - **How to decide.**
   - Add every file your host runs or loads from your projects to
     `projectReadOnly`. A missing `projectReadOnly` path is masked, and
@@ -88,6 +106,16 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     host. List only paths that you want the projects to carry.
   - Start the tool inside the repository you work on, not in a directory of
     checkouts.
+  - Do you run agents only in the sandbox, never on the host? Then the agents'
+    entries protect little, and you can drop the ones that are in your way. If
+    you want Claude Code to save approvals, drop `.claude/settings.local.json`
+    and look at that file before you run Claude Code on the host:
+
+    ```nix
+    security.flatnix.cli.my-agent.protectHostExecuted =
+      lib.remove ".claude/settings.local.json"
+        (import "${inputs.flatnix}/lib/cli-host-executed.nix");
+    ```
   - `git mv` across top-level directories or `.envrc` links in them may matter
     more to you than their protection. Then start the tool in the directory you
     work on. Or set `protectHostExecuted = [ ]` for that entry and list the
@@ -117,6 +145,7 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
   reasons are in `lib/cli-host-executed.nix`.
   - Unit tests in `launcher/src/run/cli.rs`: `below_root_protection`,
     `below_root_cap`, `below_root_cap_root_has_all`,
+    `below_root_cap_counts_what_exists`, `session_watch_ordinary_directory`,
     `below_root_non_utf8_root_repository`, `unprotected_below_notice`,
     `unreadable_root_refuses`, `refusal_messages_escape_names`,
     `notices_escape_names`, `session_watch`, `session_watch_fails_closed`,
@@ -125,7 +154,11 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     project, missing paths, turned off", "protectHostExecuted: paths that
     appear while the tool runs are reported at exit" and "a planted link cannot
     choose the next project".
+  - `vm-cli`, subtest "protectHostExecuted: project settings of coding agents".
   - `vm-cli-grants`, subtest "projectReadOnly".
+  - What each agent runs and asks is taken from its vendor's documentation, not
+    from a test ([Project files of coding
+    agents](../cli-sandbox.md#project-files-of-coding-agents)).
 
 ## 8.2 `allowNixDaemon`
 

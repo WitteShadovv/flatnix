@@ -625,12 +625,33 @@ fn cannot_list(root: &str, errno: i32) -> String {
     )
 }
 
-/// `<dir>/<first component>` of each of `children`, as relative paths.
-fn present(children: &[Child]) -> BTreeSet<std::path::PathBuf> {
-    children
-        .iter()
-        .flat_map(|c| c.has.iter().map(move |f| std::path::Path::new(&c.name).join(f)))
-        .collect()
+/// The paths of `entries` (relative to `dir`) at or below `at` that exist.
+/// A file or a link on the way counts as the path: the launch would bind or
+/// refuse it. No link is followed. `Err` for one that cannot be checked.
+fn existing(dir: &std::path::Path, at: &str, entries: &[String]) -> Result<Vec<String>, i32> {
+    fn comps(p: &str) -> Vec<&str> {
+        p.split('/').filter(|c| !c.is_empty()).collect()
+    }
+    let at = comps(at);
+    let mut out = Vec::new();
+    'entries: for e in entries {
+        let c = comps(e);
+        if !c.starts_with(&at) {
+            continue;
+        }
+        let mut p = dir.to_path_buf();
+        for part in c {
+            p.push(part);
+            match std::fs::symlink_metadata(&p) {
+                Ok(md) if md.is_dir() => {}
+                Ok(_) => break,
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => continue 'entries,
+                Err(e) => return Err(e.raw_os_error().unwrap_or(libc::EIO)),
+            }
+        }
+        out.push(e.clone());
+    }
+    Ok(out)
 }
 
 /// What `below_root` found.
@@ -641,7 +662,7 @@ pub struct BelowRoot {
     /// For stderr: the directories it left unprotected, if any.
     pub notice: Option<String>,
     /// `<dir>/<first component>` directly below the root, from the same
-    /// scan (`SessionWatch::new`).
+    /// scan (`SessionWatch::new`): what the check at exit does not report.
     pub present: BTreeSet<std::path::PathBuf>,
 }
 
@@ -653,7 +674,10 @@ pub struct BelowRoot {
 /// created on the host. One `readdir` of the root and one `lstat` per
 /// directory in it and first component; no names known here. At most
 /// `BELOW_ROOT_MAX` directories: above that, none, and a notice that names
-/// them. A directory whose name is not UTF-8 is never protected and is
+/// them. Only a directory where one of the paths exists counts: another one
+/// (a `.meta` directory without any of them) costs no mount, and its entries
+/// are only checked at exit. A directory whose name is not UTF-8 is never
+/// protected and is
 /// named in the same notice. A root that cannot be listed (the tool may
 /// have made it so) refuses the launch: what is below it is unknown.
 pub fn below_root(root: &str, if_present: &[String]) -> Result<BelowRoot, String> {
@@ -662,13 +686,20 @@ pub fn below_root(root: &str, if_present: &[String]) -> Result<BelowRoot, String
         return Ok(BelowRoot::default());
     }
     let found = dirs_below_with(root, &firsts).map_err(|errno| cannot_list(root, errno))?;
-    let mut dirs: Vec<String> = found
-        .iter()
-        .filter_map(|c| c.name.to_str().map(str::to_string))
-        .collect();
+    let path = std::path::Path::new(root);
+    // has something to protect, or may have
+    let holds = |c: &Child, f: &str| {
+        c.errno.is_some() || existing(&path.join(&c.name), f, if_present).map_or(true, |e| !e.is_empty())
+    };
+    let (full, bare): (Vec<Child>, Vec<Child>) = found.into_iter().partition(|c| c.has.iter().any(|f| holds(c, f)));
+    let names = |v: &[Child]| -> Vec<String> { v.iter().filter_map(|c| c.name.to_str().map(str::to_string)).collect() };
+    let mut dirs = names(&full);
     if dirs.len() > BELOW_ROOT_MAX {
         dirs.clear();
     }
+    let notice = notice_below(root, &full, &dirs);
+    dirs.extend(names(&bare));
+    dirs.sort();
     let entries = dirs
         .iter()
         .flat_map(|d| {
@@ -677,10 +708,20 @@ pub fn below_root(root: &str, if_present: &[String]) -> Result<BelowRoot, String
                 .map(move |e| format!("{}/{}", d, e.trim_start_matches('/')))
         })
         .collect();
+    // a directory without `entries` is only watched by its first components,
+    // so one that holds nothing yet is not "present"
+    let covered = |c: &Child| c.name.to_str().is_some_and(|n| dirs.iter().any(|d| d == n));
+    let present = full
+        .iter()
+        .chain(&bare)
+        .flat_map(|c| c.has.iter().map(move |f| (c, f)))
+        .filter(|(c, f)| covered(c) || holds(c, f))
+        .map(|(c, f)| std::path::Path::new(&c.name).join(f))
+        .collect();
     Ok(BelowRoot {
         entries,
-        notice: notice_below(root, &found, &dirs),
-        present: present(&found),
+        notice,
+        present,
     })
 }
 
@@ -730,6 +771,8 @@ pub struct SessionWatch {
     root: String,
     /// `ReadOnly::missing` (relative to the root).
     missing: Vec<String>,
+    /// The entries, relative to the root or a directory directly below it.
+    entries: Vec<String>,
     /// The first components of the entries.
     firsts: Vec<String>,
     /// `<dir>/<first component>` directly below the root at launch
@@ -749,6 +792,7 @@ impl SessionWatch {
         SessionWatch {
             root: root.to_string(),
             missing,
+            entries: if_present.to_vec(),
             firsts: first_components(if_present),
             below,
         }
@@ -760,13 +804,24 @@ impl SessionWatch {
     /// the root could be listed (`Err` with the error if not). Fails
     /// closed: a path whose directory the tool made unsearchable may be one
     /// it created, so any error but "does not exist" reports it, and so
-    /// does a root the tool made unreadable.
+    /// does a root the tool made unreadable. A new directory that has none
+    /// of the entries (`.meta` for `.meta/config`) is not reported.
     fn check(&self) -> (BTreeMap<String, Found>, Result<(), i32>) {
         let mut out = BTreeMap::new();
         for m in &self.missing {
             match util::lstat_errno(&util::build_filename(&self.root, m)) {
                 Ok(_) => {
-                    out.insert(shown(m.as_ref()), Found::Appeared);
+                    // relative to the root, or to a directory below it
+                    let first = m.split('/').next().unwrap_or(m);
+                    let (dir, at) = match m.split_once('/') {
+                        Some((d, rest)) if !self.firsts.iter().any(|f| f == first) => {
+                            (std::path::Path::new(&self.root).join(d), rest)
+                        }
+                        _ => (std::path::PathBuf::from(&self.root), m.as_str()),
+                    };
+                    if let Some(f) = self.appeared_at(&dir, at) {
+                        out.insert(shown(m.as_ref()), f);
+                    }
                 }
                 Err(libc::ENOENT) => {}
                 // every directory on the way was one at launch (`missing`
@@ -794,11 +849,15 @@ impl SessionWatch {
                     for c in children {
                         for f in &c.has {
                             let p = std::path::Path::new(&c.name).join(f);
-                            if !self.below.contains(&p) {
-                                out.entry(shown(p.as_os_str())).or_insert(match c.errno {
-                                    Some(e) => Found::Unchecked(e),
-                                    None => Found::Appeared,
-                                });
+                            if self.below.contains(&p) {
+                                continue;
+                            }
+                            let state = match c.errno {
+                                Some(e) => Some(Found::Unchecked(e)),
+                                None => self.appeared_at(&std::path::Path::new(&self.root).join(&c.name), f),
+                            };
+                            if let Some(s) = state {
+                                out.entry(shown(p.as_os_str())).or_insert(s);
                             }
                         }
                     }
@@ -807,6 +866,20 @@ impl SessionWatch {
             }
         }
         (out, listed)
+    }
+
+    /// What to say about `at`, which exists now in `dir` and did not at
+    /// launch: the entries there, nothing if it has none.
+    fn appeared_at(&self, dir: &std::path::Path, at: &str) -> Option<Found> {
+        match existing(dir, at, &self.entries) {
+            Ok(e) if e.is_empty() => None,
+            Ok(e) => {
+                let is_dir = std::fs::symlink_metadata(dir.join(at)).is_ok_and(|md| md.is_dir());
+                let itself = !is_dir || e.iter().any(|x| x.trim_matches('/') == at);
+                Some(Found::Appeared(if itself { vec![] } else { e }))
+            }
+            Err(errno) => Some(Found::Unchecked(errno)),
+        }
     }
 
     /// The paths of `check`, sorted; `.` first when the root could not be
@@ -839,12 +912,19 @@ impl SessionWatch {
             ));
         }
         out.extend(all.iter().take(NOTICE_MAX).map(|(p, found)| match found {
-            Found::Appeared => format!(
-                "{} appeared in {} while the tool ran: it is a path of protectHostExecuted, \
+            Found::Appeared(has) => format!(
+                "{} appeared in {} while the tool ran: it {} of protectHostExecuted, \
                  which only protects paths that exist at launch, and host programs may run \
                  code from it. Inspect it, or run those programs there inside flatnix-shell, \
                  before you run them on the host",
-                p, root
+                p,
+                root,
+                if has.is_empty() {
+                    "is a path".to_string()
+                } else {
+                    let has: Vec<String> = has.iter().map(|e| shown(e.as_ref())).collect();
+                    format!("has {}, on the list", has.join(", "))
+                }
             ),
             Found::Replaced => format!(
                 "{} in {} was a directory at launch and is not one now: it was replaced while \
@@ -875,10 +955,11 @@ impl SessionWatch {
 }
 
 /// What `SessionWatch::check` found at a path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Found {
-    /// It exists now and did not at launch.
-    Appeared,
+    /// It exists now and did not at launch. The entries in it, if it is a
+    /// directory above them.
+    Appeared(Vec<String>),
     /// A directory on the way to a path that was missing at launch is not
     /// a directory now.
     Replaced,
@@ -1811,7 +1892,7 @@ mod tests {
         {
             use std::os::unix::ffi::OsStrExt;
             let odd = std::path::Path::new(d.as_str()).join(std::ffi::OsStr::from_bytes(b"x\xff"));
-            std::fs::create_dir_all(odd.join(".git")).unwrap();
+            std::fs::create_dir_all(odd.join(".git/hooks")).unwrap();
             let (below, notice) = below_of(&d, &list);
             assert!(below
                 .iter()
@@ -1843,12 +1924,14 @@ mod tests {
         let list = e(&[".git/config", ".envrc"]);
         for i in 0..BELOW_ROOT_MAX {
             std::fs::create_dir_all(format!("{}/r{:02}/.git", d, i)).unwrap();
+            std::fs::write(format!("{}/r{:02}/.git/config", d, i), "x").unwrap();
         }
         let (below, notice) = below_of(&d, &list);
         assert_eq!(below.len(), BELOW_ROOT_MAX * list.len());
         assert!(below.contains(&"r00/.git/config".to_string()));
         assert_eq!(notice, None);
         std::fs::create_dir_all(format!("{}/r{:02}/.git", d, BELOW_ROOT_MAX)).unwrap();
+        std::fs::write(format!("{}/r{:02}/.git/config", d, BELOW_ROOT_MAX), "x").unwrap();
         let (below, notice) = below_of(&d, &list);
         assert_eq!(below, Vec::<String>::new());
         let n = notice.unwrap();
@@ -1856,6 +1939,79 @@ mod tests {
             n.contains("r00, r01, r02 and 30 more") && n.contains("are not protected") && n.contains("32"),
             "{}",
             n
+        );
+    }
+
+    /// A directory that has the first component of an entry but none of the
+    /// entries has nothing to protect: it does not count towards the cap,
+    /// also above it. An entry that appears in it is reported at exit.
+    #[test]
+    fn below_root_cap_counts_what_exists() {
+        let d = tmp("belowcapbare");
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let list = e(&[".git/config", ".meta/run", ".meta/hooks"]);
+        for i in 0..BELOW_ROOT_MAX {
+            std::fs::create_dir_all(format!("{}/r{:02}/.git", d, i)).unwrap();
+            std::fs::write(format!("{}/r{:02}/.git/config", d, i), "x").unwrap();
+            std::fs::create_dir_all(format!("{}/s{:02}/.meta/notes", d, i)).unwrap();
+        }
+        for capped in [false, true] {
+            if capped {
+                std::fs::create_dir_all(format!("{}/t/.git", d)).unwrap();
+                std::fs::write(format!("{}/t/.git/config", d), "x").unwrap();
+            }
+            let b = below_root(&d, &list).unwrap();
+            assert_eq!(b.notice.is_some(), capped, "{:?}", b.notice);
+            assert_eq!(b.entries.contains(&"r00/.git/config".to_string()), !capped);
+            let mut all = list.clone();
+            all.extend(b.entries);
+            let r = project_read_only(&d, &[], &all, "projectReadOnly").unwrap();
+            // no mount for what is not there
+            assert!(r.mounts.iter().all(|m| !m.path().contains("/s0")), "{:?}", r.mounts);
+            let w = SessionWatch::new(&d, &list, r.missing, b.present);
+            assert_eq!(w.appeared(), Vec::<String>::new(), "capped {}", capped);
+            std::fs::write(format!("{}/s01/.meta/run", d), "x").unwrap();
+            assert_eq!(w.appeared(), e(&["s01/.meta/run"]), "capped {}", capped);
+            std::fs::remove_file(format!("{}/s01/.meta/run", d)).unwrap();
+        }
+    }
+
+    /// Entries in a directory that also holds ordinary files: a new
+    /// directory is reported only when it has an entry, with its name.
+    #[test]
+    fn session_watch_ordinary_directory() {
+        let d = tmp("watchplain");
+        std::fs::create_dir_all(format!("{}/sub", d)).unwrap();
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let list = e(&[".meta/hooks", ".meta/run", ".rc"]);
+        let b = below_root(&d, &list).unwrap();
+        let r = project_read_only(&d, &[], &list, "projectReadOnly").unwrap();
+        let w = SessionWatch::new(&d, &list, r.missing, b.present);
+        for at in [".meta", "sub/.meta"] {
+            std::fs::create_dir_all(format!("{}/{}/notes", d, at)).unwrap();
+        }
+        assert_eq!(w.notices(), Vec::<String>::new());
+        for at in [".meta", "sub/.meta"] {
+            std::fs::write(format!("{}/{}/run", d, at), "x").unwrap();
+        }
+        assert_eq!(w.appeared(), e(&[".meta", "sub/.meta"]));
+        let n = w.notices();
+        assert!(
+            n.iter()
+                .all(|l| l.contains("it has .meta/run, on the list of protectHostExecuted")),
+            "{:?}",
+            n
+        );
+        // a link in place of the directory is not followed, and reported
+        for at in [".meta", "sub/.meta"] {
+            std::fs::remove_dir_all(format!("{}/{}", d, at)).unwrap();
+            std::os::unix::fs::symlink("elsewhere", format!("{}/{}", d, at)).unwrap();
+        }
+        assert_eq!(w.appeared(), e(&[".meta", "sub/.meta"]));
+        assert!(
+            w.notices().iter().all(|l| l.contains("it is a path of")),
+            "{:?}",
+            w.notices()
         );
     }
 
@@ -1915,6 +2071,7 @@ mod tests {
         // ESC, a newline, and U+202E (right-to-left override)
         let odd = std::path::Path::new(d.as_str()).join(std::ffi::OsStr::from_bytes(b"x\x1b[8m\nforged\xe2\x80\xaey"));
         std::fs::create_dir_all(odd.join(".git")).unwrap();
+        std::fs::write(odd.join(".git/config"), "x").unwrap();
         let n = w.notices();
         assert_eq!(n.len(), 1, "{:?}", n);
         assert!(
@@ -2007,8 +2164,10 @@ mod tests {
         // repository that was protected
         std::fs::write(format!("{}/.git/commondir", d), "../elsewhere").unwrap();
         std::fs::write(format!("{}/.envrc", d), "x").unwrap();
-        std::fs::create_dir_all(format!("{}/plain/.git", d)).unwrap();
-        std::fs::create_dir_all(format!("{}/new/.git", d)).unwrap();
+        for r in ["plain", "new"] {
+            std::fs::create_dir_all(format!("{}/{}/.git", d, r)).unwrap();
+            std::fs::write(format!("{}/{}/.git/config", d, r), "x").unwrap();
+        }
         std::fs::write(format!("{}/a/.envrc", d), "x").unwrap();
         // a link below the root is not followed
         std::os::unix::fs::symlink(format!("{}/new", d), format!("{}/link", d)).unwrap();
@@ -2032,7 +2191,7 @@ mod tests {
         assert_eq!(w.appeared(), e(&[".git"]));
         // many: the first ones, then a count
         for i in 0..12 {
-            std::fs::create_dir_all(format!("{}/r{:02}/.git", d2, i)).unwrap();
+            std::fs::create_dir_all(format!("{}/r{:02}/.git/hooks", d2, i)).unwrap();
         }
         let n = w.notices();
         assert_eq!(n.len(), NOTICE_MAX + 1, "{:?}", n);

@@ -12,7 +12,10 @@
 # belongs here only if a widespread host program executes code from that path
 # on its own (from a shell prompt, on `cd`, or on any command in the project),
 # and the path is not ordinary project content that tools are expected to
-# edit.
+# edit. For a coding agent "on its own" means at its start or while it works,
+# without a question or after one question for the whole folder. A file whose
+# commands the agent shows and asks about again when they change stays out
+# (docs/cli-sandbox.md, "Project files of coding agents", has the sources).
 #
 # Each path is made read-only inside the sandbox when it exists at launch, at
 # the project root and in up to 32 directories directly below it (§5.4). A
@@ -44,4 +47,45 @@
   # that `layout` puts on PATH.
   ".envrc"
   ".direnv"
+
+  # Coding agents, started on the host in the same project. A sandboxed agent
+  # that adds a hook here runs it outside with the next session there.
+  #
+  # Claude Code: `hooks`, `env` and helper commands (apiKeyHelper, statusLine)
+  # in the settings run after one trust question for the folder, or for a
+  # directory above it, and without any under `claude -p`. Copilot CLI reads
+  # the hooks of both files too. The local file has the same hooks. Claude
+  # Code also saves permissions there, which let the next session on the host
+  # run commands without asking, so it is on the list although saving one
+  # fails inside (security-tradeoffs.md 8.1 shows how to drop it).
+  # .claude/hooks holds the scripts that the settings name. The rest of
+  # .claude (worktrees, plans, memory, skills) stays writable.
+  ".claude/settings.json"
+  ".claude/settings.local.json"
+  ".claude/hooks"
+  # MCP servers are commands. `claude -p` and Copilot CLI in a trusted folder
+  # start them without a question.
+  ".mcp.json"
+  # Codex: MCP servers in config.toml start in a trusted project. It asks
+  # again when the definition of a hook changes, which does not hold the
+  # script it names. The whole directory, which Codex's own sandbox can keep
+  # read-only too.
+  ".codex"
+  # Gemini CLI: MCP servers and tools.discoveryCommand in settings.json, and
+  # hook scripts, after one trust question for the folder.
+  ".gemini"
+  # Cursor: project hooks run in a trusted workspace, and the trust question
+  # is off by default. It asks before it uses an MCP server.
+  ".cursor/hooks.json"
+  ".cursor/hooks"
+  # Copilot CLI: hooks (files here, and in copilot/settings.json) and MCP
+  # servers, after one trust question for the folder.
+  ".github/hooks"
+  ".github/copilot"
+  ".github/mcp.json"
+  # opencode: starts the MCP servers of its configuration and loads the
+  # plugins in .opencode, without a question.
+  "opencode.json"
+  "opencode.jsonc"
+  ".opencode"
 ]

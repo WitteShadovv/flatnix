@@ -583,7 +583,7 @@ in
                    and f"sub/.git appeared in {P6}" in out,
                    f"created paths not reported: {status} {out!r}")
               # also when the session ends with a signal to the launcher
-              late = json.dumps([["run", "sh", "-c", "mkdir -p late/.git; sleep 60"]])
+              late = json.dumps([["run", "sh", "-c", "git init -q late; sleep 60"]])
               status, out = rc_of(f"cd {P6} && timeout -s TERM 10 agent ops {shlex.quote(late)}")
               soft(status == 124 and f"late/.git appeared in {P6}" in out, f"session ended by SIGTERM: {status} {out!r}")
               # the next session: they exist, so they are protected and not
@@ -591,6 +591,42 @@ in
               status, out = agent_ops(P6, [["write", f"{P6}/.envrc", "x"], ["write", f"{P6}/.git/config", "x"]])
               soft(status == 0 and out.count("ERR:EROFS") == 2 and "appeared" not in out, f"next session: {status} {out!r}")
               alice(f"rm -rf {P6}")
+              # a new directory that has none of the paths is no news
+              alice(f"mkdir -p {P6}")
+              status, out = agent_ops(P6, [
+                  ["mkdir", f"{P6}/.github/workflows"],
+                  ["write", f"{P6}/.github/workflows/ci.yml", "x"],
+              ])
+              soft(status == 0 and "appeared" not in out, f"a .github with a workflow only: {status} {out!r}")
+              status, out = agent_ops(P6, [["mkdir", f"{P6}/.claude"], ["write", f"{P6}/.claude/settings.local.json", "x"]])
+              soft(status == 0 and f".claude appeared in {P6}" in out and "it has .claude/settings.local.json" in out,
+                   f"new agent settings not reported: {status} {out!r}")
+              alice(f"rm -rf {P6}")
+
+          with subtest("protectHostExecuted: project settings of coding agents"):
+              # hooks and MCP servers that an agent on the host would run
+              P7 = f"{HOME}/proj7"
+              alice(f"mkdir -p {P7}/.claude/hooks {P7}/.codex && cd {P7} && echo '{{}}' > .claude/settings.json && "
+                    "echo 'exit 0' > .claude/hooks/check.sh && echo '{}' > .mcp.json")
+              agent_files = f"{P7}/.claude/settings.json {P7}/.claude/hooks/check.sh {P7}/.mcp.json"
+              files_before = sh(f"md5sum {agent_files}")
+              r = ops("agent", P7, [
+                  ["write", f"{P7}/.claude/settings.json", "evil"],
+                  ["write", f"{P7}/.claude/hooks/check.sh", "evil"],
+                  ["write", f"{P7}/.claude/hooks/new.sh", "evil"],
+                  ["write", f"{P7}/.codex/config.toml", "evil"],
+                  ["write", f"{P7}/.mcp.json", "evil"],
+                  # as many programs save a file
+                  ["replace", f"{P7}/.claude/settings.json", "evil"],
+                  ["replace", f"{P7}/.mcp.json", "evil"],
+                  ["run", "mv", f"{P7}/.claude", f"{P7}/.claude-moved"],
+                  ["write", f"{P7}/.claude/notes.txt", "ok"],
+              ])
+              soft(r[:5] == ["ERR:EROFS"] * 5, f"agent settings writable: {r[:5]}")
+              soft(r[5:7] == ["ERR:EBUSY"] * 2 and r[7][0] != 0, f"agent settings replaced: {r[5:8]}")
+              soft(r[8] == "OK", f"other files in .claude: {r[8]}")
+              soft(sh(f"md5sum {agent_files}") == files_before, "agent settings changed on the host")
+              alice(f"rm -rf {P7}")
 
           with subtest("project root refusals"):
               status, out = rc_of(f"cd {HOME}/plain && agent ops '[[\"id\"]]'")

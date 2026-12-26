@@ -2020,7 +2020,30 @@ in
           ".git/commondir"
           ".envrc"
           ".direnv"
+          # what coding agents on the host run without asking each time
+          ".claude/settings.json"
+          ".claude/settings.local.json"
+          ".claude/hooks"
+          ".mcp.json"
+          ".codex"
+          ".gemini"
+          ".cursor/hooks.json"
+          ".cursor/hooks"
+          ".github/hooks"
+          ".github/copilot"
+          ".github/mcp.json"
+          "opencode.json"
+          "opencode.jsonc"
+          ".opencode"
         ]
+        # ordinary project content, and what asks first
+        && !(lib.any (p: builtins.elem p c.security.flatnix.cli.tool.protectHostExecuted) [
+          ".claude"
+          ".claude/skills"
+          ".cursor"
+          ".github"
+          ".vscode"
+        ])
       )
       "eval-cli: protectHostExecuted does not default to lib/cli-host-executed.nix with its documented entries";
     assert lib.assertMsg (
