@@ -127,7 +127,7 @@ SYSTEM_HOOK_DIRS = (
 # start a program. RUN{builtin} and IMPORT{builtin} do not.
 UDEV_RULE_DIRS = ("lib/udev/rules.d", "etc/udev/rules.d")
 UDEV_RUN_RE = re.compile(
-    r"(?:^|[\s,])(?:RUN(?:\{(?!builtin\})[^}]*\})?|PROGRAM|IMPORT\{program\})\s*[-+:=!]?="
+    r"(?:^|[\s,\"])(?:RUN(?:\{(?!builtin\})[^}]*\})?|PROGRAM|IMPORT\{program\})\s*[-+:=!]?="
 )
 # Browsers read manifests of programs that extensions may start from
 # lib/<x>/native-messaging-hosts (and one directory deeper).
@@ -1223,7 +1223,7 @@ def udev_rule_starts(path):
     except OSError:
         return True
     text = "\n".join(x for x in lines if not x.lstrip().startswith("#"))
-    return bool(UDEV_RUN_RE.search(text.replace("\\\n", "")))
+    return bool(UDEV_RUN_RE.search(re.sub(r"\\\n[ \t]*", "", text)))
 
 
 def unit_commands(value):

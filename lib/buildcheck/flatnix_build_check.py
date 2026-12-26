@@ -29,7 +29,7 @@ SYSTEMD = re.compile(r"(?:lib|share|etc|etc/xdg)/systemd/([^/]+)/")
 NATIVE_HOST = re.compile(r"(?:lib|share|etc)/(?:[^/]+/){1,2}native-messaging-hosts/")
 UDEV_RULES = re.compile(r"(?:lib|etc)/udev/rules\.d/.*\.rules", re.S)
 # The keys of a udev rule that start a program.
-UDEV_RUN = re.compile(r"(?<![^\s,])(RUN|RUN\{program\}|PROGRAM|IMPORT\{program\})\s*[-+:!=]?=")
+UDEV_RUN = re.compile(r"(?<![^\s,\"])(RUN|RUN\{program\}|PROGRAM|IMPORT\{program\})\s*[-+:!=]?=")
 MIME_LISTS = ("mimeapps.list", "defaults.list", "mimeinfo.cache")
 # Unit settings that change what the launcher itself loads or sees, before
 # there is a sandbox.
@@ -352,7 +352,8 @@ class Check:
     def check_udev_rules(self, path):
         with open(path, encoding="utf-8", errors="replace", newline="") as f:
             text = f.read(MAX_READ)
-        text = re.sub(r"(?m)^[ \t]*#.*\n?", "", text).replace("\\\n", "")
+        text = re.sub(r"(?m)^[ \t]*#.*\n?", "", text)
+        text = re.sub(r"\\\n[ \t]*", "", text)
         if m := UDEV_RUN.search(text):
             self.starts.append((self.where, "udev rule", "NOT SANDBOXED"))
             self.finding(f"{m[1]} starts a program outside the sandbox, and no list names it")

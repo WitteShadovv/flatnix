@@ -812,6 +812,8 @@ class AnyBytes(Build):
             "program": 'PROGRAM=="/bin/sh -c x", MODE="0666"\n',
             "import": 'IMPORT{program}="x"\n',
             "continued": 'KERNEL=="x", \\\n  RU\\\nN="x"\n',
+            "indented": 'KERNEL=="x", RU\\\n   N="x"\n',
+            "no-comma": 'KERNEL=="x"RUN+="x"\n',
         }
         data = {
             "data": '# RUN+="x"\nSUBSYSTEM=="usb", ENV{RUN}="1", MODE="0666", TAG+="uaccess"\n',
