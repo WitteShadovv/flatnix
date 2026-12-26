@@ -22,19 +22,25 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 | `defaultChromiumSandbox` | the Chromium sandbox defaults for library users: `browsers = "unsandboxed-app"`, `electron = "disabled"`. The modules pass their own ([`docs/spawn.md`](../docs/spawn.md) 6.4) |
 | `strictContext`, `builtinExcludes` | data: the strict profile's context, the built-in excludes |
 | `genuineWrapper cfg p`, `isClaimedWrapper cfg p`, `isSelfOptOut cfg p` | the rules behind the modules' warnings about packages that decide their own sandbox ([`docs/security-tradeoffs.md`](../docs/security-tradeoffs.md) 5.6) |
-| `mkprofile`, `zypak` | the wrapper builder package, the zypak package |
+| `mkprofile`, `build-check`, `zypak` | the wrapper builder package, the check of a finished wrapper, the zypak package |
 
 ## Builder
 
 `mkprofile/` is `flatnix-mkprofile`, written in Python with the standard
-library only. It is the `builder` of every wrapper
-(`__structuredAttrs = true`, `args = [ "wrap" ]`), so a wrapper build needs
-only python3.
+library only. The `builder` of every wrapper (`flatnix-checked-wrap`,
+`__structuredAttrs = true`) runs `flatnix-mkprofile wrap` and then
+`flatnix-build-check`. A wrapper build needs only python3 and bash.
+
+`buildcheck/` is `flatnix-build-check`. It reads the finished wrapper without
+the builder's code and warns about everything that would start outside the
+sandbox ([security-core.md 3.10](../docs/security-core.md#310-the-check-of-a-finished-wrapper)).
+`flatnix-build-check ATTRS MANIFEST --list` prints what it found.
 
 | Module | What it does |
 |---|---|
 | `context.py` | a port of Flatpak's permission code (`flatpak-context.c` and `flatpak-usb.c` at 7f83d9ed): finish-args parsing, metadata loading, layer merge and serialisation. The unit tests include Flatpak's own permission test vectors |
 | `appid.py` | app ID resolution against the Flathub database (architecture.md 5.2) |
+| `untrusted.py` | reads, resolves and prints files, names and strings from packages, whatever bytes they hold |
 | `keyfile.py` | a GKeyFile-compatible editor that keeps comments, order and translations, and Exec parsing and quoting (`g_shell_parse_argv` rules) |
 | `wrap.py` | classification, grouping, permission merge, profiles, closures, rewriting, output mirroring (`cp -rs` semantics) |
 | `component.py` | desktop-component detection (architecture.md 5.1.1) |

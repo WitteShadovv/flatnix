@@ -6,6 +6,7 @@
 # write profiles/closures, rewrite desktop files, D-Bus services, systemd
 # user units and autostart entries, and write bin/* launch scripts.
 
+import functools
 import hashlib
 import json
 import os
@@ -52,6 +53,7 @@ from .context import (
     x11_grants,
 )
 from .keyfile import ExecParseError, KeyFile, escape, join_exec, parse_exec
+from .untrusted import printable, read_file, read_text, realpath, shown, to_json
 
 # The tray name a Chromium 150-152 host asks for first (engine.SNI_WELL_KNOWN;
 # the app is PID 2 in its sandbox, and its first tray icon is 1).
@@ -95,20 +97,35 @@ SPAWN_ACCESS = ("none", "sandbox", "all")
 STORE = "/nix/store"
 SELF = "SELF"
 SYNTH = "SYNTH"
-SYSTEM_MARKERS = [
-    "share/wayland-sessions",
-    "share/xsessions",
-    "share/xdg-desktop-portal/portals",
-    "share/dbus-1/system-services",
-    "share/polkit-1/actions",
-    "lib/systemd/system",
-]
 # Every directory of a package that the user manager searches for units
 # (NixOS links share/systemd/user and etc/xdg/systemd/user of every profile).
 UNIT_DIRS = ["lib/systemd/user", "share/systemd/user", "etc/xdg/systemd/user"]
 # <unit>.wants/ etc. inside a package unit dir enable units without any
 # user action (the user manager follows them at login).
 UNIT_DEP_DIR_SUFFIXES = (".wants", ".requires", ".upholds")
+# Units of the system manager. NixOS takes them from systemd.packages. The
+# launcher runs in a user's session, so they cannot go through it
+# (plan_system_files, security-tradeoffs.md 5.8).
+SYSTEM_UNIT_DIR = "lib/systemd/system"
+SYSTEM_MARKERS = [
+    "share/wayland-sessions",
+    "share/xsessions",
+    "share/xdg-desktop-portal/portals",
+    "share/dbus-1/system-services",
+    "share/polkit-1/actions",
+    SYSTEM_UNIT_DIR,
+]
+# Programs that the system manager runs as root without being asked. They are
+# in HOST_LOADED_TREES too, which removes them.
+SYSTEM_HOOK_DIRS = (
+    "lib/systemd/system-generators",
+    "lib/systemd/system-environment-generators",
+    "lib/systemd/system-sleep",
+    "lib/systemd/system-shutdown",
+)
+# Browsers read manifests of programs that extensions may start from
+# lib/<x>/native-messaging-hosts (and one directory deeper).
+NATIVE_HOSTS_DIR = "native-messaging-hosts"
 # Commands a sandboxed group's unit may keep unwrapped: host programs that
 # cannot run app code (absolute host paths or bare names; never store paths,
 # whose names a package chooses).
@@ -120,7 +137,7 @@ UNIT_WHITESPACE = " \t\n\r"
 # Code that unsandboxed host programs load or source from every profile:
 # shell start-up and completion scripts, toolkit/media/audio plugin
 # directories, desktop-shell extensions, PKCS#11 modules, input-method
-# components, systemd user generators, Vulkan layers and drivers (the
+# components, systemd generators and hooks, Vulkan layers and drivers (the
 # Vulkan loader reads their manifests from XDG_DATA_DIRS and
 # XDG_CONFIG_DIRS and loads the library they name into every Vulkan
 # program), the same for OpenXR API layers, KWin scripts and effects,
@@ -166,6 +183,7 @@ HOST_LOADED_TREES = (
     "share/ibus/component",
     "lib/systemd/user-generators",
     "lib/systemd/user-environment-generators",
+    *SYSTEM_HOOK_DIRS,
     "lib/environment.d",
     "share/environment.d",
     "share/vulkan/implicit_layer.d",
@@ -250,6 +268,7 @@ UNIT_STDIO_VALUES = {
 }  # fmt: skip
 STORE_PATH_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+\Z")
 STORE_REF_RE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
+STORE_NAME_RE = re.compile(r"[A-Za-z0-9+._?=-]+\Z")
 FIELD_CODE_RE = re.compile(r"^%[a-zA-Z%]\Z")
 # The field codes that expand to what the user opens (Desktop Entry spec).
 FILE_FIELD_CODES = ("%f", "%F", "%u", "%U")
@@ -727,14 +746,14 @@ def source_provenance(values):
 
 
 def log(msg):
-    sys.stderr.write(f"flatnix-mkprofile: {msg}\n")
+    sys.stderr.write(printable(f"flatnix-mkprofile: {msg}") + "\n")
 
 
 def store_root(path):
     if not path.startswith(STORE + "/"):
         return None
     name = path[len(STORE) + 1 :].split("/", 1)[0]
-    return STORE + "/" + name if name else None
+    return STORE + "/" + name if STORE_NAME_RE.match(name) else None
 
 
 def fhs_ld_so_conf(fhs_env):
@@ -778,8 +797,7 @@ def _polkit_has_exec(path):
     pkexec helper (org.freedesktop.policykit.exec.path); plain
     authentication actions (e.g. Signal's) work from a sandbox."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return "org.freedesktop.policykit.exec.path" in f.read()
+        return b"org.freedesktop.policykit.exec.path" in read_file(path)
     except OSError:
         return False
 
@@ -896,7 +914,7 @@ def _walk_tree(top, stop=frozenset()):
     WALK_MAX entries."""
     if not os.path.isdir(top):
         return
-    stack = [(top, (os.path.realpath(top),))]
+    stack = [(top, (realpath(top),))]
     n = 0
     while stack:
         d, above = stack.pop()
@@ -911,7 +929,7 @@ def _walk_tree(top, stop=frozenset()):
                 raise BuildError(f"more than {WALK_MAX} entries below {top}")
             yield p
             if p not in stop and os.path.isdir(p):
-                rp = os.path.realpath(p)
+                rp = realpath(p)
                 if rp not in above:
                     stack.append((p, above + (rp,)))
 
@@ -960,27 +978,48 @@ def _follow(cur, rel, hops):
 OUT_PLACE_STEPS = 4096
 
 
-def _leaves_store(p):
-    """True if `p` is a link that leaves the store on any hop: every path
-    its target passes through counts, the links followed on the way and
-    their targets included, so a link through /run/... counts even where
-    that leads back into the store at build time. A loop counts as
-    leaving."""
+def _link_end(p, dirs):
+    """(real path, True if it leaves the store) of link `p`, or None if `p`
+    is no link. A link leaves the store on any hop: every path its target
+    passes through counts, the links followed on the way and their targets
+    included, so a link through /run/... counts even where that leads back
+    into the store at build time. A loop counts as leaving. `dirs`: the
+    directories resolved so far. A package can have many links into one."""
     if not os.path.islink(p):
-        return False
+        return None
+    d = os.path.dirname(p)
+    to, last = os.path.split(os.readlink(p))
     try:
-        # from the directory holding p as it really is (links there are
-        # checked where they are)
-        real, off = _follow(os.path.realpath(os.path.dirname(p)), os.readlink(p), [1])
+        if (d, to) not in dirs:
+            # from the directory holding p as it really is (links there are
+            # checked where they are)
+            dirs[d, to] = _follow(realpath(d), to, [1])
+        cur, off = dirs[d, to]
+        real, last_off = _follow(cur, last, [1])
     except (_LinkLoop, OSError):
-        return True
-    return off or _off_store(real)
+        return p, True
+    return real, off or last_off or _off_store(real)
+
+
+def _walk_inside(top, dirs):
+    """(path, _link_end) of every path below directory `top`, as _walk_tree.
+    Nothing outside the store is visited: at build time a whole system can be
+    there, and plan_outside_links removes the link."""
+    end = os.path.isdir(top) and (_link_end(top, dirs) or (realpath(top), False))
+    if not end or end[1] or _off_store(end[0]):
+        return
+    leaving = set()
+    for p in _walk_tree(top, leaving):
+        end = _link_end(p, dirs)
+        if end and end[1]:
+            leaving.add(p)
+        yield p, end
 
 
 def is_executable_file(path):
     try:
         st = os.stat(path)
-    except OSError:
+    except (OSError, ValueError):
         return False
     return stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111)
 
@@ -1001,7 +1040,7 @@ def _short(p):
     """<store>/<hash>-name/rest -> name/rest."""
     rest = p[len(STORE) + 1 :] if p.startswith(STORE + "/") else p
     head, _, tail = rest.partition("/")
-    return store_name(head) + ("/" + tail if tail else "")
+    return shown(store_name(head) + ("/" + tail if tail else ""))
 
 
 def _bwrap_paths(text):
@@ -1013,13 +1052,10 @@ def _small_text(path):
     """The text of a regular file of at most BWRAP_SCRIPT_MAX bytes without
     NUL bytes (no compiled program), else None."""
     try:
-        if not stat.S_ISREG(os.stat(path).st_mode):
-            return None
-        with open(path, "rb") as f:
-            data = f.read(BWRAP_SCRIPT_MAX + 1)
+        data = read_file(path, BWRAP_SCRIPT_MAX)
     except OSError:
         return None
-    if len(data) > BWRAP_SCRIPT_MAX or b"\0" in data:
+    if b"\0" in data:
         return None
     return data.decode("utf-8", "replace")
 
@@ -1027,7 +1063,7 @@ def _small_text(path):
 def bwrap_launcher(path):
     """Why the program at `path` starts another tool's bubblewrap sandbox
     (a string), or None."""
-    real = os.path.realpath(path)
+    real = realpath(path)
     if _bwrap_paths(real) == [real]:
         return "runs " + _short(real)
     text = _small_text(real)
@@ -1038,7 +1074,7 @@ def bwrap_launcher(path):
         return f"{_short(real)} is a script that runs {_short(hit[0])}"
     refs = re.findall(re.escape(STORE) + r"/[^\s'\"`;:=]+", text)
     for ref in sorted(set(refs)):
-        sub = None if os.path.realpath(ref) == real else _small_text(ref)
+        sub = None if realpath(ref) == real else _small_text(ref)
         hit = _bwrap_paths(sub) if sub else []
         if hit:
             return (
@@ -1080,7 +1116,7 @@ def url_opener(programs, own_roots, name=_short):
     OpenURI portal, which the strict profile allows."""
     out = []
     for p in programs:
-        real = os.path.realpath(p)
+        real = realpath(p)
         text = _small_text(real)
         if text is None or not _shell_script(text):
             return None
@@ -1209,15 +1245,27 @@ def unit_template_of(name):
     return m.group(1) + "@" + m.group(2) if m else None
 
 
+def unit_named(name, names):
+    """`name` (or its template) is one of the units `names`: a drop-in
+    directory `<name>.d` applies to no other unit."""
+    if "." not in name or name.rsplit(".", 1)[0].endswith("-"):
+        # a prefix drop-in directory (foo-.service.d) also applies to
+        # every unit foo-*.service of the host; a type one (service.d)
+        # to every service
+        return False
+    return name in names or unit_template_of(name) in names
+
+
 class Item:
-    """A file found in the package (desktop, autostart, service, unit, bin, metainfo)."""
+    """A file found in the package (desktop, autostart, service, unit, bin,
+    metainfo, sysunit, syshook, nativehost)."""
 
     def __init__(self, kind, output, rel, root):
         self.kind = kind
         self.output = output
         self.rel = rel
         self.path = os.path.join(root, rel)
-        self.real = os.path.realpath(self.path)
+        self.real = realpath(self.path)
         self.name = os.path.basename(rel)
         self.owner = None  # set by Plan
         self.exec_owner = None
@@ -1361,6 +1409,14 @@ class Plan:
         self.groups = []
         self.items = []
         self.unwrapped_bins = []
+        self.link_dirs = {}  # _link_end()
+        # the Items of scan_system_files that unsandboxed members own
+        self.member_files = []
+        # system units that stay in the wrapper and run outside the sandbox,
+        # and files that systemd or a browser would start there and that are
+        # left out: [(Item, reason)] (classify_system_files)
+        self.system_units = []
+        self.left_out = []
         self.dropped_propagated = []
         self.writes = {}  # output -> list of (rel, content|None for symlink-keep, mode)
         self.removes = {}
@@ -1415,7 +1471,7 @@ class Plan:
         path = self.given[o]
         if self.mode == "classify" or not os.path.islink(path):
             return path
-        real = os.path.realpath(path)
+        real = realpath(path)
         if store_root(real) is not None and os.path.exists(real):
             return real if os.path.isdir(real) else path
         pname = self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
@@ -1429,11 +1485,20 @@ class Plan:
     # -- scanning ----------------------------------------------------------
 
     def owner_of(self, path):
-        real = os.path.realpath(path)
+        real = realpath(path)
         root = store_root(real)
         if root is None:
             return None
         return SELF if root in self.self_roots else root
+
+    def program_owner(self, path):
+        """owner_of the program an Exec names. It may be missing. A package
+        that is not in the closure can own nothing: the text can be a
+        misspelt store path."""
+        if os.path.exists(path):
+            return self.owner_of(path)
+        root = store_root(path)
+        return root if not self.graph or root in self.graph else None
 
     def _listdir(self, d):
         try:
@@ -1580,6 +1645,7 @@ class Plan:
                     and not os.path.isdir(p)
                 ):
                     self.items.append(Item("launchfile", o, rel, root))
+            self.scan_system_files(o, unit_dirs)
             for md in ("share/metainfo", "share/appdata"):
                 for fn in self._listdir(os.path.join(root, md)):
                     if fn.endswith(".xml"):
@@ -1609,6 +1675,22 @@ class Plan:
                     self.markers.setdefault(ow, []).append(m)
         for it in self.items:
             it.owner = self.owner_of(it.path)
+
+    def scan_system_files(self, o, unit_dirs):
+        """What the system manager and browsers start from lib/, at any depth
+        and through links. `unit_dirs`: the places of the user units, which
+        a link may give another name."""
+        root = self.orig[o]
+        dirs = [("syshook", d) for d in SYSTEM_HOOK_DIRS]
+        if self.out_place(o, SYSTEM_UNIT_DIR) not in unit_dirs:
+            dirs.append(("sysunit", SYSTEM_UNIT_DIR))
+        lib = [f"lib/{a}" for a in self._listdir(os.path.join(root, "lib"))]
+        lib += [f"{a}/{b}" for a in lib for b in self._listdir(os.path.join(root, a))]
+        dirs += [("nativehost", f"{a}/{NATIVE_HOSTS_DIR}") for a in lib]
+        for kind, d in dirs:
+            for p, _end in _walk_inside(os.path.join(root, d), self.link_dirs):
+                if not os.path.isdir(p):
+                    self.items.append(Item(kind, o, os.path.relpath(p, root), root))
 
     def out_place(self, o, rel, last=True):
         """Where `rel` of output `o` leads in the finished output, as a path
@@ -1728,11 +1810,10 @@ class Plan:
             mp = os.path.join(r, MANIFEST_REL)
             # a marker symlinked in from a member (symlinkJoin) is the
             # member's, not this package's
-            if os.path.isfile(mp) and store_root(os.path.realpath(mp)) in roots:
+            if os.path.isfile(mp) and store_root(realpath(mp)) in roots:
                 try:
-                    with open(mp, encoding="utf-8") as f:
-                        man = json.load(f)
-                except (OSError, ValueError):
+                    man = json.loads(read_file(mp))
+                except (OSError, ValueError, RecursionError):
                     man = None
                 break
         else:
@@ -1763,7 +1844,7 @@ class Plan:
         rootset = set(roots)
 
         def own_file(p):
-            return store_root(os.path.realpath(p)) in rootset
+            return store_root(realpath(p)) in rootset
 
         def bad(why):
             log("warning: {}: ignoring flatnix marker: {}".format(",".join(roots), why))
@@ -1845,13 +1926,13 @@ class Plan:
             return None
         if self.is_wrapper_owner(owner):
             return "already-wrapped"
+        pn = parse_drv_name(store_name(owner))[0]
+        if pn in self.user_excludes:
+            return "excluded"
         if owner in self.markers:
             return "system-component:" + self.markers[owner][0]
         if owner in self.components and self.component_mode == "unsandboxed":
             return "desktop-component"
-        pn = parse_drv_name(store_name(owner))[0]
-        if pn in self.user_excludes:
-            return "excluded"
         if pn in self.excludes:
             return "excluded"
         return None
@@ -1890,9 +1971,7 @@ class Plan:
                     it.exec_path = tgt
                     it.exec_env = env_assignments(argv)
                     if tgt:
-                        it.exec_owner = (
-                            self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
-                        )
+                        it.exec_owner = self.program_owner(tgt)
                 except ExecParseError as e:
                     log(f"{it.rel}: {e}")
             it.qualifies = (
@@ -1912,9 +1991,7 @@ class Plan:
                     if ex:
                         _prog, tgt = self.exec_target(parse_exec(ex))
                         if tgt:
-                            it.exec_owner = (
-                                self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
-                            )
+                            it.exec_owner = self.program_owner(tgt)
                 except (OSError, UnicodeDecodeError, ExecParseError) as e:
                     log(f"{it.rel}: {e}")
             elif it.kind == "launchfile":
@@ -1933,13 +2010,11 @@ class Plan:
                     except ExecParseError:
                         continue
                     if tgt:
-                        it.exec_owners.add(
-                            self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
-                        )
+                        it.exec_owners.add(self.program_owner(tgt))
             elif it.kind == "unit":
                 try:
-                    with open(it.path, encoding="utf-8", errors="surrogateescape") as f:
-                        it.text = f.read()
+                    # newline="": a "\r" counts as a change (rewrite_unit)
+                    it.text = read_text(it.path, newline="")
                 except OSError:
                     it.text = ""
                 it.unit_owners = {SELF if p in self.self_roots else p for p in store_refs(it.text)}
@@ -2188,11 +2263,13 @@ class Plan:
         for g in self.groups:
             self.check_group_policy(g)
         self.rehome_launchfiles()
+        self.rehome_units()
         live = [g for g in self.groups if not g.passthrough]
         if not live:
             reasons = sorted({g.passthrough for g in self.groups}) or ["no-gui-entry"]
             return self._passthrough(reasons[0])
         self.decision = "wrapped"
+        self.classify_system_files()
         self.detect_chromium()
         for g in live:
             if g.res and g.res["method"] in UNKNOWN_METHODS and self.policy == "strict":
@@ -2201,6 +2278,121 @@ class Plan:
                     " profile applies (no network, no bus names, no host files)"
                 )
         return self
+
+    def classify_system_files(self):
+        """What happens to the files of scan_system_files that sandboxed
+        groups own (an unclaimed owner's count as the package's own).
+
+        - A system unit cannot start through the launcher. The owner of the
+          system may have the package in systemd.packages for its service, so
+          a unit stays as it is and the report lists it. It is left out if it
+          starts a sandboxed program (extraPackagesToWrap, or the package
+          would be a system component), if it cannot be read, and if it acts
+          on units that the package does not ship or enables one, as for user
+          units.
+        - What systemd runs as root on its own is left out.
+        - A native messaging host is left out unless it can be pointed at a
+          launch script."""
+        units = []
+        for it in self.items:
+            if it.kind not in ("sysunit", "syshook", "nativehost"):
+                continue
+            it.group = self._sandboxed_owner_group(it.owner or SELF)
+            if it.group is None:
+                self.member_files.append(it)
+                continue
+            if it.kind == "syshook":
+                self.left_out.append((it, "systemd would run it as root on its own"))
+            elif it.kind == "nativehost":
+                if self.native_host(it) is None:
+                    why = "a browser would start its program outside the sandbox"
+                    self.left_out.append((it, why))
+            else:
+                units.append(it)
+        names = set()  # of the units that stay
+        # drop-ins last, they follow their unit
+        for it in sorted(units, key=lambda x: "/" in x.rel[len(SYSTEM_UNIT_DIR) + 1 :]):
+            d, _sep, rest = it.rel[len(SYSTEM_UNIT_DIR) + 1 :].partition("/")
+            try:
+                it.text = read_text(it.path, newline="")
+            except OSError:
+                it.text = None
+            if it.text is None:
+                why = "it cannot be read"
+            elif rest and d.endswith(UNIT_DEP_DIR_SUFFIXES):
+                why = "unit auto-enablement link removed"
+            elif rest and d.endswith(".d") and not unit_named(d[:-2], names):
+                why = f"drop-in for {d[:-2]}, which is not a unit that stays in the wrapper"
+            elif self._starts_sandboxed(it.text):
+                why = "it would start a sandboxed program outside the sandbox"
+            else:
+                if not rest:
+                    names.add(d)
+                self.system_units.append(it)
+                continue
+            self.left_out.append((it, why))
+
+    def _starts_sandboxed(self, text):
+        """True if a command of unit file `text` is a program of a sandboxed
+        group, or names one of its store paths."""
+        live = [g for g in self.groups if not g.passthrough]
+        roots = set().union(*(self.group_roots(g) for g in live))
+        bins = {b.name for g in live for b in g.bins}
+        for line in unit_lines(text):
+            k, _eq, v = line.partition("=")
+            if k.strip(UNIT_WHITESPACE) not in EXEC_KEYS:
+                continue
+            if mentions(v, roots):
+                return True
+            try:
+                progs = [words[0] for words in unit_commands(v)]
+            except BuildError:
+                progs = v.split()
+            for prog in progs:
+                prog = prog.replace('"', "").replace("'", "")
+                prog = prog[len(unit_exec_prefix(prog)) :]
+                if prog in bins or "\\" in prog:  # an escape can spell any name
+                    return True
+        return False
+
+    @functools.cached_property
+    def tree_links(self):
+        """[(output, tree, path, real path, whether it leaves the store)] of
+        the links in the package's trees, the trees themselves included."""
+        found = []
+        for o in self.oti:
+            for tree in (*OUTSIDE_LINK_TREES, "libexec"):
+                top = os.path.join(self.orig[o], tree)
+                links = [(top, _link_end(top, self.link_dirs))]
+                links += _walk_inside(top, self.link_dirs)
+                found += [(o, tree, p, *end) for p, end in links if end]
+        return found
+
+    @functools.cached_property
+    def unwrapped_members(self):
+        """[{package, reason, files}] of the packages in this one that stay
+        unsandboxed as a whole, and which files of theirs systemd or a browser
+        starts (security-tradeoffs.md 5.8). Only a link leads to another
+        package. The package itself is one of them if its own app is passed
+        through and another member's is not."""
+        owners = {store_root(real) for *_, real, leaves in self.tree_links if not leaves}
+        owners -= self.self_roots | {None}
+        passed = {o: g.passthrough for g in self.groups if g.passthrough for o in g.owners}
+        found = {o: self.owner_excluded(o) or passed.get(o) for o in owners}
+        if SELF in passed:
+            for o in self.oti:
+                found[store_root(realpath(self.orig[o]))] = passed[SELF]
+        files = {}
+        for it in self.member_files:
+            at = store_root(realpath(it.path))
+            if at is None:  # a link out of the store counts for the package it is in
+                at = store_root(realpath(os.path.dirname(it.path)))
+            files.setdefault(at, set()).add(it.rel)
+        return [
+            {"package": o, "reason": why, "files": sorted(files.get(o, ()))}
+            for o, why in sorted(found.items())
+            if why
+        ]
 
     def rehome_launchfiles(self):
         """classify attributes a launch file to the group whose program one
@@ -2237,6 +2429,17 @@ class Plan:
                 h.launchfiles.append(it)
             g.launchfiles = keep
 
+    def rehome_units(self):
+        """As rehome_launchfiles: a passthrough group keeps only the units and
+        drop-ins of its own members."""
+        for g in [g for g in self.groups if g.passthrough]:
+            for it in list(g.units):
+                h = self._sandboxed_owner_group(it.owner or SELF)
+                if h is not None:
+                    g.units.remove(it)
+                    h.units.append(it)
+                    it.group = h
+
     def _passthrough(self, reason):
         self.decision = "passthrough"
         self.reason = reason
@@ -2259,7 +2462,7 @@ class Plan:
                     p = os.path.join(d, fn)
                     if suffix and not fn.endswith(suffix):
                         continue
-                    if not os.path.isfile(p) or store_root(os.path.realpath(p)) not in own:
+                    if not os.path.isfile(p) or store_root(realpath(p)) not in own:
                         continue
                     out.append((fn, p))
         return out
@@ -2430,8 +2633,7 @@ class Plan:
             try:
                 if os.path.getsize(f) > SWEEP_MAX:
                     return False  # a real program, not glue
-                with open(f, "rb") as fh:
-                    data = fh.read()
+                data = read_file(f)
             except OSError:
                 continue
             for ref in store_refs(data.decode("utf-8", "replace")):
@@ -2455,13 +2657,8 @@ class Plan:
         """Apps (packages with an identity) that glue starts by store path:
         they run unsandboxed through this launcher."""
         notes = []
-        if not os.path.isfile(path):
-            return notes
         try:
-            if os.path.getsize(path) > SWEEP_MAX:
-                return notes
-            with open(path, "rb") as f:
-                data = f.read()
+            data = read_file(path, SWEEP_MAX)
         except OSError:
             return notes
         for ref in sorted(store_refs(data.decode("utf-8", "replace"))):
@@ -2609,7 +2806,7 @@ class Plan:
         _prog, tgt = self.exec_target(argv)
         if not tgt or not tgt.startswith(STORE + "/") or not os.path.exists(tgt):
             return None
-        real = os.path.realpath(tgt)
+        real = realpath(tgt)
         if not real.startswith(STORE + "/"):
             return None
         args = []
@@ -2653,7 +2850,7 @@ class Plan:
         own programs (bin/, sbin/) with no arguments but file field codes."""
         lines = self.exec_lines(it.kf)
         own = {
-            os.path.realpath(b.path)
+            realpath(b.path)
             for b in sub.items
             if b.kind == "bin" and b.owner == SELF and os.path.exists(b.path)
         }
@@ -2677,7 +2874,7 @@ class Plan:
         lines = self.exec_evidence(it.kf)
         why = [f"entry of {trusted}"] if trusted else []
         if tgt and tgt.startswith(STORE + "/"):
-            root = self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
+            root = self.program_owner(tgt)
             if root in (None, SELF):
                 return ("default",)
             starts = f"Exec starts {comp_mod.short(tgt)}"
@@ -2760,9 +2957,9 @@ class Plan:
                 if common:
                     g = sorted(common, key=lambda x: x.app_id or "")[0]
             elif trusted:
-                real = os.path.realpath(tgt)
+                real = realpath(tgt)
                 for t in sub.items:
-                    if t.group in live and t.exec_path and os.path.realpath(t.exec_path) == real:
+                    if t.group in live and t.exec_path and realpath(t.exec_path) == real:
                         g = t.group
                         break
                 if g is None:
@@ -2841,7 +3038,7 @@ class Plan:
                 g.evidence += [e for e in ev if e not in g.evidence]
                 tgt = it.exec_path
                 if tgt and tgt.startswith(STORE + "/"):
-                    root = self.owner_of(tgt) if os.path.exists(tgt) else store_root(tgt)
+                    root = self.program_owner(tgt)
                     if root not in (None, SELF) and store_name(root) not in g.launcher_targets:
                         g.launcher_targets.append(store_name(root))
             else:
@@ -3897,7 +4094,7 @@ class Plan:
         fhs = getattr(self, "fhs_programs", {})
         out, roots = [], []
         for p in progs:
-            ran = fhs.get(os.path.realpath(p))
+            ran = fhs.get(realpath(p))
             out += ran or [p]
             roots += [store_root(q) for q in ran or ()]
         return out, [r for r in dict.fromkeys(roots) if r]
@@ -3906,7 +4103,7 @@ class Plan:
         """A store path for the report: relative to the package when it is
         one of the package's outputs, else <name>/<path>."""
         root = store_root(p)
-        return p[len(root) + 1 :] if root in self.self_roots else comp_mod.short(p)
+        return shown(p[len(root) + 1 :]) if root in self.self_roots else comp_mod.short(p)
 
     def compat_programs(self, g, ctx):
         """docs/security-tradeoffs.md 1.3: the dynamically linked 32-bit
@@ -4260,7 +4457,7 @@ class Plan:
         budget = FHS_INTERP_SCAN_MAX
         seen = set()
         for d in fhs_ld_so_conf(self.fhs_env):
-            top = os.path.realpath(rootfs + d)
+            top = realpath(rootfs + d)
             # the root's aliases (lib -> /usr/lib) are absolute links inside
             # the root: they resolve outside the store (and name directories
             # scanned anyway). A directory linked into the store (buildEnv
@@ -4271,7 +4468,7 @@ class Plan:
             for name in sorted(os.listdir(top)):
                 if budget <= 0:
                     break
-                real = os.path.realpath(os.path.join(top, name))
+                real = realpath(os.path.join(top, name))
                 if not store_root(real) or not os.path.isfile(real):
                     continue
                 budget -= 1
@@ -4279,7 +4476,7 @@ class Plan:
                 # a non-store interpreter (/lib/ld-linux.so.2) is one of the
                 # root's own loader links, whose libc is in these directories
                 if interp and store_root(interp):
-                    root = store_root(os.path.realpath(interp))
+                    root = store_root(realpath(interp))
                     if root in closure:
                         roots.add(root)
         if budget <= 0:
@@ -4717,7 +4914,7 @@ class Plan:
                 break
             t = os.readlink(p)
             p = t if t.startswith("/") else os.path.normpath(os.path.join(os.path.dirname(p), t))
-        real = os.path.realpath(it.path)
+        real = realpath(it.path)
         if closure_set and store_root(real) not in closure_set:
             raise BuildError(f"{it.path} resolves outside the group closure")
         return real
@@ -4903,6 +5100,7 @@ class Plan:
         self.plan_exports()
         self.plan_unit_dep_links()
         self.plan_unit_dropin_aliases()
+        self.plan_system_files()
         self.plan_host_loaded()
         self.plan_export_allowlist()
         self.sweep()
@@ -4925,7 +5123,7 @@ class Plan:
         if "/" not in prog:
             return g.binaries.get(prog, prog)
         if prog.startswith("/") and self.is_fhs_group(g):
-            return self.fhs_inits.get(os.path.realpath(prog), prog)
+            return self.fhs_inits.get(realpath(prog), prog)
         return prog
 
     def own_exec_line(self, g, line):
@@ -5012,10 +5210,7 @@ class Plan:
         _prog, tgt = self.exec_target(argv)
         i0 = env_prog_index(argv)
         return (
-            (
-                tgt is not None
-                and store_root(os.path.realpath(tgt) if os.path.exists(tgt) else tgt) in roots
-            )
+            (tgt is not None and store_root(realpath(tgt) if os.path.exists(tgt) else tgt) in roots)
             or (tgt is not None and self.owner_of(tgt) in g.owners)
             or mentions(ex, roots)
             or (i0 is not None and argv[i0] in g.binaries)
@@ -5079,6 +5274,9 @@ class Plan:
         started = 0
         removed = []
         for grp in kf.group_names():
+            # a bare name may be a host program, a path is the package's
+            if "/" in (kf.get(grp, "TryExec") or ""):
+                self.rewrite_tryexec(g, it, kf, grp)
             if grp == main:
                 if not spec["main_exec"]:
                     continue
@@ -5098,9 +5296,6 @@ class Plan:
                 removed.append(grp)
                 continue
             kf.set(grp, "Exec", join_exec(self.launcher_argv(g, argv)))
-            te = kf.get(grp, "TryExec")
-            if te is not None and (mentions(te, roots) or store_root(te.strip()) in roots):
-                kf.remove(grp, "TryExec")
             started += 1
         for grp in removed:
             kf.remove_group(grp)
@@ -5124,6 +5319,21 @@ class Plan:
                 raise BuildError(f"[{grp}] Exec does not start the launcher after rewriting")
         return kf
 
+    def rewrite_tryexec(self, g, it, kf, grp):
+        """TryExec= of `grp` names the wrapper's program, or is removed."""
+        te = kf.get(grp, "TryExec")
+        if te is None:
+            return
+        wb = (
+            self.wrapper_bin(g, it.output, os.path.basename(te))
+            if ("/" not in te or self._is_group_bin_path(g, te))
+            else None
+        )
+        if wb:
+            kf.set(grp, "TryExec", wb)
+        else:
+            kf.remove(grp, "TryExec")
+
     def rewrite_desktop(self, g, it, exported_names):
         # Flatpak's key allowlist first (architecture.md 5.4.1); TryExec is
         # set to the wrapper below or removed
@@ -5140,18 +5350,7 @@ class Plan:
                 continue
             new = self.launcher_argv(g, parse_exec(ex))
             kf.set(grp, "Exec", join_exec(new))
-        te = kf.get(de, "TryExec")
-        if te is not None:
-            name = os.path.basename(te)
-            wb = (
-                self.wrapper_bin(g, it.output, name)
-                if ("/" not in te or self._is_group_bin_path(g, te))
-                else None
-            )
-            if wb:
-                kf.set(de, "TryExec", wb)
-            else:
-                kf.remove(de, "TryExec")
+        self.rewrite_tryexec(g, it, kf, de)
         if kf.get_bool(de, "DBusActivatable"):
             stem = it.desktop_id[:-8] if it.desktop_id.endswith(".desktop") else it.desktop_id
             if stem not in exported_names:
@@ -5176,13 +5375,7 @@ class Plan:
     def read_export(self, path):
         """Bytes of a file to sanitise (ExportError if it cannot be read)."""
         try:
-            st = os.stat(path)
-            if not stat.S_ISREG(st.st_mode):
-                raise exports_mod.ExportError("not a regular file")
-            if st.st_size > exports_mod.MIME_MAX:
-                raise exports_mod.ExportError(f"larger than {exports_mod.MIME_MAX} bytes")
-            with open(path, "rb") as f:
-                return f.read(exports_mod.MIME_MAX + 1)
+            return read_file(path, exports_mod.MIME_MAX)
         except OSError as e:
             raise exports_mod.ExportError(f"cannot read it: {e}") from e
 
@@ -5465,20 +5658,14 @@ class Plan:
             self._export_note(g, o, rel, notes)
 
     def _is_group_bin_path(self, g, path):
-        for it in g.bins:
-            if path in (it.path, g.binaries.get(it.name)):
-                return True
-        return False
+        """`path` is one of the group's programs, by any path that leads to it
+        (a joined package holds links to its members' programs)."""
+        real = realpath(path) if path.startswith("/") else None
+        return any(real == it.real for it in g.bins)
 
     def _unit_of_group(self, g, name):
         """`name` (or its template) is one of the group's own units."""
-        names = {u.name for u in g.units if u.dropin_of is None}
-        if "." not in name or name.rsplit(".", 1)[0].endswith("-"):
-            # a prefix drop-in directory (foo-.service.d) also applies to
-            # every unit foo-*.service of the host; a type one (service.d)
-            # to every service
-            return False
-        return name in names or unit_template_of(name) in names
+        return unit_named(name, {u.name for u in g.units if u.dropin_of is None})
 
     def _unit_command(self, g, words, bin_names, roots):
         """One command of a unit's Exec*= line (its raw words, unit_commands)
@@ -5729,19 +5916,50 @@ class Plan:
                     rels.update(rel + "/" + c for c in confs if c.endswith(".conf"))
         for rel in sorted(rels):
             p = os.path.join(top, rel)
-            real = os.path.realpath(p)
+            real = realpath(p)
             if not os.path.lexists(p) or os.path.isdir(p) or self.out_place(o, rel) in kept:
                 continue
             ours = real.startswith(written)
             g = self._sandboxed_owner_group(SELF if ours else self.owner_of(real) or SELF)
             if g is None:
                 continue
-            text = None
-            if os.path.isfile(p):  # the kernel's answer, realpath() only guesses
-                with open(p, encoding="utf-8", errors="surrogateescape") as f:
-                    text = f.read()
+            try:
+                text = read_text(p)  # the kernel's answer, realpath() only guesses
+            except OSError:
+                text = None
             if text is None or not self._unit_launched(text, None if ours else g):
                 yield rel, g
+
+    def plan_system_files(self):
+        """Write what classify_system_files decided."""
+        for it in self.system_units:
+            if self.out_place(it.output, it.rel) != self.out_place(it.output, it.rel, last=False):
+                # a link to a file of the wrapper that may go away
+                self.add_write(it.output, it.rel, it.text)
+            log(f"{it.rel}: a system unit, it runs outside the sandbox")
+        for it, why in self.left_out:
+            if it.kind == "syshook":
+                continue  # plan_host_loaded removes the directory
+            g = it.group
+            log(f"{it.rel}: removing it: {why}")
+            self.add_remove(it.output, it.rel)
+            kind = "systemd-unit" if it.kind == "sysunit" else "other"
+            g.dropped.append({"kind": kind, "value": it.rel, "reason": "removed: " + why})
+            self.swept.append(
+                {"output": it.output, "file": it.rel, "action": "removed", "appId": g.app_id}
+            )
+        out = {id(it) for it, _why in self.left_out}
+        for it in self.items:
+            if it.kind == "nativehost" and it.group is not None and id(it) not in out:
+                self.add_write(it.output, it.rel, self.native_host(it))
+                self.swept.append(
+                    {
+                        "output": it.output,
+                        "file": it.rel,
+                        "action": "rewritten",
+                        "appId": it.group.app_id,
+                    }
+                )
 
     def plan_host_loaded(self):
         """Remove HOST_LOADED_TREES (and lib/qt-*) of sandboxed groups."""
@@ -5779,12 +5997,13 @@ class Plan:
         base = self.orig[o]
         p = os.path.join(base, top)
         if os.path.isdir(p):
-            files = [q for q in _walk_tree(p) if not os.path.isdir(q)]
+            inside = _walk_inside(p, self.link_dirs)
+            files = [q for q, end in inside if (end and end[1]) or not os.path.isdir(q)]
         else:
             files = [p]
         owners = {(self.owner_of(f) or SELF) for f in files} or {self.owner_of(p) or SELF}
         keep = {ow for ow in owners if self._unsandboxed_owner(ow)}
-        groups = [self._sandboxed_owner_group(ow) for ow in owners - keep]
+        groups = [self._sandboxed_owner_group(ow) for ow in sorted(owners - keep)]
         groups = [x for x in groups if x is not None]
         if not groups:
             return None, len(files)
@@ -5905,18 +6124,9 @@ class Plan:
         profile. Links of excluded and passthrough members stay."""
         if not any(not g.passthrough for g in self.groups):
             return
-        for o in self.oti:
-            base = self.orig[o]
-            for tree in OUTSIDE_LINK_TREES:
-                top = os.path.join(base, tree)
-                if _leaves_store(top):
-                    self._remove_outside_link(o, tree, top)
-                    continue
-                leaving = set()
-                for p in _walk_tree(top, leaving):
-                    if _leaves_store(p):
-                        leaving.add(p)
-                        self._remove_outside_link(o, os.path.relpath(p, base), p)
+        for o, tree, p, _real, leaves in self.tree_links:
+            if leaves and tree in OUTSIDE_LINK_TREES:
+                self._remove_outside_link(o, os.path.relpath(p, self.orig[o]), p)
 
     def _unsandboxed_owner(self, owner):
         """True for an excluded owner and a passthrough group's member."""
@@ -5960,10 +6170,7 @@ class Plan:
                 if it.kind != "bin" or it.output != o:
                     continue
                 try:
-                    if os.path.getsize(it.real) > SWEEP_MAX:
-                        continue
-                    with open(it.real, "rb") as f:
-                        data = f.read()
+                    data = read_file(it.real, SWEEP_MAX)
                 except OSError:
                     continue
                 if b"\0" in data:
@@ -6043,18 +6250,11 @@ class Plan:
                         if rel in handled or is_gone(rel):
                             continue
                         p = os.path.join(dirpath, fn)
-                        real = os.path.realpath(p)
+                        real = realpath(p)
                         if self.out_place(o, rel) in handled:
                             continue  # another name of a handled file
                         try:
-                            st = os.stat(real)
-                        except OSError:
-                            continue
-                        if not stat.S_ISREG(st.st_mode) or st.st_size > SWEEP_MAX:
-                            continue
-                        try:
-                            with open(real, "rb") as f:
-                                data = f.read()
+                            data = read_file(real, SWEEP_MAX)
                         except OSError:
                             continue
                         if b"\0" in data:
@@ -6124,19 +6324,32 @@ class Plan:
         g.dropped.append({"kind": "other", "value": rel, "reason": "removed: " + why})
         self.swept.append({"output": o, "file": rel, "action": "removed", "appId": g.app_id})
 
+    def native_host(self, it):
+        """The text of a native messaging host's manifest that starts the
+        launch script of a sandboxed group's program, or None."""
+        try:
+            text = read_text(it.path)
+        except OSError:
+            return None
+        for g in self.groups:
+            new = None if g.passthrough else self._rewrite_native_host(g, it.output, text)
+            if new is not None:
+                return new
+        return None
+
     def _rewrite_native_host(self, g, o, text):
         """Browser native-messaging host manifest: point "path" at the
         group's wrapper script (runs in the app's sandbox, stdio is kept)."""
         try:
             doc = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if not isinstance(doc, dict) or not isinstance(doc.get("path"), str):
             return None
         path = doc["path"]
         name = os.path.basename(path)
         wb = None
-        if name in g.binaries and (path in (g.binaries[name],) or self._is_group_bin_path(g, path)):
+        if self._is_group_bin_path(g, path):
             wb = self.wrapper_bin(g, o, name)
         if not wb:
             return None
@@ -6153,8 +6366,10 @@ class Plan:
             f = os.path.join(self.orig[o], "nix-support/propagated-user-env-packages")
             if not os.path.isfile(f):
                 continue
-            with open(f) as fh:
-                toks = fh.read().split()
+            try:
+                toks = read_text(f).split()
+            except OSError as e:
+                raise BuildError(f"cannot read {f}: {e}") from e
             keep = []
             for t in toks:
                 if t in mapping:
@@ -6440,6 +6655,14 @@ class Plan:
             "reason": self.reason,
             "groups": groups,
             "unwrappedBins": self.unwrapped_bins,
+            # packages in this one that stay as they are, with every file
+            "unwrappedMembers": self.unwrapped_members if self.decision == "wrapped" else [],
+            # security-tradeoffs.md 5.8 (the report's CHECK and NOTE)
+            "systemUnits": sorted({it.rel for it in self.system_units}),
+            "leftOut": [
+                {"file": rel, "reason": why}
+                for rel, why in sorted({it.rel: why for it, why in self.left_out}.items())
+            ],
             "droppedPropagated": self.dropped_propagated,
             "swept": self.swept,
             "exports": self.exports,
@@ -6526,12 +6749,12 @@ class Mirror:
             depth += {"": 0, ".": 0, "..": -1}.get(part, 1)
             if depth < 0:
                 at = os.path.join(os.path.dirname(sp), link)
-                return os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at))
+                return os.path.join(realpath(os.path.dirname(at)), os.path.basename(at))
         return link
 
     def _materialize(self, outdir):
         """Replace a symlink-to-directory with a real dir of symlinks."""
-        target = os.path.realpath(outdir)
+        target = realpath(outdir)
         link = os.readlink(outdir)
         base = (
             link
@@ -6665,10 +6888,8 @@ def write_outputs(plan):
             if g.passthrough:
                 continue
             m.write(g.closure_rel, "".join(p + "\n" for p in g.store_closure), 0o444)
-            m.write(
-                g.profile_rel, json.dumps(g.profile, indent=2, ensure_ascii=False) + "\n", 0o444
-            )
-        m.write(MANIFEST_REL, json.dumps(plan.manifest(), indent=2) + "\n", 0o444)
+            m.write(g.profile_rel, to_json(g.profile), 0o444)
+        m.write(MANIFEST_REL, to_json(plan.manifest()), 0o444)
     return plan
 
 
@@ -6706,7 +6927,7 @@ def write_profile_only(plan, outdir):
             continue
         with open(os.path.join(outdir, g.closure_rel), "w") as f:
             f.write("".join(p + "\n" for p in g.store_closure))
-        with open(os.path.join(outdir, g.profile_rel), "w") as f:
-            f.write(json.dumps(g.profile, indent=2, ensure_ascii=False) + "\n")
-    with open(os.path.join(outdir, "manifest.json"), "w") as f:
-        f.write(json.dumps(plan.manifest(), indent=2) + "\n")
+        with open(os.path.join(outdir, g.profile_rel), "w", encoding="utf-8") as f:
+            f.write(to_json(g.profile))
+    with open(os.path.join(outdir, "manifest.json"), "w", encoding="utf-8") as f:
+        f.write(to_json(plan.manifest()))

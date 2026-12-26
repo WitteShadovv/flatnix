@@ -2626,8 +2626,9 @@ in
       default = true;
       description = ''
         Also wrap `systemd.packages`, so that user units shipped by a graphical
-        app run sandboxed. Packages with system units pass through unchanged at
-        build time.
+        app run sandboxed. System units of such an app keep running outside the
+        sandbox, and the report lists them. A package with a system unit for its
+        own program is not wrapped.
 
         `false` leaves the packages unchanged but still declares the hook (an
         `apply` on the option). Another module that also declares an `apply` on

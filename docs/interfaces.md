@@ -48,6 +48,7 @@ lib/wrapCli.nix                   CLI sandbox wrappers (cli-sandbox.md)
 lib/imperative-run.nix            what `flatnix run` evaluates (the modules apply it to their settings)
 lib/cli-host-executed.nix         default of the CLI sandbox option protectHostExecuted
 lib/mkprofile/                    flatnix-mkprofile, the build-time wrapper builder (Python, stdlib only)
+lib/buildcheck/                   flatnix-build-check, the check of a finished wrapper (security-core.md 3.10)
 lib/data/aliases.json             curated nixpkgs -> Flathub app ID table
 lib/data/excludes.json            built-in excluded pnames, each with a reason
 lib/data/nix-overrides.json       app ID -> extra finish-args for nixpkgs builds
@@ -313,7 +314,8 @@ keeps the token mode with `{probe}`, `{probedir}` and `{hostns}`.
 library.
 
 ```text
-flatnix-mkprofile wrap            # reads $NIX_ATTRS_JSON_FILE (structured attrs), writes all outputs
+flatnix-mkprofile wrap [--manifest FILE]   # reads $NIX_ATTRS_JSON_FILE (structured attrs), writes all outputs
+                                  # and a copy of the manifest to FILE
 flatnix-mkprofile wrap-cli        # builder of a CLI sandbox wrapper (cli-sandbox.md 6.4), $NIX_ATTRS_JSON_FILE
 flatnix-mkprofile classify  --attrs <attrs.json>        # prints the classification JSON, writes no outputs
 flatnix-mkprofile parse-finish-args [--] <arg>...       # prints a context layer as JSON, exit 2 on invalid args
@@ -330,12 +332,19 @@ The launcher package also ships `flatnix-profile-tool`. It has
 closure and that every seccomp variant the profile can select exists. It
 never writes profiles.
 
-`wrap` is the only builder step of the wrapper derivation
-(`builder = "${mkprofile}/bin/flatnix-mkprofile"; args = [ "wrap" ];`,
-`__structuredAttrs = true`). It reads the derivation attributes of §4.1
-from `$NIX_ATTRS_JSON_FILE` and writes every output itself. An output is a
-directory. For a passthrough decision it is a symlink to the original
+`wrap` is the only step of the wrapper derivation that writes outputs. The
+derivation's builder is the script `flatnix-checked-wrap`. It runs `wrap` and
+then `flatnix-build-check`, which only reads
+([security-core.md 3.10](security-core.md#310-the-check-of-a-finished-wrapper)).
+`wrap` reads the derivation attributes of §4.1 from `$NIX_ATTRS_JSON_FILE`
+and writes every output itself. An output is a directory. For a passthrough decision it is a symlink to the original
 output.
+
+A file name or string from a package can hold bytes that are not UTF-8. The
+profile, the manifest and `report.json` have the text `\udcXX` for such a byte.
+`report.txt` and the build log print it the same way, and they escape line
+breaks and other control characters. They put a name with spaces or parentheses
+in quotes.
 
 ### Classification JSON
 
@@ -468,6 +477,13 @@ zypak and FHS mode add.
       // "passthrough": "<reason>"     // a group left alone inside a wrapped package (appId null for launcher entries)
   } ],
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
+  "unwrappedMembers": [],             // packages in this one that stay as they are: [{ package: <store path>,
+                                      //  reason, files }] (excluded, already-wrapped, a passthrough group's, ...).
+                                      //  files: system units, systemd hooks and native messaging hosts of it.
+                                      //  The package itself is listed if only its own app is passed through
+  "systemUnits": [],                  // files in lib/systemd/system that stay and run outside the sandbox
+  "leftOut": [],                      // [{ file, reason }]: system units, systemd hooks and native messaging
+                                      // hosts that the wrapper does not have (security-tradeoffs.md 5.8)
   "droppedPropagated": [],
   "swept": [],                        // launch points and host-loaded trees removed (architecture.md 5.4)
   "exports": [],                      // export sanitisation (architecture.md 5.4.1):
@@ -496,6 +512,7 @@ zypak and FHS mode add.
 , seccomp-filters ? pkgs.callPackage ../seccomp/filters.nix { }
 , database ? pkgs.callPackage ../db { }
 , mkprofile ? pkgs.buildPackages.callPackage ./mkprofile/package.nix { }
+, build-check ? pkgs.buildPackages.callPackage ./buildcheck/package.nix { }
 , zypak ? pkgs.callPackage ../zypak/package.nix { }
 }:
 {
@@ -598,6 +615,7 @@ zypak and FHS mode add.
   # flatnix-shell for an attrset name -> wrapCli result.
   mkCliShell = { entries, default ? null }: <derivation>;
   mkprofile = <the builder package>;
+  build-check = <the package that checks a finished wrapper>;
   zypak = <the zypak package>;
 }
 ```
@@ -618,7 +636,8 @@ reads:
   version = package.version;       # only if the package has one
   system = pkgs.stdenv.buildPlatform.system;
   __structuredAttrs = true;
-  builder = "${mkprofile}/bin/flatnix-mkprofile"; args = [ "wrap" ];
+  builder = "${build-check}/bin/flatnix-checked-wrap";
+  args = [ "${mkprofile}/bin/flatnix-mkprofile" "warning" ];   # or "error": what a finding of the check does
   outputs = [ first output ] ++ outputsToInstall;   # only these are built (see 4.2)
   allowSubstitutes = false; preferLocalBuild = true;
   exportReferencesGraph.closure = map (o: package.${o}) outputsToInstall
@@ -941,6 +960,18 @@ manifest above. When the package itself is in it, `report.txt` adds
 `CHECK: passed through as a flatnix wrapper that this configuration did not make`.
 For the others it adds
 `CHECK: leaves alone flatnix wrappers that this configuration did not make: <names>`.
+
+It also has `unwrappedMembers`, `systemUnits` and `leftOut` from the manifest.
+`report.txt` adds `CHECK: <name> stays UNSANDBOXED (<reason>)` for a member,
+with its `files`. It is a `NOTE` if the reason is `excluded`, `disabled` or
+`unmatched`. Without `files` there is no such line for `desktop-component` and
+`chromium-own-sandbox`, which have a line of their own. A member that is a
+flatnix wrapper itself (`already-wrapped`) has a line only if systemd can start
+files of it:
+`CHECK: systemd can start these files of the flatnix wrapper <name> outside the sandbox: <files>`.
+It also adds `CHECK: system units <files> run outside the sandbox`,
+`CHECK: left out of the wrapper: <files>` for systemd's files and
+`NOTE: left out of the wrapper: native messaging hosts <files>`.
 
 App IDs land in `sharedAppIds` when two unmatched packages have the same
 `pname`, or when a package claims another package's own ID. Such packages

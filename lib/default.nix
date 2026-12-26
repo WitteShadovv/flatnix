@@ -16,6 +16,7 @@
   seccomp-filters ? pkgs.callPackage ../seccomp/filters.nix { },
   database ? pkgs.callPackage ../db { },
   mkprofile ? pkgs.buildPackages.callPackage ./mkprofile/package.nix { },
+  build-check ? pkgs.buildPackages.callPackage ./buildcheck/package.nix { },
   zypak ? pkgs.callPackage ../zypak/package.nix { },
 }:
 let
@@ -24,6 +25,7 @@ let
       lib
       pkgs
       mkprofile
+      build-check
       flatnix-run
       seccomp-filters
       database
@@ -60,7 +62,7 @@ in
     isClaimedWrapper
     isSelfOptOut
     ;
-  inherit mkprofile zypak;
+  inherit mkprofile build-check zypak;
 
   # The strict default context (architecture.md 5.3), for documentation and
   # the module; the builder computes the same context itself.

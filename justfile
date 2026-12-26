@@ -324,6 +324,7 @@ unit-lib:
     python3 -I -B scripts/pyunit.py lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
     python3 -I -B scripts/pyunit.py lib/tests/test_pathchars.py lib/mkprofile --require-glib
     FLATNIX_REQUIRE_GLIB=1 python3 -I -B scripts/pyunit.py lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
+    python3 -I -B scripts/pyunit.py lib/tests/test_build_check.py lib/buildcheck lib/mkprofile lib/data lib/tests/fixtures/db
 
 # The app matrix's planner, parsers, verdicts and comparison, on recorded
 # inputs (tests/apps/README.md; no network, no Nix, no VM).

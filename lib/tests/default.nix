@@ -104,9 +104,32 @@ let
           forbiddenInClosure = [ "${flatnix-run}" ];
         }
       );
+      # flatnix-build-check again, as an error: only what
+      # `expect.buildFindings` lists, in the order it is found
+      attrs = pkgs.writeText "flatnix-attrs-${name}.json" (
+        builtins.toJSON {
+          outputs = lib.genAttrs wrapper.drvAttrs.outputs (o: "${wrapper.${o}}");
+          flatnix = wrapper.flatnixSpec;
+        }
+      );
+      findings = expect.buildFindings or [ ];
     in
     pkgs.runCommand "flatnix-lib-check-${name}" { nativeBuildInputs = [ py ]; } ''
       python3 -I -B ${./check_wrapper.py} ${mkprofileLib} ${schema} ${case}
+      ${lib.optionalString ((expect.decision or "wrapped") == "wrapped") ''
+        manifest=$(ls ${
+          lib.concatMapStringsSep " " (
+            o: "${wrapper.${o}}/nix-support/flatnix-manifest.json"
+          ) wrapper.drvAttrs.outputs
+        } 2>/dev/null || true)
+        status=0
+        ${fl.build-check}/bin/flatnix-build-check ${attrs} "$manifest" --findings error \
+          2> log || status=$?
+        cat log
+        [ "$status" = ${if findings == [ ] then "0" else "1"} ]
+        sed -n 's/^flatnix-build-check: warning: [^:]*: //p' log > found
+        diff ${pkgs.writeText "findings" (lib.concatMapStrings (f: f + "\n") findings)} found
+      ''}
       touch $out
     '';
 
@@ -545,6 +568,9 @@ let
       printf '[Desktop Entry]\nType=Service\nActions=x\n[Desktop Action x]\nName=X\nExec=%s/bin/extra %%F\n' $out > $out/share/kio/servicemenus/extra.desktop
       printf '{"name":"x","path":"%s/bin/extra","type":"stdio"}' $out > $out/lib/mozilla/native-messaging-hosts/x.json
       printf '{"name":"y","path":"%s/libexec/host","type":"stdio"}' $out > $out/lib/mozilla/native-messaging-hosts/y.json
+      printf '{"name":"z","path":"${pkgs.runtimeShell}","type":"stdio"}' > $out/lib/mozilla/native-messaging-hosts/z.json
+      mkdir -p $out/lib/systemd/system-{generators,shutdown,sleep}
+      for d in $out/lib/systemd/system-*; do ln -s ${payload} $d/hook; done
       printf '[Thumbnailer Entry]\nExec=%s/bin/extra -t %%i %%o\nMimeType=x/y;\n' $out > $out/share/thumbnailers/extra.thumbnailer
       printf '[Thumbnailer Entry]\nExec=extra -t %%i %%o\nMimeType=x/z;\n' > $out/share/thumbnailers/bare.thumbnailer
       printf '[Plugin]\nExec=%s/bin/extra --plugin\n' $out > $out/share/foo/plugin.conf
@@ -2288,6 +2314,9 @@ let
           python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
             ${../../db}/flathub-permissions.json ${../data/aliases.json} ${schema} \
             ${../data/nix-overrides.json} ${../../tests/fixtures/size-format.json} 2>&1 | tee $out
+          # the check of a finished wrapper
+          python3 -I -B ${./test_build_check.py} ${../buildcheck} ${mkprofileLib} ${../data} \
+            ${./fixtures/db} 2>&1 | tee -a $out
           # every code point against libglib's g_unichar_isgraph (PyGObject)
           python3 -I -B ${./test_pathchars.py} ${mkprofileLib} --require-glib 2>&1 | tee -a $out
         '';
@@ -4518,7 +4547,32 @@ let
         "share/thumbnailers/bare.thumbnailer"
         "share/foo/plugin.conf"
         "lib/mozilla/native-messaging-hosts/y.json"
+        "lib/mozilla/native-messaging-hosts/z.json"
+        "lib/systemd/system-generators"
+        "lib/systemd/system-shutdown"
+        "lib/systemd/system-sleep"
       ];
+      manifest.leftOut =
+        map
+          (d: {
+            file = "lib/${d}";
+            reason = "a browser would start its program outside the sandbox";
+          })
+          [
+            "mozilla/native-messaging-hosts/y.json"
+            "mozilla/native-messaging-hosts/z.json"
+          ]
+        ++
+          map
+            (d: {
+              file = "lib/systemd/system-${d}/hook";
+              reason = "systemd would run it as root on its own";
+            })
+            [
+              "generators"
+              "shutdown"
+              "sleep"
+            ];
       fileContains = {
         "share/kio/servicemenus/extra.desktop" = "--file-forwarding -- ${fakeExtra}/bin/extra @@ %F @@";
         "lib/mozilla/native-messaging-hosts/x.json" = "/bin/extra\"";
@@ -4651,6 +4705,9 @@ let
             "bin/linky-helper"
             "share/kglobalaccel"
           ];
+          buildFindings = [
+            "s: is a link that leads nowhere (/run/user/1000/app/io.example.Links/a/b)"
+          ];
           mustExist = [
             "etc/xdg"
             "share/kio"
@@ -4782,6 +4839,9 @@ let
         "lib/systemd/system/unused.service"
         "share/xsessions/unused.desktop"
       ];
+      # it stays for the system's owner, and the report lists it
+      manifest.systemUnits = [ "lib/systemd/system/unused.service" ];
+      mustExist = [ "lib/systemd/system/unused.service" ];
     };
 
     # Another app's desktop ID without its program gets neither its identity nor

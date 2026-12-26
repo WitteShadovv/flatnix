@@ -75,7 +75,8 @@ fields of each entry.
 
 - **What.** flatnix does not sandbox a package that ships a session file, a
   portal backend, a system D-Bus service or a polkit action. The same goes for
-  a system unit that starts the package's own programs.
+  a system unit that starts the package's own programs or names any other file
+  of the package.
 - **Why.** These packages are compositors, desktop shells, portal backends and
   privileged tools. They can't work inside a Flatpak-style sandbox.
 - **Risk.** As in 5.1, the package author controls the signal. A package can
@@ -548,3 +549,95 @@ fields of each entry.
   Not covered are a test of the optional shell alias and builds with
   import-from-derivation. Nothing checks or blocks flake inputs that name the
   user's files, because `nix run` allows them.
+
+## 5.8 System units, boot hooks and browser hosts of a sandboxed package
+
+- **What.** A sandboxed package can ship files in `lib/` that systemd or a
+  browser starts:
+
+  | Files | In the wrapper |
+  |---|---|
+  | System units that start another package's program or `/bin/sh` and name no file of the app's package | They stay as they are and run outside the sandbox. The report lists them as `CHECK`. |
+  | System units that start the app itself, with `extraPackagesToWrap` | left out |
+  | `.wants`, `.requires` and `.upholds` links in `lib/systemd/system`, and drop-ins for units the package does not ship | left out |
+  | `lib/systemd/system-generators`, `system-environment-generators`, `system-sleep` and `system-shutdown` | left out |
+  | Native messaging hosts in `lib/*/native-messaging-hosts` that start the app | They start it in its sandbox. |
+  | Other native messaging hosts there | left out |
+
+  The report and the build log name each file that is left out. A package whose
+  system unit starts its own program or names any of its files is a system
+  component (5.2). `ExecStart=<other>/bin/x --config <app>/share/x.conf` is
+  enough. The package is not sandboxed at all, unless `extraPackagesToWrap`
+  lists it.
+
+  A package that you joined from several others can have a member that stays
+  unsandboxed. It may be in `exclude`, be a system component or have
+  `enable = false`. The files of this member stay as they are, with its units,
+  boot hooks and browser hosts. The report has a line for it, such as
+  `CHECK: foo-1.0 stays UNSANDBOXED (system-component:lib/systemd/system)`, and
+  names these files. For your own `exclude` or `enable = false` it is a `NOTE`.
+
+  A member can also be a flatnix wrapper itself. Its programs and browser hosts
+  start in its own sandbox. Its system units do not, so the report lists them
+  as `CHECK: systemd can start these files of the flatnix wrapper`.
+- **Why.** The launcher needs a user's session. A system service has none, so
+  a system unit cannot start through it. If you put a package into
+  `systemd.packages` for its service, that service should keep working. A
+  service runs only if something starts it, and you can see it in the report.
+
+  Generators and hooks are different. systemd runs them as root at boot, on
+  sleep or at shutdown, and nobody has to enable them. The package may be in
+  `systemd.packages` only for a user unit. Generators for the user manager were
+  already left out.
+
+  A browser that is not sandboxed starts a native messaging host when an
+  extension asks for it. The program would run with all your rights.
+- **Risk.** A listed system unit runs with the rights its unit file gives it,
+  often as root. As in 5.2, the package's author controls it.
+- **Default.** As in the table. There is no option for it.
+- **Who is affected.** Users who have a sandboxed app in `systemd.packages`,
+  and users of an unsandboxed browser with an extension that talks to a
+  program. NixOS reads units, generators and shutdown programs only from
+  `systemd.packages`. It does not read `system-sleep` and
+  `system-environment-generators` from packages. flatnix leaves them out too, in
+  case your configuration links them.
+- **How to decide.** Look for `system units`, `left out of the wrapper`,
+  `systemd can start` and `stays UNSANDBOXED` in the report. To accept a member that is a system
+  component, list it in `exclude`. If you need a generator, take it from the
+  original package. The app stays sandboxed:
+
+  ```nix
+  systemd.packages = [
+    (pkgs.runCommand "foo-generators" { } ''
+      mkdir -p $out/lib/systemd
+      ln -s ${pkgs.foo}/lib/systemd/system-generators $out/lib/systemd/
+    '')
+  ];
+  ```
+
+  If you need a native messaging host, install its package on its own. In a
+  package that you joined yourself, list the host's package in `exclude`. Its
+  files then stay as they are.
+
+  The host can also be a helper inside the app's own package, such as
+  `lib/foo/host`. Then make a small package that links only the manifest from
+  the original. The app stays sandboxed. The helper runs outside the sandbox:
+
+  ```nix
+  pkgs.runCommand "foo-browser-host" { } ''
+    mkdir -p $out/lib/mozilla/native-messaging-hosts
+    ln -s ${pkgs.foo}/lib/mozilla/native-messaging-hosts/foo.json \
+      $out/lib/mozilla/native-messaging-hosts/
+  ''
+  ```
+
+  With the app in `exclude` the host works too, but then the app is not
+  sandboxed.
+- **Recommended.** Keep a sandboxed app out of `systemd.packages` if you do not
+  need its units.
+- **Evidence.** [architecture.md
+  §5.4](../architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart).
+  `SystemFiles` in `lib/tests/test_mkprofile.py`, the random packages in
+  `lib/tests/test_build_check.py`, and the lib checks `idle-markers-ignored`
+  and `extra-launch-points`. No test runs these files in a real systemd or
+  browser.

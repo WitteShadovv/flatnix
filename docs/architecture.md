@@ -381,8 +381,9 @@ For debugging, `FLATNIX_DEBUG=1` logs every decision to stderr.
 ### 4.2 `flatnix-mkprofile` (build-time)
 
 A Python program in `lib/mkprofile` that uses only the standard library
-(§2). It is the `builder` of every wrapper derivation, and nothing else
-creates profiles. Its subcommands (interfaces.md §3) are:
+(§2). The `builder` of every wrapper derivation runs it, and nothing else
+creates profiles. After it, a separate program checks the finished wrapper
+([security-core.md 3.10](security-core.md#310-the-check-of-a-finished-wrapper)). Its subcommands (interfaces.md §3) are:
 
 * `wrap` does everything for one wrapper.
 * `wrap-cli` builds the wrapper of a CLI sandbox.
@@ -1491,7 +1492,8 @@ favourites, MIME defaults and `mimeapps.list` keep working.
   Exec rewriting in `flatpak-dir.c` export_desktop_file. It parses the line
   with the Desktop Entry quoting rules, rebuilds it and wraps the file codes.
 * `TryExec=` is rewritten to the wrapper's `$out/bin/<name>` if one exists,
-  else removed.
+  else removed. In the other launch files below a bare name stays, since
+  nothing runs it.
 * `X-Flatpak=<appId>` is added to every rewritten desktop file, as in Flatpak
   exports. KDE and gnome-shell use it to map windows to apps.
 * `DBusActivatable=true` is kept only if the group's D-Bus service for
@@ -1547,7 +1549,9 @@ Units are also checked in these ways:
   with the same rules as for a plain unit (wrap.py `scan_unit_dir`). Only a
   link to a unit next to it stays a link, since it is another name for that
   unit. A unit linked from a package that no app claims counts as the
-  package's own.
+  package's own. If the package's own app has `enable = false`, the unit goes
+  to another sandboxed app in the package and starts in that app's sandbox. The
+  passthrough app keeps only its own units.
 * **Last check.** When the wrapper is finished, wrap.py `check_units` follows
   every unit and drop-in in it as systemd would. It removes and lists what
   does not start through the launcher.
@@ -1602,6 +1606,27 @@ Units are also checked in these ways:
   you need such a socket, check the path and define the unit in your own
   configuration (`systemd.user.sockets`).
 
+**System units** (`lib/systemd/system`) of a sandboxed group are not
+rewritten, because the launcher needs a user's session. A unit stays as it is
+and is listed in the manifest's `systemUnits`. The report marks it `CHECK`.
+These files are left out and listed in `leftOut` (wrap.py
+`classify_system_files`):
+
+* a unit that starts one of the group's programs, by path or by name. Without
+  `extraPackagesToWrap` a package with a unit that names any of its files is a
+  system component (§5.1 rule 3).
+* `.wants/`, `.requires/` and `.upholds/` links, and drop-ins for a unit that
+  the package does not ship, as for user units
+* the programs in `lib/systemd/system-generators`,
+  `system-environment-generators`, `system-sleep` and `system-shutdown`, which
+  systemd runs as root on its own
+
+The files of an excluded or passthrough member stay and are listed with it in
+`unwrappedMembers`.
+
+[security-tradeoffs.md 5.8](security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package)
+has the reasons.
+
 **Code that host programs load** is removed for sandboxed groups. Flatpak
 exports none of it. The app itself runs from its original store paths and
 keeps it. This covers:
@@ -1617,7 +1642,7 @@ keeps it. This covers:
 * file-manager and shell extensions (`lib/nautilus`,
   `share/nautilus-python`, `share/gnome-shell/extensions`)
 * `share/p11-kit/modules` and `share/ibus/component`
-* systemd user generators and `environment.d`
+* systemd generators, sleep and shutdown hooks, and `environment.d`
 * Vulkan layer and driver manifests
   (`share/vulkan/{implicit_layer.d,explicit_layer.d,icd.d}`,
   `etc/xdg/vulkan`). The Vulkan loader reads them from `XDG_DATA_DIRS` and
@@ -1743,9 +1768,12 @@ A final sweep covers small text files in `share/`, `etc/` and
 `lib/**/native-messaging-hosts`. It removes anything with an
 `Exec*=`/`TryExec=` line that names a sandboxed group's store path. In `etc/`
 and `share/`, outside the unit directories, it also removes every file of a
-sandboxed group with any such line that nothing rewrote. Browser
-native-messaging manifests whose `"path"` is a group bin are pointed at the
-wrapper script, and others are removed. Removals are listed in the manifest's
+sandboxed group with any such line that nothing rewrote.
+
+Browser native-messaging manifests in `lib/*/native-messaging-hosts`, or one
+directory deeper, are read as JSON. If `"path"` is a group bin, it is pointed at
+the wrapper script. Every other file of a sandboxed group there is removed, also
+if it names a program of another package or `/bin/sh`. Removals are listed in the manifest's
 `exports` or `swept` and the profile's `match.dropped`.
 
 **Chromium and Electron apps** cannot start their own sandbox inside flatnix

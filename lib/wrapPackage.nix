@@ -9,6 +9,7 @@
   lib,
   pkgs,
   mkprofile,
+  build-check,
   flatnix-run,
   seccomp-filters,
   database,
@@ -20,6 +21,11 @@ let
     excludes = ./data/excludes.json;
     nixOverrides = ./data/nix-overrides.json;
   };
+
+  # What a finding of the check of a finished wrapper does
+  # (docs/security-core.md, section 3.10): "warning" goes to the build log,
+  # "error" stops the build.
+  buildCheckFindings = "warning";
 
   builtinExcludes = builtins.attrNames (lib.importJSON data.excludes).excludes;
 
@@ -976,8 +982,12 @@ let
         {
           inherit (package) name;
           system = pkgs.stdenv.buildPlatform.system;
-          builder = "${mkprofile}/bin/flatnix-mkprofile";
-          args = [ "wrap" ];
+          # runs `flatnix-mkprofile wrap`, then the check of what it wrote
+          builder = "${build-check}/bin/flatnix-checked-wrap";
+          args = [
+            "${mkprofile}/bin/flatnix-mkprofile"
+            buildCheckFindings
+          ];
           outputs = built;
           __structuredAttrs = true;
           allowSubstitutes = false;
