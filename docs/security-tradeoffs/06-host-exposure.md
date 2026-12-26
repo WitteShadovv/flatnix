@@ -1049,9 +1049,18 @@ the fields of each entry.
     leads into.
   - A grant such as `xdg-data/foo` is mounted a second time in the app's own data
     directory. The hidden directories are empty there too.
-  - Two places are not checked. One is the app's own data directory, which it can
-    always write. The other is your font, icon and theme directories, which every
-    app can read. Do not let a link to a hidden directory lead there.
+  - The app's own data directory stays writable. If a link to a hidden directory
+    leads into it, the app sees that directory empty and cannot move the
+    directories above it. This also applies where the launcher shows the data a
+    second time, in `/var` and in `--persist` directories.
+  - An app does not start if such a link leads to its whole data directory or to
+    one that every app has there, such as `data` or `config`. The same goes for a
+    `--persist` directory. It also does not start if it could replace another link
+    on the way there. An app that can write your whole home starts with a warning
+    instead, and it may then see the directory.
+  - The hidden directories are also empty in your font, icon and theme
+    directories. If such a link leads to a whole font, icon or theme directory,
+    apps do not get that one and the launcher prints a warning.
   - A directory that belongs to you counts as writable even if its mode says
     otherwise, because the app could change the mode. This does not apply on a
     read-only mount. In a writable directory the app can also replace the
@@ -1104,6 +1113,8 @@ the fields of each entry.
   `a_directory_that_a_grant_creates_is_checked_too`,
   `links_to_the_data_of_other_apps_are_checked`,
   `the_second_mount_of_a_grant_hides_the_same_directories`,
+  `a_link_into_the_apps_own_directory_is_hidden`,
+  `a_link_into_fonts_icons_or_themes_is_hidden`,
   `a_grant_through_a_link_is_checked_where_it_is_shared`,
   `a_hidden_directory_in_another_one_hides_both`,
   `a_link_to_a_name_that_is_not_utf8_is_not_left_to_the_app`,
