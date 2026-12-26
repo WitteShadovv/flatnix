@@ -180,10 +180,10 @@ pub fn resolve_project(
 
 /// C1: why `root` (a realpath) cannot be a project root, if it cannot.
 /// `homes` (`$HOME`, and the home of the user database when it is another
-/// one) and `runtime_dir` are realpaths. `hidden` are the realpaths of
+/// one) and `runtime_dir` are realpaths. `hidden` are the real places of
 /// the directories every sandbox hides (the runtime override directory,
-/// Flatpak's user directory): a root at, in or above one would show it
-/// read-write, below the exports that hide it.
+/// Flatpak's user directory, the data of the apps and tools): a root at, in
+/// or above one would show it read-write, below the exports that hide it.
 pub fn refuse_root(root: &str, homes: &[String], runtime_dir: &str, hidden: &[String]) -> Option<String> {
     if root == "/" {
         return Some("the root directory".into());
@@ -206,7 +206,7 @@ pub fn refuse_root(root: &str, homes: &[String], runtime_dir: &str, hidden: &[St
     }
     for d in hidden {
         if util::has_path_prefix(root, d) || util::has_path_prefix(d, root) {
-            return Some(format!("at, in or above {}, which no sandbox may write", d));
+            return Some(format!("at, in or above {}, which flatnix hides from every sandbox", d));
         }
     }
     for d in SYSTEM_DIRS {
