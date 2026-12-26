@@ -563,6 +563,7 @@ fields of each entry.
   | `lib/systemd/system-generators`, `system-environment-generators`, `system-sleep` and `system-shutdown` | left out |
   | Native messaging hosts in `lib/*/native-messaging-hosts` that start the app | They start it in its sandbox. |
   | Other native messaging hosts there | left out |
+  | udev rules in `lib/udev/rules.d` that start a program with `RUN`, `PROGRAM` or `IMPORT{program}` | They stay as they are, and the program runs outside the sandbox. The report lists them as `CHECK`. |
 
   The report and the build log name each file that is left out. A package whose
   system unit starts its own program or names any of its files is a system
@@ -575,7 +576,12 @@ fields of each entry.
   `enable = false`. The files of this member stay as they are, with its units,
   boot hooks and browser hosts. The report has a line for it, such as
   `CHECK: foo-1.0 stays UNSANDBOXED (system-component:lib/systemd/system)`, and
-  names these files. For your own `exclude` or `enable = false` it is a `NOTE`.
+  names these files. For your own `exclude` or `enable = false` it is a `NOTE`,
+  and also for a member on flatnix's own exclude list (`builtin-exclude`).
+
+  A member can have programs but no app, such as a command-line helper. Its
+  programs run outside the sandbox. The report names them in a `NOTE: programs
+  of`.
 
   A member can also be a flatnix wrapper itself. Its programs and browser hosts
   start in its own sandbox. Its system units do not, so the report lists them
@@ -590,19 +596,24 @@ fields of each entry.
   `systemd.packages` only for a user unit. Generators for the user manager were
   already left out.
 
+  udev reads a rule only if you put the package into `services.udev.packages`.
+  The same file often gives you access to a device, so it stays.
+
   A browser that is not sandboxed starts a native messaging host when an
   extension asks for it. The program would run with all your rights.
 - **Risk.** A listed system unit runs with the rights its unit file gives it,
-  often as root. As in 5.2, the package's author controls it.
+  often as root. udev runs the programs of a rule as root. As in 5.2, the
+  package's author controls both.
 - **Default.** As in the table. There is no option for it.
-- **Who is affected.** Users who have a sandboxed app in `systemd.packages`,
-  and users of an unsandboxed browser with an extension that talks to a
-  program. NixOS reads units, generators and shutdown programs only from
-  `systemd.packages`. It does not read `system-sleep` and
+- **Who is affected.** Users who have a sandboxed app in `systemd.packages` or
+  `services.udev.packages`, and users of an unsandboxed browser with an
+  extension that talks to a program. NixOS reads units, generators and shutdown
+  programs only from `systemd.packages`. It does not read `system-sleep` and
   `system-environment-generators` from packages. flatnix leaves them out too, in
   case your configuration links them.
-- **How to decide.** Look for `system units`, `left out of the wrapper`,
-  `systemd can start` and `stays UNSANDBOXED` in the report. To accept a member that is a system
+- **How to decide.** Look for `system units`, `udev rules`,
+  `left out of the wrapper`, `systemd can start`, `programs of` and
+  `stays UNSANDBOXED` in the report. To accept a member that is a system
   component, list it in `exclude`. If you need a generator, take it from the
   original package. The app stays sandboxed:
 

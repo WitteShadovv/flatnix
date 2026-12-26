@@ -479,9 +479,11 @@ zypak and FHS mode add.
   "unwrappedBins": [],                // foreign bins of an aggregate that belong to no GUI group
   "unwrappedMembers": [],             // packages in this one that stay as they are: [{ package: <store path>,
                                       //  reason, files }] (excluded, already-wrapped, a passthrough group's, ...).
-                                      //  files: system units, systemd hooks and native messaging hosts of it.
+                                      //  files: system units, systemd hooks, native messaging hosts and
+                                      //  udev rules that start a program.
                                       //  The package itself is listed if only its own app is passed through
   "systemUnits": [],                  // files in lib/systemd/system that stay and run outside the sandbox
+  "udevRules": [],                    // files in lib/udev/rules.d that start a program, which runs outside the sandbox
   "leftOut": [],                      // [{ file, reason }]: system units, systemd hooks and native messaging
                                       // hosts that the wrapper does not have (security-tradeoffs.md 5.8)
   "droppedPropagated": [],
@@ -961,17 +963,22 @@ manifest above. When the package itself is in it, `report.txt` adds
 For the others it adds
 `CHECK: leaves alone flatnix wrappers that this configuration did not make: <names>`.
 
-It also has `unwrappedMembers`, `systemUnits` and `leftOut` from the manifest.
+It also has `unwrappedMembers`, `systemUnits`, `udevRules` and `leftOut` from the
+manifest.
 `report.txt` adds `CHECK: <name> stays UNSANDBOXED (<reason>)` for a member,
-with its `files`. It is a `NOTE` if the reason is `excluded`, `disabled` or
-`unmatched`. Without `files` there is no such line for `desktop-component` and
+with its `files`. It is a `NOTE` if the reason is `excluded`, `builtin-exclude`,
+`disabled` or `unmatched`. Without `files` there is no such line for
+`desktop-component` and
 `chromium-own-sandbox`, which have a line of their own. A member that is a
 flatnix wrapper itself (`already-wrapped`) has a line only if systemd can start
 files of it:
 `CHECK: systemd can start these files of the flatnix wrapper <name> outside the sandbox: <files>`.
 It also adds `CHECK: system units <files> run outside the sandbox`,
+`CHECK: udev rules <files> start programs outside the sandbox`,
 `CHECK: left out of the wrapper: <files>` for systemd's files and
-`NOTE: left out of the wrapper: native messaging hosts <files>`.
+`NOTE: left out of the wrapper: native messaging hosts <files>`. The
+`unwrappedBins` of a package without an app get
+`NOTE: programs of <name>, which has no app, run outside the sandbox: <files>`.
 
 App IDs land in `sharedAppIds` when two unmatched packages have the same
 `pname`, or when a package claims another package's own ID. Such packages

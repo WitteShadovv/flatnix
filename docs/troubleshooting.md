@@ -930,6 +930,8 @@ which names the lines that fix it.
 | `UNSANDBOXED desktop component` | A detected desktop component, left unsandboxed because `desktopComponents = "unsandboxed"` is set, with its evidence. | Check the evidence. Removing the setting (the default `sandboxed`) or `extraPackagesToWrap` sandboxes it. |
 | `CHECK: desktop component <package> is SANDBOXED` | A detected desktop component, sandboxed by default (`desktopComponents = sandboxed`) or by `extraPackagesToWrap`. | It may not work. If it is your panel, launcher or notification daemon and you trust it, add the `exclude` entry the line names. It then runs unsandboxed. |
 | `(desktop component <name> stays UNSANDBOXED: <evidence>)` | A desktop component inside this package stays unsandboxed. | Check the evidence, as above. |
+| `CHECK: udev rules <files> start programs outside the sandbox` | udev runs these programs as root if the package is in `services.udev.packages`. | Read the rules before you add the package there. |
+| `NOTE: programs of <package>, which has no app, run outside the sandbox: <files>` | A combined package holds programs of a package without an app. | Wrap a program with a [CLI sandbox](cli-sandbox.md) if you want it confined. |
 | `launcher entries <files> start an already sandboxed app: <evidence>` | Launcher entries that start an app which is already sandboxed, for example through its flatnix wrapper. | Nothing. |
 
 The sections `Unsandboxed: desktop components` and
