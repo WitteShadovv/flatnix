@@ -1207,9 +1207,11 @@ impl<'a> Trial<'a> {
         Trial { ex, h, special }
     }
 
-    /// Whether the exports share the read-write grant `fs`. They refuse a
-    /// link that the app can have made, for one.
-    fn shares(&mut self, fs: &str) -> bool {
+    /// Whether the exports let the app write all of `dir` (a real path) with
+    /// the read-write grant `fs`, which was found to hold it. They refuse a
+    /// link that the app can have made, for one. They may also end at another
+    /// directory, for the app can change the path at any time.
+    fn shares(&mut self, fs: &str, dir: &str) -> bool {
         if matches!(fs, "host" | "host-root") {
             return true;
         }
@@ -1218,8 +1220,8 @@ impl<'a> Trial<'a> {
         };
         match self.ex.add_path_expose(FsMode::ReadWrite, &path) {
             // the launch would create it
-            Err(ExportError::NotFound(_)) => true,
-            shared => shared.is_ok(),
+            Err(ExportError::NotFound(_)) => !util::exists(dir),
+            shared => shared.is_ok() && self.ex.exports_writable(dir),
         }
     }
 }
@@ -1269,7 +1271,7 @@ fn limit_grants(
     let mut trial = Trial::new(ctx, profile, h, special, own);
     let shared: Vec<bool> = held
         .iter()
-        .map(|(i, ..)| trial.shares(&ctx.filesystems[*i].0))
+        .map(|(i, dir, _)| trial.shares(&ctx.filesystems[*i].0, dir))
         .collect();
     let home = real(&h.home);
     // an xdg-* grant never counts: a file that the app may write names it
@@ -1328,7 +1330,7 @@ fn shares_whole_home(
         return false;
     }
     let mut trial = Trial::new(ctx, profile, h, special, own);
-    whole.into_iter().any(|fs| trial.shares(fs))
+    whole.into_iter().any(|fs| trial.shares(fs, &home))
 }
 
 /// The directories that an app keeps its data in, relative to its data

@@ -635,6 +635,16 @@ impl Exports {
                 .any(|p| util::has_path_prefix(p, real) || util::has_path_prefix(real, p))
     }
 
+    /// Whether the exports so far let the sandbox write all of `real` (a real
+    /// path): a writable one ends at it or above it. An export that is only a
+    /// link does not count. /tmp and /var/tmp count for where they lead.
+    pub fn exports_writable(&self, real: &str) -> bool {
+        let writable = [FsMode::ReadWrite as i32, FsMode::Create as i32];
+        self.hash
+            .iter()
+            .any(|(p, m)| writable.contains(m) && util::has_path_prefix(real, &real_tmp(p)))
+    }
+
     /// A directory of this app below a private one.
     pub fn add_own(&mut self, path: &str) {
         self.own.extend(util::realpath(path));

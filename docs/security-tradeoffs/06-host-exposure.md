@@ -1251,6 +1251,8 @@ fields of each entry.
   `a_grant_that_is_not_shared_is_not_the_whole_home`,
   `a_grant_that_is_not_shared_is_not_the_whole_home_of_a_tool`,
   `a_grant_that_is_not_shared_keeps_no_other_writable`,
+  `a_grant_through_a_name_that_is_not_utf8_is_not_the_whole_home`,
+  `a_grant_through_a_name_that_is_not_utf8_keeps_no_other_writable`,
   `an_app_with_the_whole_home_keeps_its_data`,
   `what_an_app_with_the_whole_home_saves_is_there_at_the_next_start`,
   `a_grant_through_a_link_is_checked_where_it_is_shared`,

@@ -2518,6 +2518,79 @@ fn a_grant_that_is_not_shared_keeps_no_other_writable() {
     }
 }
 
+/// `links_to_the_home`, but the links in the app's data and in the documents
+/// lead there through a directory whose name is not UTF-8.
+fn odd_links_to_the_home(e: &Env) -> [String; 4] {
+    use std::os::unix::ffi::OsStringExt;
+    let dirs = links_to_the_home(e, "home/.var");
+    let mut odd = e.p("odd").into_bytes();
+    odd.push(0xff);
+    let odd = PathBuf::from(std::ffi::OsString::from_vec(odd));
+    std::fs::create_dir(&odd).unwrap();
+    for dir in [&dirs[0], &dirs[2]] {
+        let link = format!("{}/l", dir);
+        std::fs::remove_file(&link).unwrap();
+        symlink(odd.join("../home"), &link).unwrap();
+        assert_eq!(std::fs::canonicalize(&link).unwrap(), PathBuf::from(e.home()));
+    }
+    dirs
+}
+
+/// The exports do not follow a link to a name that is not UTF-8. So a grant
+/// through one shares nothing, although the link leads to the home.
+#[test]
+fn a_grant_through_a_name_that_is_not_utf8_is_not_the_whole_home() {
+    let Some(e) = Env::new("not-shared-bytes") else { return };
+    let [data, _, docs, disk] = odd_links_to_the_home(&e);
+    std::fs::remove_dir_all(e.p("fp-user")).unwrap();
+    symlink(&data, e.p("fp-user")).unwrap();
+    let start = |grants: &Value| {
+        launch(&e, &[], &|v| {
+            v["permissions"]["context"]["filesystems"] = grants.clone()
+        })
+    };
+    let file = format!("{}/f", data);
+    let link = |dir: &str| format!("{}/l", dir);
+    for grants in [json!([docs, link(&docs)]), json!([link(&data)])] {
+        let o = start(&grants);
+        refused(&o, 125, "where this app keeps its data", &grants.to_string());
+        assert_eq!(e.access(&file), "hidden", "{}", grants);
+    }
+    // the home itself, and a link that the user made
+    for grants in [json!(["home"]), json!([link(&disk)])] {
+        let o = start(&grants);
+        assert_eq!(o.status.code(), Some(0), "{}: {}", grants, stderr(&o));
+        assert_eq!(e.access(&file), "read-write", "{}", grants);
+    }
+}
+
+/// Nor does such a grant keep the grants inside the home read-write.
+#[test]
+fn a_grant_through_a_name_that_is_not_utf8_keeps_no_other_writable() {
+    let Some(e) = Env::new("not-shared-bytes-ro") else {
+        return;
+    };
+    let [data, _, docs, disk] = odd_links_to_the_home(&e);
+    let share = e.p("home/.local/share");
+    let other = format!("{}/other", share);
+    std::fs::create_dir(&other).unwrap();
+    std::fs::remove_dir(format!("{}/flatpak", share)).unwrap();
+    std::fs::create_dir(e.p("flatpak")).unwrap();
+    symlink(e.p("flatpak"), format!("{}/flatpak", share)).unwrap();
+    let link = |dir: &str| format!("{}/l", dir);
+    for (grants, opt, access) in [
+        (json!(["xdg-data", docs, link(&docs)]), "--ro-bind", "read-only"),
+        (json!(["xdg-data", link(&data)]), "--ro-bind", "read-only"),
+        (json!(["xdg-data", "home"]), "--bind", "read-write"),
+        (json!(["xdg-data", link(&disk)]), "--bind", "read-write"),
+    ] {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = grants.clone());
+        let a = e.args(&[]);
+        assert_eq!(seen(&a, &other), (opt, share.as_str()), "{}: {:?}", grants, a);
+        assert_eq!(e.access(&other), access, "{}", grants);
+    }
+}
+
 /// The same with a real bwrap: what the app saves is there at the next start.
 #[test]
 fn what_an_app_with_the_whole_home_saves_is_there_at_the_next_start() {
