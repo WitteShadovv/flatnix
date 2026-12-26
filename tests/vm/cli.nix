@@ -862,6 +862,8 @@ in
           with subtest("allowNixDaemon"):
               host_trust = json.loads(alice("nix --extra-experimental-features nix-command store info --json 2>/dev/null"))
               soft(host_trust.get("trusted") is True, f"alice is not a trusted user on the host: {host_trust}")
+              # a channel is a link in the home directory
+              alice(f"ln -sfn {CFG['hello']} {HOME}/channel")
               r = ops("agent-nix", P, [
                   ["write", f"{PH}/nixd/f", "nixdata"],
                   ["run", "nix-store", "--add", f"{PH}/nixd/f"],
@@ -876,7 +878,8 @@ in
                   ["exists", "/etc/static"],
                   ["run", "nix", "store", "info", "--json"],
                   ["run", "nix", "path-info", CFG["hello"]],
-              ], err="/tmp/vmcli-nixd.err")
+                  ["run", "nix-instantiate", "--find-file", "nixpkgs"],
+              ], env=f"NIX_PATH=nixpkgs={HOME}/channel:x={HOME}/secret.txt", err="/tmp/vmcli-nixd.err")
               # docs/cli-sandbox.md 5.9: a trusted user's tool is an
               # untrusted client of the daemon (the per-instance proxy)
               info = store_info(r[11])
@@ -907,6 +910,9 @@ in
                   added = r[1][1].strip().splitlines()[-1]
                   soft(sh(f"cat {added}") == "nixdata", "the added path is not in the host store")
               soft(r[2].get("NIX_REMOTE") == "daemon", f"NIX_REMOTE {r[2].get('NIX_REMOTE')}")
+              # the search path: the store path the link leads to, no private path
+              soft(r[2].get("NIX_PATH") == f"nixpkgs={CFG['hello']}", f"NIX_PATH {r[2].get('NIX_PATH')}")
+              soft(r[13][0] == 0 and CFG["hello"] in r[13][1], f"<nixpkgs> inside: {r[13]}")
               soft(CFG["hello"].split("/")[-1] in r[3], "the whole store is not visible")
               soft(r[4].startswith("ERR"), f"allowNixDaemon without network reached the network: {r[4]}")
 

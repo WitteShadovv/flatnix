@@ -1076,7 +1076,9 @@ The grants:
 With `allowNixDaemon`, `/etc/nix/nix.conf` (a link into `/etc/static` on the
 host) is the host's file and not a link, `nix config show` reports the
 host's experimental features and substituters, and a mode-0600
-`/etc/nix/netrc` and `/etc/static` are invisible.
+`/etc/nix/netrc` and `/etc/static` are invisible. A `NIX_PATH` entry that is a
+link in the home directory arrives as the store path it leads to, one for a
+private file does not arrive.
 
 A read-write bind with `readOnly = [ "hooks" "settings.json" "plugins" ]`: a
 new file reaches the host, the listed paths are `EROFS` and cannot be

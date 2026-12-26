@@ -2295,6 +2295,70 @@ fn nix_daemon_socket_is_the_proxy_s_when_there_is_one() {
     }
 }
 
+/// allowNixDaemon sets NIX_PATH (docs/cli-sandbox.md 5.9), so that
+/// `nix-shell -p` finds nixpkgs: from the host's value without what names a
+/// private path. The user's own `env` and `envPassthrough` win, and a
+/// sandbox without the daemon gets nothing. No value adds a mount.
+#[test]
+fn nix_daemon_sets_the_search_path() {
+    let Some(e) = Env::new("nixpath") else { return };
+    let proj = format!("{}/proj", e.home());
+    std::fs::create_dir_all(&proj).unwrap();
+    let store = e.s.a.clone();
+    symlink(&store, e.p("home/channel")).unwrap();
+    let run = |host: Option<&str>, daemon: bool, f: &dyn Fn(&mut Value)| -> (Value, Vec<String>) {
+        e.cli_profile(|v| {
+            v["cli"]["nixStore"] = json!("all");
+            v["cli"]["nixDaemon"] = json!(daemon);
+            if daemon {
+                v["cli"]["nixDaemonTrust"] = json!("inherit");
+            }
+            f(v);
+        });
+        let prof = e.p("profile.json");
+        let mut c = e.cmd(&["--profile", &prof, "--print-bwrap-args=json"]);
+        if let Some(h) = host {
+            c.env("NIX_PATH", h);
+        }
+        let o = c.current_dir(&proj).output().unwrap();
+        assert!(o.status.success(), "{:?}: {}", host, stderr(&o));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let mounts = v["bwrap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        (v["env"]["NIX_PATH"].clone(), mounts)
+    };
+    let plain = |_: &mut Value| {};
+    let flake = json!("nixpkgs=flake:nixpkgs");
+    assert_eq!(run(Some("nixpkgs=flake:nixpkgs"), true, &plain).0, flake);
+    // a channel's link in the home directory: the store path it leads to
+    let chan = format!("nixpkgs={}", e.p("home/channel"));
+    assert_eq!(run(Some(&chan), true, &plain).0, json!(format!("nixpkgs={}", store)));
+    // private paths and URLs stay out, and mount nothing
+    let private = format!("nixpkgs={}:x=https://example.org/x?key=1", e.p("home/Documents"));
+    let (got, args) = run(Some(&private), true, &plain);
+    assert_eq!(got, flake);
+    assert!(
+        !args
+            .iter()
+            .any(|a| a.contains("Documents") || a.contains("example.org")),
+        "{:?}",
+        args
+    );
+    assert_eq!(run(Some(""), true, &plain).0, json!(""));
+    // the user's choice wins
+    for (value, want) in [(json!("x=/y"), json!("x=/y")), (Value::Null, Value::Null)] {
+        let set = |v: &mut Value| v["permissions"]["environment"] = json!({ "NIX_PATH": value.clone() });
+        assert_eq!(run(Some(&chan), true, &set).0, want);
+    }
+    let pass = |v: &mut Value| v["options"]["extraEnvPassthrough"] = json!(["NIX_PATH"]);
+    assert_eq!(run(Some(&private), true, &pass).0, json!(private));
+    assert_eq!(run(Some(&chan), false, &plain).0, Value::Null);
+}
+
 const FLATPAK_PORTAL: &str = "org.freedesktop.portal.Flatpak";
 
 /// A runtime directory whose `.dbus-proxy/session-bus-proxy-XXXXXX` fits

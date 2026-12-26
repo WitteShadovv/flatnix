@@ -131,7 +131,7 @@ do.
 | `portals` | a session bus filtered to the desktop portals |
 | `binds` | further host paths, such as `{ src = "~/.ssh/known_hosts"; dest = "~/.ssh/known_hosts"; }`. `~` is your home in `src` and the private home in `dest` |
 | `inheritPath` | the programs a `nix shell` or `nix develop` put on `PATH` |
-| `allowNixDaemon` | the Nix daemon, the whole store and the host's Nix configuration, so `nix` inside uses your substituters and experimental features. The tool is an untrusted client even if you are in `trusted-users`. `nixDaemonTrust = "inherit"` keeps your own trust |
+| `allowNixDaemon` | the Nix daemon, the whole store and the host's Nix configuration, so `nix` inside uses your substituters and experimental features. `nix-shell -p` finds nixpkgs as on the host (§5.9). The tool is an untrusted client even if you are in `trusted-users`. `nixDaemonTrust = "inherit"` keeps your own trust |
 | `allowUserNamespaces` | user namespaces, for tools that start their own sandbox (§5.10) |
 | `permissions` | Flatpak finish-args |
 | `landlock` | Landlock IPC scoping for this entry. `null` uses `security.flatnix.landlock` (§5.12) |
@@ -812,7 +812,7 @@ New invariants for cli profiles (profiles with a `cli` object):
 | C2 | No session bus, system bus, a11y bus, Wayland, X11, PulseAudio, PipeWire, document portal, GPU device or host font or icon mount unless the profile grants it (`portals`, `permissions`). |
 | C3 | A private home is mounted only into the sandboxes of its own entry. `~/.var/cli` is hidden (an empty tmpfs) in every other flatnix sandbox, GUI or CLI, that can see the home directory, as `~/.var/app` is. |
 | C4 | Each `projectReadOnly` path is read-only, and so is each `protectHostExecuted` path that exists at launch. If a component on the way is not a directory, the first such component is read-only instead. A missing `projectReadOnly` path is an empty read-only directory, so the tool cannot create it. A missing `protectHostExecuted` path gets no mount. The directories above a protected path are mount points, so they cannot be renamed or replaced. Bind sources are opened below the project root without following a link. A symbolic link on the way is exit 125 for both options. Only listed paths are covered (§4.3). The `readOnly` paths of a read-write `binds` entry get the same treatment below the bind's source, which is opened once and bound by fd (§5.5). A read-write bind or grant that shows the project again gets the project's read-only paths too (§5.5). |
-| C5 | The environment is the host allowlist of architecture.md §6.6 plus the terminal allowlist (§5.6) plus only the names the user lists. No `SSH_AUTH_SOCK`, `DBUS_*`, `DISPLAY`, `WAYLAND_DISPLAY`, `NIX_*` or `PATH` from the host unless granted. |
+| C5 | The environment is the host allowlist of architecture.md §6.6 plus the terminal allowlist (§5.6) plus only the names the user lists. No `SSH_AUTH_SOCK`, `DBUS_*`, `DISPLAY`, `WAYLAND_DISPLAY`, `NIX_*` or `PATH` from the host unless granted. With `allowNixDaemon`, `NIX_PATH` holds only what §5.9 lets through. |
 
 ---------------------------------------------------------------------------
 ## 5. Design
@@ -1398,8 +1398,8 @@ Off by default. When on:
   accepts `connect`, as Wayland and PulseAudio sockets do in Flatpak. By
   default it is the socket of an untrusted proxy (below). With
   `nixDaemonTrust = "inherit"` it is the host daemon's own.
-* `NIX_REMOTE=daemon` is set, the host's Nix configuration is bound
-  (below), and the module adds `config.nix.package` to `extraPackages`.
+* `NIX_REMOTE=daemon` and `NIX_PATH` are set, the host's Nix configuration
+  is bound (below), and the module adds `config.nix.package` to `extraPackages`.
 * `nix develop`, `nix build` and `nix-shell` then work from inside, and
   the devshell's `shellHook` runs inside the sandbox.
 
@@ -1555,6 +1555,47 @@ env.NIX_CONFIG = "netrc-file = <private home>/.config/nix/netrc";
 
 The private home's `~/.config/nix/nix.conf` is the tool's own user
 configuration, as on the host.
+
+#### The search path (`NIX_PATH`)
+
+`nix-shell -p` and `<nixpkgs>` look nixpkgs up in `NIX_PATH`. The launcher
+sets it from the host's value, entry by entry:
+
+| Entry on the host | Inside |
+|---|---|
+| a path that leads into `/nix/store`, such as a channel in your home directory or in `/nix/var/nix/profiles` | the store path it leads to. The sandbox has the store, but not those directories |
+| `flake:NAME`, `flake:NAME/REF`, `channel:NAME` | the same. Nix looks a flake name up in the registry, which comes from the host's `/etc/nix/registry.json` |
+| any other path or URL | left out. It could name a private directory or hold a token, and the sandbox does not have the path |
+
+If no entry for `nixpkgs` is left, `nixpkgs=flake:nixpkgs` is added at the
+end. So on a NixOS system built from a flake and on one with channels, the
+tool gets the host's own nixpkgs, also without `network`. In other cases Nix
+downloads what the registry names. That needs `network` and the experimental
+feature `flakes`.
+
+* If `NIX_PATH` is empty on the host, it is empty inside. The host has no
+  search path then either.
+* If it is unset, a `nix-path` in the host's `/etc/nix` applies inside as it
+  does on the host, and the launcher sets nothing. Without one it uses root's
+  channels and `nixpkgs=flake:nixpkgs`.
+* The launcher does not read `NIX_CONFIG` or your own
+  `~/.config/nix/nix.conf`. Both can hold access tokens. A `nix-path` that you
+  set there does not reach the tool.
+* `NIX_PATH` wins over a `nix-path` in the tool's own `nix.conf` and over
+  channels it added in its private home.
+
+The value never widens the sandbox. It binds nothing and changes no daemon
+setting. The evaluator in the sandbox reads it, and that sees the same files
+as the tool. With `FLATNIX_DEBUG` the launcher names the entries it left out.
+
+To choose the value yourself, set it. `null` leaves it unset:
+
+```nix
+security.flatnix.cli.dev.env.NIX_PATH = "nixpkgs=${pkgs.path}";
+```
+
+`envPassthrough = [ "NIX_PATH" ]` passes the host's value on unchanged, with
+every path and URL in it.
 
 #### Reach of daemon builds
 
@@ -1966,6 +2007,7 @@ units of the package are not exported. The manifest has `"decision":
 | `projectReadOnly` fails closed (a link on the way refuses the launch) and binds from fds | warn and skip, or bind by path | A protection you asked for must not vanish silently. A path string can be swapped between check and bind. |
 | `allowUserNamespaces` as a new seccomp variant | drop seccomp, or allow only in `devel` | It keeps every other Flatpak rule and is explicit and reported. |
 | `allowNixDaemon` forces the whole store | closure plus a live view of new outputs | New build outputs are unknown before the launch. |
+| `NIX_PATH` from the host's value, with links resolved into the store and other paths and URLs left out | the host's value unchanged, or always `nixpkgs=flake:nixpkgs` | The unchanged value names directories the sandbox does not have and can hold a token. The fixed one gives a host with channels another nixpkgs, and fails there without `flakes` or `network`. |
 | `flatnix-shell` is a generated script | a profile index under `/etc` | It holds no host state and works the same with Home Manager. |
 | no project-directory switch in the environment | `FLATNIX_PROJECT` | No environment variable changes the sandbox (interfaces.md §2.1). |
 
@@ -2060,6 +2102,7 @@ the rewritten `TERMINFO_DIRS`.
 | `allowNixDaemon` (alice is in `trusted-users`), trust | `nix store info --json` reports `"trusted": false` (the untrusted proxy), and no trusted-user warning is printed. No proxy process is left after the launch. The module warning is in the evaluation output (eval check). |
 | the same entry, use | `nix path-info` of a store path works. `nix-store --add` of a file succeeds and the path is visible. A trivial derivation whose builder is a store path in the VM builds. The whole store is listed. |
 | the same entry, configuration | `/etc/nix/nix.conf` (a link into `/etc/static` on the host) is the host's file and not a link. `nix config show` reports the host's `experimental-features` and substituters. A `/etc/nix/netrc` of mode 0600 and `/etc/static` are not visible. |
+| the same entry, search path | A `NIX_PATH` with a link in the home directory that leads into the store and an entry for a private file: the first arrives as the store path, and `nix-instantiate --find-file` finds it. The second is absent. |
 | `allowNixDaemon`, `nixDaemonTrust = "inherit"` | `nix store info --json` reports `"trusted": true`, and the launch prints the trusted-user warning |
 | `allowUserNamespaces` | `unshare -U true` works. A nested `bwrap --ro-bind / / --dev /dev true` (bwrap from the closure) succeeds, and so does the same with `--proc /proc` (§3.3). `clone3` is still `ENOSYS`, `setns` still `EPERM`. The outer mounts cannot be made writable from the nested namespace. |
 | `homePerProject` | Two projects get two homes. State written in one is not visible in the other. |

@@ -1199,6 +1199,113 @@ pub fn nix_config_files(dir: &str) -> (Vec<(String, String)>, Vec<String>) {
     (binds, skipped)
 }
 
+/// The entry that `nix_path` falls back to: the flake registry's nixpkgs.
+const NIX_PATH_DEFAULT: &str = "nixpkgs=flake:nixpkgs";
+
+/// Where a Nix without `NIX_PATH` and `nix-path` looks for root's channels.
+const ROOT_CHANNELS: &str = "/nix/var/nix/profiles/per-user/root/channels";
+
+/// The entries of a `NIX_PATH`, split where Nix splits them: a `:` in a URL,
+/// or in `flake:` and `channel:`, does not end one.
+fn split_nix_path(v: &str) -> Vec<&str> {
+    const URLS: [&str; 7] = ["http", "https", "file", "channel", "git", "s3", "ssh"];
+    let mut out = Vec::new();
+    let mut rest = v;
+    while !rest.is_empty() {
+        let mut end = rest.find(':').unwrap_or(rest.len());
+        let value = rest[..end].rfind('=').map_or(0, |i| i + 1);
+        let scheme = &rest[value..end];
+        let after = &rest[end..];
+        if after.len() > 1
+            && (["flake", "channel"].contains(&scheme) || URLS.contains(&scheme) && after.starts_with("://"))
+        {
+            end += 1 + after[1..].find(':').unwrap_or(after.len() - 1);
+        }
+        if end > 0 {
+            out.push(&rest[..end]);
+        }
+        rest = rest.get(end + 1..).unwrap_or("");
+    }
+    out
+}
+
+/// `NIX_PATH` for a sandbox with `nixDaemon` (docs/cli-sandbox.md 5.9), from
+/// the host's value `host`, and the entries of it that were left out. Kept
+/// are the entries that work inside and tell the tool nothing new:
+///
+/// * a path that `realpath` leads into the store, as that store path. The
+///   sandbox has the whole store, but neither the home directory nor the
+///   profiles that hold channels.
+/// * a name in the flake registry (`flake:nixpkgs`) or a channel's name.
+///
+/// Another path or URL is left out: it can name a private directory or hold
+/// a token. If nothing names `nixpkgs` then, the registry's comes last. An
+/// empty value stays empty, as on the host. Without a value Nix looks in
+/// `nix.conf`, which the sandbox has: `conf_sets_it` keeps that, else root's
+/// channels are looked up as Nix does. The value is only a search path of
+/// the evaluator in the sandbox, so it binds and grants nothing.
+pub fn nix_path(
+    host: Option<&str>,
+    conf_sets_it: bool,
+    realpath: &dyn Fn(&str) -> Option<String>,
+) -> (Option<String>, Vec<String>) {
+    let default;
+    let host = match host {
+        Some(v) => v,
+        None if conf_sets_it => return (None, vec![]),
+        None => {
+            default = format!("nixpkgs={0}/nixpkgs:{0}", ROOT_CHANNELS);
+            &default
+        }
+    };
+    if host.is_empty() {
+        return (Some(String::new()), vec![]);
+    }
+    // a name, not a path (`.`, `..`)
+    let word = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+    for e in split_nix_path(host) {
+        let (name, value) = e.split_once('=').map_or(("", e), |(n, v)| (n, v));
+        let inside = if value.starts_with('/') {
+            realpath(value).filter(|r| util::store_root(r).is_some() && !r.contains([':', '=']))
+        } else if let Some(id) = value.strip_prefix("flake:") {
+            let mut parts = id.splitn(2, '/');
+            (parts.next().is_some_and(word) && parts.next().map_or(true, word)).then(|| value.to_string())
+        } else {
+            value
+                .strip_prefix("channel:")
+                .is_some_and(word)
+                .then(|| value.to_string())
+        };
+        match inside {
+            Some(v) if name.is_empty() => kept.push(v),
+            Some(v) => kept.push(format!("{}={}", name, v)),
+            None => dropped.push(e.to_string()),
+        }
+    }
+    if !kept.iter().any(|e| e.starts_with("nixpkgs=")) {
+        kept.push(NIX_PATH_DEFAULT.into());
+    }
+    (Some(kept.join(":")), dropped)
+}
+
+/// Whether one of the host's Nix configuration files `files` sets
+/// `nix-path`.
+pub fn nix_conf_sets_path(files: &[(String, String)]) -> bool {
+    files
+        .iter()
+        .filter_map(|(real, _)| std::fs::read_to_string(real).ok())
+        .any(|t| {
+            t.lines()
+                .filter_map(|l| l.split_once('='))
+                .any(|(k, _)| matches!(k.trim(), "nix-path" | "extra-nix-path"))
+        })
+}
+
 /// The terminal database (docs/cli-sandbox.md 5.6): the `share/terminfo`
 /// directories of the packages that `TERMINFO_DIRS` (typically a profile's
 /// `share/terminfo`, a farm of links into the store) points at. Only those
@@ -2741,6 +2848,93 @@ mod tests {
         }
         assert_eq!(nix_config_files(&format!("{}/missing", d)), (vec![], vec![]));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// NIX_PATH inside: what works there and tells the tool nothing new.
+    #[test]
+    fn nix_path_entries() {
+        const SRC: &str = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos/nixos"; // pragma: allowlist secret
+        const ENV: &str = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-user-environment"; // pragma: allowlist secret
+        let real = |p: &str| -> Option<String> {
+            match p {
+                "/nix/var/nix/profiles/per-user/root/channels/nixos" => Some(SRC.into()),
+                "/nix/var/nix/profiles/per-user/root/channels" | "/home/u/.nix-defexpr/channels" => Some(ENV.into()),
+                "/home/u/nixpkgs" | "/etc/nixos/configuration.nix" => Some(p.into()),
+                _ => p.starts_with("/nix/store/").then(|| p.to_string()),
+            }
+        };
+        let of = |v: Option<&str>| nix_path(v, false, &real);
+        let is = |v: &str, want: &str, left_out: &[&str]| {
+            let (got, dropped) = of(Some(v));
+            assert_eq!(got.as_deref(), Some(want), "{}", v);
+            assert_eq!(dropped, left_out, "{}", v);
+        };
+        // a flake system, and a store path
+        is("nixpkgs=flake:nixpkgs", "nixpkgs=flake:nixpkgs", &[]);
+        is(
+            "nixpkgs=flake:nixpkgs/nixos-25.11",
+            "nixpkgs=flake:nixpkgs/nixos-25.11",
+            &[],
+        );
+        is("nixpkgs=channel:nixos-unstable", "nixpkgs=channel:nixos-unstable", &[]);
+        is(&format!("nixpkgs={}", SRC), &format!("nixpkgs={}", SRC), &[]);
+        // NixOS with channels: the profiles are not in the sandbox, what
+        // they lead to is
+        is(
+            "/home/u/.nix-defexpr/channels:nixpkgs=/nix/var/nix/profiles/per-user/root/channels/nixos:\
+             nixos-config=/etc/nixos/configuration.nix:/nix/var/nix/profiles/per-user/root/channels",
+            &format!("{}:nixpkgs={}:{}", ENV, SRC, ENV),
+            &["nixos-config=/etc/nixos/configuration.nix"],
+        );
+        // a private path, a URL with a token, a flake elsewhere: left out,
+        // and nixpkgs is still found
+        for private in [
+            "nixpkgs=/home/u/nixpkgs",
+            "nixpkgs=/nonexistent",
+            "nixpkgs=./here",
+            "nixpkgs=https://user:token@example.org/x.tar.gz?key=1",
+            "nixpkgs=flake:git+ssh://git@example.org/private",
+            "nixpkgs=flake:/home/u/nixpkgs",
+            "nixpkgs=flake:nixpkgs?dir=x",
+            "nixpkgs=flake:..",
+        ] {
+            let (got, dropped) = of(Some(private));
+            let got = got.unwrap();
+            assert_eq!(got.split(':').next_back(), Some("nixpkgs"), "{}: {}", private, got);
+            for secret in ["/home", "token", "example.org", "nonexistent", "here", "?"] {
+                assert!(!got.contains(secret), "{}: {}", private, got);
+            }
+            assert!(!dropped.is_empty(), "{}", private);
+        }
+        is(
+            "a=https://example.org/a.tar.gz:nixpkgs=flake:nixpkgs",
+            "nixpkgs=flake:nixpkgs",
+            &["a=https://example.org/a.tar.gz"],
+        );
+        // no search path on the host: none inside
+        assert_eq!(of(Some("")), (Some(String::new()), vec![]));
+        // unset: nix.conf decides, else root's channels as Nix finds them
+        assert_eq!(nix_path(None, true, &real), (None, vec![]));
+        assert_eq!(of(None).0.unwrap(), format!("{}:nixpkgs=flake:nixpkgs", ENV));
+        assert_eq!(
+            nix_path(None, false, &|_| None).0.as_deref(),
+            Some("nixpkgs=flake:nixpkgs")
+        );
+    }
+
+    #[test]
+    fn nix_conf_with_a_search_path() {
+        let d = tmp("nixconfpath");
+        let f = |body: &str| {
+            let p = format!("{}/nix.conf", d);
+            std::fs::write(&p, body).unwrap();
+            nix_conf_sets_path(&[(p.clone(), p)])
+        };
+        assert!(f("cores = 0\nnix-path = nixpkgs=/x\n"));
+        assert!(f("extra-nix-path = a=/x\n"));
+        assert!(f("nix-path =\n"));
+        assert!(!f("# nix-path = nixpkgs=/x\ncores = 0\n"));
+        assert!(!nix_conf_sets_path(&[("/nonexistent".into(), "x".into())]));
     }
 
     #[test]

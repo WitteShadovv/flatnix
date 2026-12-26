@@ -3563,6 +3563,31 @@ fn prepare_full(
                     skipped.join(" ")
                 ));
             }
+            // the search path of nix-shell and <nixpkgs>, unless the user
+            // set or unset it (env, envPassthrough)
+            if !bw.env.contains_key("NIX_PATH") && !ctx.env.contains_key("NIX_PATH") {
+                let host = match std::env::var("NIX_PATH") {
+                    Ok(v) => Some(v),
+                    Err(std::env::VarError::NotPresent) => None,
+                    // nothing of it is kept
+                    Err(std::env::VarError::NotUnicode(_)) => Some(":".into()),
+                };
+                let (value, dropped) = cli::nix_path(host.as_deref(), cli::nix_conf_sets_path(&files), &util::realpath);
+                if let Some(v) = value {
+                    bw.set_env("NIX_PATH", &v);
+                }
+                if !dropped.is_empty() {
+                    // by name: a URL can hold a token
+                    let names: Vec<&str> = dropped
+                        .iter()
+                        .map(|e| e.split_once('=').map_or("(no name)", |(n, _)| n))
+                        .collect();
+                    crate::debug(&format!(
+                        "allowNixDaemon: left out of NIX_PATH (not in the store or the flake registry): {}",
+                        names.join(" ")
+                    ));
+                }
+            }
         }
         if !whole_store {
             for d in &c.terminfo {

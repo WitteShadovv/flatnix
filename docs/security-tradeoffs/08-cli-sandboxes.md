@@ -163,7 +163,8 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
 ## 8.2 `allowNixDaemon`
 
 - **What.** Binds a Nix daemon socket, the host's readable Nix configuration
-  and the whole `/nix/store`, and puts Nix on `PATH`.
+  and the whole `/nix/store`, and puts Nix on `PATH`. It sets `NIX_PATH` from
+  the host's value, so that `nix-shell -p` finds nixpkgs.
 
   By default (`nixDaemonTrust = "untrusted"`) the socket belongs to a proxy
   that the launcher starts for each launch. The proxy is `nix daemon
@@ -197,6 +198,12 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     loopback services and abstract sockets and reads their answers in the build
     log.
 
+  `NIX_PATH` tells the tool the names of your search path entries and which
+  store paths and flake names they lead to. Other paths and URLs are left out,
+  because they can name private directories or hold a token. It grants nothing:
+  the tool sees the whole store anyway, and only its own evaluator reads the
+  value.
+
   With `"inherit"`, or when the proxy is unavailable, a trusted user gives the
   tool root-equivalent access.
 
@@ -220,7 +227,9 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     machine fails the build.
   - At launch, a proxy that does not start, or that answers anything other than
     "not trusted", stops the launch.
-- **Default.** Off. When on, `nixDaemonTrust = "untrusted"`.
+- **Default.** Off. When on, `nixDaemonTrust = "untrusted"`, and `NIX_PATH` is
+  the filtered host value with `nixpkgs=flake:nixpkgs` as a last resort. Set
+  `env.NIX_PATH` for another value, or to `null` for none.
   - The module warns for every entry. It also warns for an entry without
     `network` and for a Nix sandbox setting other than `true`. If an entry uses
     `"inherit"`, it warns for a non-root trusted user.
@@ -270,6 +279,10 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     directory, not the host's.
   - The build check in `lib/mkprofile/flatnix_mkprofile/wrapcli.py`:
     `NixDaemonTrust` unit tests, and `lib-tests` with the pinned Nix.
+  - `NIX_PATH`: the unit tests `nix_path_entries` and
+    `nix_conf_with_a_search_path` in `launcher/src/run/cli.rs`,
+    `nix_daemon_sets_the_search_path` in `launcher/tests/run_refusals_cli.rs`,
+    and `vm-cli-grants`, "allowNixDaemon".
   - The warnings in `modules/cli.nix` and `modules/nixos.nix`: `eval-cli`.
   - `vm-cli-grants`, "allowNixDaemon": a trusted user's tool reports `trusted:
     false` in `nix store info`, and the proxy ends with the sandbox.
