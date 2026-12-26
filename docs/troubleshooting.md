@@ -12,7 +12,7 @@ each one.
 - [When an app fails at start](#when-an-app-fails-at-start): the hint
   the launcher prints, the log it keeps and the notices it shows
 - [Warnings when you switch](#warnings-when-you-switch): two packages with
-  one app ID
+  one app ID, an entry for a deferred app
 - [Reading the report](#reading-the-report): every line of the report and
   what to do about it
 - [Debugging commands](#debugging-commands)
@@ -489,6 +489,30 @@ To fix it:
 
 The trade-off is
 [security-tradeoffs.md 4.19](security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id).
+
+### An entry for a deferred app
+
+A launcher of [deferred-apps](https://github.com/WitteShadovv/deferred-apps)
+downloads its app at the first start. The package list has the launcher
+`deferred-<name>` and not the app. Always use the package name of the app in
+`apps.<name>`. An entry named `deferred-<name>` does not reach the app.
+
+In recipe mode (`programs.deferredApps.flatnix.enable = true`) the launcher
+starts the app in its flatnix sandbox. The entry applies and there is no
+warning. Without recipe mode, and for the apps in
+`programs.deferredApps.flatnix.ignore`, the entry has no effect on the app:
+
+```text
+security.flatnix: of the apps of these `apps.<name>` entries, only a launcher
+is installed that fetches the app later and does not use the entry:
+  apps."prismlauncher" (installed: "deferred-prismlauncher")
+```
+
+Turn on recipe mode for the app or install the app itself. If you want to run
+it without flatnix, remove the entry.
+
+flatnix recognises such a launcher by its `passthru.deferred` attribute and
+not by its name.
 
 ## Reading the report
 
