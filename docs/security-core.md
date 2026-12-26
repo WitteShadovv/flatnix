@@ -65,7 +65,7 @@ current numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 32 | about 16,600 |
+| Launcher | 33 | about 16,900 |
 | D-Bus proxy | 3 | about 1,800 |
 | Spawn and shim | 16 | about 4,400 |
 | Seccomp | 3 | about 900 |
@@ -73,7 +73,7 @@ current numbers.
 | Curated data | 6 | about 900 |
 | Module guards | 8 | about 6,300 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 85 | about 43,000 |
+| **Total** | 86 | about 43,300 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -123,6 +123,7 @@ Invariants: I1 to I7 and C1 to C5. Two more apply:
 | `launcher/src/run/host.rs` | which host store paths (drivers, fonts, icon and font farms) are mounted in addition to the closure (I5) |
 | `launcher/src/run/fonts.rs` | which host font directories (the system's at `/run/host/fonts`, the user's Nix profiles' `share/fonts`) are mounted read-only (I5) |
 | `launcher/src/run/etcfiles.rs` | read-only binds below `/etc` in CLI sandboxes: which files, and that only root can change them |
+| `launcher/src/run/mountpoints.rs` | the mount points in the private home and in other writable host directories: which files the launcher creates, and which of them it removes later |
 | `launcher/src/run/storelinks.rs` | read-only binds of host paths whose symbolic links lead into the store |
 | `launcher/src/run/fhs.rs` | the root of a `buildFHSEnv` package, without the host directories its own script would bind |
 | `launcher/src/run/cli.rs` | a CLI sandbox's project root (C1), private home (C3), read-only paths (C4) and user binds |

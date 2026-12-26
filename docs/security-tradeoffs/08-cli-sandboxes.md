@@ -333,6 +333,23 @@ without them and without a message.
 - **Recommended.** Add the bind next to the option that writes the rules
   ([Rules of an administrator](../cli-sandbox.md#rules-of-an-administrator)).
 
+**Mount points of removed binds.** A bind to a path below the private home
+needs an empty file or directory there. The launcher creates it and removes it
+again once no bind needs it.
+- **Risk.** Removing a file in a tool's home could delete something of yours.
+  The launcher therefore removes only an empty file or directory that it
+  created itself and that has not changed since, and only while no other
+  sandbox of the tool runs. Its notes are in
+  `$XDG_STATE_HOME/flatnix/mount-points/`. A program that can write there can
+  at most have empty files and directories in that home removed.
+- **Default.** On, also for an app's `extraBinds` below `~/.var/app/<appId>`.
+  Mount points in the project or in a directory bound read-write stay.
+- **How to change it.** There is no option. To keep an empty file, create it
+  yourself before you add the bind.
+- **Recommended.** Nothing to do. Empty files that versions up to 0.3.7 left
+  behind stay ([cli-sandbox.md
+  §9.4](../cli-sandbox.md#94-mount-points-on-the-host) shows how to find them).
+
 These binds are refused:
 - The runtime directory, a path in it or a directory above it (`/run`,
   `/run/user`).
@@ -380,6 +397,9 @@ report](../cli-sandbox.md#report).
   `a_bind_below_etc_shows_what_its_links_lead_to` in `refusal_tests.rs`,
   `cli_binds_below_etc_refused` in `launcher/tests/run_refusals_cli.rs`, and
   `vm-cli-grants`, subtest "binds: an administrator's rules below /etc".
+- Mount points: the tests in `launcher/src/run/mountpoints.rs` and
+  `the_file_below_a_bind_goes_with_it` in
+  `launcher/tests/run_refusals_cli.rs`.
 - For `network` without Landlock, the checks in 1.2.
 
 ## 8.4 An unsandboxed copy earlier on `PATH`

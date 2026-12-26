@@ -272,6 +272,10 @@ Elsewhere:
 - `$XDG_RUNTIME_DIR/.flatnix/x11tcp/`, which records the warnings about X
   servers on TCP that CLI sandboxes showed in this session
 
+`$XDG_STATE_HOME/flatnix/mount-points/<appId>` (0600) records the empty mount
+points the launcher created in the app's own directory, so that a later launch
+can remove them ([cli-sandbox.md §9.4](cli-sandbox.md#94-mount-points-on-the-host)).
+
 `flatnix cves`, when turned on and run, has vulnix keep its cache in
 `realpath($XDG_RUNTIME_DIR)/.flatnix/vulnix/` (0700, docs/cves.md).
 

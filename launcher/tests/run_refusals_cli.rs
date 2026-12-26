@@ -2258,6 +2258,53 @@ fn cli_binds_below_etc_refused() {
     }
 }
 
+/// The file that a bind needs in the private home or in ~/.var/app/<appId>
+/// is an ordinary one, and it goes when the bind does (docs/cli-sandbox.md
+/// 9.4). bwrap's own has mode 0444, so the tool could not write it later.
+#[test]
+fn the_file_below_a_bind_goes_with_it() {
+    let Some(e) = Env::new("mountpoint") else { return };
+    let proj = e.p("home/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    e.put("home/settings.json", "{}");
+    let stub = e.p("bwrap");
+    std::fs::write(&stub, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = || {
+        let prof = e.p("profile.json");
+        let o = e.cmd(&["--profile", &prof]).current_dir(&proj).output().unwrap();
+        assert!(o.status.success(), "{}", stderr(&o));
+    };
+    let cli = |binds: Value| {
+        e.cli_profile(|v| {
+            v["cli"]["binds"] = binds;
+            v["tools"]["bwrap"] = json!(stub);
+        });
+        start();
+    };
+    let app = |binds: Value| {
+        e.profile(|v| {
+            v["permissions"]["extraBinds"] = binds;
+            v["tools"]["bwrap"] = json!(stub);
+        });
+        start();
+    };
+    let name = serde_json::from_str::<Value>(CLI_EXAMPLE).unwrap()["cli"]["name"].clone();
+    let in_cli = e.p(&format!("home/.var/cli/{}/.tool.json", name.as_str().unwrap()));
+    cli(json!([{ "src": "~/settings.json", "dest": "~/.tool.json", "mode": "rw" }]));
+    let mode = |p: &str| std::fs::metadata(p).map(|m| m.permissions().mode() & 0o7777).ok();
+    assert_eq!(mode(&in_cli), Some(0o600), "{}", in_cli);
+    cli(json!([]));
+    assert!(std::fs::symlink_metadata(&in_cli).is_err(), "{} is still there", in_cli);
+
+    let in_app = e.p(&format!("home/.var/app/{}/config/tool.json", APP));
+    let dest = format!("~/.var/app/{}/config/tool.json", APP);
+    app(json!([{ "src": e.p("home/settings.json"), "dest": dest, "mode": "ro" }]));
+    assert_eq!(mode(&in_app), Some(0o600), "{}", in_app);
+    app(json!([]));
+    assert!(std::fs::symlink_metadata(&in_app).is_err(), "{} is still there", in_app);
+}
+
 /// allowNixDaemon (docs/cli-sandbox.md 5.9): with the untrusted proxy in
 /// the profile the sandbox's daemon socket directory is the proxy's (in
 /// the instance's private directory), never the host's; without it, the

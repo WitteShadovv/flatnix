@@ -878,8 +878,9 @@ The Flatpak identity stays (`/.flatpak-info`, `container=flatpak`,
   The tool behaves as in a fresh home. `HOST_XDG_*_HOME` are not set.
 * The real `$HOME` is the usual empty tmpfs (architecture.md §6.3). The
   private home, the project and the read-only project paths are mounted at
-  their real paths on top of it. bwrap creates mount points only in that
-  tmpfs, never inside the private home or the real home on disk.
+  their real paths on top of it. Their mount points are in that tmpfs. A bind
+  to a path below the private home needs a file or directory there on the host
+  (§9.4).
 * `~/.var/app` is not created and `/var/{cache,data,config,tmp}` are not
   bound. They are Flatpak app conventions.
 * With `homePerProject = true` the home is
@@ -2355,6 +2356,35 @@ remove it when the sandbox exits. On Linux, removing a directory that is a
 mount point in another mount namespace detaches that mount there. The
 cleanup would lift the mask of another sandbox still running on the same
 project. The check at exit (§5.4) does not report these directories.
+
+A bind to a path below the private home needs a mount point there too. If it
+is missing, the launcher creates it: an empty file with mode 0600 or an empty
+directory. You can add a file bind, remove it later and the tool can write its
+own file at that path. The same holds for an app's `extraBinds` below
+`~/.var/app/<appId>`.
+
+The launcher notes what it created in `$XDG_STATE_HOME/flatnix/mount-points/`
+(by default `~/.local/state`). The first launch that no longer needs a mount
+point removes it if all of this is true:
+- It is the file or directory that the launcher created, unchanged since then.
+  The inode and its change time tell.
+- It is empty.
+- No other sandbox of the same tool or app runs.
+
+Everything else stays. That includes files that were there before the bind and
+mount points in the project or in a host directory you bound read-write, where
+the launcher creates a missing file with mode 0600 as well.
+
+Versions up to 0.3.7 left this file to bwrap, which gives it mode 0444, so the
+tool could not write it after the bind was gone. flatnix cannot tell for certain
+who made such a file, so it does not remove it. If the bind is still
+configured, the next launch gives the file mode 0600. To find the others:
+
+```sh
+find ~/.var/cli ~/.var/app -type f -empty -perm 0444
+```
+
+Stop the tool before you delete one of them.
 
 ### 9.5 Protection is per sandbox
 

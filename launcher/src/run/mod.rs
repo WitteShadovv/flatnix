@@ -29,6 +29,7 @@ pub mod landlock;
 pub mod linktrust;
 pub mod messages;
 pub mod monitor;
+pub mod mountpoints;
 pub mod netns;
 pub mod nixdaemon;
 pub mod notice;
@@ -3817,6 +3818,21 @@ fn prepare_full(
         first_start,
         wayland_context_failure,
     };
+    // [+] the mount points on the host, once this instance is visible to
+    // the app's other launches (mountpoints.rs)
+    let state = state_home(&h);
+    let others_run = || {
+        instance::running_app_instances(&base, &app_id)
+            .iter()
+            .any(|(id, _)| *id != instance_id)
+    };
+    let own = mountpoints::Own {
+        dir: &app_id_dir,
+        state_home: &state,
+        app_id: &app_id,
+        others_run: &others_run,
+    };
+    mountpoints::prepare(&bw.mounts(), (!ephemeral).then_some(&own), &h.real_rt);
     let fin = bw.finish(&bwrap_path, files)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
