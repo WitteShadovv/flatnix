@@ -105,7 +105,7 @@ fields of each entry.
 - **What.** flatnix applies Flathub's grants as Flatpak does, including
   `filesystems=home`, `host`, `host-os` and `host-root`, and grants of the
   whole `xdg-config` (`~/.config`), `xdg-data` (`~/.local/share`) or
-  `~/.local`. In the database snapshot 1098 apps (about a quarter) have one of
+  `~/.local`. In the database snapshot about 1,100 apps (a quarter) have one of
   these. Two opt-in options help you find and stop them: `warnBroadGrants` (an
   evaluation warning) and `broadGrantsCheck` (a build-time check).
   `apps.<name>.acknowledgedBroadGrants` accepts a grant you reviewed.
@@ -326,7 +326,7 @@ fields of each entry.
 - **Default.** Dropped. The wrapper's manifest
   (`nix-support/flatnix-manifest.json`) lists them as `escapeGrantsDropped`,
   and the report marks the app `CHECK`. The tray names kept are listed as
-  `escapeTrayNamesKept`, with their own `CHECK`, and in the profile as `kept`
+  `escapeTrayNamesKept`, with a `NOTE`, and in the profile as `kept`
   of the wildcard's `match.dropped` entry.
 - **Who is affected.** The report of your configuration lists the apps it
   affects. [architecture.md
@@ -617,7 +617,7 @@ fields of each entry.
   runtimeOverrides is on: ...`. The report shows the build-time permissions,
   and `flatnix info <appId> --show-permissions` shows what a launch gets.
 
-  Below the NOTE, a `CHECK` lists the wrapped apps that can plant a file,
+  Below it, a second `NOTE` lists the wrapped apps that can plant a file,
   because their read-write grants reach `~/.local/share/flatnix/overrides`:
   - `home`, `host`, `host-root`, `~/.local`, `xdg-data`, `~/.local/share`,
     `xdg-data/flatnix` or its `overrides`
@@ -628,19 +628,20 @@ fields of each entry.
 
   `report.json` has `runtimeOverrides` at the top level and `overrideDirGrants`
   per group. An `xdg-data` grant is listed even though it reaches the directory
-  only while `$XDG_DATA_HOME` is `~/.local/share`. The `CHECK` can't see a home
-  directory outside these places, or a symlink that leads into the directory.
+  only while `$XDG_DATA_HOME` is `~/.local/share`. The second `NOTE` can't see a
+  home directory outside these places, or a symlink that leads into the
+  directory.
 
-  The `CHECK` covers sandboxed GUI apps. A CLI sandbox (`security.flatnix.cli`)
+  It covers sandboxed GUI apps. A CLI sandbox (`security.flatnix.cli`)
   can plant a file too. It needs a read-write `binds` entry of one of these
   directories, or one of them as its project. The report's CLI section lists
   each `bind ... rw`.
 - **Who is affected.** Only users who turn it on.
 - **How to decide.** Turn it on only if no sandboxed app you distrust has
-  read-write `home` or `xdg-data`. With it on, the report's `CHECK` lists those
-  apps.
+  read-write `home` or `xdg-data`. With it on, the report's second `NOTE` lists
+  those apps.
 - **Recommended.** Leave it off. If you turn it on:
-  - Narrow every app the `CHECK` lists that you do not trust. Use
+  - Narrow every app the second `NOTE` lists that you do not trust. Use
     `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=home:ro"
     ]`, plus `--nofilesystem=host-root` for an app with `host-root`, or a
     narrower grant.
@@ -652,8 +653,7 @@ fields of each entry.
     "runtime overrides: a home app cannot see or write the directory"). The
     second also tries to rename each parent and to write through a writable
     `/run/host/root`.
-  - `report-runtime-overrides`: the NOTE and the `CHECK` with it on, neither
-    with it off.
+  - `report-runtime-overrides`: both `NOTE`s with it on, neither with it off.
   - `lib/tests/test_mkprofile.py`: `RuntimeOverridePlanters`.
   - `launcher/src/run/exports.rs`: `hidden_dirs_pin_their_writable_parents` and
     `hidden_dirs_stay_hidden_below_host_root`.
@@ -800,10 +800,10 @@ fields of each entry.
 - **Default.** On, for every app and whoever wrote the grant (Flathub,
   `apps.<name>.permissions`, override files), whichever process owns the name
   at run time.
-- **Who is affected.** In the database 494 apps have a grant that is narrowed,
-  mostly `org.freedesktop.Notifications` (392) and
-  `org.freedesktop.ScreenSaver` (115), then `org.gnome.Mutter.IdleMonitor`
-  (30), `com.canonical.Unity` (17) and `org.cinnamon.ScreenSaver` (8).
+- **Who is affected.** In the database about 560 apps have a grant that is
+  narrowed. The most common are `org.freedesktop.Notifications` (about 390),
+  `org.freedesktop.ScreenSaver` (about 115), `org.freedesktop.FileManager1`
+  (about 95) and `org.gnome.Mutter.IdleMonitor` (about 30).
   - Notifications, idle inhibition, idle time, global shortcuts and the other
     services keep working, because their clients call the service's own
     objects. An app that used another interface of the shell through such a

@@ -473,8 +473,8 @@ fields of each entry.
   flake. A desktop entry, metainfo ID, program name or homepage that matches a
   Flathub app would otherwise give it that app's grants. A grant such as `home`
   allows writing shell start-up files or autostart entries, and so running code
-  on the host. The host-escape filter of 4.3 covers only bus names. Installed
-  apps keep the matching because your configuration chose the package.
+  on the host. The host-escape filter of 4.3 does not drop such a broad grant.
+  Installed apps keep the matching because your configuration chose the package.
 - **Risk.** `flatnix run` does not sandbox the evaluation. Evaluating the flake
   runs its Nix code in the evaluator with your user's rights, as `nix run`
   does.

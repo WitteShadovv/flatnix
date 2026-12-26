@@ -13,7 +13,7 @@ justfile                          development tasks (CONTRIBUTING.md)
 LICENSE                           GPL-3.0 full text (flatnix is GPL-3.0-or-later)
 launcher/                         Cargo package, crate "flatnix"
   Cargo.toml  Cargo.lock          (Cargo.lock committed; package.nix uses cargoLock.lockFile)
-  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatpak-shim, bin/flatnix, bin/flatnix-profile-tool
+  package.nix                     { lib, rustPlatform, withProbeHook ? false } -> bin/flatnix-run, bin/flatnix-spawn, bin/flatpak-shim, bin/flatnix, bin/flatnix-permissions-diff, bin/flatnix-profile-tool
   profile.schema.json             normative profile schema
   src/lib.rs  src/dbus.rs  src/keyfile.rs  src/profile.rs  src/util.rs
   src/context/                    port of flatpak-context.c: parse, merge, evaluate, serialise; finish-args parser
@@ -247,6 +247,7 @@ Under `realpath($XDG_RUNTIME_DIR)/.flatpak/`:
 - `<id>-private/run-environ`
 - `<id>-private/app-data/` in an ephemeral run, in place of
   `~/.var/app/<appId>` (removed at exit or by the instance GC)
+- `<id>-private/ldso-<n>/`, the private loader cache of a Spawn relaunch
 - `<appId>/{.ref,tmp/,xdg-run/,dev-shm/}`
 - `wl/wayland-XXXXXX`
 
@@ -263,9 +264,19 @@ Elsewhere:
   (not in an ephemeral run)
 - the host-closure cache `$XDG_RUNTIME_DIR/.flatnix/cache/v2/{closures,farms}/*`
   (architecture.md §6.4), with directories 0700 and files 0600
+- the record of an app's last failed start,
+  `$XDG_RUNTIME_DIR/.flatnix/last-failure/<appId>.log` (0600)
+- `$XDG_RUNTIME_DIR/.flatnix/notices/`, which records when a notice was last
+  shown
+- `$XDG_RUNTIME_DIR/.flatnix/x11tcp/`, which records the warnings about X
+  servers on TCP that CLI sandboxes showed in this session
 
 `flatnix cves`, when turned on and run, has vulnix keep its cache in
 `realpath($XDG_RUNTIME_DIR)/.flatnix/vulnix/` (0700, docs/cves.md).
+
+A CLI sandbox has its private home in `~/.var/cli/<name>`, or below
+`~/.var/cli/<name>/by-project/` with one home per project. The launcher also
+creates the directories of grants and binds with `:create`.
 
 The launcher creates nothing else. It never writes inside
 `~/.local/share/flatpak` or any Flatpak installation, and it never writes
@@ -360,8 +371,8 @@ zypak and FHS mode add.
       "declaredIdsNotOwned": [],       // the package's other IDs that the profile does not let it own
                                        // (report CHECK with the --own-name grant, architecture.md 5.2)
       // "trayNameNotGranted": "<name>", the tray name a Chromium 150-152 host asks for and the profile
-                                       // refuses (report CHECK, troubleshooting.md); present only when
-                                       // the CHECK applies, absent otherwise
+                                       // refuses (report NOTE, troubleshooting.md); present only when
+                                       // the NOTE applies, absent otherwise
       "dependencyServices": [],        // session D-Bus services of directly linked packages that the profile
                                        // hides: [{ name, package }] (report CHECK, troubleshooting.md); needs
                                        // the reference graph, so the classification without one lists none
@@ -389,7 +400,8 @@ zypak and FHS mode add.
                                        // name is recorded as ""; null: not set
       "multiarch": null,               // multiarch seccomp filter on: {"from": [layers that granted it]}, e.g.
                                        // ["flathub:com.valvesoftware.Steam", "nix-fhs:multiarch"]; no socket-family
-                                       // filtering (report CHECK, docs/security-tradeoffs.md 1.3); null: off
+                                       // filtering (report NOTE, or CHECK when a nix- layer granted it,
+                                       // docs/security-tradeoffs.md 1.3); null: off
       "userHomeGrants": [],            // writable home grants the configuration added: [{ grant, option }]
       "runtimeDirGrants": [],          // runtime-directory grants the configuration added, host and host-root
                                        // included: [{ grant, option }]. `option` names where the grant came
@@ -397,7 +409,7 @@ zypak and FHS mode add.
                                        // modules), "overrides.<key>.<sub>" or "flatnix.lib.wrapPackage argument
                                        // <sub>" (library callers), "apps.<key>.<sub>" without an origin
       "overrideDirGrants": [],         // read-write grants and extraBinds that reach ~/.local/share/flatnix/overrides
-                                       // (report CHECK with runtimeOverrides on, security-tradeoffs.md 4.7)
+                                       // (report NOTE with runtimeOverrides on, security-tradeoffs.md 4.7)
       "innerSandboxDisabled": [],      // how the profile turns Chromium's own sandbox off: "ELECTRON_DISABLE_SANDBOX=1", "--no-sandbox" (architecture.md 8.3)
       "hostTheming": true,             // options.hostTheming of the profile (null for passthrough groups)
       "layers": ["flathub:org.gnome.TextEditor"],  // match.layers of the profile
@@ -437,7 +449,7 @@ zypak and FHS mode add.
                                        //  "program": "xterm-412/bin/.xterm-wrapped", "symbol": "XtOpenApplication", "setting": null}
         },
         "userGranted": false,          // the rewritten or denied X11 came from apps.<name>.permissions
-        "network": false,              // shared=network unconditionally; with landlock = off the report marks it (CHECK)
+        "network": false,              // shared=network unconditionally; with landlock = off the report marks it (NOTE)
         "withNetwork": false,          // X11 kept together with shared=network (signal scope only)
         "withheldWithNetwork": false,  // X11 withheld from an app with shared=network
         "tcpWithHome": false           // ... that can also read the X cookie (home/host): a TCP X server stays usable
@@ -509,6 +521,9 @@ zypak and FHS mode add.
     , strictness ? null           # "flathub" | "narrowed" for this app (security-tradeoffs.md 4.14); opt-in only
     , ephemeral ? false           # profile options.ephemeral (configuration.md, "Ephemeral runs"); opt-in only
     , limits ? { }                # { memoryMax; cpuQuota; ioWeight; tasksMax; } -> options.limits (5.2)
+    , network ? null              # "host" | "no-loopback" | "no-lan" (5.2)
+    , audio ? null                # "full" | "playback-only" (5.2)
+    , notifyBlocked ? null        # null: options.notifyBlocked (5.2)
     , policy ? "strict"           # "strict" | "unsandboxed": for unmatched apps
     , desktopComponents ? "sandboxed"  # or "unsandboxed" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
@@ -517,7 +532,7 @@ zypak and FHS mode add.
     , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true;
                                   #   documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true;
                                   #   x11 ? "wayland-preferred"; landlock ? "auto"; ioUring ? "allow"; extraEnvPassthrough ? [ ];
-                                  #   dynamicLauncher ? false; spawn ? null; dconf ? false; }
+                                  #   dynamicLauncher ? false; spawn ? null; dconf ? false; notifyBlocked ? false; }
     , hostClosures ? { index = [ "/etc/flatnix/host.json" ]; fallback = "nix-store"; }
     , tools ? { }                 # { nixStore ? "${pkgs.nix}/bin/nix-store"; gpgconf ? "${pkgs.gnupg}/bin/gpgconf"; bwrap ? ...; xdgDbusProxy ? ...; }
     , chromiumSandboxDefaults ? { }  # { browsers ? "unsandboxed-app"; electron ? "disabled"; } (6.5)
@@ -631,7 +646,8 @@ reads:
     permissionOrigins = true;            # only when on: match.layerGrants (security-tradeoffs.md 4.15)
     overrides = { "<pname or appId>" = { appId; enable; permissions; replacePermissions; extraBinds; environment; envPassthrough;
                                          spawn; chromiumSandbox; hostTheming; x11; landlock; ioUring; dynamicLauncher; allowUserNamespaces;
-                                         acknowledgedBroadGrants; strictness; ephemeral; limits; /* these only when set */ }; };
+                                         acknowledgedBroadGrants; strictness; ephemeral; limits; network; audio;
+                                         notifyBlocked; /* these only when set */ }; };
     # local-only packages and user launchers: the other packages' `apps.<pname>` entries,
     # for the targets of launcher entries (architecture.md 5.1.2); { } otherwise
     launcherOverrides = { "<pname>" = { ... }; };
@@ -641,7 +657,7 @@ reads:
     # null, or for a buildFHSEnv package (architecture.md 5.10):
     fhsEnv = { disabled = false; rootfs = "${package.fhsenv}"; init = "<eval-time init script>";
                launchers = "<fhs-launchers derivation: bin/<name> per launcher, launchers.json>";
-               multiArch; extraBwrapArgs = [ ... ]; extraPreBwrapCmds = "..."; privateTmp;
+               multiArch; extraBwrapArgs = [ ... ]; extraPreBwrapCmds = "...";
                triplet = "x86_64-linux-gnu"; };   # or { disabled = true; }
     extraPath = [ "${flatpak-xdg-utils}/bin" "${coreutils}/bin" "${bash}/bin" ];
     closureRoots = [ bash coreutils flatpak-xdg-utils ];
@@ -739,6 +755,7 @@ options for Spawn and Chromium sandboxing.
 | `permissionChanges.baselineCheck` | enum `"warn"` `"error"` | `"warn"` | a difference from the baseline is a warning or a failed assertion |
 | `extraPackagesToWrap` | listOf package | `[ ]` | force-wrap these and add them to `environment.systemPackages` (NixOS) or `home.packages` (Home Manager). Ignores no-gui, system-component and built-in excludes, but respects `exclude` |
 | `fhs.enable` | bool | `true` | FHS mode for `buildFHSEnv` packages (architecture.md 5.10). `false` passes them through (reason `fhs-disabled`). NixOS warns when a wrapped multi-arch FHS package is installed without `hardware.graphics.enable32Bit` |
+| `fhs.x11` | enum `"policy"` `"declared"` | `"policy"` | X11 for FHS-mode apps that declare both Wayland and X11. With `"declared"` they keep their X11 under `wayland-preferred` (security-tradeoffs.md 2.4) |
 | `wrapServicePackages` | bool | `true` | NixOS only: also `apply` on `services.dbus.packages` (architecture.md §8.1) |
 | `wrapSystemdPackages` | bool | `true` | NixOS only: also `apply` on `systemd.packages` (user units of GUI apps run sandboxed) |
 | `extraHostClosureRoots` | listOf package | `[ ]` | NixOS only: extra roots precomputed into `/etc/flatnix/host.json` |
@@ -750,6 +767,8 @@ options for Spawn and Chromium sandboxing.
 | `wrapPackage` | function, read-only | the configured wrap function | for packages installed through other options, such as `services.foo.package = config.security.flatnix.wrapPackage pkgs.foo;` |
 | `documentPortal` | bool | `true` | profile option: document portal mount and file forwarding |
 | `a11yBus` | bool | `true` | profile option: proxy the accessibility bus (`false` = Flatpak's `no-a11y-bus`) |
+| `notifyBlocked` | bool | `false` | profile `options.notifyBlocked`: a desktop notification for a refused D-Bus name ([configuration.md](configuration.md#notifications-for-refused-d-bus-names)) |
+| `audio.playbackOnlyServer.enable` | bool | `true` when an app has `audio = "playback-only"` | NixOS only: the playback-only PulseAudio server ([configuration.md](configuration.md#audio-playback-only)) |
 | `cves.enable` | bool | `false` | put vulnix into the `flatnix` command's configuration, which turns on `flatnix cves` (docs/cves.md). Its cache is `$XDG_RUNTIME_DIR/.flatnix/vulnix`. Home Manager inside NixOS follows the NixOS setting |
 | `cves.package` | package | `pkgs.vulnix` | the vulnix `flatnix cves` runs |
 | `runtimeOverrides` | bool | `false` | profile option: merge `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides` at launch ([roadmap-v2.md section 5](roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)) |
@@ -790,6 +809,9 @@ A wrapped multi-arch FHS package installed without
 | `acknowledgedBroadGrants` | listOf (enum of the broad filesystems, each also with `:ro`) | `[ ]` | broad Flathub filesystem grants accepted under `broadGrantsCheck = "error"`. `"home"` covers `home` in any mode, `"home:ro"` only the read-only grant. The entries of every key that matches the app add up. `warnBroadGrants` leaves them out too |
 | `ephemeral` | bool | `false` | profile `options.ephemeral`: every instance gets a fresh `~/.var/app/<appId>` in its private instance directory, deleted at exit ([configuration.md, "Ephemeral runs"](configuration.md#ephemeral-runs)). It is on when any entry of the app sets it |
 | `limits` | submodule: `memoryMax` (positive int or str `"<n>[KMGT]"`), `cpuQuota` (positive int, percent of one CPU), `ioWeight` (1-10000) and `tasksMax` (positive int), each `null` by default | `{ }` | profile `options.limits` (memoryMax in bytes): properties of the app's systemd scope. The app ID entry's fields apply first, then the pname entry's, and the later one wins. It is a build error with `systemdScope = false` ([configuration.md, "Resource limits"](configuration.md#resource-limits)) |
+| `network` | nullOr (enum `"host"` `"no-loopback"` `"no-lan"`) | `null` | profile `options.network`: a private network namespace through pasta ([configuration.md](configuration.md#network-control)) |
+| `audio` | nullOr (enum `"full"` `"playback-only"`) | `null` | profile `options.audio`: with `"playback-only"` the app can play sound but not record ([configuration.md](configuration.md#audio-playback-only)) |
+| `notifyBlocked` | nullOr bool | `null` | this app's `options.notifyBlocked` (`null`: the global `notifyBlocked`) |
 | `spawn`, `chromiumSandbox` | | | §6.5 |
 
 ### 5.3 Accepted finish-args (for `permissions`)
@@ -899,8 +921,8 @@ Top-level keys of `report.json`:
 | `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the Spawn and database lines, then a `NOTE` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
 | `packages` | one entry per candidate package, with its decision, reason and groups. A package whose build fails has `decision: "error"`, the error as `reason` and no groups. When `broadGrantsCheck` stops it, it keeps its groups and stays in the lists below, and `classified` holds the decision without the check (`"wrapped"`) | one block per package, in the sections above |
 | `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `CHECK: not meaningfully sandboxed`. This uses the group's `hostGrants`, which also has those from other layers. Writable whole-home grants are `NOTE: write access to your home`, the others `NOTE`. The list is repeated at the end |
-| `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a `CHECK` section at the end |
-| `runtimeDirGrants` | `[{ package, pname, appId, grants }]`: runtime-directory grants the configuration added | a `CHECK` section at the end |
+| `userHomeGrants` | `[{ package, pname, appId, grants }]`: writable home grants the configuration added | a section at the end, with a `NOTE` |
+| `runtimeDirGrants` | `[{ package, pname, appId, grants }]`: runtime-directory grants the configuration added | a section at the end, with a `NOTE` |
 | `sharedAppIds` | `{ <appId>: [ package, ... ] }`: app IDs that sandboxed groups of more than one package use without a Flathub match | section `CHECK: one app ID for several packages` |
 | `unsandboxedComponents` | `[{ package, owner, evidence, desktopFiles? }]`: what stays unsandboxed because of a package-level signal (only with `desktopComponents = "unsandboxed"`). `desktopFiles` is for a component started by launcher entries of another package | section `CHECK: Unsandboxed: desktop components` |
 | `sandboxedComponents` | `[{ package, owner, pname, evidence }]`: detected desktop components that are sandboxed (`desktopComponents = "sandboxed"`, the default). `pname` is the name for `exclude` that exempts one. `flatnix doctor` reads it | section `CHECK: Sandboxed: desktop components`, one line per component ending in `exempt: exclude = [ "<pname>" ]` |

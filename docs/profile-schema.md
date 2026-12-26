@@ -159,7 +159,7 @@ launcher contains a port of it and must not reinterpret them.
   `xdg-run/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix,flatpak-info}...`.
   The schema enforces this. At launch, after realpath, the launcher also
   refuses any export that resolves under
-  `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy}`.
+  `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix}`.
 - `environment`: the builder drops values from the Flathub layer that point
   at `/app`, `/usr`, `/lib*`, `/bin`, `/sbin` or `/run/host/` (recorded in
   `match.dropped`). Values from overrides are kept as given.
@@ -358,9 +358,10 @@ Routing rules and an nf_tables filter refuse the host's own addresses. With
 destinations and the host's networks. Without nf_tables in the kernel the
 app does not start.
 
-Spawn sub-sandboxes get no network. The option needs `tools.pasta` and is
-refused in cli profiles
-([configuration.md, "Network control"](configuration.md#network-control)).
+Spawn sub-sandboxes get no network. The option needs `tools.pasta`
+([configuration.md, "Network control"](configuration.md#network-control)). In
+a cli profile it comes from `cli.<name>.networkMode`.
+
 ### Host theming
 
 `hostTheming` shows these host files to the app, read-only:
