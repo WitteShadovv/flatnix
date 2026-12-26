@@ -1608,7 +1608,9 @@ symlink is replaced by the file).
   rewrote stay, the unit directories, and icons, metainfo and man pages
   as they are. Every other file of the group there is removed (thumbnailers,
   toolkit settings, default-handler lists, portal preferences, GSettings
-  schemas, translations and so on). A final fail-closed sweep over small
+  schemas, translations and so on). A relative link that stays and leads to a
+  removed file gets the original file as its target, if that file is plain
+  data (`reconnect_links`). A final fail-closed sweep over small
   text files in `share/`, `etc/` and `lib/**/native-messaging-hosts`
   removes anything with an `Exec*=`/`TryExec=` line that names a
   sandboxed group's store path, and every file of a sandboxed group in

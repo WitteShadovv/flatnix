@@ -1024,6 +1024,31 @@ def is_executable_file(path):
     return stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111)
 
 
+# How icons, AppStream metadata and man pages begin, plain or compressed.
+MARKUP_RE = re.compile(rb"\x89PNG|<|/\* XPM|\x1f\x8b|[.'](\\\"|[A-Za-z]{2}\b)")
+
+
+def is_plain_data(path):
+    """True for a file that nothing can start or load as code. Not data are
+    programs, libraries and whatever begins with a group or a JSON object:
+    desktop entries, D-Bus services, units, browser hosts, icon themes. Some
+    packages mark every file as executable, so an icon may be."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(SWEEP_MAX).removeprefix(b"\xef\xbb\xbf")
+    except OSError:
+        return False
+    if head.startswith((b"\x7fELF", b"#!")):
+        return False
+    lines = (line.strip() for line in head.split(b"\n"))
+    first = next((x for x in lines if x and x[:1] not in b"#;"), b"[")
+    if first[:1] in b"[{":
+        return False
+    if MARKUP_RE.match(first):
+        return True
+    return not (is_executable_file(path) or SWEEP_EXEC_RE.search(head.decode("utf-8", "replace")))
+
+
 # Another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): the program
 # a desktop entry starts is bwrap itself, or a script that names a store
 # path's bin/bwrap, directly or in a small text file it names (the JSON or
@@ -6882,6 +6907,8 @@ def write_outputs(plan):
             m.write(rel, content, mode)
     if plan.decision == "wrapped":
         remove_unlaunched_units(plan, mirrors)
+        for o, m in mirrors.items():
+            reconnect_links(plan, o, m)
     if plan.decision == "wrapped" and plan.primary in mirrors:
         m = mirrors[plan.primary]
         for g in plan.groups:
@@ -6891,6 +6918,57 @@ def write_outputs(plan):
             m.write(g.profile_rel, to_json(g.profile), 0o444)
         m.write(MANIFEST_REL, to_json(plan.manifest()), 0o444)
     return plan
+
+
+def reconnect_links(plan, o, m):
+    """Mirror copies a relative link as it is, so it leads to the wrapper's
+    own files. Where the wrapper leaves out what it leads to (an icon in
+    share/<app>), the link gets the original file as its target, if that is
+    plain data. A linked directory becomes one with such links."""
+    base = plan.orig[o]
+    lost = []
+    for d, names, others in os.walk(m.dst):
+        for p in (os.path.join(d, n) for n in names + others):
+            if os.path.islink(p) and not (os.readlink(p).startswith("/") or os.path.exists(p)):
+                lost.append(os.path.relpath(p, m.dst))
+    gone = [os.path.normpath(r) for r in plan.removes.get(o, []) + plan.tree_removes.get(o, [])]
+    # systemd and udev start programs from here, and check_units is done
+    gone += ["lib/systemd", "lib/udev", *UNIT_DIRS]
+
+    def original(rel):
+        """The file that link `rel` leads to, or None if it stays out."""
+        real, off = _follow(base, rel, [0])
+        images_only = export_rule(rel) == ("share/icons", "images")
+        if (
+            off
+            or any(rel == r or rel.startswith(r + "/") for r in gone)
+            or (images_only and not rel.lower().endswith(ICON_IMAGE_SUFFIXES))
+        ):
+            return None
+        return real if is_plain_data(real) else None
+
+    n = 0
+    for rel in sorted(lost):
+        top = os.path.join(base, rel)
+        if not os.path.exists(top) or _follow(base, rel, [0])[1]:
+            continue
+        away = set()  # nothing outside the store is visited
+        found = {}
+        for p in _walk_tree(top, away) if os.path.isdir(top) else [top]:
+            at = os.path.relpath(p, base)
+            if os.path.isfile(p):
+                found[at] = original(at)
+            elif os.path.islink(p) and os.path.exists(p) and _follow(base, at, [0])[1]:
+                away.add(p)
+        found = {at: real for at, real in found.items() if real}
+        if found:
+            os.unlink(os.path.join(m.dst, rel))
+        for at, real in found.items():
+            os.makedirs(os.path.dirname(os.path.join(m.dst, at)), exist_ok=True)
+            os.symlink(real, os.path.join(m.dst, at))
+        n += len(found)
+    if n:
+        log(f"{n} link(s) lead to the original files, which the wrapper leaves out")
 
 
 def remove_unlaunched_units(plan, mirrors):

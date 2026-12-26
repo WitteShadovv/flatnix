@@ -712,6 +712,12 @@ the fields of each entry.
   - **Kept as they are.** `share/pixmaps`, AppStream metadata
     (`share/metainfo`, `share/appdata`) and man pages (`share/man`).
 
+  A kept file can be a link to one that is removed, such as an icon that is
+  stored in `share/<app>`. The link then leads to the file in the original
+  package. This is only done for plain data. A link to a program, a library, a
+  launch file, a unit or a browser host of the original package is not
+  repaired.
+
   Everything else in `etc/` and `share/` is removed. Some examples: GTK
   settings (`etc/xdg/gtk-3.0/settings.ini` and `share/gtk-3.0`; their
   `gtk-modules` names a library that every GTK 3 program loads), GTK 2
