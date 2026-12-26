@@ -364,7 +364,7 @@ fn backend_without_a_file_chooser_is_no_default() {
         f().file(conf, "[preferred]\ndefault=a-secrets\n"),
         f().file(
             conf,
-            "[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser=a-secrets\n",
+            "[preferred]\ndefault=wlr\norg.freedesktop.impl.portal.FileChooser=a-secrets\n",
         ),
     ];
     for h in hosts {
@@ -389,6 +389,48 @@ fn backend_without_a_file_chooser_is_no_default() {
     let i = portal_backend(&f);
     assert_eq!(i.status, Status::Warn, "{:?}", i);
     assert!(has_fix(&i, "xdg.portal.extraPortals"), "{:?}", i);
+}
+
+/// Where neither the line for the interface nor the default has a file
+/// chooser, xdg-desktop-portal goes on with UseIn=, then the gtk backend. Only
+/// `none` stops it.
+#[test]
+fn backend_the_portal_falls_back_to_is_no_warning() {
+    let conf = "/home/u/.config/xdg-desktop-portal/portals.conf";
+    let last = chooser("").replace("DBusName=x", "DBusName=org.freedesktop.impl.portal.desktop.gtk");
+    let in_use = NO_CHOOSER.replace("gnome", "sway");
+    let host = |gtk: &str| {
+        portal_host()
+            .file(&format!("{}/wlr.portal", PORTALS), &in_use)
+            .file(&format!("{}/gtk.portal", PORTALS), gtk)
+    };
+    for gtk in [last.as_str(), &chooser("sway")] {
+        for c in [
+            None,
+            Some("[preferred]\ndefault=wlr\n"),
+            Some("[preferred]\ndefault=wlr\norg.freedesktop.impl.portal.FileChooser=gone\n"),
+        ] {
+            let h = host(gtk);
+            let i = portal_backend(&match c {
+                Some(c) => h.file(conf, c),
+                None => h,
+            });
+            assert_eq!(i.status, Status::Pass, "{:?}: {:?}", c, i);
+        }
+        for c in [
+            "[preferred]\ndefault=none\norg.freedesktop.impl.portal.FileChooser=gone\n",
+            "[preferred]\ndefault=wlr\norg.freedesktop.impl.portal.FileChooser=none\n",
+        ] {
+            let i = portal_backend(&host(gtk).file(conf, c));
+            assert_eq!(i.status, Status::Warn, "{}: {:?}", c, i);
+        }
+    }
+    // the default has one, whatever the line for the interface names
+    let i = portal_backend(&host(&chooser("")).file(
+        conf,
+        "[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser=gone\n",
+    ));
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
 }
 
 /// `none` is a value of portals.conf(5): the interface is off.

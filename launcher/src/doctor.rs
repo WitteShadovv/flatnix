@@ -619,6 +619,8 @@ struct Backend {
     /// `Interfaces=` lists the file chooser. A backend for secrets or screen
     /// casts alone cannot be the default.
     file_chooser: bool,
+    /// The gtk backend, which xdg-desktop-portal takes as a last resort.
+    gtk: bool,
 }
 
 /// The installed backends by name, the `.portal` file's stem.
@@ -659,6 +661,7 @@ fn backends(h: &dyn Host) -> BTreeMap<String, Backend> {
             let b = Backend {
                 use_in: list("UseIn").iter().map(|d| d.to_lowercase()).collect(),
                 file_chooser: list("Interfaces").iter().any(|i| i == FILE_CHOOSER),
+                gtk: list("DBusName") == ["org.freedesktop.impl.portal.desktop.gtk"],
             };
             out.insert(stem.to_string(), b);
         }
@@ -742,12 +745,18 @@ pub fn portal_backend(h: &dyn Host) -> Item {
         };
         // portals.conf(5): `none` provides no portal for the interface
         let none = |l: &[String]| l.iter().any(|b| b == "none");
-        let offered = !none(chooser)
-            && chooser.iter().any(|b| {
+        let one_of = |l: &[String]| {
+            l.iter().any(|b| {
                 installed
                     .get(b)
                     .map_or(b == "*" && choosers().next().is_some(), |b| b.file_chooser)
-            });
+            })
+        };
+        // xdg-desktop-portal's find_portal_implementation: the line for the
+        // interface, the default, UseIn=, the gtk backend. `none` ends it.
+        let offered = !none(chooser)
+            && (one_of(chooser)
+                || !none(&default) && (one_of(&default) || choosers().any(|(_, b)| b.gtk || for_desktop(b))));
         if none(&default) && preferred.values().all(|l| l.is_empty() || none(l)) {
             return item(
                 Status::Warn,
@@ -829,7 +838,7 @@ pub fn portal_backend(h: &dyn Host) -> Item {
         .filter(|(_, b)| for_desktop(b))
         .map(|(n, _)| n.as_str())
         .collect();
-    if choosers().any(|(_, b)| for_desktop(b)) {
+    if !matching.is_empty() && choosers().any(|(_, b)| b.gtk || for_desktop(b)) {
         return item(
             Status::Pass,
             BACKEND,
