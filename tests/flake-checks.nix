@@ -2024,22 +2024,31 @@ in
           ".claude/settings.json"
           ".claude/settings.local.json"
           ".claude/hooks"
+          # a folder in it can be a plugin, whose hooks run at the start
+          ".claude/skills"
+          ".claude/agents"
+          ".claude/commands"
+          ".claude/launch.json"
           ".mcp.json"
           ".codex"
           ".gemini"
           ".cursor/hooks.json"
           ".cursor/hooks"
+          ".cursor/mcp.json"
+          ".cursor/worktrees.json"
+          ".grok"
           ".github/hooks"
           ".github/copilot"
           ".github/mcp.json"
+          ".github/lsp.json"
+          ".github/agents"
           "opencode.json"
           "opencode.jsonc"
           ".opencode"
         ]
-        # ordinary project content, and what asks first
+        # they also hold files that tools write while they work
         && !(lib.any (p: builtins.elem p c.security.flatnix.cli.tool.protectHostExecuted) [
           ".claude"
-          ".claude/skills"
           ".cursor"
           ".github"
           ".vscode"

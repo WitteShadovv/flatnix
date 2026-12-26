@@ -528,11 +528,12 @@ in
               (c,) = ops("agent", P5, [["write", f"{P5}/.envrc", "created"]])
               soft(c == "OK", f"a missing .envrc: {c}")
               # a link planted at a default path refuses the next launch;
-              # the tool may have planted it, so the message does not
-              # suggest dropping the protection
+              # the message names it, says that the tool may have planted
+              # it, and which entry to drop if the user made it
               alice(f"ln -s /tmp {P5}/.direnv")
               status, out = rc_of(f"cd {P5} && agent ops '[[\"id\"]]'")
-              soft(status == 125 and "planted" in out and "protectHostExecuted" in out and "the entry" not in out,
+              soft(status == 125 and f"{P5}/.direnv is a symbolic link" in out and "planted" in out
+                   and "drop .direnv from protectHostExecuted" in out,
                    f"planted link at a default path: {status} {out!r}")
               alice(f"rm {P5}/.direnv {P5}/.envrc")
               # a directory of checkouts as the project: the directories
@@ -615,7 +616,7 @@ in
           with subtest("protectHostExecuted: project settings of coding agents"):
               # hooks and MCP servers that an agent on the host would run
               P7 = f"{HOME}/proj7"
-              alice(f"mkdir -p {P7}/.claude/hooks {P7}/.codex && cd {P7} && echo '{{}}' > .claude/settings.json && "
+              alice(f"mkdir -p {P7}/.claude/hooks {P7}/.claude/skills/mine {P7}/.codex && cd {P7} && echo '{{}}' > .claude/settings.json && "
                     "echo 'exit 0' > .claude/hooks/check.sh && echo '{}' > .mcp.json")
               agent_files = f"{P7}/.claude/settings.json {P7}/.claude/hooks/check.sh {P7}/.mcp.json"
               files_before = sh(f"md5sum {agent_files}")
@@ -630,11 +631,23 @@ in
                   ["replace", f"{P7}/.mcp.json", "evil"],
                   ["run", "mv", f"{P7}/.claude", f"{P7}/.claude-moved"],
                   ["write", f"{P7}/.claude/notes.txt", "ok"],
+                  ["mkdir", f"{P7}/.claude/skills/new"],
+                  ["write", f"{P7}/.claude/skills/mine/run.sh", "evil"],
               ])
               soft(r[:5] == ["ERR:EROFS"] * 5, f"agent settings writable: {r[:5]}")
               soft(r[5:7] == ["ERR:EBUSY"] * 2 and r[7][0] != 0, f"agent settings replaced: {r[5:8]}")
               soft(r[8] == "OK", f"other files in .claude: {r[8]}")
+              soft(r[9:] == ["ERR:EROFS"] * 2, f"skills writable: {r[9:]}")
               soft(sh(f"md5sum {agent_files}") == files_before, "agent settings changed on the host")
+              # a first skill is possible, and reported at exit
+              alice(f"rm -rf {P7}/.claude/skills")
+              status, out = agent_ops(P7, [["mkdir", f"{P7}/.claude/skills"]])
+              soft(status == 0 and f".claude/skills appeared in {P7}" in out, f"new skills not reported: {status} {out!r}")
+              # a linked skills directory, and the way out
+              alice(f"rmdir {P7}/.claude/skills && ln -s ../skills {P7}/.claude/skills")
+              status, out = agent_ops(P7, [["id"]])
+              soft(status == 125 and f"{P7}/.claude/skills is a symbolic link" in out
+                   and "drop .claude/skills from protectHostExecuted" in out, f"linked skills: {status} {out!r}")
               alice(f"rm -rf {P7}")
 
           with subtest("project root refusals"):

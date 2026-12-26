@@ -1006,13 +1006,16 @@ inside the project cannot change the shared configuration but commits. In a
 project without the default paths nothing is left on the host after a launch
 (and the tool can create `.envrc`). A link planted at a default path
 (`.direnv -> /tmp`) exits 125 with a message that says it may have been
-planted and does not suggest dropping the entry.
+planted and how to drop the entry.
 
 In a project with `.claude/settings.json`, `.claude/hooks/check.sh`, `.codex`
 and `.mcp.json` these are `EROFS`, a temporary file renamed over them is
-`EBUSY`, and they are unchanged on the host. Other files in `.claude` stay
-writable. At exit a new `.claude/settings.local.json` is reported, a new
-`.github` with only a workflow is not.
+`EBUSY`, and they are unchanged on the host. A new skill in an existing
+`.claude/skills` is `EROFS` too. Other files in `.claude` stay writable. At
+exit a new `.claude/settings.local.json` and a new `.claude/skills` are
+reported, a new `.github` with only a workflow is not. A linked
+`.claude/skills` exits 125 with a message that names the link and the entry
+to drop.
 
 Started in a directory of checkouts (`~/ws` with `~/ws/repo1/.git`, no
 `.git` of its own) the protected files of `repo1` are `EROFS` too, the rest

@@ -643,9 +643,9 @@ let
           description = ''
             Project-relative paths that programs on your host run or obey by
             themselves (a repository's configuration and hooks, direnv's
-            `.envrc`, the hooks and MCP servers in the project settings of
-            coding agents), made read-only when they exist at launch, so the tool
-            cannot get code run outside its sandbox through them. This
+            `.envrc`, the hooks, MCP servers and plugins in the project files
+            of coding agents), made read-only when they exist at launch, so the
+            tool cannot get code run outside its sandbox through them. This
             built-in list is the one exception to flatnix's rule of no
             per-tool knowledge (see "Read-only project paths" in
             docs/cli-sandbox.md).
@@ -656,7 +656,8 @@ let
             have such files, but only if there are at most 32 (with more, the
             launcher prints a notice and protects none). Deeper repositories
             are not protected. A symbolic link on the way refuses the
-            launch. Set a shorter list to drop entries (the default is the list
+            launch, for example a linked `.claude/skills`. An agent cannot
+            write skills in a project that has some. Set a shorter list to drop entries (the default is the list
             in `lib/cli-host-executed.nix` of the flatnix source), or `[ ]`
             to turn the protection off (the report then flags the entry).
             This is not a boundary: "Residual host escape: code you run

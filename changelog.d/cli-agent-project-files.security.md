@@ -1,13 +1,18 @@
 - CLI sandboxes: `protectHostExecuted` now also covers the project files from
   which coding agents run commands. A sandboxed agent could add a hook to
   `.claude/settings.json`, and the next agent started in that project without
-  a sandbox ran it on the host. The default list gains the settings, hooks and
-  MCP servers of Claude Code, Codex, Gemini CLI, Cursor, Copilot CLI and
-  opencode. They are read-only inside when they exist at launch, and reported
+  a sandbox ran it on the host. The default list gains the settings, hooks,
+  MCP servers and plugins of Claude Code, Codex, Gemini CLI, Grok Build and
+  Cursor, Copilot CLI and opencode. They are read-only inside when they exist at launch, and reported
   at exit when they appear. What to know when you update:
   - Claude Code can't save an approval ("don't ask again") in an existing
     `.claude/settings.local.json` from inside the sandbox.
-  - A symbolic link at one of the paths refuses the launch, as for `.envrc`.
+  - An agent can't write Claude Code skills, subagents or commands from inside
+    the sandbox in a project that already has some. A folder in
+    `.claude/skills` can be a plugin with hooks.
+  - A symbolic link at one of the paths refuses the launch, as for `.envrc`. A
+    linked `.claude/skills` is a common case. The message names the link and
+    the entry to drop.
   - An entry with a `protectHostExecuted` list of its own keeps it, and the
     report names the new paths as writable.
 
