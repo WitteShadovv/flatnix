@@ -60,9 +60,8 @@ let
       ./check_aliases.py
       ./scrape.py
       ./gvariant.py
-      ../lib/mkprofile/flatnix_mkprofile/__init__.py
-      ../lib/mkprofile/flatnix_mkprofile/appid.py
-      ../lib/mkprofile/flatnix_mkprofile/context.py
+      # all of it: appid.py and context.py import other modules of it
+      (lib.fileset.fileFilter (f: f.hasExt "py") ../lib/mkprofile/flatnix_mkprofile)
       # context.py reads them (the escape bus names and locations)
       ../lib/data/escape-bus-names.json
       ../lib/data/host-exec-locations.json
