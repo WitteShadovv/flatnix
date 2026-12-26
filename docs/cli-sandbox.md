@@ -360,6 +360,9 @@ These stay out:
   `.claude/worktrees`. Each has project files of its own.
 - `.claude/workflows` and Copilot CLI's `.github/extensions`. The agent asks
   before it runs the workflow or starts the extension.
+- `.env`, which is ordinary project content. Gemini CLI [loads
+  it](https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/configuration.md),
+  so a tool can set environment variables for the next session there.
 - `.vscode` and other editor files (§9.3).
 - Instructions such as `CLAUDE.md` and `AGENTS.md`, and the saved prompts in
   `.claude/scheduled_tasks.json`. They run nothing by themselves, but they
