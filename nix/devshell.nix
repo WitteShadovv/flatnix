@@ -65,6 +65,9 @@ pkgs.mkShell {
     bubblewrap
     xdg-dbus-proxy
     gnupg
+    # unshare for the launcher tests: with nss_wrapper preloaded, the one of
+    # another distribution may not start (its glibc is too old)
+    util-linux
   ];
 
   # pre-commit's wrapper puts its own python3 first on PATH again for the

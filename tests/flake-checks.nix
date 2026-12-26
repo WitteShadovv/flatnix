@@ -342,10 +342,7 @@ in
               (root + "/db/tests/fixtures")
               (root + "/db/tests/test_check_aliases.py")
               # check_aliases.py --fix-renames checks IDs with these
-              (root + "/lib/mkprofile/flatnix_mkprofile/__init__.py")
-              (root + "/lib/mkprofile/flatnix_mkprofile/appid.py")
-              (root + "/lib/mkprofile/flatnix_mkprofile/context.py")
-              (root + "/lib/mkprofile/flatnix_mkprofile/unichar.py")
+              (lib.fileset.fileFilter (f: f.hasExt "py") (root + "/lib/mkprofile/flatnix_mkprofile"))
               (root + "/lib/data/escape-bus-names.json")
               (root + "/lib/data/host-exec-locations.json")
             ];

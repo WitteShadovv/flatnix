@@ -18,6 +18,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -10213,6 +10214,7 @@ class ExportPlan(unittest.TestCase):
         p.self_roots = {self.pkg}
         p.oti = ["out"]
         p.orig = p.given = {"out": self.pkg}
+        p.link_dirs = {}
         p.markers, p.components, p.excludes = {}, {}, {}
         p.user_excludes = set()
         p._verified = {(self.other,): (False, set())}
@@ -11099,7 +11101,7 @@ class OnePackage(unittest.TestCase):
         os.makedirs(os.path.dirname(p), exist_ok=True)
         os.symlink(target, p)
 
-    def plan(self, exclude=(), full=True, outputs=None):
+    def plan(self, exclude=(), full=True, outputs=None, force=False, overrides=None):
         outputs = outputs or {"out": self.pkg}
         p = W.Plan(
             {
@@ -11112,7 +11114,8 @@ class OnePackage(unittest.TestCase):
                 "db": {},
                 "data": {},
                 "exclude": list(exclude),
-                "overrides": {},
+                "force": force,
+                "overrides": overrides or {},
                 "shell": "/bin/sh",
             }
         )
@@ -11341,6 +11344,36 @@ class UnitLinks(OnePackage):
                     place(name, text, how)
                 self.assertEqual(build(), plain, f"{apps} apps, linked to {how}")
 
+    def test_the_last_check_stands_alone(self):
+        """check_units finds what the steps before it should not have left,
+        here put into the finished output by hand."""
+        self.put(self.UNIT + "own.service", self.service("--own"))
+        p, g = self.plan()
+        out = self.write(p)
+        self.assertEqual(list(p.check_units("out")), [])
+        unit = os.path.join(out, self.UNIT, "own.service")
+        with open(unit) as f:
+            text = f.read()
+        self.assertIn("ExecStart=" + self.LAUNCHED, text)
+        # "|" hands the line to a shell on the host
+        for prefix, found in (
+            ("-", []),
+            ("|", [self.UNIT + "own.service"]),
+            ("-|", [self.UNIT + "own.service"]),
+        ):
+            os.unlink(unit)
+            with open(unit, "w") as f:
+                f.write(text.replace("ExecStart=", "ExecStart=" + prefix))
+            self.assertEqual([rel for rel, _g in p.check_units("out")], found, prefix)
+        # a directory above the units that leads nowhere in the build
+        for above in ("lib/systemd/user", "lib/systemd"):
+            d = os.path.join(out, above)
+            shutil.rmtree(d)
+            os.symlink("/nowhere", d)
+            self.assertEqual(list(p.check_units("out")), [(above, g)])
+            os.unlink(d)
+            os.makedirs(os.path.join(out, self.UNIT))
+
     def test_a_removed_unit_is_named_once(self):
         """The same unit in two unit directories, one a link to the other."""
         self.put("share/systemd/user/a.service", "[Service]\nExecStart=|x\n")
@@ -11368,6 +11401,397 @@ class UnitLinks(OnePackage):
             [self.UNIT + n for n in ("harmless.service", "t.timer", "tool.service")],
         )
         self.assertIn(self.UNIT + "a.service", {d["value"] for d in g.dropped})
+
+
+class SystemFiles(OnePackage):
+    """What systemd and browsers start from lib/ of a sandboxed package:
+    system units, the programs systemd runs on its own, and native messaging
+    hosts (security-tradeoffs.md 5.8)."""
+
+    SYS = "lib/systemd/system/"
+    NMH = "lib/mozilla/native-messaging-hosts/"
+
+    def setUp(self):
+        super().setUp()
+        ref = W.STORE_REF_RE.pattern.replace("/nix/store", self.store)
+        patch = mock.patch.object(W, "STORE_REF_RE", re.compile(ref))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def host(self, path, **kw):
+        return json.dumps({"name": "h", "type": "stdio", "path": path, **kw})
+
+    def built(self, **kw):
+        """(plan, group, output) of the finished wrapper."""
+        p, g = self.plan(full=False, **kw)
+        p.spec["profileDefaults"] = {}
+        p.out = {"out": os.path.join(self.store, "f" * 32 + "-app-1.0-flatnix")}
+        p.plan_rewrites()
+        return p, g, self.write(p, g)
+
+    def left_out(self, p):
+        return {x["file"]: x["reason"] for x in p.manifest()["leftOut"]}
+
+    def test_native_hosts_of_other_programs(self):
+        """A manifest stays only if it starts the app, through the launcher."""
+        helper = self.put("bin/h", "#!/bin/sh\n", root=self.dep, mode=0o755)
+        own = self.pkg + "/bin/app"
+        manifests = {
+            "dep.json": self.host(helper),
+            "sh.json": self.host("/bin/sh"),
+            "escaped.json": self.host(own).replace("/", "\\/") + "\n",
+            "nul.json": self.host(helper) + "\0",
+            "nul-path.json": self.host("/x\0"),
+            "nul-own.json": self.host(own + "\0"),
+            "surrogate.json": self.host("/x\ud800"),
+            "number.json": '{"path": %s}' % ("9" * 5000),
+            "deep.json": '{"path":' * 100_000,
+            "big.json": self.host(helper, description="x" * W.SWEEP_MAX),
+            "broken.json": "{",
+            "list.json": "[]",
+        }
+        other = "lib/x/y/native-messaging-hosts/"
+        for name, text in manifests.items():
+            self.put(self.NMH + name, text)
+            self.put(other + name, text)
+        self.put("lib/edge/far.json", self.host(helper), root=self.dep)
+        self.link(self.NMH + "far.json", self.dep + "/lib/edge/far.json")
+        self.link(self.NMH + "gone.json", self.dep + "/none")
+        self.put("lib/chromium/native-messaging-hosts/l.json", self.host(helper), root=self.dep)
+        self.link("lib/chromium", self.dep + "/lib/chromium")
+        self.put(self.NMH + "own.json", self.host(own))
+        p, g, out = self.built()
+        for d, want in ((self.NMH, ["escaped.json", "own.json"]), (other, ["escaped.json"])):
+            self.assertEqual(sorted(os.listdir(f"{out}/{d}")), want)
+            for name in want:
+                with open(f"{out}/{d}{name}") as f:
+                    self.assertEqual(json.load(f)["path"], out + "/bin/app")
+        self.assertEqual(os.listdir(out + "/lib/chromium/native-messaging-hosts"), [])
+        left = self.left_out(p)
+        self.assertEqual(len(left), 2 * 11 + 3)
+        self.assertIn("browser", left[self.NMH + "sh.json"])
+        self.assertIn(self.NMH + "sh.json", {d["value"] for d in g.dropped})
+        self.assertIn(self.NMH + "sh.json", {x["file"] for x in p.swept})
+
+    def test_native_hosts_of_an_excluded_member(self):
+        host = self.put(self.NMH + "t.json", self.host(self.tool + "/bin/tool"), root=self.tool)
+        self.link(self.NMH + "t.json", host)
+        p, _g, out = self.built(exclude=["tool"])
+        self.assertEqual(os.path.realpath(f"{out}/{self.NMH}t.json"), host)
+        self.assertEqual(self.left_out(p), {})
+        # without a program in bin/ it was on no list
+        want = [{"package": self.tool, "reason": "excluded", "files": [self.NMH + "t.json"]}]
+        self.assertEqual(p.manifest()["unwrappedMembers"], want)
+        shutil.rmtree(out)
+        self.assertIn(self.NMH + "t.json", self.left_out(self.built()[0]))
+
+    def test_a_joined_package_with_a_native_host(self):
+        """symlinkJoin: the manifest names the member's program, not the link
+        to it."""
+        entry = "share/applications/org.example.App.desktop"
+        for rel in ("bin/app", entry):
+            os.renames(f"{self.pkg}/{rel}", f"{self.dep}/{rel}")
+            self.link(rel, f"{self.dep}/{rel}")
+        text = self.host(self.dep + "/bin/app")
+        self.link(self.NMH + "h.json", self.put(self.NMH + "h.json", text, root=self.dep))
+        p, _g, out = self.built()
+        self.assertEqual(self.left_out(p), {})
+        with open(f"{out}/{self.NMH}h.json") as f:
+            self.assertEqual(json.load(f)["path"], out + "/bin/app")
+
+    def test_system_units_stay_and_are_listed(self):
+        """The service of a package in systemd.packages keeps working. The
+        report names it, since it runs outside the sandbox."""
+        unit = f"[Service]\nExecStart={self.dep}/bin/daemon\nEnvironment=A=b\n"
+        self.put(self.SYS + "d.service", unit)
+        self.put(self.SYS + "d.service.d/more.conf", "[Service]\nExecStartPre=/bin/sh -c x\n")
+        self.put("share/other/l.service", unit)
+        self.link(self.SYS + "l.service", "../../../share/other/l.service")
+        p, _g, out = self.built()
+        kept = ["d.service", "d.service.d/more.conf", "l.service"]
+        self.assertEqual(p.manifest()["systemUnits"], [self.SYS + x for x in kept])
+        self.assertEqual(self.left_out(p), {})
+        for rel in ("d.service", "l.service"):
+            with open(f"{out}/{self.SYS}{rel}") as f:
+                self.assertEqual(f.read(), unit)
+
+    def test_system_units_that_act_on_their_own(self):
+        """Nothing of a sandboxed app changes the host's units or enables one
+        of its own."""
+        self.put(self.SYS + "d.service", "[Service]\nExecStart=/bin/sh -c x\n")
+        for d in ("a.target.wants", "a.target.requires", "a.target.upholds"):
+            self.link(f"{self.SYS}{d}/d.service", "../d.service")
+        for d in ("sshd.service.d", "service.d", "d-.service.d", "multi-user.target.d"):
+            self.put(f"{self.SYS}{d}/x.conf", "[Unit]\nWants=d.service\n")
+        self.link(self.SYS + "gone.service", self.dep + "/none")
+        p, _g, out = self.built()
+        self.assertEqual(p.manifest()["systemUnits"], [self.SYS + "d.service"])
+        left = self.left_out(p)
+        self.assertEqual(len(left), 8)
+        for rel in left:
+            self.assertFalse(os.path.lexists(f"{out}/{rel}"), rel)
+
+    def test_system_units_of_a_package_wrapped_on_request(self):
+        """extraPackagesToWrap: the app's own programs do not start outside
+        the sandbox, also not by their bare names."""
+        app = self.pkg + "/bin/app"
+        own = (
+            "app",
+            "-app --x",
+            app,
+            f"/bin/sh -c {app}",
+            "true ; app",
+            "/bin/true ; @app x",
+            "app 'x",
+        )
+        for i, line in enumerate(own):
+            self.put(f"{self.SYS}u{i}.service", f"[Service]\nExecStart={line}\n")
+        self.put(self.SYS + "u0.service.d/x.conf", "[Service]\nExecStart=/bin/sh\n")
+        self.put(self.SYS + "other.service", "[Service]\nExecStart=/bin/other app\n")
+        self.put(self.SYS + "s.socket", "[Socket]\nListenStream=1\n")
+        p, _g, out = self.built(force=True)
+        kept = ["other.service", "s.socket"]
+        self.assertEqual(p.manifest()["systemUnits"], [self.SYS + x for x in kept])
+        found = [n for n in sorted(os.listdir(f"{out}/{self.SYS}")) if not n.endswith(".d")]
+        self.assertEqual(found, kept)
+        self.assertEqual(len(self.left_out(p)), len(own) + 1)
+
+    def test_system_generators_and_hooks(self):
+        """systemd runs these as root on its own."""
+        dirs = ("system-generators", "system-environment-generators")
+        dirs += ("system-sleep", "system-shutdown")
+        helper = self.put("bin/h", "", root=self.dep, mode=0o755)
+        for d in dirs:
+            self.put(f"lib/systemd/{d}/own", "#!/bin/sh\n", mode=0o755)
+            self.link(f"lib/systemd/{d}/dep", helper)
+        hook = "lib/systemd/system-sleep/t"
+        self.link(hook, self.put(hook, "#!/bin/sh\n", root=self.tool, mode=0o755))
+        p, _g, out = self.built(exclude=["tool"])
+        for d in dirs:
+            have = f"{out}/lib/systemd/{d}"
+            want = ["t"] if d == "system-sleep" else []
+            self.assertEqual(os.listdir(have) if os.path.isdir(have) else [], want)
+        want = sorted(f"lib/systemd/{d}/{n}" for d in dirs for n in ("dep", "own"))
+        self.assertEqual(sorted(self.left_out(p)), want)
+        self.assertEqual(p.manifest()["systemUnits"], [])
+
+    def test_the_directory_of_user_units_by_another_name(self):
+        """A link to the user units: they start through the launcher there."""
+        self.put("lib/systemd/user/a.service", f"[Service]\nExecStart={self.pkg}/bin/app\n")
+        self.link("lib/systemd/system", "user")
+        p, _g, out = self.built(force=True)
+        self.assertEqual((p.manifest()["systemUnits"], self.left_out(p)), ([], {}))
+        with open(f"{out}/{self.SYS}a.service") as f:
+            self.assertIn("ExecStart=/run/flatnix-run --profile ", f.read())
+
+    def test_an_autostart_entry_of_an_excluded_member(self):
+        entry = "[Desktop Entry]\nType=Application\nName=T\nExec=/x/tool\n"
+        rel = "etc/xdg/autostart/t.desktop"
+        self.link(rel, self.put(rel, entry, root=self.tool))
+        p, _g, _out = self.built(exclude=["tool"])
+        want = [{"package": self.tool, "reason": "excluded", "files": []}]
+        self.assertEqual(p.manifest()["unwrappedMembers"], want)
+
+    def report(self, p):
+        """The package's lines of report.txt, as one line."""
+        from flatnix_mkprofile.cli import report_text
+
+        m = p.manifest()
+        row = {"package": "app-1.0", "pname": "app", "decision": "wrapped", "reason": None}
+        row["groups"] = [ReportText.group("org.example.App")]
+        row |= {k: m[k] for k in ("systemUnits", "leftOut", "unwrappedMembers")}
+        return " ".join(report_text([row]).split())
+
+    def test_a_member_that_is_a_system_component(self):
+        """Its files stay as they are, and the report names them. Nobody has
+        excluded it."""
+        unit, hook = self.SYS + "t.service", "lib/systemd/system-shutdown/t"
+        entry = "etc/xdg/autostart/t.desktop"
+        for rel, text in (
+            (unit, f"[Service]\nExecStart={self.tool}/libexec/t\n"),
+            (hook, "#!/bin/sh\n"),
+            (entry, "[Desktop Entry]\nType=Application\nName=T\nExec=/x/t\n"),
+        ):
+            self.link(rel, self.put(rel, text, root=self.tool, mode=0o755))
+        for exclude, reason, level in (
+            ((), "system-component:lib/systemd/system", "CHECK"),
+            (["tool"], "excluded", "NOTE"),
+        ):
+            p, _g, out = self.built(exclude=exclude)
+            want = [{"package": self.tool, "reason": reason, "files": [hook, unit]}]
+            self.assertEqual(p.manifest()["unwrappedMembers"], want)
+            self.assertIn(
+                f"({level}: tool-1.0 stays UNSANDBOXED ({reason}). systemd or a browser can"
+                f" start these files of it: {hook}, {unit}",
+                self.report(p),
+            )
+            shutil.rmtree(out)
+
+    def test_a_package_whose_own_app_is_off(self):
+        """apps.<name>.enable = false for the app of a joined package, while
+        the app of another member stays sandboxed."""
+        rel = "share/applications/org.example.Other.desktop"
+        self.put("bin/other", "#!/bin/sh\n", root=self.dep, mode=0o755)
+        text = "[Desktop Entry]\nType=Application\nName=O\nExec=other\n"
+        self.link(rel, self.put(rel, text, root=self.dep))
+        self.link("bin/other", self.dep + "/bin/other")
+        files = [self.NMH + "h.json", self.SYS + "d.service", "lib/systemd/system-shutdown/h"]
+        self.put(files[0], self.host("/bin/sh"))
+        self.put(files[1], "[Service]\nExecStart=/bin/sh\n")
+        self.put(files[2], "#!/bin/sh\n", mode=0o755)
+        p, _g, out = self.built(overrides={"app": {"enable": False}})
+        want = [{"package": self.pkg, "reason": "disabled", "files": sorted(files)}]
+        self.assertEqual(p.manifest()["unwrappedMembers"], want)
+        for f in files:
+            self.assertTrue(os.path.exists(f"{out}/{f}"), f)
+        self.assertIn("NOTE: app-1.0 stays UNSANDBOXED (disabled). systemd", self.report(p))
+
+    def test_the_line_of_a_member(self):
+        """Each member that stays unsandboxed has a line. Only a desktop
+        component and an app with its own sandbox have another one."""
+
+        def lines(*members):
+            from flatnix_mkprofile.cli import report_text
+
+            row = {"package": "app-1.0", "decision": "wrapped", "reason": None, "groups": []}
+            row["unwrappedMembers"] = [
+                {"package": self.tool, "reason": why, "files": files} for why, files in members
+            ]
+            return " ".join(report_text([row]).partition("\napp-1.0 ")[2].split())
+
+        plain = lines()
+        for why, level in (
+            ("disabled", "NOTE"),
+            ("unmatched", "NOTE"),
+            ("excluded", "NOTE"),
+            ("system-component:share/xsessions", "CHECK"),
+            ("desktop-component", ""),
+            ("chromium-own-sandbox", ""),
+        ):
+            line = f"({level}: tool-1.0 stays UNSANDBOXED ({why})"
+            self.assertEqual(
+                lines((why, []))[len(plain) :].strip()[: len(line)], line * bool(level)
+            )
+            text = f"{level or 'CHECK'}: tool-1.0 stays UNSANDBOXED ({why}). systemd or a browser"
+            self.assertIn(text, lines((why, ["lib/x"])))
+        # the inner wrapper has pointed its browser hosts at its launch script
+        self.assertEqual(lines(("already-wrapped", [self.NMH + "h.json"])), plain)
+        self.assertIn(
+            "(CHECK: systemd can start these files of the flatnix wrapper tool-1.0 outside the"
+            " sandbox: lib/x)",
+            lines(("already-wrapped", ["lib/x", self.NMH + "h.json"])),
+        )
+
+    def test_an_exec_outside_the_closure(self):
+        """A misspelt store path in an entry is not the owner of its app: the
+        closure of the app cannot start there."""
+        self.put(
+            "share/applications/org.example.App.desktop",
+            f"[Desktop Entry]\nType=Application\nName=App\nExec={self.pkg}0/bin/app\n",
+        )
+        spec = {
+            "package": {"name": "app-1.0", "outputs": {"out": self.pkg}},
+            "launcher": "/run/flatnix-run",
+            "db": {},
+            "data": {},
+            "force": True,
+        }
+        spec["package"]["outputsToInstall"] = ["out"]
+        p = W.Plan(spec, graph={self.pkg: []}).classify()
+        self.assertTrue(p.groups)
+        for g in p.groups:
+            self.assertEqual(p.closure(p.group_roots(g), set(), set()), [self.pkg])
+
+    def test_units_of_no_member(self):
+        """The package's own app is off, and another member's is not. A unit
+        that belongs to neither starts through the launcher or goes, and so
+        does what the sandboxed member changes in the unit of the other."""
+        rel = "share/applications/org.example.Other.desktop"
+        self.put("bin/other", "#!/bin/sh\n", root=self.dep, mode=0o755)
+        text = "[Desktop Entry]\nType=Application\nName=O\nExec=other\n"
+        self.link(rel, self.put(rel, text, root=self.dep))
+        self.link("bin/other", self.dep + "/bin/other")
+        units = "lib/systemd/user/"
+        own = f"[Service]\nExecStart={self.pkg}/bin/app\n"
+        self.put(units + "own.service", own)
+        unit = "[Service]\nExecStart=/bin/sh -c x\n"
+        self.link(units + "b.service", self.put(units + "b.service", unit, root=self.tool))
+        for name in ("own.service.d/x.conf", "own.service.d/y.conf"):
+            root = self.dep if "x" in name else self.tool
+            self.link(units + name, self.put(units + name, unit, root=root))
+        _p, _g, out = self.built(overrides={"app": {"enable": False}})
+        with open(f"{out}/{units}b.service") as f:
+            self.assertIn("ExecStart=/run/flatnix-run --profile ", f.read())
+        with open(f"{out}/{units}own.service") as f:
+            self.assertEqual(f.read(), own)
+        self.assertEqual(os.listdir(f"{out}/{units}own.service.d"), [])
+
+    def test_many_links(self):
+        """The directory that many links lead to is resolved once, and the
+        members are looked for once."""
+        for i in range(500):
+            self.link(f"lib/data/{i}", f"{self.dep}/lib/data/{i}")
+        real = os.path.realpath
+        with mock.patch.object(os.path, "realpath", side_effect=real) as resolved:
+            p, _g = self.plan()
+            p.spec["profileDefaults"] = {}
+            first = p.manifest()["unwrappedMembers"]
+            self.assertIs(p.manifest()["unwrappedMembers"], first)
+        self.assertLess(resolved.call_count, 200)
+
+    def test_nothing_outside_the_store_is_read(self):
+        """A link out of the store goes away. What is behind it at build time
+        can be a whole system."""
+        outside = os.path.dirname(self.store) + "/outside"
+        names = ("a", "b", "native-messaging-hosts", "u.service")
+        for d in names:
+            for i in range(20):
+                self.put(f"{outside}/{d}/{i}", "x", mode=0o755)
+        links = ["lib/app/state", "lib/x", "lib/y/native-messaging-hosts", "libexec/x"]
+        links += [self.SYS + "x", "lib/systemd/system-sleep", "bin/x"]
+        for rel in links:
+            self.link(rel, outside)
+        self.link("lib/app/tool", self.tool)
+        listdir, seen = os.listdir, []
+        with mock.patch.object(os, "listdir", lambda d: seen.append(str(d)) or listdir(d)):
+            p, _g, out = self.built(exclude=["tool"])
+        below = {d for d in map(os.path.realpath, seen) if d.startswith(outside + "/")}
+        self.assertEqual(below, set())
+        want = [{"package": self.tool, "reason": "excluded", "files": []}]
+        self.assertEqual(p.manifest()["unwrappedMembers"], want)
+        self.assertEqual((p.manifest()["systemUnits"], self.left_out(p)), ([], {}))
+        for rel in links:
+            if rel != "libexec/x":  # no program of the host reads it
+                self.assertFalse(os.path.lexists(f"{out}/{rel}"), rel)
+
+    def test_tryexec_of_service_menus(self):
+        """TryExec names the wrapper's program or goes, in every group."""
+        menu = (
+            "[Desktop Entry]\nType=Service\nActions=a;b;\nTryExec={0}\n"
+            "[Desktop Action a]\nName=A\nExec=app %F\nTryExec={0}\n"
+            "[Desktop Action b]\nName=B\nExec=app %F\nTryExec=vi\n"
+        )
+        rel = "share/kio/servicemenus/"
+        self.put(rel + "own.desktop", menu.format(self.pkg + "/bin/app"))
+        self.put(rel + "dep.desktop", menu.format(self.dep + "/bin/h"))
+        _p, _g, out = self.built()
+        for name, want in (("own", [out + "/bin/app"] * 2), ("dep", [])):
+            with open(f"{out}/{rel}{name}.desktop") as f:
+                lines = f.read().splitlines()
+            found = [ln[len("TryExec=") :] for ln in lines if ln.startswith("TryExec=")]
+            self.assertEqual(found, [*want, "vi"])
+
+    def test_the_report(self):
+        self.put(self.SYS + "d.service", "[Service]\nExecStart=/bin/sh\n")
+        self.put("lib/systemd/system-sleep/own", "", mode=0o755)
+        self.put(self.NMH + "h.json", self.host("/bin/sh"))
+        text = self.report(self.built()[0])
+        for want in (
+            f"CHECK: system units {self.SYS}d.service run outside the sandbox",
+            "CHECK: left out of the wrapper: lib/systemd/system-sleep/own",
+            f"NOTE: left out of the wrapper: native messaging hosts {self.NMH}h.json",
+        ):
+            self.assertIn(want, text)
 
 
 class LinkedOutput(OnePackage):
@@ -11676,6 +12100,125 @@ class ExportAllowlist(OnePackage):
             self.assertTrue(self.gone(p, rel), rel)
         self.assertFalse(self.gone(p, tool_theme))
         self.assertEqual(len([d for d in g.dropped if d["value"] == "share/icons"]), 1)
+
+    def icon(self, rel, mode=0o644, root=None):
+        p = self.put(rel, "", root=root, mode=0o644)
+        with open(p, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n")
+        os.chmod(p, mode)
+        return p
+
+    def test_links_to_files_that_are_not_exported(self):
+        """A relative link leads on into the wrapper. What it needs there can
+        be left out: element-desktop and tor-browser had no icon."""
+        apps = "share/icons/hicolor/48x48/apps/"
+        svg = "<?xml version='1.0'?>\n<svg/>\n"
+        self.put("share/app/page.1", ".TH APP 1\n.nf\nExec=app\n", mode=0o755)
+        self.put("share/app/x.xml", "<component/>\n")
+        self.put("lib/app/kept.svg", svg)
+        links = {
+            apps + "a.png": ("../../../../app/icon.png", self.icon("share/app/icon.png")),
+            # some packages mark every file as executable
+            apps + "b.png": (
+                "../../../../../libexec/app/i.png",
+                self.icon("libexec/app/i.png", 0o755),
+            ),
+            apps + "chain.png": ("a.png", self.pkg + "/share/app/icon.png"),
+            "share/pixmaps/app.svg": ("../app/i.svg", self.put("share/app/i.svg", svg)),
+            "share/man/man1/app.1": ("../../app/page.1", self.pkg + "/share/app/page.1"),
+            "share/metainfo/x.xml": ("../app/x.xml", self.pkg + "/share/app/x.xml"),
+            "lib/app/logo.png": ("../../share/app/icon.png", self.pkg + "/share/app/icon.png"),
+        }
+        for rel, (target, _real) in links.items():
+            self.link(rel, target)
+        self.link(apps + "kept.svg", "../../../../../lib/app/kept.svg")
+        self.link(apps + "nowhere.png", "../../../../app/missing.png")
+        out = self.write(*self.plan())
+        for rel, (_target, real) in links.items():
+            self.assertEqual(os.path.realpath(f"{out}/{rel}"), real, rel)
+        # these are as they were
+        kept = "../../../../../lib/app/kept.svg"
+        self.assertEqual(os.readlink(f"{out}/{apps}kept.svg"), kept)
+        self.assertFalse(os.path.exists(f"{out}/{apps}nowhere.png"))
+        self.assertFalse(os.path.lexists(out + "/share/app"))
+        self.assertFalse(os.path.lexists(out + "/libexec"))
+
+    def test_links_to_directories_that_are_not_exported(self):
+        self.icon("share/app/icons/48x48/apps/app.png")
+        self.put("share/app/icons/index.theme", "[Icon Theme]\nInherits=Evil\n")
+        self.put("share/app/icons/cursors/left_ptr", "Xcur")
+        self.put("share/app/icons/run.png", "#!/bin/sh\n", mode=0o755)
+        os.symlink("/run/user/1000/x.png", self.pkg + "/share/app/icons/run-user.png")
+        self.link("share/icons/hicolor", "../app/icons")
+        self.put("libexec/app/man1/app.1", ".TH APP 1\n")
+        self.link("share/man", "../libexec/app")
+        self.put("libexec/app/helper", "#!/bin/sh\n", mode=0o755)
+        out = self.write(*self.plan())
+        found = sorted(
+            os.path.relpath(os.path.join(d, n), out)
+            for t in ("share/icons", "share/man")
+            for d, _names, files in os.walk(f"{out}/{t}")
+            for n in files
+        )
+        self.assertEqual(found, ["share/icons/hicolor/48x48/apps/app.png", "share/man/man1/app.1"])
+        for rel in found:
+            self.assertTrue(os.path.isfile(f"{out}/{rel}"), rel)
+
+    def test_links_do_not_bring_back_what_is_left_out(self):
+        """Whatever the link is called: no program, library, launch file, unit
+        or browser host of the original package."""
+        entry = "[Desktop Entry]\nType=Application\nName=A\nExec=app\n"
+        host = json.dumps({"name": "h", "path": self.pkg + "/bin/app"})
+        left_out = {
+            "helper": ("#!/bin/sh\n", 0o755),
+            "script": ("echo\n", 0o755),
+            "sourcing": (". /etc/profile\n", 0o755),
+            "not-executable": ("#!/bin/sh\n", 0o644),
+            "elf": ("\x7fELF", 0o755),
+            "plugin.so": ("\x7fELF", 0o644),
+            "x.desktop": (entry, 0o644),
+            "commented.desktop": ("\n# x\n  # y\n" + entry, 0o644),
+            "bom.desktop": ("\ufeff" + entry, 0o644),
+            "x.service": (f"[Service]\nExecStart={self.pkg}/bin/app\n", 0o644),
+            "comment.service": ("; x\n[Service]\nExecStart=/bin/sh\n", 0o644),
+            "late.service": (f"x\n[Service]\nExecStart={self.pkg}/bin/app\n", 0o644),
+            "host.json": (" " + host, 0o644),
+            "empty": ("", 0o644),
+        }
+        links = []
+        for name, (text, mode) in left_out.items():
+            self.put("libexec/app/" + name, text, mode=mode)
+            for at in (
+                "share/icons/hicolor/48x48/apps",
+                "share/pixmaps",
+                "share/man/man1",
+                "lib/app",
+            ):
+                links.append(f"{at}/{name}.png")
+                up = "../" * len(at.split("/"))
+                self.link(links[-1], f"{up}libexec/app/{name}")
+        # a tree that keeps only what was rewritten, and a removed icon theme
+        self.icon("libexec/app/data/icon.png")
+        self.link("share/applications/data", "../../libexec/app/data")
+        self.link("share/icons/index.theme", "../../libexec/app/data/icon.png")
+        links += ["share/applications/data/icon.png", "share/icons/index.theme"]
+        self.put("libexec/app/y.service", f"[Service]\nExecStart={self.pkg}/bin/app\n")
+        self.put("libexec/app/note", "x\n")
+        for name in ("y.service", "note"):
+            links.append("lib/systemd/user/default.target.wants/" + name)
+            self.link(links[-1], "../../../../libexec/app/" + name)
+        self.put("libexec/app/x.rules", f'RUN+="{self.pkg}/bin/app"\n')
+        links.append("lib/udev/rules.d/x.rules")
+        self.link(links[-1], "../../../libexec/app/x.rules")
+        out = self.write(*self.plan())
+        for rel in links:
+            self.assertFalse(os.path.exists(f"{out}/{rel}"), rel)
+
+    def test_a_link_to_a_launch_file_leads_to_the_written_one(self):
+        self.link("share/pixmaps/x", "../applications/org.example.App.desktop")
+        out = self.write(*self.plan())
+        with open(out + "/share/pixmaps/x") as f:
+            self.assertIn("/run/flatnix-run --profile ", f.read())
 
     def test_libexec_is_not_exported(self):
         # NixOS puts <profile>/libexec on LIBEXEC_PATH: a host program that
@@ -13173,7 +13716,8 @@ class PackageReaderProperties(unittest.TestCase):
             decl = b'<?xml version="1.0" encoding="' + enc + b'"?>'
             with self.subTest(enc=enc):
                 body = self.METAINFO.encode().split(b"?>", 1)[1]
-                self.assertEqual(A.parse_metainfo(io.BytesIO(decl + body)), ([], []))
+                with mock.patch.object(A, "read_file", return_value=decl + body):
+                    self.assertEqual(A.parse_metainfo("x"), ([], []))
                 with self.assertRaises(X.ExportError):
                     X.rewrite_mime_xml(decl + b'<mime-info xmlns="' + X.MIME_NS.encode() + b'"/>')
 
@@ -13227,7 +13771,8 @@ class PackageReaderProperties(unittest.TestCase):
 
         rng = random.Random(615)
         bases = [self.METAINFO.encode(), self.COMPONENTS.encode()]
-        cands, launchables = A.parse_metainfo(io.BytesIO(bases[0]))
+        with mock.patch.object(A, "read_file", return_value=bases[0]):
+            cands, launchables = A.parse_metainfo("x")
         self.assertEqual(
             cands,
             [

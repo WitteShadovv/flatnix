@@ -350,7 +350,7 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
     let own_dir = (!ephemeral).then_some(app_id_dir.as_str());
     writable_binds(profile, h, &mut ex);
     let mut ctx = ctx.clone();
-    limit_grants(&mut ctx, h, &special, true);
+    limit_grants(&mut ctx, profile, h, &special, true);
     export_context(&ctx, &mut ex, h, &special, own_dir, &previous, false, false);
     Ok(match exposed_mode(&ex, profile, h, &target) {
         FsMode::None => "hidden",
@@ -394,11 +394,11 @@ pub(super) fn exposed_mode(ex: &Exports, profile: &Profile, h: &Host, target: &s
 }
 
 /// Whether a bind of `src` masks host path `target`: it is in a hidden
-/// directory (hidden_dirs) that `src` holds (mask_hidden_below).
+/// directory (hidden_config) that `src` holds (mask_hidden_below).
 fn masked_by_bind(h: &Host, src: &str, target: &str) -> bool {
     let real = realpath_existing_prefix(target);
     let src = realpath_existing_prefix(src);
-    hidden_dirs(h)
+    places(&hidden_config(h))
         .iter()
         .any(|d| util::has_path_prefix(&real, d) && relative_below(d, &src).is_some())
 }

@@ -712,6 +712,12 @@ the fields of each entry.
   - **Kept as they are.** `share/pixmaps`, AppStream metadata
     (`share/metainfo`, `share/appdata`) and man pages (`share/man`).
 
+  A kept file can be a link to one that is removed, such as an icon that is
+  stored in `share/<app>`. The link then leads to the file in the original
+  package. This is only done for plain data. A link to a program, a library, a
+  launch file, a unit or a browser host of the original package is not
+  repaired.
+
   Everything else in `etc/` and `share/` is removed. Some examples: GTK
   settings (`etc/xdg/gtk-3.0/settings.ini` and `share/gtk-3.0`; their
   `gtk-modules` names a library that every GTK 3 program loads), GTK 2
@@ -1028,10 +1034,34 @@ the fields of each entry.
     directory of its own. This matters if `~/.local/share/flatpak` or a directory
     above it is a link. A read-write bind that holds the link is refused. A
     read-write filesystem grant such as `xdg-data` becomes read-only. The message
-    names the link. The same holds for `~/.local/share/flatnix/overrides`.
+    names the link. The same happens if the directory is missing and flatnix
+    cannot create it, or if flatnix cannot read a directory above it. It also
+    happens if a link leads through `..` out of a directory that the app could
+    replace, or to a name that is not UTF-8. All of this also holds for
+    `~/.local/share/flatnix/overrides`. Home Manager makes such a link if
+    `xdg.dataFile` has a directory as its `source`. Set `recursive = true` there,
+    then only the files in it are links.
+  - A tool in cli mode does not start in a project that such a link leads into,
+    even if the directory is missing there.
+  - Filesystem grants and cli projects are checked the same way for links to
+    `~/.var/app` and `~/.var/cli`, where the other apps and tools keep their data.
+    `extraBinds` and cli `binds` are not. Do not bind a directory that such a link
+    leads into.
+  - A grant such as `xdg-data/foo` is mounted a second time in the app's own data
+    directory. The hidden directories are empty there too.
+  - Two places are not checked. One is the app's own data directory, which it can
+    always write. The other is your font, icon and theme directories, which every
+    app can read. Do not let a link to a hidden directory lead there.
+  - A directory that belongs to you counts as writable even if its mode says
+    otherwise, because the app could change the mode. This does not apply on a
+    read-only mount. In a writable directory the app can also replace the
+    directories of other users.
   - A grant of your whole home stays read-write, and the launcher prints a
     warning. An app with that access can already change what runs outside the
-    sandbox (6.3), and many apps do not start without it.
+    sandbox (6.3), and many apps do not start without it. A second grant outside
+    your home that holds such a link becomes read-only. A grant such as
+    `xdg-music` never counts as your whole home, even if `user-dirs.dirs` says
+    that your music is there.
   - If the directory is on another disk, use a bind mount and no link. Then it
     is hidden from every app:
 
@@ -1060,5 +1090,22 @@ the fields of each entry.
 - **Evidence.** `launcher/tests/run_refusals_cli.rs`
   (`a_bind_of_a_parent_masks_flatpaks_user_directory`,
   `a_linked_hidden_directory_is_not_left_to_the_app`,
+  `a_link_in_a_directory_without_write_permission_is_not_left_to_the_app`,
+  `a_whole_home_grant_does_not_keep_the_others_writable`,
+  `a_grant_that_does_not_share_the_home_keeps_nothing_writable`,
+  `a_read_only_mount_needs_no_limit`,
+  `a_directory_of_another_user_in_a_writable_one_is_not_left_to_the_app`,
+  `a_link_through_a_directory_of_the_app_is_not_left_to_the_app`,
+  `a_directory_without_search_permission_is_not_left_to_the_app`,
+  `a_mask_is_where_the_link_leads`,
+  `a_dry_run_says_what_the_launch_cannot_create`,
+  `a_dry_run_masks_only_what_the_launch_creates`,
+  `a_project_that_a_link_leads_into_is_refused`,
+  `a_directory_that_a_grant_creates_is_checked_too`,
+  `links_to_the_data_of_other_apps_are_checked`,
+  `the_second_mount_of_a_grant_hides_the_same_directories`,
+  `a_grant_through_a_link_is_checked_where_it_is_shared`,
+  `a_hidden_directory_in_another_one_hides_both`,
+  `a_link_to_a_name_that_is_not_utf8_is_not_left_to_the_app`,
   `both_flatpak_directories_are_hidden`), `vm-sandbox` for `filesystems=host`
   and `vm-cli-grants` for cli `binds`.

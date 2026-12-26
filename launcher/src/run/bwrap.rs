@@ -14,6 +14,10 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use crate::util::{self, Error, Result};
 
+/// bwrap's own limit (MAX_ARGS in bubblewrap.c): its command line without
+/// its name, the app's arguments included, plus what `--args` names.
+pub const MAX_ARGS: usize = 9000;
+
 pub enum FdSource {
     /// Content for a sealed memfd (`flatpak_bwrap_add_args_data`).
     Data(Vec<u8>),
@@ -44,14 +48,15 @@ pub struct Bwrap {
     sync_read: Option<usize>,
     sync_write: Option<OwnedFd>,
     sync_added: bool,
-    /// fds kept open (O_CLOEXEC) until exec, e.g. `.ref` locks.
-    noinherit: Vec<OwnedFd>,
 }
 
 /// Result of finalizing: argv for execve and the fds that must survive it.
 pub struct Finished {
     pub argv: Vec<String>,
+    /// How many arguments the `--args` file holds.
+    pub n_args: usize,
     pub inherit: Vec<OwnedFd>,
+    /// Closed once bwrap runs (the sync pipe's write end).
     pub noinherit: Vec<OwnedFd>,
 }
 
@@ -66,7 +71,6 @@ impl Bwrap {
             sync_read: None,
             sync_write: None,
             sync_added: false,
-            noinherit: Vec::new(),
         }
     }
 
@@ -107,13 +111,6 @@ impl Bwrap {
     /// `flatpak_bwrap_add_args_data`.
     pub fn add_data(&mut self, role: &str, data: &[u8], dest: &str) {
         self.add_fd_arg("--ro-bind-data", role, FdSource::Data(data.to_vec()), Some(dest));
-    }
-
-    /// Keep an fd open (CLOEXEC) until exec without passing it to bwrap.
-    pub fn add_noinherit(&mut self, fd: OwnedFd) {
-        if !self.dry {
-            self.noinherit.push(fd);
-        }
     }
 
     pub fn set_env(&mut self, k: &str, v: &str) {
@@ -247,14 +244,11 @@ impl Bwrap {
         ];
         inherit.push(memfd);
         drop(files);
-        let mut noinherit = std::mem::take(&mut self.noinherit);
-        if let Some(w) = self.sync_write.take() {
-            noinherit.push(w);
-        }
         Ok(Finished {
             argv,
+            n_args: args.len(),
             inherit,
-            noinherit,
+            noinherit: self.sync_write.take().into_iter().collect(),
         })
     }
 }

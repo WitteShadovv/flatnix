@@ -26,6 +26,7 @@ import os
 import re
 import shlex
 
+from .untrusted import realpath
 from .wrap import SWEEP_MAX, store_root
 
 # `--symlink <store path> /init` in the bubblewrap command (bash words,
@@ -71,7 +72,7 @@ def find_launchers(outputs, rootfs):
             except OSError:
                 continue
             for fn in names:
-                real = os.path.realpath(os.path.join(d, fn))
+                real = realpath(os.path.join(d, fn))
                 root = store_root(real)
                 if root is None or root in own or not _is_launcher(real, rootfs):
                     continue
@@ -136,7 +137,7 @@ def resolve_in_root(rootfs, path):
     store is the store path itself (the root links its programs to their
     packages). None for a file that is not in the store, not a regular
     file, or more than MAX_LINKS links away."""
-    root = os.path.realpath(rootfs)
+    root = realpath(rootfs)
     if store_root(root) is None:
         return None
     if store_root(path) is not None:
@@ -165,7 +166,7 @@ def resolve_in_root(rootfs, path):
             return None
         if target.startswith("/") and store_root(target) is not None:
             # a store path: the same file inside the sandbox and here
-            cur = os.path.realpath(os.path.join(target, *todo))
+            cur = realpath(os.path.join(target, *todo))
             todo = []
         elif target.startswith("/"):
             cur = root
@@ -177,7 +178,7 @@ def resolve_in_root(rootfs, path):
 
 def _store_file(path):
     """The real path of `path` when it is a regular file in the store."""
-    real = os.path.realpath(path)
+    real = realpath(path)
     if store_root(real) is None or not os.path.isfile(real):
         return None
     return real

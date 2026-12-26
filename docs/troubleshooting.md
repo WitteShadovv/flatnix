@@ -225,6 +225,17 @@ app with two tray icons also needs `-2-2`. Do not grant
 `--own-name=org.freedesktop.*`: it covers the portals, the notification
 service and systemd.
 
+### A browser extension no longer finds its program
+
+An extension can talk to a program through a native messaging host. If the
+host's file comes from a sandboxed package and starts a program that is not the
+app, the wrapper leaves it out. The report says
+`NOTE: left out of the wrapper: native messaging hosts ...`. Install the host's
+package on its own. If the program is a helper inside the app's own package,
+make a small package that links the host's file from the original
+([security-tradeoffs.md 5.8](security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package)
+has an example).
+
 ### An app cannot reach a service it links
 
 Some apps use a desktop service that comes from a library they link, such
@@ -310,6 +321,15 @@ The checks read the first bytes of the command the profile starts. When
 that command is a wrapper script in the store, they look at the wrapper,
 not at the program it runs, so a prebuilt program behind such a wrapper
 is not recognised.
+
+### The sandbox needs too many bwrap arguments
+
+`bwrap` takes at most 9000 arguments. Every store path in a package's
+closure needs three, so a package with more than about 2,900 store paths
+does not start. The arguments you pass to the program count too. The
+launcher then prints `its sandbox needs ... bwrap arguments` with both
+numbers. For a cli tool, set `nixStore = "all"`, which shows it the whole
+store read-only. For a graphical app, use a package with fewer dependencies.
 
 ### The launcher log of a failed start
 
