@@ -412,6 +412,12 @@ is installed that fetches the app later and does not use the entry:
 Turn on recipe mode for the app or install the app itself. If you want to run
 it without flatnix, remove the entry.
 
+An app that is given to deferred-apps by name (`apps`, `cliApps`, or `extraApps`
+without `package`) can't use recipe mode, and its package name may be another
+one. The warning then asks for the app as a package. Move it to `packages` or
+`cliPackages`, or set `extraApps.<name>.package`, and use its package name in
+the entry.
+
 flatnix recognises such a launcher by its `passthru.deferred` attribute and
 not by its name.
 

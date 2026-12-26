@@ -426,6 +426,10 @@ Diagnostics are warnings, except where noted. The modules warn about:
 * programs started by raw store path (user units, XDG autostart entries)
   that bypass a wrapped package
 * `apps.<name>` keys that match no package (with a "did you mean")
+* `apps.<name>` entries of an app of which only a launcher is installed that
+  fetches the app later and does not use the entry. If the launcher knows
+  only a name, the warning asks for the app as a package
+  ([troubleshooting.md](troubleshooting.md#an-entry-for-a-deferred-app))
 * installed editors, game launchers and admin tools left unsandboxed only
   by the built-in excludes
 * `defaultPolicy = "unsandboxed"`

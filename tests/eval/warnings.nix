@@ -1108,20 +1108,43 @@ let
   ) launcherCases;
   launcherWrong = lib.filter (r: r.got != r.want) launcherResults;
   # The warning about an entry of an app that a launcher starts without
-  # flatnix must not lead to a renamed entry, which would drop its settings
+  # flatnix must not lead to a renamed entry, which would drop its settings.
+  # If the launcher knows only a name, that name can be wrong, and the app
+  # has to be given as a package.
   launcherAdvice =
     let
-      inherit
-        (launcherNixos (_: {
-          packages = [ (mkLauncher { }) ];
-          apps = [ "vlc" ];
-        }))
-        warnings
-        ;
-      about = lib.filter (lib.hasInfix (launcherLine "vlc" "deferred-vlc")) warnings;
-      text = lib.replaceStrings [ "\n" ] [ " " ] (lib.concatStrings about);
+      textOf =
+        packages: apps:
+        lib.replaceStrings [ "\n" ] [ " " ] (
+          lib.concatStrings (
+            lib.filter (lib.hasInfix "only a launcher")
+              (launcherNixos (_: {
+                inherit packages apps;
+              })).warnings
+          )
+        );
+      byPackage = mkLauncher { };
+      byName = mkLauncher {
+        name = "player";
+        deferred = {
+          name = "player";
+          package = null;
+        };
+      };
+      package = textOf [ byPackage ] [ "vlc" ];
+      name = textOf [ byName ] [ "player" ];
+      both = textOf [ byPackage byName ] [ "vlc" "player" ];
+      keep = "Keep the name of the entry";
+      give = "Give the launcher the app as a package";
     in
-    lib.hasInfix "Keep the name of the entry" text && !(lib.hasInfix "use the package name" text);
+    lib.hasInfix "${keep}." package
+    && !(lib.hasInfix give package)
+    && !(lib.hasInfix "use the package name" package)
+    && lib.hasInfix give name
+    && !(lib.hasInfix keep name)
+    && lib.hasInfix "${keep} for \"vlc\"." both
+    && lib.hasInfix "The launcher of \"player\" knows only a name" both
+    && lib.hasInfix give both;
   # flatnix-permissions-diff: an app that a launcher starts without flatnix
   # is installed unsandboxed, not gone
   launcherInstalled =

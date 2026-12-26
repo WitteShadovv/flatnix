@@ -838,8 +838,10 @@ let
   # names it may be a typo of. For a launcher that fetches its app
   # (deferredLauncher), `matches launcher key` says whether the entry has an
   # effect, and `suggest launcher` is the name to put in the entry.
-  # [ { key; hints = [names]; launchers = [names]; } ], `launchers`: those
-  # of an app with the key as its name
+  # [ { key; hints = [names]; launchers = [names]; nameOnly; } ],
+  # `launchers`: those of an app with the key as its name. `nameOnly`: none
+  # of them has the package of the app, so its name is only the launcher's
+  # claim
   unmatchedNames =
     { matches, suggest }:
     keys: candidates:
@@ -886,6 +888,7 @@ let
       k:
       let
         lk = lib.toLower k;
+        ofKey = lib.filter (l: l.app == k) launchers;
       in
       {
         key = k;
@@ -895,7 +898,8 @@ let
             ++ lib.filter (n: n != k) (map suggest (lib.filter (meansLauncher lk) launchers))
           )
         );
-        launchers = lib.unique (map (l: l.own) (lib.filter (l: l.app == k) launchers));
+        launchers = lib.unique (map (l: l.own) ofKey);
+        nameOnly = ofKey != [ ] && lib.all (l: l.package == null) ofKey;
       }
     ) (lib.filter (k: !(builtins.elem k names) && !(lib.any (l: matches l k) launchers)) keys);
   # ---------------------------------------------------------------------
@@ -1127,8 +1131,9 @@ in
   # the wrapper with that entry. The launcher's own name counts only when
   # flatnix does not leave the launcher alone.
   # -> { unmatched = [ { key; hints = [names]; } ];
-  #      launcherApps = [ { key; launchers = [names]; } ]; }, the second the
-  # entries of an app of which only a launcher without them is installed
+  #      launcherApps = [ { key; launchers = [names]; nameOnly; } ]; }, the
+  # second the entries of an app of which only a launcher without them is
+  # installed
   unmatchedAppKeys =
     {
       keys,
@@ -1232,20 +1237,43 @@ in
     use the app ID as the key (e.g. "io.mpv.Mpv"), which is not checked here.
     If not, use the package name shown in `${report}`, or the app ID.
   '';
-  # The warning of both modules about `launcherApps` of unmatchedAppKeys.
-  launcherAppsWarning = entries: ''
-    security.flatnix: of the apps of these `apps.<name>` entries, only a launcher
-    is installed that fetches the app later and does not use the entry:
-      ${lib.concatMapStringsSep "\n  " (
-        e: "apps.\"${e.key}\" (installed: ${lib.concatMapStringsSep ", " (l: "\"${l}\"") e.launchers})"
-      ) entries}
-    Keep the name of the entry. An entry with the launcher's name does not reach
-    the app. The entry applies when the launcher starts the app through flatnix
-    with this configuration, or when the app itself is installed. For deferred-apps
-    set `programs.deferredApps.flatnix.enable = true` and take the app out of
-    `programs.deferredApps.flatnix.ignore`. If the app is meant to run without
-    flatnix, remove the entry.
-  '';
+  # The warning of both modules about `launcherApps` of unmatchedAppKeys. A
+  # launcher without the package of its app (`nameOnly`) has a name for it
+  # that may not be the package name, and no wrapper can be made of it.
+  launcherAppsWarning =
+    entries:
+    let
+      kinds = lib.partition (e: e.nameOnly) entries;
+      keys = lib.concatMapStringsSep ", " (e: "\"${e.key}\"");
+    in
+    ''
+      security.flatnix: of the apps of these `apps.<name>` entries, only a launcher
+      is installed that fetches the app later and does not use the entry:
+        ${lib.concatMapStringsSep "\n  " (
+          e: "apps.\"${e.key}\" (installed: ${lib.concatMapStringsSep ", " (l: "\"${l}\"") e.launchers})"
+        ) entries}
+    ''
+    + lib.optionalString (kinds.right != [ ]) ''
+      The launcher of ${keys kinds.right} knows only a name and not the package of
+      the app. flatnix cannot sandbox such an app, and its package name may be
+      another one. Give the launcher the app as a package. For deferred-apps move it
+      from `apps` to `packages` (from `cliApps` to `cliPackages`) or set
+      `extraApps.<name>.package`. Then use its package name (`lib.getName`) in the
+      entry.
+    ''
+    + lib.optionalString (kinds.wrong != [ ]) ''
+      Keep the name of the entry${
+        lib.optionalString (kinds.right != [ ]) " for ${keys kinds.wrong}"
+      }. An entry with the launcher's name does not reach
+      the app.
+    ''
+    + ''
+      The entry applies when the launcher starts the app through flatnix with this
+      configuration, or when the app itself is installed. For deferred-apps set
+      `programs.deferredApps.flatnix.enable = true` and take the app out of
+      `programs.deferredApps.flatnix.ignore`. If the app is meant to run without
+      flatnix, remove the entry.
+    '';
   unmatchedExcludesAdvice = report: ''
     An entry still applies to a package of that name that the configuration
     passes to `security.flatnix.wrapPackage` outside the package lists.
