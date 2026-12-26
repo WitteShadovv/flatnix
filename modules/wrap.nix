@@ -770,7 +770,15 @@ let
       package = builtins.tryEval (
         let
           q = u.deferred.package or null;
-          ok = lib.isDerivation q && builtins.isString (q.name or null) && q ? drvPath && q ? outPath;
+          outputs = q.outputs or [ "out" ];
+          ok =
+            lib.isDerivation q
+            && builtins.isString (q.name or null)
+            && q ? drvPath
+            && q ? outPath
+            # wrapping reads every output
+            && builtins.isList outputs
+            && lib.all (o: builtins.isString o && q ? ${o}) outputs;
         in
         if ok && nameOf (lib.getName q) != null then q else null
       );

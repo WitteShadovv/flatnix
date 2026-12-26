@@ -799,6 +799,13 @@ let
       type = "derivation";
       name = "pathless";
     };
+    # names its paths but has none of its outputs, which wrapping reads
+    outputless = {
+      type = "derivation";
+      name = "outputless";
+      drvPath = "/x";
+      outPath = "/y";
+    };
     broken = throw "flatnix-eval: deferred.package";
   };
   # [ name, { wrapPackage } -> { packages; apps; exclude; }, the entries
