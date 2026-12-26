@@ -2271,6 +2271,138 @@ fn a_link_that_appears_above_a_hidden_directory_is_not_followed() {
     unchanged();
 }
 
+/// Where the app sees its own directory, and the part of it that is there.
+const OWN_PLACES: &[(&str, &str)] = &[
+    ("data", "/var/data"),
+    ("config", "/var/config"),
+    ("cache", "/var/cache"),
+    ("cache/tmp", "/var/tmp"),
+];
+
+/// An app that can write the whole home starts even if a link to a hidden
+/// directory leads to where the app keeps its data. A mask there would throw
+/// away what the app saves, so there is none.
+#[test]
+fn an_app_with_the_whole_home_keeps_its_data() {
+    let Some(e) = Env::new("home-keeps") else { return };
+    let own = e.p(&format!("home/.var/app/{}", APP));
+    std::fs::create_dir(e.p("home/.local/share/flatpak")).unwrap();
+    for at in [".local/share/flatpak", ".local/share/flatnix/overrides", ".var/cli"] {
+        let at = e.p(&format!("home/{}", at));
+        std::fs::remove_dir_all(&at).unwrap();
+        for to in ["", "/data", "/config", "/cache", "/.local", "/.local/state", "/.keep"] {
+            let real = format!("{}{}", own, to);
+            symlink(&real, &at).unwrap();
+            for grant in ["home", "host"] {
+                let what = format!("{} -> {} ({})", at, real, grant);
+                let set = |v: &mut Value| {
+                    v["permissions"]["context"]["filesystems"] = json!([grant]);
+                    v["permissions"]["context"]["persistent"] = json!([".keep"]);
+                };
+                let o = launch(&e, &[], &set);
+                assert_eq!(o.status.code(), Some(0), "{}: {}", what, stderr(&o));
+                let warned = cannot_hide(&o)
+                    .iter()
+                    .filter(|l| l.contains("where this app keeps its data"))
+                    .count();
+                assert_eq!(warned, 1, "{}: {}", what, stderr(&o));
+                let a = e.args(&[]);
+                for (sub, place) in OWN_PLACES {
+                    assert_ne!(seen(&a, place).0, "--tmpfs", "{}: {:?}", what, a);
+                    let home = format!("{}/{}", own, sub);
+                    assert_ne!(seen(&a, &home).0, "--tmpfs", "{}: {:?}", what, a);
+                }
+                for sub in [".local/state", ".keep"] {
+                    let home = format!("{}/{}", own, sub);
+                    assert_ne!(seen(&a, &home).0, "--tmpfs", "{}: {:?}", what, a);
+                }
+                assert_eq!(e.access(&format!("{}/data/f", own)), "read-write", "{}", what);
+            }
+            // without it the app does not start
+            for grants in [json!([]), json!(["home:ro"]), json!(["xdg-documents"])] {
+                let set = |v: &mut Value| {
+                    v["permissions"]["context"]["filesystems"] = grants.clone();
+                    v["permissions"]["context"]["persistent"] = json!([".keep"]);
+                };
+                refused(&launch(&e, &[], &set), 125, "where this app keeps its data", &at);
+            }
+            std::fs::remove_file(&at).unwrap();
+        }
+        std::fs::create_dir(&at).unwrap();
+    }
+    // a bind that shows the data a second time, at its real path
+    std::fs::create_dir_all(e.p("disk")).unwrap();
+    std::fs::rename(e.p("home/.var"), e.p("var")).unwrap();
+    symlink(e.p("var"), e.p("home/.var")).unwrap();
+    let data = e.p(&format!("var/app/{}/data", APP));
+    std::fs::remove_dir(e.p("home/.local/share/flatpak")).unwrap();
+    symlink(&data, e.p("home/.local/share/flatpak")).unwrap();
+    let o = launch(&e, &[], &|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["home"]);
+        v["permissions"]["extraBinds"] = json!([{ "src": e.p("var"), "dest": e.p("var"), "mode": "rw" }]);
+    });
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let a = e.args(&[]);
+    for place in [data.as_str(), "/var/data"] {
+        assert_ne!(seen(&a, place).0, "--tmpfs", "{}: {:?}", place, a);
+    }
+    // a tool
+    let tool = e.p("var/cli/my-agent");
+    std::fs::create_dir_all(format!("{}/.config", tool)).unwrap();
+    e.cli_profile(|v| v["permissions"]["context"]["filesystems"] = json!(["home"]));
+    for to in ["", "/.config", "/.local/share"] {
+        std::fs::remove_file(e.p("home/.local/share/flatpak")).unwrap();
+        symlink(format!("{}{}", tool, to), e.p("home/.local/share/flatpak")).unwrap();
+        let a = cli_dry(&e, &e.p("disk")).unwrap_or_else(|o| panic!("{}", stderr(&o)));
+        for sub in [".config", ".local/share"] {
+            let place = format!("{}/{}", tool, sub);
+            assert_ne!(seen(&a, &place).0, "--tmpfs", "{}: {:?}", to, a);
+        }
+    }
+}
+
+/// The same with a real bwrap: what the app saves is there at the next start.
+#[test]
+fn what_an_app_with_the_whole_home_saves_is_there_at_the_next_start() {
+    let Some(e) = Env::new("home-saves") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    std::fs::create_dir(e.p("home/.local/share/flatpak")).unwrap();
+    let script = "for d in \"$XDG_DATA_HOME\" \"$XDG_CONFIG_HOME\" \"$XDG_CACHE_HOME\" \"$XDG_STATE_HOME\"; do \
+                  n=none; [ -e \"$d/f\" ] && read -r n < \"$d/f\"; echo \"$n\"; echo saved > \"$d/f\"; done";
+    for at in [".local/share/flatpak", ".local/share/flatnix/overrides", ".var/cli"] {
+        let at = e.p(&format!("home/{}", at));
+        std::fs::remove_dir_all(&at).unwrap();
+        for to in ["", "/data", "/config", "/cache", "/.local/state"] {
+            let own = e.p(&format!("home/.var/app/{}", APP));
+            let _ = std::fs::remove_dir_all(&own);
+            std::fs::create_dir_all(format!("{}{}", own, to)).unwrap();
+            symlink(format!("{}{}", own, to), &at).unwrap();
+            for grant in ["home", "host"] {
+                e.profile(|v| {
+                    v["permissions"]["context"]["filesystems"] = json!([grant]);
+                    v["tools"]["bwrap"] = json!(bwrap);
+                });
+                let prof = e.p("profile.json");
+                let start = || {
+                    let o = e
+                        .cmd(&["--profile", &prof, "--", &e.s.a_exe, "-c", script])
+                        .output()
+                        .unwrap();
+                    assert!(o.status.success(), "{} -> {}: {}", at, to, stderr(&o));
+                    stdout(&o)
+                };
+                start();
+                assert_eq!(start(), "saved\n".repeat(4), "{} -> {} ({})", at, to, grant);
+                for sub in ["data", "config", "cache", ".local/state"] {
+                    std::fs::remove_file(format!("{}/{}/f", own, sub)).unwrap();
+                }
+            }
+            std::fs::remove_file(&at).unwrap();
+        }
+        std::fs::create_dir(&at).unwrap();
+    }
+}
+
 /// Every app can read the fonts, icons and themes of the user. What a link
 /// to a hidden directory leads to there is hidden.
 #[test]

@@ -207,7 +207,7 @@ fn extra_bind_destinations_and_modes() {
 fn masks(h: &Host, src: &str, dest: &str, writable: bool) -> Vec<String> {
     let mut bw = Bwrap::new(true);
     bw.add(&[if writable { "--bind" } else { "--ro-bind" }, src, dest]);
-    mask_hidden_below(&mut bw, h, src, dest, writable).unwrap();
+    mask_hidden_below(&mut bw, h, src, dest, writable, &[]).unwrap();
     bw.render_dry().split_off(3)
 }
 
@@ -330,7 +330,7 @@ fn a_link_that_appears_above_a_hidden_dir_is_refused() {
     std::fs::remove_dir(&ov).unwrap();
     symlink(format!("{}/d", above), &ov).unwrap();
     // as prepare_full finds and opens them
-    let mut hide = HiddenPlaces::new(std::slice::from_ref(&own));
+    let mut hide = HiddenPlaces::new(std::slice::from_ref(&own), Vec::new());
     hide.look(&h, false);
     let swap = || {
         std::fs::rename(&above, format!("{}/old", own)).unwrap();
@@ -393,7 +393,7 @@ fn missing_hidden_dir_created_below_writable_parent_binds() {
     let flatpak = format!("{}/flatpak", share);
     for writable in [false, true] {
         assert_eq!(
-            hidden_below(&h, &share, writable, false)
+            hidden_below(&h, &share, writable, false, &[])
                 .unwrap()
                 .contains(&"flatpak".to_string()),
             writable

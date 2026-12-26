@@ -1277,39 +1277,73 @@ fn shares_whole_home(ctx: &Context, h: &Host) -> bool {
         .any(|p| util::has_path_prefix(&home, &real(&p)))
 }
 
+/// The directories that an app keeps its data in, relative to its data
+/// directory: those that every launch creates, and the persistent ones.
+fn used_dirs(ctx: &Context, is_cli: bool) -> Vec<&str> {
+    let made = if is_cli { cli::HOME_SUBDIRS } else { DATA_SUBDIRS };
+    let persistent = ctx.persistent.iter().map(String::as_str);
+    made.iter().copied().chain(persistent).collect()
+}
+
+/// [+] The hidden directories in the app's own directories `own` that hold
+/// one of `used` (used_dirs): where a link leads there, and why a mask would
+/// be wrong.
+fn over_own_data(h: &Host, own: &[String], used: &[&str]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for dir in own.iter().map(|d| realpath_existing_prefix(d)) {
+        for (p, _) in hidden_all(h) {
+            let real = realpath_existing_prefix(&p);
+            let holds =
+                |u: &&str| util::has_path_prefix(&util::canonicalize_filename(&util::build_filename(&dir, u)), &real);
+            if util::has_path_prefix(&real, &dir) && used.iter().any(holds) {
+                let why = format!(
+                    "flatnix hides {} from apps, but it is a link to {}, where this app keeps its data. Remove \
+                     the link",
+                    p, real
+                );
+                // one directory can have two names in hidden_all
+                if !out.iter().any(|(_, w)| *w == why) {
+                    out.push((real, why));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// [+] The app's own directories `own` stay writable, so a hidden directory
 /// that a link leads into one of them must be one that a mask can cover
 /// (hide_in_mounts). A missing one is created. The launch is refused when
 /// the app could replace a link on the way there, or when the mask would
-/// cover one of the directories that the app keeps its data in (`used`,
-/// relative to them). It is not refused with `whole_home`: such an app can
-/// change the link itself (limit_grants). Returns the warnings.
-fn check_own_dirs(h: &Host, own: &[String], used: &[&str], whole_home: bool, dry: bool) -> Result<Vec<String>> {
+/// cover its data (`over`, from over_own_data). It is not refused with
+/// `whole_home`: such an app can change the link itself (limit_grants), and
+/// it sees what is in `over`. Returns the warnings.
+fn check_own_dirs(
+    h: &Host,
+    own: &[String],
+    over: &[(String, String)],
+    whole_home: bool,
+    dry: bool,
+) -> Result<Vec<String>> {
+    let refuse = |why: &str| Err(Error::usage(format!("{}. Refusing to start", why)));
+    if let Some((_, why)) = over.first().filter(|_| !whole_home) {
+        return refuse(why);
+    }
+    let mut warnings: Vec<String> = over
+        .iter()
+        .map(|(_, why)| format!("{}. Until then this app can use that directory", why))
+        .collect();
     let hidden = hidden_all(h);
     let home = realpath_existing_prefix(&h.home);
-    let mut warnings = Vec::new();
     for dir in own.iter().map(|d| realpath_existing_prefix(d)) {
-        let covers = hidden.iter().find_map(|(p, _)| {
-            let real = Some(realpath_existing_prefix(p)).filter(|r| util::has_path_prefix(r, &dir))?;
-            used.iter()
-                .any(|u| util::has_path_prefix(&util::canonicalize_filename(&util::build_filename(&dir, u)), &real))
-                .then(|| {
-                    format!(
-                        "flatnix hides {} from apps, but it is a link to {}, where this app keeps its data. \
-                         Remove the link",
-                        p, real
-                    )
-                })
-        });
-        // limit_grants has warned about a link in the home
-        let warned = covers.is_none() && util::has_path_prefix(&dir, &home);
-        let Some(why) = covers.or_else(|| cannot_hide(&hidden, &dir, &[], dry)) else {
+        let Some(why) = cannot_hide(&hidden, &dir, &[], dry) else {
             continue;
         };
         if !whole_home {
-            return Err(Error::usage(format!("{}. Refusing to start", why)));
+            return refuse(&why);
         }
-        if !warned {
+        // limit_grants has warned about a link in the home
+        if !util::has_path_prefix(&dir, &home) {
             warnings.push(why);
         }
     }
@@ -1325,12 +1359,15 @@ struct HiddenPlaces {
     config: Vec<String>,
     /// The app's own directories: as given, and the real path.
     own: Vec<(String, String)>,
+    /// Those that stay visible (over_own_data).
+    kept: Vec<String>,
 }
 
 impl HiddenPlaces {
-    fn new(own: &[String]) -> Self {
+    fn new(own: &[String], kept: Vec<String>) -> Self {
         HiddenPlaces {
             own: own.iter().map(|d| (d.clone(), realpath_existing_prefix(d))).collect(),
+            kept,
             ..Default::default()
         }
     }
@@ -1339,10 +1376,11 @@ impl HiddenPlaces {
     /// check_own_dirs creates in a launch. One that was found stays, even if
     /// an app that already runs has changed a directory on the way since.
     fn look(&mut self, h: &Host, dry: bool) {
-        let HiddenPlaces { all, config, own } = self;
+        let HiddenPlaces { all, config, own, kept } = self;
         let made = |d: &str| dry && !util::exists(d) && own.iter().any(|(_, o)| util::has_path_prefix(d, o));
         for (list, now) in [(all, hidden_all(h)), (config, hidden_config(h))] {
             list.extend(places(&now).into_iter().filter(|d| util::is_dir(d) || made(d)));
+            list.retain(|d| !kept.contains(d));
             list.sort();
             list.dedup();
         }
@@ -1417,7 +1455,14 @@ fn dirs_between(dir: &str, path: &str) -> Vec<String> {
 /// `~/.local/share` must not show them. Below a writable bind a missing one
 /// is created, and the bind is refused when one cannot be hidden
 /// (cannot_hide): the app could otherwise create it with its own content.
-fn hidden_below(h: &Host, src: &str, writable: bool, dry: bool) -> std::result::Result<Vec<String>, String> {
+/// Those in `kept` stay visible (over_own_data).
+fn hidden_below(
+    h: &Host,
+    src: &str,
+    writable: bool,
+    dry: bool,
+    kept: &[String],
+) -> std::result::Result<Vec<String>, String> {
     let Some(src_real) = util::realpath(src) else {
         return Ok(Vec::new());
     };
@@ -1429,7 +1474,7 @@ fn hidden_below(h: &Host, src: &str, writable: bool, dry: bool) -> std::result::
     // in a dry run also a missing one that the launch has created above
     let created = |dir: &str| writable && dry && !util::exists(dir) && util::may_write(&existing_parent(dir)).is_ok();
     let mut out = Vec::new();
-    for dir in places(&hidden) {
+    for dir in places(&hidden).into_iter().filter(|d| !kept.contains(d)) {
         let Some(rel) = relative_below(&dir, &src_real) else {
             continue;
         };
@@ -1449,8 +1494,9 @@ fn mask_hidden_below(
     src: &str,
     dest: &str,
     writable: bool,
+    kept: &[String],
 ) -> std::result::Result<(), String> {
-    let hidden = hidden_below(h, src, writable, bw.dry)?;
+    let hidden = hidden_below(h, src, writable, bw.dry, kept)?;
     mask_bind(bw, src, dest, &hidden)
 }
 
@@ -2212,18 +2258,13 @@ fn prepare_full(
         .filter(|_| !ephemeral)
         .cloned()
         .collect();
-    if !own.is_empty() {
-        let subs = if is_cli { cli::HOME_SUBDIRS } else { DATA_SUBDIRS };
-        let used: Vec<&str> = subs
-            .iter()
-            .copied()
-            .chain(ctx.persistent.iter().map(String::as_str))
-            .collect();
-        for w in check_own_dirs(&h, &own, &used, shares_whole_home(&ctx, &h), dry)? {
-            crate::warn(&w);
-        }
+    let over = over_own_data(&h, &own, &used_dirs(&ctx, is_cli));
+    for w in check_own_dirs(&h, &own, &over, shares_whole_home(&ctx, &h), dry)? {
+        crate::warn(&w);
     }
-    let mut hide = HiddenPlaces::new(&own);
+    // only an app that can write the whole home gets this far with one
+    let kept: Vec<String> = over.into_iter().map(|(d, _)| d).collect();
+    let mut hide = HiddenPlaces::new(&own, kept.clone());
     hide.look(&h, dry);
 
     // [+] Host theming (architecture.md 6.13): the toolkit configuration
@@ -2838,6 +2879,7 @@ fn prepare_full(
     for e in rl.iter().flat_map(|r| &r.exposes).filter(|e| e.writable) {
         ex.also_writable(&e.dest);
     }
+    ex.keep_visible(kept.clone());
     let (xdg_dirs_conf, home_access) = export_context(
         &ctx,
         &mut ex,
@@ -3039,7 +3081,8 @@ fn prepare_full(
     // the apps is only masked: $XDG_DATA_HOME may be in it.
     let existing =
         |hidden: Vec<Hidden>| -> Vec<String> { places(&hidden).into_iter().filter(|d| util::is_dir(d)).collect() };
-    let (never, hidden) = (existing(hidden_config(&h)), existing(hidden_all(&h)));
+    let (never, mut hidden) = (existing(hidden_config(&h)), existing(hidden_all(&h)));
+    hidden.retain(|d| !kept.contains(d));
     let rt_guard = [h.real_rt.clone(), h.runtime_dir.clone()];
     // the read-write ones: (source, destination, what is masked in it)
     let mut mirrors: Vec<(String, String, Vec<String>)> = Vec::new();
@@ -3498,7 +3541,7 @@ fn prepare_full(
         } else {
             source.bind(&mut bw, opt, &dest);
         }
-        mask_hidden_below(&mut bw, &h, &real, &dest, b.mode != "ro")
+        mask_hidden_below(&mut bw, &h, &real, &dest, b.mode != "ro", &kept)
             .map_err(|e| Error::usage(format!("extraBinds: source {}: {}", src, e)))?;
     }
     if let Some(pd) = &probe {
@@ -3637,8 +3680,8 @@ fn prepare_full(
             check_extra_bind(src, dest, if ro { "ro" } else { "rw" }, &h, &closure)?;
             // what the launcher hides in it, its readOnly paths and the
             // project's protected paths where it shows them again
-            let hidden =
-                hidden_below(&h, src, !ro, dry).map_err(|e| Error::usage(format!("binds: source {}: {}", b.src, e)))?;
+            let hidden = hidden_below(&h, src, !ro, dry, &kept)
+                .map_err(|e| Error::usage(format!("binds: source {}: {}", b.src, e)))?;
             let mut mounts = cli::bind_read_only(b, src, dest).map_err(Error::usage)?;
             if !ro {
                 mounts = cli::bind_mounts(mounts, &c.mounts, &c.project.root, &hidden, src, dest);
