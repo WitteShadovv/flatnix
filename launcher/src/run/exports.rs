@@ -131,7 +131,13 @@ impl Source {
                 } else {
                     "--bind-fd"
                 };
-                bw.add_fd_arg(opt, &format!("source:{}", self.path), FdSource::Owned(fd), Some(dest));
+                bw.add_host_fd(
+                    opt,
+                    &format!("source:{}", self.path),
+                    FdSource::Owned(fd),
+                    &self.path,
+                    dest,
+                );
             }
             _ => bw.add(&[opt, &self.path, dest]),
         }
@@ -373,14 +379,14 @@ impl Exports {
                 // [+] bound from the fd the caller checked
                 if let Some((role, fd)) = bind_fds.remove(path) {
                     let src = fd.map(FdSource::Owned).unwrap_or(FdSource::Dry);
-                    bw.add_fd_arg(if ro { "--ro-bind-fd" } else { "--bind-fd" }, &role, src, Some(path));
+                    bw.add_host_fd(if ro { "--ro-bind-fd" } else { "--bind-fd" }, &role, src, path, path);
                     continue;
                 }
                 // and any other export from the fd opened with its checks
                 // (a dry run names the path)
                 if let Some(fd) = opened.remove(path).filter(|_| !bw.dry) {
                     let opt = if ro { "--ro-bind-fd" } else { "--bind-fd" };
-                    bw.add_fd_arg(opt, &format!("export:{}", path), FdSource::Owned(fd), Some(path));
+                    bw.add_host_fd(opt, &format!("export:{}", path), FdSource::Owned(fd), path, path);
                     continue;
                 }
                 bw.add(&[if ro { "--ro-bind" } else { "--bind" }, path, path]);
@@ -633,6 +639,17 @@ impl Exports {
         let keys = self.sorted_keys();
         trace_links(path, &|link| self.path_is_mapped(&keys, link).0)
             .map_or_else(|| util::canonicalize_filename(path), |t| t.real)
+    }
+
+    /// Whether the exports make a symbolic link at `path` in the sandbox.
+    /// Nothing can be mounted there then.
+    pub fn makes_link(&self, path: &str) -> bool {
+        self.hash.get(path) == Some(&FAKE_MODE_SYMLINK) && !self.path_parent_is_mapped(&self.sorted_keys(), path)
+    }
+
+    /// Leave out the link that `makes_link` found.
+    pub fn leave_out_link(&mut self, path: &str) {
+        self.hash.remove(path);
     }
 
     /// Work out what the sandbox can write, before anything is exported:

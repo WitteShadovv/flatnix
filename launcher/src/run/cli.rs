@@ -17,6 +17,9 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use crate::profile::{Cli, CliBind};
 use crate::util;
 
+/// The directories that every launch creates in a tool's private home.
+pub const HOME_SUBDIRS: &[&str] = &[".config", ".local/share", ".cache", ".local/state"];
+
 /// Terminal capability variables a TUI reads (in addition to the host
 /// allowlist of env.rs, which has `TERM` and `COLORTERM`). Conventions that
 /// many terminals set, none specific to one terminal or library.

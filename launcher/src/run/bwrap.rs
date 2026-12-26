@@ -30,6 +30,20 @@ pub enum FdSource {
 struct FdSlot {
     role: String,
     src: FdSource,
+    /// The host path that it is, when it is the source of a mount
+    /// (`add_host_fd`).
+    path: Option<String>,
+}
+
+/// [+] A mount in the arguments so far (`Bwrap::mounts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mount {
+    /// The host path that it shows. `None`: nothing of the host.
+    pub src: Option<String>,
+    pub dest: String,
+    pub writable: bool,
+    /// The index of the argument after it.
+    pub end: usize,
 }
 
 #[derive(Clone)]
@@ -94,6 +108,7 @@ impl Bwrap {
         self.fds.push(FdSlot {
             role: role.to_string(),
             src,
+            path: None,
         });
         self.fds.len() - 1
     }
@@ -106,6 +121,69 @@ impl Bwrap {
         if let Some(d) = dest {
             self.args.push(Arg::S(d.to_string()));
         }
+    }
+
+    /// [+] `--bind-fd` or `--ro-bind-fd` (`opt`) of the host path `path`,
+    /// opened as `src`. The path is for `mounts`.
+    pub fn add_host_fd(&mut self, opt: &str, role: &str, src: FdSource, path: &str, dest: &str) {
+        self.add_fd_arg(opt, role, src, Some(dest));
+        if let Some(slot) = self.fds.last_mut() {
+            slot.path = Some(path.to_string());
+        }
+    }
+
+    /// The number of arguments so far.
+    pub fn len(&self) -> usize {
+        self.args.len()
+    }
+
+    /// [+] The mounts so far, in order. A later one covers what an earlier
+    /// one shows at or below its destination.
+    pub fn mounts(&self) -> Vec<Mount> {
+        let text = |i: usize| match self.args.get(i) {
+            Some(Arg::S(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.args.len() {
+            let opt = text(i).unwrap_or_default();
+            i += 1;
+            let (src, dest) = match opt.as_str() {
+                "--bind" | "--bind-try" | "--dev-bind" | "--dev-bind-try" | "--ro-bind" | "--ro-bind-try" => {
+                    (text(i), text(i + 1))
+                }
+                "--bind-fd" | "--ro-bind-fd" => match self.args.get(i) {
+                    Some(Arg::Fd(n)) => (self.fds[*n].path.clone(), text(i + 1)),
+                    _ => continue,
+                },
+                "--tmpfs" => (None, text(i)),
+                _ => continue,
+            };
+            i += if opt == "--tmpfs" { 1 } else { 2 };
+            let Some(dest) = dest else { continue };
+            // where it leads is not known here (a socket, an expose of a
+            // relaunch), so it covers nothing
+            if src.is_none() && opt.ends_with("-fd") {
+                continue;
+            }
+            // bwrap leaves it out
+            if opt.ends_with("-try") && !src.as_deref().is_some_and(util::exists) {
+                continue;
+            }
+            out.push(Mount {
+                src,
+                dest: util::canonicalize_filename(&dest),
+                writable: !opt.starts_with("--ro-"),
+                end: i,
+            });
+        }
+        out
+    }
+
+    /// [+] Put `args` in front of the argument with index `at`.
+    pub fn insert(&mut self, at: usize, args: Vec<String>) {
+        self.args.splice(at..at, args.into_iter().map(Arg::S));
     }
 
     /// `flatpak_bwrap_add_args_data`.
@@ -250,5 +328,37 @@ impl Bwrap {
             inherit,
             noinherit: self.sync_write.take().into_iter().collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mounts_in_the_arguments() {
+        let mut bw = Bwrap::new(true);
+        bw.add(&["--dir", "/a", "--ro-bind", "/", "/a/./b", "--remount-ro", "/a/b"]);
+        bw.add_host_fd("--bind-fd", "x", FdSource::Dry, "/h", "/c");
+        // a source that is not known, one that does not exist, and data
+        bw.add_fd_arg("--bind-fd", "y", FdSource::Dry, Some("/d"));
+        bw.add(&["--bind-try", "/no/such/path", "/e"]);
+        bw.add_data("z", b"", "/f");
+        bw.add(&["--tmpfs", "/g"]);
+        let m = bw.mounts();
+        let got: Vec<_> = m
+            .iter()
+            .map(|m| (m.src.as_deref(), m.dest.as_str(), m.writable))
+            .collect();
+        assert_eq!(
+            got,
+            [(Some("/"), "/a/b", false), (Some("/h"), "/c", true), (None, "/g", true)]
+        );
+        bw.insert(m[0].end, vec!["--tmpfs".into(), "/a/b/c".into()]);
+        assert_eq!(
+            bw.render_dry()[2..8],
+            ["--ro-bind", "/", "/a/./b", "--tmpfs", "/a/b/c", "--remount-ro"]
+        );
+        assert_eq!(bw.len(), bw.render_dry().len());
     }
 }
