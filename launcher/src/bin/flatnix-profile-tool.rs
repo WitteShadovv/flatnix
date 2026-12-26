@@ -145,7 +145,7 @@ fn main() {
             }
         }
         Some("check-profile") if args.len() < 2 => {
-            flatnix::error(&format!("check-profile needs at least one profile.json\n{}", USAGE));
+            flatnix::usage_error(Some("check-profile needs at least one profile.json"), USAGE);
             2
         }
         Some("check-profile") => check_profile(&args[1..]),
@@ -158,14 +158,12 @@ fn main() {
             0
         }
         Some(cmd) => {
-            flatnix::error(&format!(
-                "unknown subcommand {:?}. Wrappers and profiles are built by flatnix-mkprofile (lib/mkprofile)\n{}",
-                cmd, USAGE
-            ));
+            let msg = format!("unknown subcommand {:?}", cmd);
+            flatnix::usage_error(Some(&msg), USAGE);
             2
         }
         None => {
-            flatnix::error(USAGE.trim_end());
+            flatnix::usage_error(None, USAGE);
             2
         }
     };

@@ -263,6 +263,15 @@ pub fn error(msg: &str) {
     stderr_line(&line);
 }
 
+/// `error`, then the tool's `usage` text as `--help` prints it. Only the
+/// message can hold a user's input, so it is one line, escaped.
+pub fn usage_error(msg: Option<&str>, usage: &str) {
+    if let Some(m) = msg {
+        error(&util::one_line(m));
+    }
+    stderr_line(usage.trim_end());
+}
+
 /// A warning that also goes to the systemd journal (priority `warning`,
 /// `SYSLOG_IDENTIFIER` the program name), for events while an app runs
 /// whose stderr nobody may be reading (an app started from a menu). The
