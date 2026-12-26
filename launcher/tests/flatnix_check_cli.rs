@@ -224,6 +224,46 @@ fn an_entry_that_starts_the_sandboxed_program_is_not_reported() {
     assert_eq!(code, 0, "stdout: {}\nstderr: {}", out, err);
 }
 
+/// A user's own entry that sets variables with `env` first.
+#[test]
+fn an_entry_that_starts_the_program_through_env_is_not_reported() {
+    let t = tmp("env-entry");
+    let d = &t.0;
+    let (store, wrapped, orig) = store(d);
+    let sys = d.join("sw");
+    profile(&sys, &wrapped);
+    let cfg = config(d, &store, &[]);
+    let launch = std::fs::read_to_string(wrapped.join(format!("share/applications/{}.desktop", ID))).unwrap();
+    let launch = launch.split_once("Exec=").unwrap().1.trim_end().to_string();
+    let unsandboxed = format!("env A=1 {}/bin/app", orig.display());
+    for (exec, sandboxed) in [
+        ("env GDK_BACKEND=x11 app %U", true),
+        ("/usr/bin/env A=1 B=2 app %U", true),
+        ("env app", true),
+        (&format!("env A=1 {}", launch), true),
+        (&unsandboxed, false),
+        // another PATH may find another program
+        ("env PATH=/opt/bin app", false),
+        ("env A=1", false),
+        ("A=1 app", false),
+    ] {
+        write(
+            &d.join(format!("home/.local/share/applications/{}.desktop", ID)),
+            &format!("[Desktop Entry]\nType=Application\nName=App\nExec={}\n", exec),
+            0o644,
+        );
+        let (code, out, err) = check(d, &cfg, &[&sys.join("bin")], &[&sys.join("share")]);
+        assert_eq!(
+            code,
+            i32::from(!sandboxed),
+            "{}\nstdout: {}\nstderr: {}",
+            exec,
+            out,
+            err
+        );
+    }
+}
+
 /// The app indexes name the sandboxed app even when its own profile is in
 /// neither PATH nor XDG_DATA_DIRS.
 #[test]

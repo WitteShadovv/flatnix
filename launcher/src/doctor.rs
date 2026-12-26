@@ -94,8 +94,8 @@ pub trait Host {
     fn reports(&self) -> Vec<(String, String)>;
     /// `(path, text)` of the installed permission manifests (store files only).
     fn manifests(&self) -> Vec<(String, String)>;
-    /// The lines of `flatnix check`: unsandboxed copies that come first.
-    fn shadows(&self) -> Vec<String>;
+    /// What `flatnix check` finds: unsandboxed copies that come first.
+    fn shadows(&self) -> Vec<crate::inspect::Shadow>;
     /// A file's modification time, seconds since the epoch.
     fn mtime(&self, path: &str) -> Option<u64>;
     /// The calling user's home directory in the user database (passwd).
@@ -1268,21 +1268,36 @@ pub fn shadows(h: &dyn Host) -> Item {
             None,
         );
     }
-    let first = found[0].trim_end();
+    let line = crate::inspect::format_check(&found[..1]);
+    let first = line.trim_end();
     let more = if found.len() > 1 {
         format!(" (and {} more)", found.len() - 1)
     } else {
         String::new()
     };
+    // a file in the user's data directory was written there, not installed
+    let data = format!("{}/", data_dirs(h)[0].trim_end_matches('/'));
+    let (own, installed): (Vec<_>, Vec<_>) = found.iter().partition(|s| s.first.starts_with(&data));
+    let mut fix = vec![];
+    if !installed.is_empty() {
+        fix.push(
+            "remove the imperative install (nix profile remove, nix-env -e) or the per-user package. \
+             `flatnix check` lists every copy"
+                .to_string(),
+        );
+    }
+    if !own.is_empty() {
+        let files: Vec<&str> = own.iter().map(|s| s.first.as_str()).collect();
+        fix.push(format!(
+            "remove {} from your data directory, or start the sandboxed program in its Exec=",
+            files.join(", ")
+        ));
+    }
     item(
         Status::Fail,
         SHADOWS,
         format!("{}{}", first, more),
-        Some(
-            "remove the imperative install (nix profile remove, nix-env -e) or the per-user package. \
-             `flatnix check` lists every copy"
-                .into(),
-        ),
+        Some(fix.join(". Also ")),
     )
 }
 
@@ -1569,20 +1584,16 @@ impl Host for System<'_> {
     fn realpath(&self, path: &str) -> Option<String> {
         crate::util::realpath(path)
     }
-    fn shadows(&self) -> Vec<String> {
+    fn shadows(&self) -> Vec<crate::inspect::Shadow> {
         let search = crate::inspect::SearchPath::from_env(&|k| std::env::var(k).ok());
         let user = crate::shim::user_name();
-        let found = crate::inspect::check(
+        crate::inspect::check(
             &search,
             &self.cfg.indexes,
             &self.cfg.store_dir,
             user.as_deref(),
             &mut |m| crate::warn(&m),
-        );
-        if found.is_empty() {
-            return vec![];
-        }
-        crate::inspect::format_check(&found).lines().map(String::from).collect()
+        )
     }
 }
 

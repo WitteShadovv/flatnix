@@ -7,6 +7,7 @@
 #![allow(clippy::field_reassign_with_default)]
 
 use super::*;
+use crate::inspect::Kind;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -22,7 +23,7 @@ struct Fake {
     bus: Option<Result<NameState, String>>,
     reports: Vec<(String, String)>,
     manifests: Vec<(String, String)>,
-    shadows: Vec<String>,
+    shadows: Vec<crate::inspect::Shadow>,
     mtimes: BTreeMap<String, u64>,
     pw_home: Option<String>,
     /// path -> resolved path; others do not resolve
@@ -93,7 +94,7 @@ impl Host for Fake {
     fn manifests(&self) -> Vec<(String, String)> {
         self.manifests.clone()
     }
-    fn shadows(&self) -> Vec<String> {
+    fn shadows(&self) -> Vec<crate::inspect::Shadow> {
         self.shadows.clone()
     }
     fn mtime(&self, path: &str) -> Option<u64> {
@@ -683,14 +684,34 @@ fn desktop_components_states() {
 fn shadows_fail() {
     let mut f = Fake::default();
     assert_eq!(shadows(&f).status, Status::Pass);
-    f.shadows = vec![
-        "program app: /home/u/.nix-profile/bin/app comes first on PATH ...".into(),
-        "desktop entry a.desktop: ...".into(),
-    ];
+    let shadow = |kind, first: &str| crate::inspect::Shadow {
+        kind,
+        name: "a".into(),
+        first: first.into(),
+        sandboxed: "/s/a".into(),
+    };
+    let installed = shadow(Kind::Program, "/home/u/.nix-profile/bin/app");
+    let own = shadow(Kind::DesktopEntry, "/home/u/.local/share/applications/a.desktop");
+    f = f.env("HOME", "/home/u");
+    f.shadows = vec![installed.clone(), shadow(Kind::DesktopEntry, "/x/a.desktop")];
     let i = shadows(&f);
     assert_eq!(i.status, Status::Fail);
+    assert!(
+        i.detail.starts_with("program a: /home/u/.nix-profile/bin/app "),
+        "{:?}",
+        i
+    );
     assert!(i.detail.ends_with("(and 1 more)"), "{:?}", i);
-    assert!(has_fix(&i, "flatnix check"));
+    assert!(has_fix(&i, "flatnix check") && has_fix(&i, "nix profile remove"));
+    // a file in the user's own data directory comes from no install
+    f.shadows = vec![own.clone()];
+    let i = shadows(&f);
+    assert_eq!(i.status, Status::Fail);
+    assert!(has_fix(&i, &own.first), "{:?}", i);
+    assert!(!has_fix(&i, "nix profile remove"), "{:?}", i);
+    f.shadows = vec![installed, own.clone()];
+    let i = shadows(&f);
+    assert!(has_fix(&i, &own.first) && has_fix(&i, "nix profile remove"), "{:?}", i);
 }
 
 // --- the whole run

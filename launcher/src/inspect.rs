@@ -853,11 +853,23 @@ impl Checker<'_> {
     }
 
     /// How an `Exec` line starts: flatnix-run itself, or a program that is
-    /// a launch script (by path, or the first one on PATH).
+    /// a launch script (by path, or the first one on PATH). `env` and the
+    /// variables it sets come before the program.
     fn exec_starts(&self, exec: &str) -> Starts {
         let Ok(argv) = gshell::parse_argv(exec) else {
             return Starts::Nothing;
         };
+        let mut argv = argv.as_slice();
+        let mut sets_path = false;
+        if argv.first().is_some_and(|p| util::basename(p) == "env") {
+            let vars = argv[1..].iter().take_while(|a| a.contains('=') && !a.starts_with('-'));
+            let n = vars.clone().count();
+            sets_path = vars.into_iter().any(|a| a.starts_with("PATH="));
+            // `env` alone, or with options, is the program itself
+            if argv.get(1 + n).is_some_and(|a| !a.starts_with('-')) {
+                argv = &argv[1 + n..];
+            }
+        }
         let Some(prog) = argv.first() else {
             return Starts::Nothing;
         };
@@ -866,6 +878,8 @@ impl Checker<'_> {
         }
         let path = if prog.contains('/') {
             Some(prog.clone())
+        } else if sets_path {
+            None // looked up on a PATH of its own
         } else {
             self.which(prog)
         };
