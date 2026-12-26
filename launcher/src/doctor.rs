@@ -1432,7 +1432,7 @@ pub fn old_overrides(h: &dyn Host) -> Item {
         Some(match &new {
             Some(n) => format!(
                 "check that you wrote each file (an app that could write {} may have), then move it to {}. \
-                 Only apps with runtimeOverrides = true read them \
+                 They are read only with security.flatnix.runtimeOverrides = true \
                  (docs/security-tradeoffs/04-identity-permissions-and-data.md 4.7)",
                 old, n
             ),

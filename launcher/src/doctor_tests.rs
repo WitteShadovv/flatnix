@@ -1026,7 +1026,7 @@ fn old_overrides_custom_data_home_lists_ignored_files() {
     assert!(!i.detail.contains("notes.txt"), "{:?}", i);
     assert!(i.detail.contains(&format!("only from {}", NEW_OV)), "{:?}", i);
     assert!(has_fix(&i, &format!("then move it to {}", NEW_OV)), "{:?}", i);
-    assert!(has_fix(&i, "runtimeOverrides = true"));
+    assert!(has_fix(&i, "security.flatnix.runtimeOverrides = true"));
     // the same directory empty: nothing ignored
     let f = ov_host().env("XDG_DATA_HOME", "/data/u");
     let i = old_overrides(&f);
