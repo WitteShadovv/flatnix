@@ -391,6 +391,30 @@ such as a system service. The settings still apply there. To avoid the warning,
 use the app ID as the key (`apps."io.mpv.Mpv"`). Keys with a dot are not
 checked.
 
+### An entry for a deferred app
+
+A launcher of [deferred-apps](https://github.com/WitteShadovv/deferred-apps)
+downloads its app at the first start. The package list has the launcher
+`deferred-<name>` and not the app. Always use the package name of the app in
+`apps.<name>`. An entry named `deferred-<name>` does not reach the app.
+
+In recipe mode (`programs.deferredApps.flatnix.enable = true`) the launcher
+starts the app in its flatnix sandbox. The entry applies and there is no
+warning. Without recipe mode, and for the apps in
+`programs.deferredApps.flatnix.ignore`, the entry has no effect on the app:
+
+```text
+security.flatnix: of the apps of these `apps.<name>` entries, only a launcher
+is installed that fetches the app later and does not use the entry:
+  apps."prismlauncher" (installed: "deferred-prismlauncher")
+```
+
+Turn on recipe mode for the app or install the app itself. If you want to run
+it without flatnix, remove the entry.
+
+flatnix recognises such a launcher by its `passthru.deferred` attribute and
+not by its name.
+
 ## When an app fails at start
 
 The launcher reports an app that ends within 10 seconds of its start with a

@@ -121,6 +121,35 @@ let
     imports = [ mpvConf ];
     security.flatnix.warnIgnoredConfig = false;
   };
+  # a launcher that fetches mpv when it starts (tests/eval/warnings.nix), in
+  # the wrapper of these settings or without flatnix. The `apps` entry makes
+  # the launcher's own name look graphical.
+  mpvLauncher =
+    inWrapper:
+    hmWith (
+      { config, ... }:
+      {
+        xdg = { inherit (mpvConf.xdg) configFile; };
+        home.packages = [
+          (pkgs.runCommand "deferred-mpv" {
+            meta.mainProgram = "mpv";
+            passthru = {
+              deferred = {
+                name = "mpv-with-scripts";
+                package = pkgs.mpv;
+              };
+            }
+            // lib.optionalAttrs inWrapper {
+              deferredFlatnixRecipe = pkgs.writeText "deferred-recipe" (
+                builtins.toJSON { wrapper = (config.security.flatnix.wrapPackage pkgs.mpv).drvAttrs; }
+              );
+            };
+          } "mkdir $out")
+        ];
+        security.flatnix.exclude = lib.optional inWrapper "deferred-mpv";
+        security.flatnix.apps.deferred-mpv.permissions = [ "--share=network" ];
+      }
+    );
   cliTool = hmWith {
     home.packages = [ pkgs.ripgrep ];
     xdg.configFile."ripgrep/config".text = "--smart-case\n";
@@ -277,6 +306,11 @@ in
     ) "eval-ignored-config: a placeholder file is listed: ${ignored firefoxHm}";
     assert lib.assertMsg (none chromiumBound)
       "eval-ignored-config: an extraBinds of /etc/chromium still warns: ${ignored chromiumBound}";
+    assert lib.assertMsg (has "mpv-with-scripts: ~/.config/mpv/mpv.conf" (
+      mpvLauncher true
+    )) "eval-ignored-config: an app that its launcher starts sandboxed: ${ignored (mpvLauncher true)}";
+    assert lib.assertMsg (none (mpvLauncher false))
+      "eval-ignored-config: a launcher that starts its app without flatnix: ${ignored (mpvLauncher false)}";
     evalCheck "eval-ignored-config" (ignored mpvHm + ignored chromiumNixos);
 
   eval-home-manager-shadowed-apps =
