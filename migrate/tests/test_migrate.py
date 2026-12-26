@@ -470,6 +470,17 @@ class Copy(Env):
         os.symlink(self.home, self.home + "/link")
         with self.assertRaises(M.MigrateError):
             M.open_resolved_dir(self.home + "/link")
+        # a directory on the way that can be entered, but not listed
+        up = self.home + "/up"
+        os.makedirs(up + "/in")
+        os.chmod(up, 0o311)
+        try:
+            fd = M.open_resolved_dir(up + "/in")
+            self.assertEqual(os.listdir(fd), [])
+            os.close(fd)
+        finally:
+            os.chmod(up, 0o755)
+        os.close(M.open_resolved_dir("/"))
 
     def test_source_containing_the_app_dir(self):
         rc, _, err = self.run_main("-n", "--to", "config/x", "editor", self.home)

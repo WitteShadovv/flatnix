@@ -394,13 +394,13 @@ def open_resolved_dir(path):
     one component at a time with O_NOFOLLOW: a component that is a symbolic
     link now was swapped in after the check (a writable source location),
     and is refused instead of followed."""
-    fd = os.open("/", O_DIR)
+    names = [n for n in path.split("/") if n]
+    # O_PATH: a directory on the way needs no read permission
+    fd = os.open("/", O_DIR | (os.O_PATH if names else 0))
     try:
-        for name in path.split("/"):
-            if not name:
-                continue
+        for i, name in enumerate(names):
             try:
-                nfd = os.open(name, O_DIR, dir_fd=fd)
+                nfd = os.open(name, O_DIR | (os.O_PATH if i + 1 < len(names) else 0), dir_fd=fd)
             except OSError as e:
                 if e.errno in (errno.ELOOP, errno.ENOTDIR):
                     raise MigrateError(f"{path} changed while copying. Stopped") from e
