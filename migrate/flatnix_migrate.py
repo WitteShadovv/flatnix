@@ -443,6 +443,7 @@ class Copier:
         self.conflicts = []
         self.blocked = []
         self.skipped = []
+        self.unreadable = []
         self.outside_links = []
         self.tmp_n = 0
 
@@ -459,6 +460,13 @@ class Copier:
         if not self.dry:
             raise MigrateError(f"{disp} appeared while copying. Stopped")
         getattr(self, kind).append(disp)
+
+    def cannot_read(self, disp, e):
+        """A source entry that cannot be read: listed in the plan. While
+        copying, it stops the copy."""
+        if not self.dry:
+            raise MigrateError(f"{disp}: {e.strerror}") from e
+        self.unreadable.append((disp, e.strerror))
 
     def open_dir(self, parent_fd, name, mode, disp, infra=False):
         """(fd, created) of the directory `name` in parent_fd, created if
@@ -533,10 +541,13 @@ class Copier:
             if stat.S_ISDIR(st.st_mode):
                 sfd = os.open(name, O_DIR, dir_fd=src_fd)
                 children = sorted(os.listdir(sfd))
+            elif stat.S_ISREG(st.st_mode) and self.dry:
+                os.close(os.open(name, O_FILE, dir_fd=src_fd))
         except OSError as e:
             if sfd is not None:
                 os.close(sfd)
-            raise MigrateError(f"{disp_src}: {e.strerror}") from e
+            self.cannot_read(disp_src, e)
+            return
         if stat.S_ISLNK(st.st_mode):
             target = os.readlink(name, dir_fd=src_fd)
             if dir_rel is None or link_leaves_tree(target, dir_rel):
@@ -710,6 +721,8 @@ def print_plan(app, jobs, plans, home):
             say(f"  replace: {p} (--force)")
         for p in c.blocked:
             say(f"  BLOCKED: {p} is a directory where the source has a file or link")
+        for p, why in c.unreadable:
+            say(f"  UNREADABLE: {p} ({why})")
         for p, t in c.outside_links:
             say(
                 f"  note: {p} -> {t} points outside what is copied."
@@ -799,6 +812,8 @@ def main(argv=None):
         print_plan(app, jobs, plans, home)
         if any(c.blocked for c in plans):
             raise MigrateError("a directory is in the way. Nothing copied")
+        if any(c.unreadable for c in plans):
+            raise MigrateError("not every file can be read. Nothing copied")
         if any(c.conflicts for c in plans):
             if a.dry_run:
                 print("dry run: nothing copied (refused without --force: files exist)")

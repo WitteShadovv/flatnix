@@ -504,6 +504,26 @@ class Copy(Env):
                 self.mk(d + "/run.sh", "app's own")
         self.assertEqual(self.read(d + "/run.sh"), "app's own")
 
+    @unittest.skipIf(os.getuid() == 0, "root can read everything")
+    def test_unreadable_sources_are_in_the_plan(self):
+        secret = self.h(".config/editor/themes/dark.css")
+        closed = self.h(".config/editor/closed")
+        os.mkdir(closed)
+        os.chmod(secret, 0)
+        os.chmod(closed, 0)
+        self.addCleanup(os.chmod, closed, 0o700)
+        for args in (("-n",), ("-y",)):
+            rc, out, err = self.run_main(*args, "editor", self.h(".config/editor"))
+            self.assertEqual(rc, 1)
+            for p in ("themes/dark.css", "closed"):
+                self.assertIn(f"UNREADABLE: ~/.config/editor/{p} (Permission denied)", out)
+            self.assertIn("othing copied", out + err)
+            self.assertFalse(os.path.exists(self.h(".var")))
+        os.chmod(secret, 0o600)
+        os.chmod(closed, 0o700)
+        rc, out, err = self.run_main("-y", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 0, out + err)
+
     @unittest.skipIf(os.getuid() == 0, "root can write everywhere")
     def test_errors_name_the_whole_path(self):
         os.mkdir(self.h(".var"), 0o500)

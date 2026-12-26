@@ -1607,6 +1607,8 @@ directory:
   its first start. Files that exist in the app's directory are replaced only
   with `--force`. Without it, one existing file means that nothing is
   copied. Directories are merged. The check happens before copying.
+- **It stops if it cannot read something.** The plan marks such files and
+  directories as `UNREADABLE`, and nothing is copied.
 - **It does not roll back.** The copy can fail part way, because the disk is
   full or the app writes at the same time. The message then names the file.
   That file is removed, and what was copied before it stays. Run the command
