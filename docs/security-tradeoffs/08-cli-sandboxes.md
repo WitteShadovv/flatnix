@@ -47,7 +47,8 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     the configuration of a directory the tool made.
   - **Submodules' git directories** (`.git/modules/*`) and their `.git` files
     inside a superproject.
-  - **Repositories two or more levels below the root.** If more than 32
+  - **Repositories two or more levels below the root**, and agents' project
+    files there, such as `apps/web/.claude/skills`. If more than 32
     directories below the root have something to protect, none of them is
     covered, and the launcher prints a notice.
   - **A directory below the root that the tool turns into a bare repository**

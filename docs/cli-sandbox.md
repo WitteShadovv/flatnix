@@ -347,19 +347,25 @@ These stay out:
   project, and a plugin marketplace can be a directory in it. Add those paths
   to `projectReadOnly`.
 - Skills and subagents of other agents (`.agents/skills`, `.cursor/skills`,
-  `.cursor/agents`, `.github/skills`). Their documentation names no hooks or
-  servers in them. They can still tell the agent to run something, and in
-  Copilot CLI a skill can [approve
+  `.cursor/agents`, `.github/skills`). Their documentation names no hooks in
+  them. They can still tell the agent to run something. In Copilot CLI a skill
+  can [approve
   tools](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
-  such as the shell for itself. Add them to `projectReadOnly` if you use it on
-  the host.
+  such as the shell for itself. A Codex skill can [name an MCP
+  server](https://learn.chatgpt.com/docs/build-skills.md). Codex asks before it
+  installs the server, but shows only its name. Add these directories to
+  `projectReadOnly` if you use one of the two on the host.
 - Lists of what an agent may do without asking, such as
   `.cursor/permissions.json` and `.cursor/sandbox.json`. They hold no commands,
   but they make the next session ask less.
 - Checkouts deeper in the project, such as Claude Code's worktrees in
-  `.claude/worktrees`. Each has project files of its own.
-- `.claude/workflows` and Copilot CLI's `.github/extensions`. The agent asks
-  before it runs the workflow or starts the extension.
+  `.claude/worktrees`. Each has project files of its own. The same goes for the
+  skills of a package deeper in a large repository, such as
+  `apps/web/.claude/skills`. Claude Code loads them when it works on files there.
+  Add them to `projectReadOnly`.
+- `.claude/workflows` and Copilot CLI's `.github/extensions`. By default the
+  agent asks before it runs the workflow or starts the extension. A workflow has
+  no shell of its own.
 - `.env`, which is ordinary project content. Gemini CLI [loads
   it](https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/configuration.md),
   so a tool can set environment variables for the next session there.
