@@ -13,7 +13,7 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
 - **What.** The project directory is read-write. Some host programs run or obey
   project files by themselves. git reads the repository configuration, hooks
   and `commondir`, and direnv reads `.envrc` and `.direnv`. Coding agents run
-  the hooks and MCP servers in their project settings.
+  the hooks, MCP servers and plugins in their project files.
   `protectHostExecuted` makes the well-known ones read-only when they exist at
   launch, at the project root and in up to 32 directories directly below it.
   When the sandbox exits, the launcher reports the ones that were missing at
@@ -32,9 +32,10 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     terminal. A launcher killed with `SIGKILL` reports nothing.
     The same goes for the settings of a coding agent, such as
     `.claude/settings.json`.
-  - **Skills, commands and subagents of coding agents**, such as
-    `.claude/skills`. They run nothing at the start, but a skill can bring hooks
-    and approve its own commands once the agent uses it.
+  - **Files that a protected file names**, such as a script elsewhere in the
+    project that a hook calls, or a plugin marketplace in the project.
+  - **Lists of what an agent may do without asking**, such as
+    `.cursor/permissions.json`, and the instructions an agent reads.
   - **Other files the tool adds.** Examples are a `config.worktree` (when
     `extensions.worktreeConfig` is on), a half-finished rebase with `exec`
     lines, and a nested repository recorded as a gitlink in the index. A plain
@@ -68,6 +69,10 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
   - Saving an approval in `.claude/settings.local.json` ("Yes, and don't ask
     again"), once the file exists. The same goes for an MCP server that the
     tool wants to add to the project.
+  - Writing skills, subagents and commands of Claude Code in a project that
+    already has some (`.claude/skills`, `.claude/agents`, `.claude/commands`).
+    In a project without them the tool can create them, and the launcher
+    reports it at exit.
   - `git switch` to a branch with another version of a protected tracked file.
     Git prints an error, exits 0 and leaves the old version, which then shows up
     as modified.
@@ -77,15 +82,19 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     mv web/x api/x` fails, while `mv` copies instead.
   - A symbolic link at one of the paths refuses the launch, at the root and one
     level down (`svc/.envrc -> ../.envrc`). A `.claude` directory that is a link
-    does too.
+    does too, and so does a linked `.claude/skills`, which is common. The
+    message names the link and the entries to drop if you made it.
   - A project root that can't be listed refuses the launch. A tool can cause
     this with `chmod`. At exit the launcher says that it could not list the
     root.
 - **Default.** `.git/config`, `.git/config.worktree`, `.git/hooks`,
   `.git/commondir`, `.envrc` and `.direnv`. For coding agents
   `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks`,
-  `.mcp.json`, `.codex`, `.gemini`, `.cursor/hooks.json`, `.cursor/hooks`,
-  `.github/hooks`, `.github/copilot`, `.github/mcp.json`, `opencode.json`,
+  `.claude/skills`, `.claude/agents`, `.claude/commands`,
+  `.claude/launch.json`, `.mcp.json`, `.codex`, `.gemini`,
+  `.cursor/hooks.json`, `.cursor/hooks`, `.cursor/mcp.json`,
+  `.cursor/worktrees.json`, `.grok`, `.github/hooks`, `.github/copilot`,
+  `.github/mcp.json`, `.github/lsp.json`, `.github/agents`, `opencode.json`,
   `opencode.jsonc` and `.opencode`. They apply at the root and in up to 32
   directories directly below it that have one of them. The check at exit is
   always on while the list is not empty. Mercurial is not on the list.
@@ -96,9 +105,10 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
     paths can't move files between those directories with `git
     mv`.
   - The sandbox does not start in a monorepo whose top-level directories link
-    their `.envrc` to the root's, or in a project that links its agent settings.
-  - An agent that changes its own project settings. It gets an error and the
-    file stays as it was.
+    their `.envrc` to the root's, or in a project that links its agent settings
+    or skills.
+  - An agent that changes its own project settings or skills. It gets an error
+    and the file stays as it was.
 - **How to decide.**
   - Add every file your host runs or loads from your projects to
     `projectReadOnly`. A missing `projectReadOnly` path is masked, and
@@ -116,6 +126,10 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
       lib.remove ".claude/settings.local.json"
         (import "${inputs.flatnix}/lib/cli-host-executed.nix");
     ```
+  - Should an agent write skills, or are they a link in your project? Drop
+    `.claude/skills` in the same way. Then review the directory before you
+    start an agent on the host, because a folder in it can be a plugin with
+    hooks.
   - `git mv` across top-level directories or `.envrc` links in them may matter
     more to you than their protection. Then start the tool in the directory you
     work on. Or set `protectHostExecuted = [ ]` for that entry and list the
@@ -214,6 +228,11 @@ CLI sandboxes are opt-in sandboxes for command-line tools and coding agents
   further user namespaces. It has no seccomp filter of its own. It passes the
   settings of `/etc/nix` to the daemon as a trusted client. This assumes that
   the daemon runs with that configuration, as on NixOS.
+
+  "Readable" means that every user can read the file and search each directory
+  above it. A `nix.conf` in a home directory of mode 0700, linked from
+  `/etc/nix`, is left out, and so is a credentials file kept that way. The
+  launcher warns when `nix.conf` is left out although you can read it.
 
   The proxy needs Nix's experimental feature `daemon-trust-override`, which may
   change between Nix versions and which other implementations may lack. The

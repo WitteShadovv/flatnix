@@ -153,11 +153,14 @@ to the sandboxed tool. The default:
 | `.envrc` | direnv runs it on `cd`, once allowed or at once under a trusted prefix |
 | `.direnv` | direnv's directory. Extensions such as nix-direnv load cached environments from it without a new `direnv allow`, and `layout` puts its `bin` directories on `PATH` |
 | `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks` | hooks and helper commands of Claude Code, and the scripts they name. Copilot CLI runs the hooks too |
+| `.claude/skills`, `.claude/agents`, `.claude/commands` | plugins, skills, subagents and commands of Claude Code. A plugin's hooks run when a session starts, the others' hooks when the agent uses them |
+| `.claude/launch.json` | servers that Claude Code's desktop app starts to check a change |
 | `.mcp.json` | MCP servers, which are commands. `claude -p` and Copilot CLI start them |
 | `.codex` | MCP servers of Codex, and its hook scripts |
 | `.gemini` | MCP servers, a tool discovery command and hook scripts of Gemini CLI |
-| `.cursor/hooks.json`, `.cursor/hooks` | hooks of Cursor |
-| `.github/hooks`, `.github/copilot`, `.github/mcp.json` | hooks and MCP servers of Copilot CLI |
+| `.cursor/hooks.json`, `.cursor/hooks`, `.cursor/mcp.json`, `.cursor/worktrees.json` | hooks, MCP servers and worktree setup commands of Grok Build and Cursor |
+| `.grok` | hooks, plugins, MCP and language servers of Grok Build |
+| `.github/hooks`, `.github/copilot`, `.github/mcp.json`, `.github/lsp.json`, `.github/agents` | hooks, MCP servers, language servers and custom agents of Copilot CLI |
 | `opencode.json`, `opencode.jsonc`, `.opencode` | MCP servers and plugins of opencode |
 
 The agents' files are on the list for one case. An agent works in the
@@ -257,9 +260,10 @@ start. It cannot protect the path, and a sandboxed tool may have planted
 the link. Check where it points and remove it. This applies one level down
 too. A monorepo whose packages link `.envrc` to the root's
 (`svc/.envrc -> ../.envrc`) does not start with the default list. Neither
-does a project whose `.claude` or `.mcp.json` is a link. If the link is
-yours, drop the entry for that project's sandbox, as shown below. A link
-inside a protected directory is fine, but its target stays writable.
+does a project whose `.claude`, `.claude/skills` or `.mcp.json` is a link.
+The message names the link and the entries that lead through it. If the link
+is yours, drop those entries for that project's sandbox, as shown below. A
+link inside a protected directory is fine, but its target stays writable.
 
 Mercurial is not on the list. hg reads several files that the tool can
 add next to `.hg/hgrc`: `hgrc-not-shared`, and a `sharedpath` with
@@ -284,6 +288,15 @@ security.flatnix.cli.my-agent.protectHostExecuted =
     (import "${inputs.flatnix}/lib/cli-host-executed.nix");
 ```
 
+To drop several, for example because a project links its skills and its
+subagents:
+
+```nix
+security.flatnix.cli.my-agent.protectHostExecuted =
+  lib.subtractLists [ ".claude/skills" ".claude/agents" ]
+    (import "${inputs.flatnix}/lib/cli-host-executed.nix");
+```
+
 #### Project files of coding agents
 
 An entry is on the list if the agent runs a command from it when it starts
@@ -293,17 +306,20 @@ the file. The vendors' documentation, read in December 2026, says:
 
 | Agent | What runs, and what it asks | Source |
 |---|---|---|
-| Claude Code | Hooks, `env` and helper commands such as `apiKeyHelper` in both settings files. One trust question covers the folder and the folders below it, and `claude -p` shows none. `claude -p` also starts the servers of `.mcp.json` without asking. An interactive session asks once per server, by name | [permissions](https://code.claude.com/docs/en/permissions#what-runs-before-you-trust-a-folder), [hooks](https://code.claude.com/docs/en/hooks), [MCP](https://code.claude.com/docs/en/mcp) |
-| Codex | MCP servers in `.codex/config.toml`, once the project is trusted. It asks again when the definition of a hook changes. Nothing says that it does for the script the hook names | [configuration](https://developers.openai.com/codex/config-advanced), [hooks](https://developers.openai.com/codex/hooks), [MCP](https://developers.openai.com/codex/mcp) |
-| Gemini CLI | MCP servers and `tools.discoveryCommand` in `.gemini/settings.json`, after one trust question for the folder. It warns when the name or command of a hook changes. Nothing says that it does for the script | [trusted folders](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/trusted-folders.md), [hooks](https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/index.md) |
-| Cursor | Hooks in `.cursor/hooks.json`, in a trusted workspace. The trust question is off by default | [hooks](https://cursor.com/docs/hooks), [security](https://cursor.com/docs/agent/security) |
-| Copilot CLI | Hooks in `.github/hooks`, in `.github/copilot/settings.json` and `settings.local.json` and in Claude Code's two settings files. MCP servers in `.mcp.json` and `.github/mcp.json`. One trust question covers the folder | [hooks](https://docs.github.com/en/copilot/reference/hooks-configuration), [MCP](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers) |
-| opencode | MCP servers in `opencode.json` and `opencode.jsonc` connect automatically, and plugins in `.opencode/plugins` load. The documentation names no question | [configuration](https://opencode.ai/docs/config), [plugins](https://opencode.ai/docs/plugins), [MCP](https://opencode.ai/docs/mcp-servers) |
+| Claude Code, settings | Hooks, `env` and helper commands such as `apiKeyHelper` in both settings files. One trust question covers the folder and the folders below it, and `claude -p` shows none. `claude -p` also starts the servers of `.mcp.json` without asking. An interactive session asks once per server, by name | [permissions](https://code.claude.com/docs/en/permissions#what-runs-before-you-trust-a-folder), [hooks](https://code.claude.com/docs/en/hooks), [MCP](https://code.claude.com/docs/en/mcp) |
+| Claude Code, skills, subagents and commands | A folder in `.claude/skills` can be a plugin. It loads when a session starts in a trusted folder, with its hooks. A skill or a command brings hooks and `allowed-tools`, which apply once you or the agent use it, with `claude -p` in a folder you never trusted too. The hooks and MCP servers of a subagent need the folder trusted | [plugins](https://code.claude.com/docs/en/plugins/loading), [skills](https://code.claude.com/docs/en/skills), [subagents](https://code.claude.com/docs/en/sub-agents) |
+| Claude Code, desktop app | The commands in `.claude/launch.json`. The agent starts these servers to check its changes. The documentation names no question for them | [preview servers](https://code.claude.com/docs/en/desktop#configure-preview-servers) |
+| Codex | MCP servers in `.codex/config.toml`, once the project is trusted. It asks again when the definition of a hook changes. Nothing says that it does for the script the hook names | [configuration](https://learn.chatgpt.com/docs/config-file/config-advanced), [hooks](https://learn.chatgpt.com/docs/hooks), [MCP](https://learn.chatgpt.com/docs/extend/mcp) |
+| Gemini CLI | MCP servers and `tools.discoveryCommand` in `.gemini/settings.json`, after at most one trust question for the folder. The page on trusted folders says that this question is off by default, the settings reference says that it is on. It warns when the name or command of a hook changes. Nothing says that it does for the script | [trusted folders](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/trusted-folders.md), [settings](https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/configuration.md), [hooks](https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/index.md) |
+| Grok Build, desktop app (Cursor's documentation leads here) | Hooks in `.cursor/hooks.json`, in a trusted workspace. The trust question is off by default. The commands in `.cursor/worktrees.json` run in each new worktree, and the documentation names no question for them. It asks about every MCP server | [hooks](https://docs.grok.com/build/agents-window/hooks), [security](https://docs.grok.com/build/agents-window/agent/security), [worktrees](https://docs.grok.com/build/agents-window/configuration/worktrees) |
+| Grok Build, terminal (`grok`) | Hooks, plugins, MCP and language servers in `.grok`, after one trust question for the folder. It also reads the MCP servers of `.cursor/mcp.json` and `.mcp.json` and the hooks of Claude Code and Cursor | [hooks](https://docs.grok.com/build/features/hooks), [MCP](https://docs.grok.com/build/features/mcp-servers), [plugins](https://docs.grok.com/build/features/skills-plugins-marketplaces) |
+| Copilot CLI | Hooks in `.github/hooks`, in `.github/copilot/settings.json` and `settings.local.json` and in Claude Code's two settings files. MCP servers in `.mcp.json` and `.github/mcp.json`, language servers in `.github/lsp.json`. Custom agents in `.github/agents` and `.claude/agents` bring hooks and MCP servers of their own. One trust question covers the folder | [hooks](https://docs.github.com/en/copilot/reference/hooks-reference), [MCP](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers), [language servers](https://docs.github.com/en/copilot/concepts/customizations/lsp-servers), [custom agents](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) |
+| opencode | MCP servers in `opencode.json` and `opencode.jsonc` connect automatically, and plugins in `.opencode/plugins` load. The only question the documentation names is for plugins with an interface in the desktop app | [configuration](https://opencode.ai/docs/config), [plugins](https://opencode.ai/docs/plugins), [MCP](https://opencode.ai/docs/mcp-servers) |
 
-`.codex`, `.gemini` and `.opencode` are protected as a whole. One entry then
-also covers files in them that do not exist yet. `.claude`, `.cursor` and
-`.github` also hold files that a tool writes while it works, so only the
-paths in the table are.
+`.codex`, `.gemini`, `.grok` and `.opencode` are protected as a whole. One
+entry then also covers files in them that do not exist yet. `.claude`,
+`.cursor` and `.github` also hold files that a tool writes while it works, so
+only the paths in the table are.
 
 **`.claude/settings.local.json`.** Claude Code writes this file when you
 answer "Yes, and don't ask again". Inside the sandbox it cannot save the
@@ -313,22 +329,31 @@ the host, which then runs the command without asking. If you want approvals to
 be saved, drop the entry as shown above. Then look at the file before you
 start Claude Code on the host.
 
+**`.claude/skills`, `.claude/agents` and `.claude/commands`.** They are on the
+list because a session on the host runs what is in them. This has a price:
+
+- In a project that already has one of these directories, an agent in the
+  sandbox cannot add or change anything in it. In a project without it, the
+  agent can create it, and the launcher reports it at exit.
+- Projects often link them, for example to a directory shared by several
+  agents. A linked one refuses the launch.
+
+To let an agent write skills, drop the entry as shown above. Then review the
+directory like code before you start an agent on the host.
+
 These stay out:
 
-- Skills, commands and subagents (`.claude/skills`, `.claude/commands`,
-  `.claude/agents` and the same directories of other agents). They run
-  nothing at the start. But a skill can bring hooks and approve its own
-  commands, and the agent can choose to use it. They are ordinary project
-  content that agents are asked to write, and they are often links. Review
-  them like code. If your projects have them and no tool should change them,
-  add them:
-
-  ```nix
-  security.flatnix.cli.my-agent.projectReadOnly = [ ".claude/skills" ];
-  ```
-
-- `.cursor/mcp.json` and Copilot CLI's `.github/extensions`. The agent asks
-  before it uses the server or starts the extension.
+- Files that the entries name. A hook can call a script anywhere in the
+  project, and a plugin marketplace can be a directory in it. Add those paths
+  to `projectReadOnly`.
+- Skills and subagents of other agents (`.agents/skills`, `.cursor/skills`,
+  `.cursor/agents`, `.github/skills`). Their documentation names no hooks or
+  servers in them. They can still tell the agent to run something.
+- Lists of what an agent may do without asking, such as
+  `.cursor/permissions.json`. They hold no commands, but they make the next
+  session ask less.
+- `.claude/workflows` and Copilot CLI's `.github/extensions`. The agent asks
+  before it runs the workflow or starts the extension.
 - `.vscode` and other editor files (§9.3).
 - Instructions such as `CLAUDE.md` and `AGENTS.md`. They run nothing by
   themselves, but they steer the next agent. Review them too.
@@ -570,7 +595,7 @@ option you set. The CLI sandbox meets this rule as follows.
 The exception is `protectHostExecuted`. It has a built-in default list
 (`lib/cli-host-executed.nix`) of project-relative paths that widespread
 host programs run or obey without being asked: git's configuration and
-hooks, direnv's files, and the project settings from which coding agents run
+hooks, direnv's files, and the project files from which coding agents run
 commands. The list is allowed because these files belong to
 security-critical programs on the host, which the sandbox exists to
 protect. They do not configure the sandbox. A coding agent's file is there
@@ -584,7 +609,8 @@ true:
 * A widespread host program executes code from it on its own (prompt,
   `cd`, any command in the project, the start of an agent there), without a
   question or after one question for the whole folder.
-* It is not ordinary project content.
+* It is that program's own configuration, and not the content the sandboxed
+  tool is there to work on.
 
 You can shorten or empty the list.
 
@@ -1009,8 +1035,8 @@ the path from the root (C4):
   both options. The path cannot be protected, and a launch that silently
   left it writable would fail open. For a `protectHostExecuted` entry the
   message says that a tool, maybe a sandboxed one, may have planted the
-  link. It asks you to check and remove it. It does not suggest dropping
-  the entry.
+  link. It asks you to check and remove it. For a link of your own it then
+  names the entries that lead through it, which you can drop.
 
 Every directory above a protected path is bound read-write at itself. That
 changes nothing about access but makes it a mount point. The tool cannot
@@ -1081,10 +1107,10 @@ nothing.
 
 At most 32 directories are covered. The launcher holds an open file descriptor
 for every bind until it starts bubblewrap, and raises its limit of open files
-for that. Each directory adds up to 25 with the default list: the directory,
+for that. Each directory adds up to 34 with the default list: the directory,
 `.git`, `.claude`, `.cursor` and `.github`, and one per entry that exists. A
 repository without agent files adds four or five as before. In the worst case
-that is about 2500 of the 9000 arguments bubblewrap takes. A directory in
+that is about 3300 of the 9000 arguments bubblewrap takes. A directory in
 which no entry exists, such as one with a `.github` that holds only workflows,
 costs no mount and does not count. With more than 32, none of them is covered.
 The launcher then prints a notice naming them (the first three, then a count),
@@ -1098,10 +1124,10 @@ project.
 The costs are:
 
 * One `readdir` of the root, one `lstat` per entry there, and in each
-  directory one per first component of the list (12 by default). This runs at
+  directory one per first component of the list (13 by default). This runs at
   launch and again for the check at exit (below). A root with very many
   entries, such as a large flat data directory, pays it twice.
-* Up to 25 more binds per covered directory.
+* Up to 34 more binds per covered directory.
 * The covered directories and the directories above an entry in them, such as
   `.git`, become mount points. The tool
   cannot rename or delete them (`EBUSY`), rename files between them
@@ -1567,8 +1593,9 @@ is in
 Each entry directly in `/etc/nix` whose resolved target is a regular file
 every user can read is bound read-only at `/etc/nix/<name>`, from that
 target. So `nix` inside reads the same `nix.conf` as on the host, with its
-`experimental-features` and substituters. The files are bound one by one,
-because on NixOS `/etc/nix/nix.conf`, `registry.json` and `machines` are
+`experimental-features` and substituters. Every
+user can also search each directory above the target. The files are bound one
+by one, because on NixOS `/etc/nix/nix.conf`, `registry.json` and `machines` are
 links into `/etc/static`. The sandbox does not have that directory, and it
 stays a reserved destination for `binds`. Binding `/etc/nix` as a whole
 would leave the links dangling. A bind below `/etc` works the same way (§5.5)
@@ -1585,8 +1612,9 @@ These are left out:
 
 * Files only some users can read, which is how credentials are kept: a
   `netrc` of mode 0600 or 0640, a signing key, a secret managed outside
-  the store. On the host the client only reads such a file when your user
-  may. The daemon (root) reads its own `netrc-file` for substitution
+  the store. The same goes for a file in a directory that others cannot
+  search, whatever its own mode, such as a link into a home directory of mode
+  0700. On the host the client only reads such a file when your user may. The daemon (root) reads its own `netrc-file` for substitution
   either way.
 * Directories.
 * Files outside `/etc/nix` that `nix.conf` includes.
@@ -1594,6 +1622,14 @@ These are left out:
 A file left out is absent inside. Pull it in with `!include`, which skips a
 missing file. A plain `include` of a missing file makes `nix` fail inside
 the sandbox. With `FLATNIX_DEBUG` the launcher reports what it left out.
+
+The launcher warns at each launch if you can read `nix.conf` and it is left
+out, because Nix then runs inside without the host's settings. It also warns
+for any other file that is left out only because of a directory above it. The
+message names the directory or file and its mode. Keep the file where every
+user can read it, for example `/etc/nix/nix.conf` itself, or give the tool the
+settings it needs with `env.NIX_CONFIG`. With the daemon proxy the same files
+are left out for the proxy.
 
 To give the tool a credentials file, bind it to a path of the private home
 and name it there. The tool can then read it, like any bound file:
@@ -1637,6 +1673,8 @@ feature `flakes`.
 The value never widens the sandbox. It binds nothing and changes no daemon
 setting. The evaluator in the sandbox reads it, and that sees the same files
 as the tool. With `FLATNIX_DEBUG` the launcher names the entries it left out.
+It shows no part of a URL. An entry without a plain name, and any entry after
+a URL, is only counted.
 
 To choose the value yourself, set it. `null` leaves it unset:
 
@@ -2051,6 +2089,7 @@ units of the package are not exported. The manifest has `"decision":
 | no built-in project format: `projectRootMarkers`, `projectReadOnly` and `binds` set by the user | search for the git root, protect git's configuration and hooks and bind `~/.gitconfig` by default | This is the rule of §2. The tool can also bypass built-in protection of git's layout with files it adds (§4.3), so it would promise more than it holds. |
 | one built-in list, `protectHostExecuted`, as plain paths "read-only if present" | no default and a module warning, a mandatory option, read-only dot-directories at the root, or resolving `.git` files, `commondir` and submodule git directories in the launcher | It is safe by default for the common case (§2). Plain paths keep the launcher free of any file format. Resolving git's indirections does not hold anyway, because a gitlink or a planted `commondir` reach the same trigger. |
 | project settings of coding agents on the list, `.claude/settings.local.json` too | only git and direnv, or all of `.claude`, `.cursor` and `.github` | A hook planted there runs outside the sandbox with the next agent on the host. The local file holds the same hooks, and approvals saved there apply on the host. Whole directories would block files that agents and people write in them at work. |
+| `.claude/skills`, `.claude/agents` and `.claude/commands` on the list | leave them writable and ask for a review, or only report changes | A folder in `.claude/skills` can be a plugin, whose hooks run when the next session on the host starts. The price is that an agent cannot write skills in a project that has some, and that a linked directory refuses the launch. Dropping the entry is one line. |
 | missing `protectHostExecuted` paths are not masked | an empty read-only directory or file as a placeholder, or removing the placeholder on exit | A mount point stays in the project on the host and changes how git and direnv see it. Removing it would lift another sandbox's mask (§9.4). |
 | missing paths that appear while the tool runs are reported at exit | nothing, or a mask (above) | The launcher waits for the sandbox anyway. A few `lstat` calls and one `readdir` tell you which new repository or `.envrc` to inspect. This is detection only (§5.4). |
 | `protectHostExecuted` also in up to 32 directories directly below the root | only a notice, or a recursive walk | A directory of checkouts is a common place to start a tool. One level costs one `readdir`. Deeper walks cost launch time and mounts, and each mount holds a file descriptor until bubblewrap starts. |
@@ -2107,11 +2146,11 @@ Entries:
 | `agent-offline` (defaults) from `~/proj/sub` | The project is `~/proj/sub`. `~/proj/.git` and a git configuration are not visible. |
 | `~/proj-wt` | The main checkout's git directory is not visible (no `.git` file is followed). `git status` fails. |
 | `.git/config`, `.git/hooks/pre-commit`, a new hook, `mv .git`, `.envrc`, `mv .envrc`, `.direnv/profile.rc`, a new file in `.direnv` (default `protectHostExecuted`) | `EROFS` (`EBUSY` for the renames). Host files are unchanged. `git add` and `git commit` work. |
-| `~/proj7` with `.claude/settings.json`, `.claude/hooks/check.sh` and `.mcp.json` | Writing them is `EROFS`. A temporary file renamed over them is `EBUSY`, and leaves them unchanged on the host. Other files in `.claude` are writable. |
+| `~/proj7` with `.claude/settings.json`, `.claude/hooks/check.sh`, `.claude/skills/mine` and `.mcp.json` | Writing them is `EROFS`. A temporary file renamed over them is `EBUSY`, and leaves them unchanged on the host. A new skill beside `mine` is `EROFS` too. Other files in `.claude` are writable. A new `.claude/skills` in a project without one is reported at exit. |
 | `~/proj-wt` and a submodule checkout `~/proj/mod` as the project | Their `.git` file is `EROFS` and cannot be moved. `.git/config` below it fails. |
 | a linked worktree `~/proj/wt-in` inside the project | `git config` there fails (common configuration read-only). `git commit` there works. |
 | `~/proj5` without any of the paths | Nothing appears in it on the host after a launch. The tool can create `.envrc` (§5.4). |
-| a link `~/proj5/.direnv -> /tmp` | Exit 125. The message says the link may have been planted and does not suggest dropping the entry. |
+| a link `~/proj5/.direnv -> /tmp` | Exit 125. The message names the link, says that it may have been planted, and says how to drop the entry. |
 | `~/ws` (no `.git`) with the repository `~/ws/repo1` and `~/ws/env1/.envrc` | `repo1/.git/config`, a new hook and `env1/.envrc` are `EROFS`, and `repo1` cannot be moved. Other files in `repo1`, `env1` and `notes` are writable. Host files are unchanged, and there is no notice. From `~/ws/repo1` its `.git/config` is `EROFS`. |
 | `~/proj6` without `.git` or `.envrc` | A session that only writes ordinary files prints nothing at exit. One that writes `.envrc` and runs `git init` and `git init sub` gets a line each for `.envrc`, `.git` and `sub/.git`. A new `.github` with only a workflow gets none. A new `late/.git` is reported also when `timeout -s TERM` ends the session. The next session finds them protected and reports nothing. |
 | `agent-open` (`protectHostExecuted = [ ]`) | a new hook, `.envrc` and `git config --local` are written to the host |
@@ -2317,11 +2356,11 @@ These are not on the list:
   only select drivers that a configuration defines. Git ignores `update =
   !command` and refuses `ext::` URLs from `.gitmodules`.
 * `.vscode/` and other editor files. Editors ask before they trust a
-  workspace. Some come with that question turned off, such as
-  [Cursor](https://cursor.com/docs/agent/security). Turn it on there, or add
-  `.vscode/tasks.json` to `projectReadOnly`.
-* Skills, commands and subagents of coding agents ([Project files of coding
-  agents](#project-files-of-coding-agents)).
+  workspace. Some come with that question turned off, such as [Grok Build's
+  desktop app](https://docs.grok.com/build/agents-window/agent/security). Turn
+  it on there, or add `.vscode/tasks.json` to `projectReadOnly`.
+* What [Project files of coding agents](#project-files-of-coding-agents) names
+  as staying out, such as scripts that a hook names.
 * `.tool-versions`. It holds versions and no commands.
 * Files of less common tools that run project configuration, such as mise
   and other version-control systems. Add them to `projectReadOnly`.

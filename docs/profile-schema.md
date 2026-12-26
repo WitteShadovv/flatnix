@@ -506,7 +506,7 @@ fails closed. See the example
 | `project.readOnlyIfPresent` | list of project-relative paths, optional (default empty) | the same for paths that exist at launch. A missing one gets no mount (the module's `protectHostExecuted`, cli-sandbox.md §5.4) |
 | `sessionBus` | bool | start the session-bus proxy (portals). `false` means no session bus at all |
 | `nixStore` | `closure`, `all` | `all` binds `/nix/store` read-only as a whole (exception to invariant I5) |
-| `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and the files of `/etc/nix` that every user can read (each at its resolved target), and set `NIX_REMOTE=daemon` and, unless `permissions.environment` names it, `NIX_PATH`. Needs `nixStore = "all"` (cli-sandbox.md §5.9) |
+| `nixDaemon` | bool | bind `/nix/var/nix/daemon-socket` and the files of `/etc/nix` that every user can read, with every directory above them open to all (each at its resolved target), and set `NIX_REMOTE=daemon` and, unless `permissions.environment` names it, `NIX_PATH`. Needs `nixStore = "all"` (cli-sandbox.md §5.9) |
 | `nixDaemonTrust` | `untrusted`, `inherit`, optional | with `nixDaemon`: how the tool reaches the daemon. Absent means `inherit` (cli-sandbox.md §5.9) |
 | `nixDaemonProxy` | store path, optional | with `nixDaemon` and `nixDaemonTrust = "untrusted"`: the `nix` that runs the per-launch proxy `nix daemon --force-untrusted`. The proxy's socket is bound at `/nix/var/nix/daemon-socket/socket` instead of the host's. The build sets this only when that `nix` passed its check. When it is absent, the host's socket directory is bound |
 | `userNamespaces` | bool | no `--disable-userns`, seccomp variant `userns` (exception to invariant I4) |
