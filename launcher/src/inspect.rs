@@ -602,7 +602,7 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
         if *a != p.flatpak_info.arch {
             return Err(Error::usage(format!(
                 "{} is built for {} only, not {}",
-                r.app_id, p.flatpak_info.arch, a
+                p.app_id, p.flatpak_info.arch, a
             )));
         }
     }
@@ -621,8 +621,9 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
     let mut out = String::new();
     if !r.shows_parts() {
         let lines = [
-            ("ID", r.app_id.clone()),
-            ("Ref", app_ref(&r.app_id, p)),
+            // not `r.app_id`: `flatnix info` takes a package name too
+            ("ID", p.app_id.clone()),
+            ("Ref", app_ref(&p.app_id, p)),
             ("Arch", p.flatpak_info.arch.clone()),
             ("Branch", p.flatpak_info.branch.clone()),
             ("Version", p.match_.package.version.clone().unwrap_or_default()),
@@ -641,7 +642,7 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
         return Ok(out);
     }
     if r.show_ref {
-        out.push_str(&app_ref(&r.app_id, p));
+        out.push_str(&app_ref(&p.app_id, p));
         out.push('\n');
     }
     if r.show_location {
