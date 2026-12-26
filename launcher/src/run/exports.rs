@@ -161,6 +161,8 @@ pub struct Exports {
     /// [+] real paths of the directories [`Exports::add_path_hidden`] hid:
     /// also hidden below /run/host/root.
     hidden: Vec<String>,
+    /// [+] real paths of the directories that stay visible (`keep_visible`).
+    kept: Vec<String>,
     /// [+] the directories to pin below /run/host/root, opened by
     /// `pin_hidden`: path -> fd.
     root_pins: BTreeMap<String, OwnedFd>,
@@ -1058,6 +1060,9 @@ impl Exports {
     /// is hidden, and its parents pinned, the same way. Call `pin_hidden`
     /// after the last one.
     pub fn add_path_hidden(&mut self, path: &str) -> Result<(), ExportError> {
+        if self.keeps(path) {
+            return Ok(());
+        }
         let spelled = self.add_path_tmpfs(path);
         let Some(real) = util::realpath(path).filter(|r| path_is_dir_nofollow(r)) else {
             return spelled;
@@ -1090,6 +1095,18 @@ impl Exports {
         Ok(())
     }
 
+    /// [+] The directories `dirs` (real paths) stay visible, whatever hides
+    /// them: the app keeps its data there. Before the first
+    /// `add_path_hidden`.
+    pub fn keep_visible(&mut self, dirs: Vec<String>) {
+        self.kept = dirs;
+    }
+
+    /// Whether `keep_visible` named the directory `path`.
+    pub fn keeps(&self, path: &str) -> bool {
+        !self.kept.is_empty() && self.kept.contains(&super::realpath_existing_prefix(path))
+    }
+
     /// [+] Bind every parent of `real` (a real path) that the sandbox can
     /// write over itself, so that it cannot be renamed and replaced. An app
     /// that already runs may put a link there: that is an error, for the
@@ -1114,6 +1131,9 @@ impl Exports {
     /// [+] Hide `path` below /run/host/root only (where the sandbox does
     /// not see it at its own path).
     pub fn hide_below_host_root(&mut self, path: &str) {
+        if self.keeps(path) {
+            return;
+        }
         if let Some(real) = util::realpath(path).filter(|r| path_is_dir_nofollow(r)) {
             if !self.hidden.contains(&real) {
                 self.hidden.push(real);
