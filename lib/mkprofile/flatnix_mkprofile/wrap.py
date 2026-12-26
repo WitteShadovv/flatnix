@@ -123,6 +123,12 @@ SYSTEM_HOOK_DIRS = (
     "lib/systemd/system-sleep",
     "lib/systemd/system-shutdown",
 )
+# udev rules, which NixOS takes from services.udev.packages, and the keys that
+# start a program. RUN{builtin} and IMPORT{builtin} do not.
+UDEV_RULE_DIRS = ("lib/udev/rules.d", "etc/udev/rules.d")
+UDEV_RUN_RE = re.compile(
+    r"(?:^|[\s,\"])(?:RUN(?:\{(?!builtin\})[^}]*\})?|PROGRAM|IMPORT\{program\})\s*[-+:=!]?="
+)
 # Browsers read manifests of programs that extensions may start from
 # lib/<x>/native-messaging-hosts (and one directory deeper).
 NATIVE_HOSTS_DIR = "native-messaging-hosts"
@@ -929,7 +935,7 @@ def _walk_tree(top, stop=frozenset()):
                 raise BuildError(f"more than {WALK_MAX} entries below {top}")
             yield p
             if p not in stop and os.path.isdir(p):
-                rp = realpath(p)
+                rp = realpath(os.path.join(above[-1], fn))  # `p` may be a long way
                 if rp not in above:
                     stack.append((p, above + (rp,)))
 
@@ -1022,6 +1028,31 @@ def is_executable_file(path):
     except (OSError, ValueError):
         return False
     return stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111)
+
+
+# How icons, AppStream metadata and man pages begin, plain or compressed.
+MARKUP_RE = re.compile(rb"\x89PNG|<|/\* XPM|\x1f\x8b|[.'](\\\"|[A-Za-z]{2}\b)")
+
+
+def is_plain_data(path):
+    """True for a file that nothing can start or load as code. Not data are
+    programs, libraries and whatever begins with a group or a JSON object:
+    desktop entries, D-Bus services, units, browser hosts, icon themes. Some
+    packages mark every file as executable, so an icon may be."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(SWEEP_MAX).removeprefix(b"\xef\xbb\xbf")
+    except OSError:
+        return False
+    if head.startswith((b"\x7fELF", b"#!")):
+        return False
+    lines = (line.strip() for line in head.split(b"\n"))
+    first = next((x for x in lines if x and x[:1] not in b"#;"), b"[")
+    if first[:1] in b"[{":
+        return False
+    if MARKUP_RE.match(first):
+        return True
+    return not (is_executable_file(path) or SWEEP_EXEC_RE.search(head.decode("utf-8", "replace")))
 
 
 # Another tool's bubblewrap sandbox (security-tradeoffs.md 7.3): the program
@@ -1170,22 +1201,29 @@ def unit_lines(text):
     if cur:
         raw.append("".join(cur))
     out = []
-    cont = None
+    joined = []
     for line in raw:
         if line.lstrip(" \t\n\r")[:1] in ("#", ";"):
             continue
-        p = line if cont is None else cont + line
-        escaped = False
-        for ch in p:
-            escaped = (not escaped) and ch == "\\"
-        if escaped:
-            cont = p[:-1] + " "
+        # what is joined ends with a space, so no escape goes across lines
+        if (len(line) - len(line.rstrip("\\"))) % 2:
+            joined.append(line[:-1] + " ")
             continue
-        cont = None
-        out.append(p)
-    if cont is not None:
-        out.append(cont)
+        out.append("".join([*joined, line]))
+        joined = []
+    if joined:
+        out.append("".join(joined))
     return out
+
+
+def udev_rule_starts(path):
+    """True if a rule in this file starts a program, or if it cannot be read."""
+    try:
+        lines = read_text(path).split("\n")
+    except OSError:
+        return True
+    text = "\n".join(x for x in lines if not x.lstrip().startswith("#"))
+    return bool(UDEV_RUN_RE.search(re.sub(r"\\\n[ \t]*", "", text)))
 
 
 def unit_commands(value):
@@ -1416,6 +1454,7 @@ class Plan:
         # and files that systemd or a browser would start there and that are
         # left out: [(Item, reason)] (classify_system_files)
         self.system_units = []
+        self.udev_rules = []  # the same for rules that start a program
         self.left_out = []
         self.dropped_propagated = []
         self.writes = {}  # output -> list of (rel, content|None for symlink-keep, mode)
@@ -1511,6 +1550,8 @@ class Plan:
         it names one of the owner's store paths, an Exec*= program is one of
         the package's executables, or (portal files) its DBusName= is a D-Bus
         service the package ships."""
+        if not os.path.isfile(path):  # a link can lead to /dev/ptmx
+            return False
         try:
             with open(path, "rb") as f:
                 data = f.read(SWEEP_MAX)
@@ -1677,8 +1718,8 @@ class Plan:
             it.owner = self.owner_of(it.path)
 
     def scan_system_files(self, o, unit_dirs):
-        """What the system manager and browsers start from lib/, at any depth
-        and through links. `unit_dirs`: the places of the user units, which
+        """What the system manager, udev and browsers start from lib/, at any
+        depth and through links. `unit_dirs`: the places of the user units, which
         a link may give another name."""
         root = self.orig[o]
         dirs = [("syshook", d) for d in SYSTEM_HOOK_DIRS]
@@ -1687,8 +1728,13 @@ class Plan:
         lib = [f"lib/{a}" for a in self._listdir(os.path.join(root, "lib"))]
         lib += [f"{a}/{b}" for a in lib for b in self._listdir(os.path.join(root, a))]
         dirs += [("nativehost", f"{a}/{NATIVE_HOSTS_DIR}") for a in lib]
+        dirs += [("udevrule", d) for d in UDEV_RULE_DIRS]
         for kind, d in dirs:
-            for p, _end in _walk_inside(os.path.join(root, d), self.link_dirs):
+            for p, end in _walk_inside(os.path.join(root, d), self.link_dirs):
+                if kind == "udevrule":
+                    leaves = end and end[1]
+                    if leaves or not p.endswith(".rules") or not udev_rule_starts(p):
+                        continue
                 if not os.path.isdir(p):
                     self.items.append(Item(kind, o, os.path.relpath(p, root), root))
 
@@ -1834,13 +1880,6 @@ class Plan:
             )
             return False, launchers
         allowed_links = set()
-        for u in man.get("unwrappedBins") or []:
-            if isinstance(u, dict) and isinstance(u.get("bin"), str):
-                allowed_links.add(u["bin"])
-        for g in man["groups"]:
-            if isinstance(g, dict) and g.get("passthrough"):
-                for b in g.get("bins") or []:
-                    allowed_links.update({f"bin/{b}", f"sbin/{b}"})
         rootset = set(roots)
 
         def own_file(p):
@@ -1849,6 +1888,16 @@ class Plan:
         def bad(why):
             log("warning: {}: ignoring flatnix marker: {}".format(",".join(roots), why))
             return False, launchers
+
+        passed = [g for g in man["groups"] if isinstance(g, dict) and g.get("passthrough")]
+        listed = [man.get("unwrappedBins") or [], *(g.get("bins") or [] for g in passed)]
+        if not all(isinstance(x, list) for x in listed):
+            return bad("its list of programs is not a list")
+        for u in listed[0]:
+            if isinstance(u, dict) and isinstance(u.get("bin"), str):
+                allowed_links.add(u["bin"])
+        for b in (b for bins in listed[1:] for b in bins):
+            allowed_links.update({f"bin/{b}", f"sbin/{b}"})
 
         def launcher_exec(v):
             try:
@@ -2292,10 +2341,13 @@ class Plan:
           units.
         - What systemd runs as root on its own is left out.
         - A native messaging host is left out unless it can be pointed at a
-          launch script."""
+          launch script.
+        - A udev rule that starts a program stays, as a unit does, and the
+          report lists it. The file can also give access to a device. The
+          export allowlist removes the rules in etc/."""
         units = []
         for it in self.items:
-            if it.kind not in ("sysunit", "syshook", "nativehost"):
+            if it.kind not in ("sysunit", "syshook", "nativehost", "udevrule"):
                 continue
             it.group = self._sandboxed_owner_group(it.owner or SELF)
             if it.group is None:
@@ -2307,6 +2359,9 @@ class Plan:
                 if self.native_host(it) is None:
                     why = "a browser would start its program outside the sandbox"
                     self.left_out.append((it, why))
+            elif it.kind == "udevrule":
+                if it.rel.startswith("lib/"):
+                    self.udev_rules.append(it.rel)
             else:
                 units.append(it)
         names = set()  # of the units that stay
@@ -2379,6 +2434,10 @@ class Plan:
         owners -= self.self_roots | {None}
         passed = {o: g.passthrough for g in self.groups if g.passthrough for o in g.owners}
         found = {o: self.owner_excluded(o) or passed.get(o) for o in owners}
+        for o, why in found.items():
+            pn = parse_drv_name(store_name(o))[0]
+            if why == "excluded" and pn not in self.user_excludes:
+                found[o] = "builtin-exclude"  # not the user's choice
         if SELF in passed:
             for o in self.oti:
                 found[store_root(realpath(self.orig[o]))] = passed[SELF]
@@ -5937,6 +5996,8 @@ class Plan:
                 # a link to a file of the wrapper that may go away
                 self.add_write(it.output, it.rel, it.text)
             log(f"{it.rel}: a system unit, it runs outside the sandbox")
+        for rel in self.udev_rules:
+            log(f"{rel}: a udev rule, what it starts runs outside the sandbox")
         for it, why in self.left_out:
             if it.kind == "syshook":
                 continue  # plan_host_loaded removes the directory
@@ -6659,6 +6720,7 @@ class Plan:
             "unwrappedMembers": self.unwrapped_members if self.decision == "wrapped" else [],
             # security-tradeoffs.md 5.8 (the report's CHECK and NOTE)
             "systemUnits": sorted({it.rel for it in self.system_units}),
+            "udevRules": sorted(set(self.udev_rules)),
             "leftOut": [
                 {"file": rel, "reason": why}
                 for rel, why in sorted({it.rel: why for it, why in self.left_out}.items())
@@ -6832,12 +6894,16 @@ class Mirror:
     def remove(self, rel, written=False):
         p = self.resolve(rel, create_dirs=False)
         if p and os.path.lexists(p) and (written or p not in self.written):
-            os.unlink(p)
+            self._remove(p)
 
     def remove_tree(self, rel):
         p = self.resolve(rel, create_dirs=False)
-        if not p or not os.path.lexists(p):
-            return
+        if p and os.path.lexists(p):
+            self._remove(p)
+
+    @staticmethod
+    def _remove(p):
+        # a directory can have the name of a launch file
         if os.path.isdir(p) and not os.path.islink(p):
             shutil.rmtree(p)
         else:
@@ -6882,6 +6948,8 @@ def write_outputs(plan):
             m.write(rel, content, mode)
     if plan.decision == "wrapped":
         remove_unlaunched_units(plan, mirrors)
+        for o, m in mirrors.items():
+            reconnect_links(plan, o, m)
     if plan.decision == "wrapped" and plan.primary in mirrors:
         m = mirrors[plan.primary]
         for g in plan.groups:
@@ -6891,6 +6959,57 @@ def write_outputs(plan):
             m.write(g.profile_rel, to_json(g.profile), 0o444)
         m.write(MANIFEST_REL, to_json(plan.manifest()), 0o444)
     return plan
+
+
+def reconnect_links(plan, o, m):
+    """Mirror copies a relative link as it is, so it leads to the wrapper's
+    own files. Where the wrapper leaves out what it leads to (an icon in
+    share/<app>), the link gets the original file as its target, if that is
+    plain data. A linked directory becomes one with such links."""
+    base = plan.orig[o]
+    lost = []
+    for d, names, others in os.walk(m.dst):
+        for p in (os.path.join(d, n) for n in names + others):
+            if os.path.islink(p) and not (os.readlink(p).startswith("/") or os.path.exists(p)):
+                lost.append(os.path.relpath(p, m.dst))
+    gone = [os.path.normpath(r) for r in plan.removes.get(o, []) + plan.tree_removes.get(o, [])]
+    # systemd and udev start programs from here, and check_units is done
+    gone += ["lib/systemd", "lib/udev", *UNIT_DIRS]
+
+    def original(rel):
+        """The file that link `rel` leads to, or None if it stays out."""
+        real, off = _follow(base, rel, [0])
+        images_only = export_rule(rel) == ("share/icons", "images")
+        if (
+            off
+            or any(rel == r or rel.startswith(r + "/") for r in gone)
+            or (images_only and not rel.lower().endswith(ICON_IMAGE_SUFFIXES))
+        ):
+            return None
+        return real if is_plain_data(real) else None
+
+    n = 0
+    for rel in sorted(lost):
+        top = os.path.join(base, rel)
+        if not os.path.exists(top) or _follow(base, rel, [0])[1]:
+            continue
+        away = set()  # nothing outside the store is visited
+        found = {}
+        for p in _walk_tree(top, away) if os.path.isdir(top) else [top]:
+            at = os.path.relpath(p, base)
+            if os.path.isfile(p):
+                found[at] = original(at)
+            elif os.path.islink(p) and os.path.exists(p) and _follow(base, at, [0])[1]:
+                away.add(p)
+        found = {at: real for at, real in found.items() if real}
+        if found:
+            os.unlink(os.path.join(m.dst, rel))
+        for at, real in found.items():
+            os.makedirs(os.path.dirname(os.path.join(m.dst, at)), exist_ok=True)
+            os.symlink(real, os.path.join(m.dst, at))
+        n += len(found)
+    if n:
+        log(f"{n} link(s) lead to the original files, which the wrapper leaves out")
 
 
 def remove_unlaunched_units(plan, mirrors):

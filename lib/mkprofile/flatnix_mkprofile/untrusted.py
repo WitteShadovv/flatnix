@@ -21,7 +21,9 @@ def printable(text):
 def shown(name):
     """A file name in a message, in quotes if it could pass for the text
     around it."""
-    return '"' + name.replace('"', '\\"') + '"' if re.search(r'[\s()"]', name) else name
+    if not re.search(r'[\s()"\\]', name):
+        return name
+    return '"' + re.sub(r'(["\\])', r"\\\1", name) + '"'
 
 
 def to_json(value):

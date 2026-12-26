@@ -16,6 +16,7 @@
 
 import json
 import os
+import re
 import sys
 import textwrap
 
@@ -104,7 +105,10 @@ def cmd_wrap(argv):
     else:
         if plan.decision == "wrapped":
             plan.build()
-        write_outputs(plan)
+        try:
+            write_outputs(plan)
+        except OSError as e:  # a path that is too long, for example
+            raise BuildError(f"{spec['package']['name']}: cannot write the wrapper: {e}") from e
     m = plan.manifest()
     if manifest_path:
         # for flatnix-build-check: a package that passes through has none in
@@ -624,6 +628,7 @@ def _report_row(e, graph=None):
         unwrappedBins=m["unwrappedBins"],
         unwrappedMembers=m.get("unwrappedMembers", []),
         systemUnits=m.get("systemUnits", []),
+        udevRules=m.get("udevRules", []),
         leftOut=m.get("leftOut", []),
         unsandboxedGui=m.get("unsandboxedGui", []),
         chromiumSandbox=m.get("chromiumSandbox", []),
@@ -1314,6 +1319,11 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             "    (CHECK: system units {} run outside the sandbox if this package is in"
             " systemd.packages)".format(names(r["systemUnits"]))
         )
+    if r.get("udevRules"):
+        out.append(
+            "    (CHECK: udev rules {} start programs outside the sandbox if this package is"
+            " in services.udev.packages)".format(names(r["udevRules"]))
+        )
     left = [x["file"] for x in r.get("leftOut") or []]
     hosts = [f for f in left if "/native-messaging-hosts/" in f]
     if len(left) > len(hosts):
@@ -1326,6 +1336,16 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         out.append(
             f"    (NOTE: left out of the wrapper: native messaging hosts {names(hosts)}. A"
             " browser would start their programs outside the sandbox)"
+        )
+    helpers = {}  # packages without an app of their own
+    for b in r.get("unwrappedBins") or []:
+        kind, _colon, owner = b["reason"].partition(":")
+        if kind == "foreign-owner":
+            helpers.setdefault(store_name(owner), []).append(b["bin"])
+    for name, bins in sorted(helpers.items()):
+        out.append(
+            f"    (NOTE: programs of {name}, which has no app, run outside the sandbox:"
+            f" {names(bins)})"
         )
     for m in r.get("unwrappedMembers") or []:
         why, name, files = m["reason"], store_name(m["package"]), m["files"]
@@ -1340,8 +1360,10 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             continue
         if not files and why in ("desktop-component", "chromium-own-sandbox"):
             continue  # these have a line of their own
-        own_choice = why in ("excluded", "disabled", "unmatched")
-        line = f"{'NOTE' if own_choice else 'CHECK'}: {name} stays UNSANDBOXED ({why})"
+        note = why in ("excluded", "builtin-exclude", "disabled", "unmatched")
+        line = f"{'NOTE' if note else 'CHECK'}: {name} stays UNSANDBOXED ({why})"
+        if why == "builtin-exclude":
+            line += ". It is on flatnix's own exclude list"
         if files:
             line += ". systemd or a browser can start these files of it: " + names(files)
         if why.startswith("system-component:"):
@@ -1859,20 +1881,24 @@ REPORT_LEGEND = (
 
 def wrap_line(line, width=REPORT_WIDTH):
     """A report line as one or more lines of at most `width` columns (a
-    word longer than that stays whole): continuation lines are indented
+    word or a quoted name longer than that stays whole): continuation lines are indented
     two columns more than the line."""
     if len(line) <= width:
         return [line]
     body = line.lstrip(" ")
     indent = " " * (len(line) - len(body))
-    return textwrap.wrap(
+    # a quoted file name stays in one piece: the rest of it would look like a
+    # line of the report
+    body = re.sub(r'"(?:[^"\\]|\\.)*"', lambda m: m[0].replace(" ", "\0"), body)
+    lines = textwrap.wrap(
         body,
         width=width,
         initial_indent=indent,
         subsequent_indent=indent + "  ",
         break_long_words=False,
         break_on_hyphens=False,
-    ) or [line]
+    )
+    return [x.replace("\0", " ") for x in lines] or [line]
 
 
 def _section(title, note=None):
