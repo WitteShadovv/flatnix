@@ -12,6 +12,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -782,6 +783,28 @@ class Cli(Env):
         r = self.cli("--yes", "org.example.Editor", self.h(".config/editor"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.read(".var/app/org.example.Editor/config/editor/a"), "a")
+
+    def test_interrupted_at_the_prompt(self):
+        self.mk(".config/editor/a", "a")
+        ours, theirs = os.openpty()
+        self.addCleanup(os.close, ours)
+        p = subprocess.Popen(
+            [sys.executable, "-I", "-B", SCRIPT, "--config", self.config_file]
+            + ["editor", self.h(".config/editor")],
+            stdin=theirs,
+            stdout=theirs,
+            stderr=subprocess.PIPE,
+            env={"HOME": self.home},
+        )
+        os.close(theirs)
+        out = b""
+        while b"[y/N]" not in out:
+            out += os.read(ours, 4096)
+        p.send_signal(signal.SIGINT)
+        _, err = p.communicate(timeout=60)
+        self.assertEqual((p.returncode, err), (130, b""))
+        self.assertIn(b"nothing copied", os.read(ours, 4096))
+        self.assertFalse(os.path.exists(self.h(".var")))
 
     def test_usage_errors(self):
         # a bad command line exits 125 (as flatnix-run and flatnix-shell)

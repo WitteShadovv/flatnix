@@ -14,7 +14,7 @@
 # Exit status: 0 when it copied, the user declined, or it was a dry run
 # that found nothing in the way; 1 when it refused or failed (a dry run
 # with files in the way, no app index, an unknown app); 125 for a bad
-# command line (as flatnix-run and flatnix-shell).
+# command line (as flatnix-run and flatnix-shell); 130 when interrupted.
 #
 # APP is an app ID or a package or program name of an installed flatnix app,
 # looked up in the store-backed app index (/etc/flatnix/apps.json, the Home
@@ -59,6 +59,8 @@ DEFAULT_CONFIG = {"indexes": ["/etc/flatnix/apps.json"], "storeDir": "/nix/store
 VERSION = "0.3.0"
 # exit status of a bad command line (as flatnix-run and flatnix-shell)
 EXIT_USAGE = 125
+# 128 + SIGINT, as a shell reports it
+EXIT_INTERRUPTED = 130
 
 # (environment variable, default below $HOME, directory below ~/.var/app/<id>,
 # the Flatpak filesystem prefix that binds a host subdirectory over it)
@@ -755,12 +757,20 @@ class ArgParser(argparse.ArgumentParser):
 
 
 def main(argv=None):
+    try:
+        return migrate(argv)
+    except KeyboardInterrupt:
+        warn("interrupted. What was copied until then stays")
+        return EXIT_INTERRUPTED
+
+
+def migrate(argv):
     ap = ArgParser(
         prog="flatnix-migrate",
         description="Copy existing data of an app into its flatnix directory ~/.var/app/<appId>"
         " (copies and never moves, never replaces existing files without --force).",
         epilog="Exit status: 0 copied, declined or dry run. 1 refused or failed."
-        " 125 bad command line.",
+        " 125 bad command line. 130 interrupted.",
     )
     ap.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     ap.add_argument("--list", action="store_true", help="list the installed flatnix apps")
@@ -844,11 +854,14 @@ def main(argv=None):
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
                 print("dry run (no terminal to ask): nothing copied. --yes copies it")
                 return 0
-            print(f"Close {app.app_id} before copying. Copy? [y/N] ", end="", flush=True)
             try:
+                print(f"Close {app.app_id} before copying. Copy? [y/N] ", end="", flush=True)
                 answer = input().strip().lower()
             except EOFError:
                 answer = ""
+            except KeyboardInterrupt:
+                print("\nnothing copied")
+                return EXIT_INTERRUPTED
             if answer not in ("y", "yes"):
                 print("nothing copied")
                 return 0
