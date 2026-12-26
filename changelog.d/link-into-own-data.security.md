@@ -4,10 +4,15 @@
   only if one of these directories is such a link. An app does not start if the
   link leads to its whole data directory or to `data` or `config` in it. It also
   does not start if it could replace a part of the path. The message names the
-  link to remove. If the link leads to another directory in the app's data, the app
-  sees that one empty and what it saves there is gone when it exits. Apps that can write your whole home start with a warning and may
-  still reach the directory. An `extraBinds` entry of yours can still show the data
-  of cli tools through such a link.
+  link to remove. If the link leads to another directory in the app's data, the
+  app sees that one empty and what it saves there is gone when it exits. Apps
+  that can write your whole home start with a warning and may still reach the
+  directory. An `extraBinds` entry of yours can still show the data of cli tools
+  through such a link.
 - Apps can no longer read these directories if a link to them leads into your font,
   icon or theme directories. If the link leads to a whole font, icon or theme
   directory, apps do not get that one and the launcher prints a warning.
+- An app with a read-write `extraBinds` entry can no longer get another directory
+  of yours if a program replaces one in the entry during the start. The app gets
+  the directory that was there or does not start. You are affected only if the
+  entry holds a directory that flatnix hides, such as Flatpak's.
