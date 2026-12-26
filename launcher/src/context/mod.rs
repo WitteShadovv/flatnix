@@ -1108,6 +1108,15 @@ impl Context {
     pub fn restrict_to(&mut self, f: &Context) -> Vec<String> {
         let mut notes = Vec::new();
         let sockets_before = self.sockets.clone();
+        // `fallback-x11` allows X11 in a session without Wayland. Merging a
+        // grant of `x11` drops it, which takes nothing away as long as `f`
+        // allows X11 there. `!fallback-x11` stays in `f` and does.
+        let keeps_fallback = !f.sockets.0.contains_key("fallback-x11")
+            && f.sockets.0.get("x11").is_some_and(|x11| {
+                [false, true]
+                    .iter()
+                    .all(|usb| x11.compute_allowed(&mut |c| *usb && c & CONDITION_HAS_USB_PORTAL != 0))
+            });
         for (mine, theirs, kind) in [
             (&mut self.shares, &f.shares, "share"),
             (&mut self.sockets, &f.sockets, "socket"),
@@ -1116,6 +1125,9 @@ impl Context {
         ] {
             let names: Vec<String> = mine.0.keys().cloned().collect();
             for name in names {
+                if kind == "socket" && name == "fallback-x11" && keeps_fallback {
+                    continue;
+                }
                 let absent = Permission::default();
                 let fp = theirs.0.get(&name).unwrap_or(&absent);
                 if let Some(new) = mine.0[&name].narrowed_by(fp) {
