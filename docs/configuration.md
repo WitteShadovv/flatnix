@@ -1606,9 +1606,11 @@ directory:
 - **It keeps existing files.** The app may have written its own defaults on
   its first start. Files that exist in the app's directory are replaced only
   with `--force`. Without it, one existing file means that nothing is
-  copied. Directories are merged. The check happens before copying. If the
-  copy fails part way, because the disk is full or the app writes at the
-  same time, what was copied until then stays. Nothing is rolled back.
+  copied. Directories are merged. The check happens before copying.
+- **It does not roll back.** The copy can fail part way, because the disk is
+  full or the app writes at the same time. The message then names the file.
+  That file is removed, and what was copied before it stays. Run the command
+  again with `--force`.
 - **It copies symbolic links as links**, with the same target, and never
   follows them. A link can point outside what is copied, for example an
   absolute path, `../..` or a dotfile manager's link. The sandbox usually does

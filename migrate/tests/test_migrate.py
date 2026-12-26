@@ -7,6 +7,7 @@
 # store holding the app index and the profiles.
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -474,6 +475,42 @@ class Copy(Env):
         self.assertEqual(rc, 1)
         self.assertIn("contains or is inside", err)
 
+    def test_full_disk_leaves_no_unfinished_file(self):
+        """The unfinished file is removed, and the message names it."""
+        dst = "~/.var/app/org.example.Editor/config/editor/run.sh"
+        real_write, n = os.write, []
+
+        def write(fd, data):
+            if n:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            n.append(1)
+            return real_write(fd, data[:3])
+
+        d = self.app_dir() + "/config/editor"
+        src = self.h(".config/editor")
+        for args in ((), ("--force",)):
+            n.clear()
+            with mock.patch.object(os, "write", write):
+                rc, _, err = self.run_main("-y", *args, "editor", src)
+            self.assertEqual(rc, 1)
+            self.assertIn(f"{dst}: No space left on device", err)
+            self.assertIn("What was copied until then stays", err)
+            # what was copied before it stays
+            self.assertEqual(sorted(os.listdir(d))[:2], ["abs-link", "current.css"])
+            left = [f for f in os.listdir(d) if f.startswith(".flatnix-migrate-")]
+            self.assertEqual(left, [])
+            if not args:
+                self.assertNotIn("run.sh", os.listdir(d))
+                self.mk(d + "/run.sh", "app's own")
+        self.assertEqual(self.read(d + "/run.sh"), "app's own")
+
+    @unittest.skipIf(os.getuid() == 0, "root can write everywhere")
+    def test_errors_name_the_whole_path(self):
+        os.mkdir(self.h(".var"), 0o500)
+        rc, _, err = self.run_main("-y", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 1)
+        self.assertIn("flatnix-migrate: ~/.var/app: Permission denied", err)
+
     def test_missing_source(self):
         rc, _, err = self.run_main("-n", "editor", self.h(".config/nothing"))
         self.assertEqual(rc, 1)
@@ -574,10 +611,10 @@ class Races(Env):
         its lstat check."""
 
         class Hooked(M.Copier):
-            def copy_file(self, src_fd, name, dst_fd, dst_name, st):
+            def copy_file(self, src_fd, name, dst_fd, dst_name, *rest):
                 if before_copy_file:
                     before_copy_file(src_fd, name, dst_fd, dst_name)
-                return super().copy_file(src_fd, name, dst_fd, dst_name, st)
+                return super().copy_file(src_fd, name, dst_fd, dst_name, *rest)
 
             def open_dir(self, parent_fd, name, mode, disp, infra=False):
                 if before_open is None or name != target or self.dry:
@@ -640,8 +677,9 @@ class Races(Env):
         def plant(_src_fd, _name, dst_fd, dst_name):
             os.symlink(self.h("victim/file"), dst_name, dir_fd=dst_fd)
 
-        with self.assertRaises(FileExistsError):
+        with self.assertRaisesRegex(M.MigrateError, "/editor/a: File exists"):
             self.run_hooked(self.job(), before_copy_file=plant)
+        self.assertTrue(os.path.islink(self.app_dir() + "/config/editor/a"))
         self.assertEqual(self.read("victim/file"), "victim data")
 
     def test_destination_dir_turned_into_a_link(self):

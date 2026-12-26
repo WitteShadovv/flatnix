@@ -73,6 +73,7 @@ APP_DIR_MODE = 0o755
 COPY_CHUNK = 1 << 20
 
 O_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+O_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 
 
 class MigrateError(Exception):
@@ -394,7 +395,7 @@ def open_resolved_dir(path):
             except OSError as e:
                 if e.errno in (errno.ELOOP, errno.ENOTDIR):
                     raise MigrateError(f"{path} changed while copying. Stopped") from e
-                raise
+                raise MigrateError(f"{path}: {e.strerror}") from e
             os.close(fd)
             fd = nfd
     except BaseException:
@@ -462,6 +463,12 @@ class Copier:
     def open_dir(self, parent_fd, name, mode, disp, infra=False):
         """(fd, created) of the directory `name` in parent_fd, created if
         missing. fd is None in a dry run if it does not exist yet."""
+        try:
+            return self.open_dir_at(parent_fd, name, mode, disp, infra)
+        except OSError as e:
+            raise MigrateError(f"{disp}: {e.strerror}") from e
+
+    def open_dir_at(self, parent_fd, name, mode, disp, infra):
         ex = lstat_at(parent_fd, name)
         if ex is not None and not stat.S_ISDIR(ex.st_mode):
             if infra:
@@ -501,23 +508,35 @@ class Copier:
                 self.replaced.append(disp)
         if self.dry or parent_fd is None:
             return
-        if ex is None:
-            create(parent_fd, name)
-            return
-        tmp = self.tmp_name()
-        create(parent_fd, tmp)
         try:
-            os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-        except OSError:
-            os.unlink(tmp, dir_fd=parent_fd)
-            raise
+            if ex is None:
+                create(parent_fd, name)
+                return
+            tmp = self.tmp_name()
+            create(parent_fd, tmp)
+            try:
+                os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            except BaseException:
+                os.unlink(tmp, dir_fd=parent_fd)
+                raise
+        except OSError as e:
+            raise MigrateError(f"{disp}: {e.strerror}") from e
 
     # -- the tree ---------------------------------------------------------
 
     def copy(self, src_fd, name, dst_fd, dst_name, disp_src, disp_dst, dir_rel=None):
         """Copy the entry `name`. dir_rel: its directory relative to the top
         of the copied tree (None: it is the top)."""
-        st = os.stat(name, dir_fd=src_fd, follow_symlinks=False)
+        sfd = None
+        try:
+            st = os.stat(name, dir_fd=src_fd, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                sfd = os.open(name, O_DIR, dir_fd=src_fd)
+                children = sorted(os.listdir(sfd))
+        except OSError as e:
+            if sfd is not None:
+                os.close(sfd)
+            raise MigrateError(f"{disp_src}: {e.strerror}") from e
         if stat.S_ISLNK(st.st_mode):
             target = os.readlink(name, dir_fd=src_fd)
             if dir_rel is None or link_leaves_tree(target, dir_rel):
@@ -531,11 +550,10 @@ class Copier:
         elif stat.S_ISDIR(st.st_mode):
             self.dirs += 1
             own = "" if dir_rel is None else (f"{dir_rel}/{name}" if dir_rel else name)
-            sfd = os.open(name, O_DIR, dir_fd=src_fd)
             try:
                 dfd, created = self.open_dir(dst_fd, dst_name, 0o700, disp_dst)
                 try:
-                    for child in sorted(os.listdir(sfd)):
+                    for child in children:
                         self.copy(
                             sfd,
                             child,
@@ -558,26 +576,24 @@ class Copier:
             self.size += st.st_size
 
             def mkfile(fd, n):
-                self.copy_file(src_fd, name, fd, n, st)
+                self.copy_file(src_fd, name, fd, n, st, disp_src)
 
             self.place(dst_fd, dst_name, disp_dst, mkfile)
         else:
             self.skipped.append(f"{disp_src} (not a file, directory or symbolic link)")
 
-    def copy_file(self, src_fd, name, dst_fd, dst_name, st):
+    def copy_file(self, src_fd, name, dst_fd, dst_name, st, disp_src):
         try:
-            sfd = os.open(
-                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=src_fd
-            )
+            sfd = os.open(name, O_FILE, dir_fd=src_fd)
         except OSError as e:
             # a symbolic link (O_NOFOLLOW) or nothing where the file was
             if e.errno in (errno.ELOOP, errno.ENOENT):
-                raise MigrateError(f"{name} changed while copying. Stopped") from e
-            raise
+                raise MigrateError(f"{disp_src} changed while copying. Stopped") from e
+            raise MigrateError(f"{disp_src}: {e.strerror}") from e
         try:
             now = os.fstat(sfd)
             if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
-                raise MigrateError(f"{name} changed while copying. Stopped")
+                raise MigrateError(f"{disp_src} changed while copying. Stopped")
             dfd = os.open(
                 dst_name,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -585,17 +601,22 @@ class Copier:
                 dir_fd=dst_fd,
             )
             try:
-                while True:
-                    buf = os.read(sfd, COPY_CHUNK)
-                    if not buf:
-                        break
-                    view = memoryview(buf)
-                    while view:
-                        view = view[os.write(dfd, view) :]
-                os.fchmod(dfd, now.st_mode & 0o777)
-                os.utime(dfd, ns=(now.st_atime_ns, now.st_mtime_ns))
-            finally:
-                os.close(dfd)
+                try:
+                    while True:
+                        buf = os.read(sfd, COPY_CHUNK)
+                        if not buf:
+                            break
+                        view = memoryview(buf)
+                        while view:
+                            view = view[os.write(dfd, view) :]
+                    os.fchmod(dfd, now.st_mode & 0o777)
+                    os.utime(dfd, ns=(now.st_atime_ns, now.st_mtime_ns))
+                finally:
+                    os.close(dfd)
+            except BaseException:
+                # a full disk, an interrupt: no unfinished file stays
+                os.unlink(dst_name, dir_fd=dst_fd)
+                raise
         finally:
             os.close(sfd)
 
@@ -638,7 +659,7 @@ class Job:
                 os.path.basename(self.src),
                 fd,
                 parts[-1],
-                self.src,
+                tilde(self.src, home),
                 f"{disp_app}/{self.dest_rel}",
             )
         finally:
@@ -691,11 +712,11 @@ def print_plan(app, jobs, plans, home):
             say(f"  BLOCKED: {p} is a directory where the source has a file or link")
         for p, t in c.outside_links:
             say(
-                f"  note: {tilde(p, home)} -> {t} points outside what is copied."
+                f"  note: {p} -> {t} points outside what is copied."
                 " Copied as a link, not followed (the app may not see its target)"
             )
         for p in c.skipped:
-            say(f"  skipped: {tilde(p, home)}")
+            say(f"  skipped: {p}")
 
 
 class ArgParser(argparse.ArgumentParser):
@@ -800,8 +821,11 @@ def main(argv=None):
             if answer not in ("y", "yes"):
                 print("nothing copied")
                 return 0
-        for j in jobs:
-            j.run(home, app.app_id, a.force, dry=False)
+        try:
+            for j in jobs:
+                j.run(home, app.app_id, a.force, dry=False)
+        except MigrateError as e:
+            raise MigrateError(f"{e}. What was copied until then stays") from e
         print("copied")
         return 0
     except MigrateError as e:
