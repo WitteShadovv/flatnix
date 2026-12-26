@@ -586,8 +586,10 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     // ---- late sockets, fonts, GPU ----
     sockets::add_socket_args_late(&mut bw, shares, &h.real_rt);
     add_font_args(&mut bw, &h);
+    let mut hide = HiddenPlaces::default();
+    hide.look(&h, s.dry);
     let end = bw.len();
-    hide_in_mounts(&mut bw, &h, &[], end);
+    hide_in_mounts(&mut bw, &hide, end)?;
     for (host_path, real) in &gpu {
         bw.add(&["--symlink", real, host_path]);
     }

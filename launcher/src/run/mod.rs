@@ -259,6 +259,13 @@ fn mkdir_open_beneath(dirfd: i32, rel: &str, mode: u32) -> std::result::Result<O
     Ok(cur.unwrap())
 }
 
+/// Create the directory `path` (a real path) and those above it. No link is
+/// followed that appears meanwhile.
+fn mkdir_real(path: &str, mode: u32) -> std::result::Result<(), String> {
+    let root = util::open_fd("/", libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0).map_err(|e| e.to_string())?;
+    mkdir_open_beneath(root.as_raw_fd(), path, mode).map(|_| ())
+}
+
 /// Open `rel` below `dirfd` without following a symbolic link in any
 /// component (O_PATH). `want_dir`: the last component must be a directory
 /// too. Used for the bind sources of `projectReadOnly`.
@@ -1125,13 +1132,13 @@ fn cannot_hide_path(path: &str, mode: u32, dir: &str, created: &[String], dry: b
                     return say(&at, dotdot);
                 }
                 let made = match dry {
-                    true => util::may_write(&done),
+                    true => util::may_write(&done).map_err(|e| format!("mkdir {}: {}", part, e)),
                     // a directory that also holds what a grant creates gets
                     // the mode that the grant would give it
                     false => created
                         .iter()
-                        .try_for_each(|c| util::mkdir_p(&common_dir(c, &all), 0o755))
-                        .and_then(|()| util::mkdir_p(&all, mode)),
+                        .try_for_each(|c| mkdir_real(&common_dir(c, &all), 0o755))
+                        .and_then(|()| mkdir_real(&all, mode)),
                 };
                 let e = made.err()?;
                 return say(
@@ -1309,47 +1316,87 @@ fn check_own_dirs(h: &Host, own: &[String], used: &[&str], whole_home: bool, dry
     Ok(warnings)
 }
 
+/// [+] Where the directories are that a launch hides, as far as they exist
+/// (`look`).
+#[derive(Default)]
+struct HiddenPlaces {
+    all: Vec<String>,
+    /// Those of hidden_config.
+    config: Vec<String>,
+    /// The app's own directories: as given, and the real path.
+    own: Vec<(String, String)>,
+}
+
+impl HiddenPlaces {
+    fn new(own: &[String]) -> Self {
+        HiddenPlaces {
+            own: own.iter().map(|d| (d.clone(), realpath_existing_prefix(d))).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Add those that exist now, in a dry run also those that
+    /// check_own_dirs creates in a launch. One that was found stays, even if
+    /// an app that already runs has changed a directory on the way since.
+    fn look(&mut self, h: &Host, dry: bool) {
+        let HiddenPlaces { all, config, own } = self;
+        let made = |d: &str| dry && !util::exists(d) && own.iter().any(|(_, o)| util::has_path_prefix(d, o));
+        for (list, now) in [(all, hidden_all(h)), (config, hidden_config(h))] {
+            list.extend(places(&now).into_iter().filter(|d| util::is_dir(d) || made(d)));
+            list.sort();
+            list.dedup();
+        }
+    }
+
+    /// The real path of the mount source `src`: when it was opened (the
+    /// launcher follows no link in the app's own directory), and now.
+    fn real_source(&self, src: &str) -> [String; 2] {
+        let opened = self.own.iter().find_map(|(d, real)| match relative_below(src, d) {
+            Some(rel) => Some(util::build_filename(real, rel)),
+            None => (src == d).then(|| real.clone()),
+        });
+        [
+            opened.unwrap_or_else(|| util::canonicalize_filename(src)),
+            realpath_existing_prefix(src),
+        ]
+    }
+}
+
 /// [+] The last step before the sandbox starts: whatever the mounts are for,
 /// none of them shows a hidden directory that lies below its source. A mask
 /// goes right after the mount, so a later one can still show what a grant
 /// names. The mounts from argument `binds` on are the user's own binds, for
-/// which only hidden_config counts. `own`: as in check_own_dirs.
-fn hide_in_mounts(bw: &mut Bwrap, h: &Host, own: &[String], binds: usize) {
-    let (all, config) = (places(&hidden_all(h)), places(&hidden_config(h)));
-    // a dry run also masks what check_own_dirs creates in the launch
-    let mut created = all.clone();
-    created.retain(|d| {
-        bw.dry
-            && !util::exists(d)
-            && own
-                .iter()
-                .any(|o| util::has_path_prefix(d, &realpath_existing_prefix(o)))
-    });
+/// which only hidden_config counts.
+fn hide_in_mounts(bw: &mut Bwrap, hide: &HiddenPlaces, binds: usize) -> Result<()> {
     let mounts = bw.mounts();
-    let mut masks: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut masks: Vec<(&bwrap::Mount, String, Vec<String>)> = Vec::new();
     for (i, m) in mounts.iter().enumerate() {
         let Some(src) = m.src.as_deref().filter(|s| util::store_root(s).is_none()) else {
             continue;
         };
-        let src = realpath_existing_prefix(src);
-        let there = |d: &str| util::is_dir(d) || created.iter().any(|c| c == d);
-        let hidden: Vec<String> = if m.end > binds { &config } else { &all }
-            .iter()
-            .filter_map(|d| relative_below(d, &src).filter(|_| there(d)))
-            .filter(|rel| {
-                let at = util::build_filename(&m.dest, rel);
-                let shows = mounts.iter().rposition(|m| util::has_path_prefix(&at, &m.dest));
-                shows == Some(i)
-            })
-            .map(str::to_string)
-            .collect();
-        if !hidden.is_empty() {
-            masks.push((m.end, mask_args(&src, &m.dest, &hidden, m.writable)));
+        for src in hide.real_source(src) {
+            let hidden: Vec<String> = if m.end > binds { &hide.config } else { &hide.all }
+                .iter()
+                .filter_map(|d| relative_below(d, &src))
+                .filter(|rel| {
+                    let at = util::build_filename(&m.dest, rel);
+                    let shows = mounts.iter().rposition(|m| util::has_path_prefix(&at, &m.dest));
+                    shows == Some(i)
+                })
+                .map(str::to_string)
+                .collect();
+            if !hidden.is_empty() {
+                masks.push((m, src, hidden));
+                break;
+            }
         }
     }
-    for (at, args) in masks.into_iter().rev() {
-        bw.insert(at, args);
+    for (m, src, hidden) in masks.iter().rev() {
+        let from = bw.len();
+        mask_mount(bw, m, src, hidden).map_err(|e| Error::usage(format!("{}. Refusing to start", e)))?;
+        bw.move_back(from, m.end);
     }
+    Ok(())
 }
 
 /// `path` relative to `dir`, when it is below it (both real paths).
@@ -1393,12 +1440,9 @@ fn hidden_below(h: &Host, src: &str, writable: bool, dry: bool) -> std::result::
     Ok(out)
 }
 
-/// [+] After a bind of `src` at `dest` (an extraBinds or a cli `binds`
-/// entry): when `src` holds a hidden directory, mask it there, as
-/// export_context does below a filesystem grant. In a writable bind the
-/// directories above it are pinned first, each over itself
-/// (Exports::add_path_hidden): else the app could rename one of them and
-/// create a fresh directory on the host.
+/// [+] After a bind of `src` at `dest` (an extraBinds entry): when `src`
+/// holds a hidden directory, mask it there, as export_context does below a
+/// filesystem grant.
 fn mask_hidden_below(
     bw: &mut Bwrap,
     h: &Host,
@@ -1407,32 +1451,68 @@ fn mask_hidden_below(
     writable: bool,
 ) -> std::result::Result<(), String> {
     let hidden = hidden_below(h, src, writable, bw.dry)?;
-    if hidden.is_empty() {
-        return Ok(());
-    }
-    let base = util::realpath(src).unwrap_or_else(|| src.to_string());
-    for a in mask_args(&base, dest, &hidden, writable) {
-        bw.add(&[&a]);
-    }
-    Ok(())
+    mask_bind(bw, src, dest, &hidden)
 }
 
-/// The bwrap arguments that hide the directories `hidden` (relative to it)
-/// in a mount of `src` at `dest`, with the pins of a writable one.
-fn mask_args(src: &str, dest: &str, hidden: &[String], writable: bool) -> Vec<String> {
+/// [+] Mask the directories `hidden` (relative to it) in the bind of `src` at
+/// `dest` that the last arguments made.
+fn mask_bind(bw: &mut Bwrap, src: &str, dest: &str, hidden: &[String]) -> std::result::Result<(), String> {
+    let at = util::canonicalize_filename(dest);
+    let bind = bw.mounts().pop().filter(|m| m.end == bw.len() && m.dest == at);
+    match bind {
+        Some(m) if !hidden.is_empty() => {
+            let src = util::realpath(src).unwrap_or_else(|| src.to_string());
+            mask_mount(bw, &m, &src, hidden)
+        }
+        // made again entry by entry (storelinks.rs): a pin would cover the
+        // links in it
+        _ => {
+            mask_dirs(bw, hidden, dest);
+            Ok(())
+        }
+    }
+}
+
+/// [+] Mask the directories `hidden` (relative to it) in the mount `m` of
+/// `base` (a real path). The directories above each are pinned first, each
+/// mounted over itself (Exports::add_path_hidden): else the app could rename
+/// one of them and create a fresh directory on the host. An app that already
+/// runs may be able to put a link in the place of one at any time, also below
+/// a read-only mount. So each is opened below the source of the mount without
+/// following a link, and bwrap refuses to mount it over a link.
+fn mask_mount(bw: &mut Bwrap, m: &bwrap::Mount, base: &str, hidden: &[String]) -> std::result::Result<(), String> {
     let at = |dir: &str, rel: &str| format!("{}/{}", dir.trim_end_matches('/'), rel);
     // every pin before the first mask, a parent before what is below
     // it: a pin bound later would show a masked directory again
     let pins: BTreeSet<String> = hidden
         .iter()
-        .filter(|_| writable)
-        .flat_map(|rel| dirs_between(src, &at(src, rel)))
+        .flat_map(|rel| dirs_between(base, &at(base, rel)))
         .collect();
-    let pins = pins
-        .iter()
-        .flat_map(|rel| ["--bind".to_string(), at(src, rel), at(dest, rel)]);
-    let masks = hidden.iter().flat_map(|rel| ["--tmpfs".to_string(), at(dest, rel)]);
-    pins.chain(masks).collect()
+    let changed = |path: &str, e: String| {
+        format!(
+            "flatnix hides a directory in {} from apps, but {} changed while flatnix-run was starting ({})",
+            base, path, e
+        )
+    };
+    // a mount by path: opened where it was checked
+    let opened = match bw.source_fd(m) {
+        None if !bw.dry && !pins.is_empty() => {
+            Some(exports::open_real(base, exports::AUTOFS_BIND_MS).map_err(|e| changed(base, e.to_string()))?)
+        }
+        _ => None,
+    };
+    let dir = opened.as_ref().map(|f| f.as_raw_fd()).or(bw.source_fd(m));
+    for rel in &pins {
+        let path = at(base, rel);
+        let src = match dir {
+            Some(d) => FdSource::Owned(open_beneath(d, rel, true).map_err(|e| changed(&path, e))?),
+            None => FdSource::Dry,
+        };
+        let opt = if m.writable { "--bind-fd" } else { "--ro-bind-fd" };
+        bw.add_host_fd(opt, &format!("pin:{}", path), src, &path, &at(&m.dest, rel));
+    }
+    mask_dirs(bw, hidden, &m.dest);
+    Ok(())
 }
 
 /// A tmpfs over each of `hidden` (relative to `dest`).
@@ -2143,6 +2223,8 @@ fn prepare_full(
             crate::warn(&w);
         }
     }
+    let mut hide = HiddenPlaces::new(&own);
+    hide.look(&h, dry);
 
     // [+] Host theming (architecture.md 6.13): the toolkit configuration
     // and the Qt plugins the host selects; mounted below.
@@ -2766,6 +2848,12 @@ fn prepare_full(
         is_cli,
         !dry,
     );
+    if let Some(e) = ex.not_pinned.take() {
+        return Err(Error::usage(format!(
+            "This app could move a directory that flatnix hides: {}. Refusing to start",
+            e
+        )));
+    }
     if let Some(c) = &cli_st {
         // [+] The project root, read-write at its real path (C1 checked),
         // bound from the fd the checks ran on.
@@ -3588,7 +3676,8 @@ fn prepare_full(
                 } else {
                     source.bind(&mut bw, opt, dest);
                 }
-                mask_dirs(&mut bw, &hidden, dest);
+                mask_bind(&mut bw, src, dest, &hidden)
+                    .map_err(|e| Error::usage(format!("binds: source {}: {}", b.src, e)))?;
                 continue;
             }
             // readOnly (docs/cli-sandbox.md 5.5): the walk of
@@ -3687,7 +3776,8 @@ fn prepare_full(
         bw.add(&["--chdir", &c.project.chdir]);
     }
 
-    hide_in_mounts(&mut bw, &h, &own, own_binds);
+    hide.look(&h, dry);
+    hide_in_mounts(&mut bw, &hide, own_binds)?;
 
     // ---- N: runtime dir members (on the host, in the shared xdg-run) ----
     if !dry {
@@ -5704,10 +5794,7 @@ fn export_context(
         }
     }
     if let Err(e) = ex.pin_hidden() {
-        crate::warn(&format!(
-            "This app could move a directory that flatnix hides: {}",
-            e.msg()
-        ));
+        ex.not_pinned = Some(e.msg().to_string());
     }
     for (mode, target, msg) in not_followed.into_inner() {
         if ex.shows_all(&target, mode) {
