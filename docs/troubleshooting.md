@@ -421,6 +421,17 @@ the entry.
 flatnix recognises such a launcher by its `passthru.deferred` attribute and
 not by its name.
 
+### `flatnix-migrate` asks to start the app first
+
+```text
+flatnix-migrate: vlc has no flatnix sandbox on this machine yet. Its launcher makes it when the app starts, also after an update or a garbage collection. Start the app once, close it and run this command again
+```
+
+The app comes from deferred-apps in recipe mode. Its permissions are known only
+when the sandbox is there, and `flatnix-migrate` needs them to check the paths.
+Start the app once in its sandbox, close it and try again
+([configuration.md](configuration.md#choosing-the-app-and-the-paths)).
+
 ## When an app fails at start
 
 The launcher reports an app that ends within 10 seconds of its start with a

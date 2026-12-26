@@ -58,6 +58,7 @@ modules/wrap.nix                  wrap function and warning helpers, shared
 modules/spawn.nix                 Spawn wiring: config JSON, flatnix-spawn program, portal unit and D-Bus file
 modules/flatpak-shim.nix          the `flatpak` shim, shared
 modules/app-index.nix  app-index.py   the app index (app ID -> profile) for the shim and flatnix-migrate
+                                  and the list of apps that a launcher fetches, for flatnix-migrate
 modules/cli.nix                   security.flatnix.cli.* (CLI sandboxes), shared
 modules/nixos.nix                 NixOS module
 modules/home-manager.nix          Home Manager module

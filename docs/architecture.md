@@ -3779,6 +3779,28 @@ Standalone Home Manager indexes the packages before the shim inside the
 `home.packages` `apply`, to avoid a self-reference, and puts
 `/etc/flatnix/apps.json` second.
 
+**Apps that a launcher fetches** at their first start (deferred-apps in recipe
+mode) are not in the index, because their wrapper is not part of the
+configuration. flatnix-migrate finds them through a second list with the same
+sections, `/etc/flatnix/deferred-apps.json` (standalone Home Manager has its own).
+It is a separate file because the shim and the `flatnix` command refuse an index
+with unknown fields. Each entry of the list has:
+
+* `name`: the name the launcher gives the app (`passthru.deferred.name`)
+* `package`: `name` and `pname` of the app, or `null`
+* `program`: `passthru.deferred.exe`, or `null`
+* `appId`: the ID that evaluation expects, from `apps.<name>.appId` or the alias
+  table, or `null`
+* `recipe`: the store path of `passthru.deferredFlatnixRecipe`
+
+`launch.nix` in the recipe evaluates to the derivation that the launcher builds at
+each start. flatnix-migrate runs `nix-instantiate --eval` on it, which builds and
+fetches nothing and writes nothing to the store. It reads two things: the output
+path, which holds the file `app-id` once the app has started, and
+`wrapperOutputs`, the outputs of the wrapper with the profile. The user's Nix
+configuration is left out, because it can name a library that Nix loads. All
+paths have to be in the store.
+
 **One app ID belongs to one installed package per list**, as in a Flatpak
 installation. The lists are `apps` and each `users.<name>` section of the
 NixOS index, and standalone Home Manager's `home.packages`. The index build

@@ -2400,25 +2400,124 @@ in
   # per-user sections, keyed by account name), with a baked index plus
   # /etc/flatnix/apps.json in standalone Home Manager, absent when disabled.
   # The NixOS index is built and read by flatnix-migrate itself (--list, a dry
-  # run by package name).
+  # run by package name). So is the list of the apps that a launcher fetches
+  # at their first start, with the real nix-instantiate: one that has its
+  # wrapper, and one whose app is not in the store.
   inherit (p) flatnix-migrate;
   app-index =
     let
-      sys = mkSystem {
-        security.flatnix.enable = true;
-        users.users.alice = {
-          isNormalUser = true;
-          packages = [ pkgs.swayimg ];
-        };
-      };
+      # A launcher as deferred-apps makes them, with `launchNix` in its recipe
+      launcher =
+        {
+          package,
+          exe,
+          wrapper,
+          launchNix,
+        }:
+        pkgs.runCommand "launcher-${lib.getName package}" {
+          passthru = {
+            deferred = {
+              name = lib.getName package;
+              inherit package exe;
+            };
+            deferredFlatnixRecipe = pkgs.runCommand "recipe-${lib.getName package}" {
+              # no dependency on the app
+              recipe = builtins.unsafeDiscardStringContext (builtins.toJSON { wrapper = wrapper.drvAttrs; });
+              inherit launchNix;
+              passAsFile = [
+                "recipe"
+                "launchNix"
+              ];
+            } "mkdir $out; cp $recipePath $out/recipe.json; cp $launchNixPath $out/launch.nix";
+          };
+        } "mkdir $out";
+      sys = mkSystem (
+        { config, ... }:
+        let
+          inherit (config.security.flatnix) wrapPackage;
+          calculator = wrapPackage pkgs.gnome-calculator;
+        in
+        {
+          security.flatnix = {
+            enable = true;
+            exclude = [
+              "launcher-gnome-calculator"
+              "launcher-vlc"
+              "launcher-flameshot"
+            ];
+            apps.flameshot.appId = "org.example.Shot";
+          };
+          users.users = {
+            alice = {
+              isNormalUser = true;
+              packages = [ pkgs.swayimg ];
+            };
+            bob = {
+              isNormalUser = true;
+              packages = [
+                (launcher {
+                  package = pkgs.gnome-calculator;
+                  exe = "gnome-calculator";
+                  wrapper = calculator;
+                  # the wrapper is there, as after the first start
+                  launchNix = ''
+                    {
+                      outPath = "${pkgs.runCommand "launch" { } "mkdir $out; echo org.gnome.Calculator > $out/app-id"}";
+                      wrapperOutputs = [ ${
+                        lib.concatMapStringsSep " " (o: "\"${calculator.${o}}\"") calculator.outputs
+                      } ];
+                    }
+                  '';
+                })
+                (launcher {
+                  package = pkgs.vlc;
+                  exe = "vlc";
+                  wrapper = wrapPackage pkgs.vlc;
+                  # as lib/flatnix-launch.nix of deferred-apps: a path of the
+                  # store that is not there
+                  launchNix = ''
+                    let
+                      app = builtins.storePath "${builtins.unsafeDiscardStringContext "${pkgs.vlc}"}";
+                      wrapper = derivation {
+                        name = "vlc";
+                        system = "${system}";
+                        builder = "/bin/sh";
+                        inherit app;
+                      };
+                    in
+                    derivation {
+                      name = "launch-vlc";
+                      system = "${system}";
+                      builder = "/bin/sh";
+                      wrapperOutputs = [ wrapper.out ];
+                    }
+                  '';
+                })
+                (launcher {
+                  package = pkgs.flameshot;
+                  exe = "flameshot";
+                  wrapper = wrapPackage pkgs.flameshot;
+                  launchNix = "throw \"flatnix: no such launch\"";
+                })
+              ];
+            };
+          };
+        }
+      );
       migrateOf = lib.findFirst (x: lib.getName x == "flatnix-migrate") null;
       sysMigrate = migrateOf sys.config.environment.systemPackages;
       hmMigrate = migrateOf hmPkgs;
       index = sys.config.environment.etc."flatnix/apps.json".source;
+      deferred = sys.config.environment.etc."flatnix/deferred-apps.json".source;
     in
     assert lib.assertMsg (
       sysMigrate != null && sysMigrate.indexes == [ "/etc/flatnix/apps.json" ]
     ) "app-index: NixOS does not install flatnix-migrate reading /etc/flatnix/apps.json";
+    assert lib.assertMsg (
+      sysMigrate.deferred == [ "/etc/flatnix/deferred-apps.json" ]
+      && builtins.length hmMigrate.deferred == 2
+      && lib.last hmMigrate.deferred == "/etc/flatnix/deferred-apps.json"
+    ) "app-index: flatnix-migrate does not read the lists of deferred apps";
     assert lib.assertMsg (
       migrateOf disabled.config.environment.systemPackages == null
       && !(disabled.config.environment.etc ? "flatnix/apps.json")
@@ -2433,9 +2532,13 @@ in
         nativeBuildInputs = [ pkgs.python3 ];
         cfg = builtins.toJSON {
           indexes = [ "${index}" ];
+          deferred = [ "${deferred}" ];
+          nixInstantiate = "${pkgs.nix}/bin/nix-instantiate";
           inherit (builtins) storeDir;
         };
         hmIndex = builtins.head hmMigrate.indexes;
+        hmDeferred = builtins.head hmMigrate.deferred;
+        inherit deferred;
       }
       ''
         python3 -I - ${index} "$hmIndex" <<'PY'
@@ -2498,6 +2601,50 @@ in
         grep -E '^org.gnome.Calculator +.*gnome-calculator' $out
         $migrate --config cfg.json -n gnome-calculator $HOME/.config/gnome-calculator | tee -a $out
         grep -F -- '-> ~/.var/app/org.gnome.Calculator/config/gnome-calculator' $out
+        test ! -e $HOME/.var
+        # apps that a launcher fetches: the same as their user, with Nix
+        # evaluating the recipes and nothing else
+        python3 -I - "$deferred" "$hmDeferred" <<'PY'
+        import json, sys
+        d, hm = (json.load(open(p)) for p in sys.argv[1:])
+        assert hm == {"schemaVersion": 1, "apps": [], "users": {}}, hm
+        assert d["apps"] == [] and list(d["users"]) == ["bob"], d
+        d["apps"] = d["users"].pop("bob")
+        assert [(e["name"], e["program"], e["appId"]) for e in d["apps"]] == [
+            ("gnome-calculator", "gnome-calculator", None),  # no alias
+            ("vlc", "vlc", "org.videolan.VLC"),
+            ("flameshot", "flameshot", "org.example.Shot"),
+        ], d
+        json.dump(d, open("deferred.json", "w"))
+        PY
+        cat > run.py <<'PY'
+        import sys
+        sys.path.insert(0, sys.argv[1])
+        import flatnix_migrate as M
+        # the build cannot add a file to the store: only the list is read
+        # from elsewhere
+        load = M.load_store_json
+        def read(path, store, what):
+            if what == "list of deferred apps":
+                return M.json.load(open("deferred.json"))
+            return {"apps": {}} if what == "app index" else load(path, store, what)
+        M.load_store_json = read
+        sys.exit(M.main(["--config", "cfg.json", *sys.argv[2:]]))
+        PY
+        deferred() { NIX_REMOTE=dummy:// python3 -I run.py ${sysMigrate}/lib/flatnix-migrate "$@"; }
+        deferred --list 2> err | tee list
+        grep -E '^org.gnome.Calculator +.*gnome-calculator' list
+        grep -E '^org.videolan.VLC +vlc .*[(]not started yet[)]$' list
+        grep -E '^org.example.Shot +flameshot .*[(]not found[)]$' list
+        grep -F 'flatnix: no such launch' err
+        for name in org.gnome.Calculator gnome-calculator; do
+          deferred -n $name $HOME/.config/gnome-calculator > plan
+          grep -F -- '-> ~/.var/app/org.gnome.Calculator/config/gnome-calculator' plan
+        done
+        for name in org.videolan.VLC vlc; do
+          ! deferred -n $name $HOME/.config/gnome-calculator 2> err
+          grep -F 'vlc has no flatnix sandbox on this machine yet' err
+        done
         test ! -e $HOME/.var
       '';
 

@@ -19,7 +19,9 @@
 #
 # APP is an app ID or a package or program name of an installed flatnix app,
 # looked up in the store-backed app index (/etc/flatnix/apps.json, the Home
-# Manager index). PATH is mapped by the XDG base directory it is in:
+# Manager index). An app that a launcher fetches and sandboxes at its first
+# start is in a list of its own (/etc/flatnix/deferred-apps.json, "deferred
+# apps" below). PATH is mapped by the XDG base directory it is in:
 #
 #   $XDG_CONFIG_HOME/<x>  (~/.config)       -> ~/.var/app/<id>/config/<x>
 #   $XDG_DATA_HOME/<x>    (~/.local/share)  -> ~/.var/app/<id>/data/<x>
@@ -51,12 +53,18 @@ import os
 import pwd
 import re
 import stat
+import subprocess
 import sys
 
 APP_ID_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_-][A-Za-z0-9_-]*\Z"
 )
-DEFAULT_CONFIG = {"indexes": ["/etc/flatnix/apps.json"], "storeDir": "/nix/store"}
+DEFAULT_CONFIG = {
+    "indexes": ["/etc/flatnix/apps.json"],
+    "deferred": ["/etc/flatnix/deferred-apps.json"],
+    "nixInstantiate": "/run/current-system/sw/bin/nix-instantiate",
+    "storeDir": "/nix/store",
+}
 VERSION = "0.3.0"
 # exit status of a bad command line (as flatnix-run and flatnix-shell)
 EXIT_USAGE = 125
@@ -141,23 +149,29 @@ def current_user():
         return None
 
 
+def index_sections(paths, store, user, what, kind):
+    """The sections (of type `kind`) of the index files `paths` that count
+    for `user`, in order: each file's section of the user, then its "apps"."""
+    for path in paths:
+        idx = load_store_json(path, store, what)
+        if not isinstance(idx, dict):
+            continue
+        users = idx.get("users") if isinstance(idx.get("users"), dict) else {}
+        for section in (users.get(user) if user else None, idx.get("apps")):
+            if isinstance(section, kind):
+                yield section
+
+
 def load_apps(config, user):
     """{appId: profile path} from the indexes, in order: each index's
     section of `user` before its "apps" section, the first index first. An
     app ID an index marks as ambiguous (null) stays unresolvable."""
     store = config.get("storeDir", "/nix/store")
     apps = {}
-    for path in config.get("indexes", []):
-        idx = load_store_json(path, store, "app index")
-        if not isinstance(idx, dict):
-            continue
-        users = idx.get("users") if isinstance(idx.get("users"), dict) else {}
-        for section in (users.get(user) if user else None, idx.get("apps")):
-            if not isinstance(section, dict):
-                continue
-            for app_id, prof in section.items():
-                if APP_ID_RE.match(app_id) and (prof is None or isinstance(prof, str)):
-                    apps.setdefault(app_id, prof)
+    for section in index_sections(config.get("indexes", []), store, user, "app index", dict):
+        for app_id, prof in section.items():
+            if APP_ID_RE.match(app_id) and (prof is None or isinstance(prof, str)):
+                apps.setdefault(app_id, prof)
     return apps
 
 
@@ -219,11 +233,195 @@ class App:
         return out
 
 
+# ---------------------------------------------------------------------------
+# deferred apps
+#
+# A launcher can fetch its app at the first start and make the flatnix
+# wrapper then, from a recipe in the store (modules/wrap.nix deferredLauncher
+# and deferredApps, docs/architecture.md 6.15). No index of installed apps
+# has such an app. The modules list the launchers, and Nix says which store
+# paths a recipe leads to. That only evaluates: nothing is built, fetched or
+# written to the store.
+
+STORE_NAME_RE = re.compile(r"[0-9a-z]{32}-[A-Za-z0-9+._?=-]+\Z")
+LAUNCH_EXPR = (
+    'map (recipe: let launch = import (recipe + "/launch.nix"); in'
+    " { launch = launch.outPath; wrapper = launch.wrapperOutputs; })"
+)
+NIX_TIMEOUT = 60
+
+
+class Deferred:
+    """An app of the list of deferred apps. `app_id` is what evaluation
+    expects until the wrapper is there. `problem`: why it cannot be looked
+    up, None if it only has no wrapper yet."""
+
+    def __init__(self, entry):
+        def text(value):
+            return value if isinstance(value, str) and value else None
+
+        package = entry.get("package")
+        package = package if isinstance(package, dict) else {}
+        self.recipe = entry["recipe"]
+        self.pname = text(package.get("pname"))
+        self.label = self.pname or text(entry.get("name")) or os.path.basename(self.recipe)
+        names = (entry.get("name"), package.get("name"), self.pname, entry.get("program"))
+        self.names = sorted({n for n in names if text(n)})
+        app_id = text(entry.get("appId"))
+        self.app_id = app_id if app_id and APP_ID_RE.match(app_id) else None
+        self.problem = None
+
+    def not_there(self):
+        """The error when the app is asked for and has no wrapper."""
+        if self.problem:
+            return MigrateError(
+                f"the flatnix sandbox of {self.label} cannot be found: {self.problem}"
+            )
+        return MigrateError(
+            f"{self.label} has no flatnix sandbox on this machine yet. Its launcher makes it when"
+            " the app starts, also after an update or a garbage collection. Start the app once,"
+            " close it and run this command again"
+        )
+
+
+def is_store_path(store, path):
+    return (
+        isinstance(path, str)
+        and os.path.dirname(path) == store.rstrip("/")
+        and STORE_NAME_RE.match(os.path.basename(path)) is not None
+    )
+
+
+def nix_launches(config, recipes):
+    """[(launch path, [wrapper outputs])] of `recipes`, as Nix evaluates them.
+    The user's Nix configuration is left out, as the launcher does: it can
+    name a library that Nix loads."""
+    tool = config.get("nixInstantiate") or "nix-instantiate"
+    store = config.get("storeDir", "/nix/store")
+    env = {k: v for k, v in os.environ.items() if k not in ("NIX_CONFIG", "NIX_PATH")}
+    env["NIX_USER_CONF_FILES"] = "/dev/null"
+    cmd = [tool, "--eval", "--strict", "--json"]
+    for option, value in (
+        ("substitute", "false"),
+        ("allow-import-from-derivation", "false"),
+        ("pure-eval", "false"),
+        ("restrict-eval", "false"),
+    ):
+        cmd += ["--option", option, value]
+    # is_store_path: the paths hold nothing that a Nix string would expand
+    cmd += ["-E", "{} [ {} ]".format(LAUNCH_EXPR, " ".join(f'"{r}"' for r in recipes))]
+    try:
+        r = subprocess.run(
+            cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=NIX_TIMEOUT
+        )
+    except subprocess.TimeoutExpired:
+        raise MigrateError(f"{tool} did not answer") from None
+    except OSError as e:
+        raise MigrateError(f"{tool}: {e.strerror}") from e
+    if r.returncode != 0:
+        lines = [x.strip() for x in r.stderr.decode(errors="replace").splitlines() if x.strip()]
+        errors = [x for x in lines if x.startswith("error: ")] or lines
+        raise MigrateError(errors[-1] if errors else f"{tool} failed")
+    try:
+        found = [(x["launch"], x["wrapper"]) for x in json.loads(r.stdout)]
+    except (ValueError, TypeError, KeyError):
+        found = []
+    if len(found) != len(recipes) or not all(
+        is_store_path(store, launch)
+        and isinstance(outputs, list)
+        and all(is_store_path(store, o) for o in outputs)
+        for launch, outputs in found
+    ):
+        raise MigrateError(f"{tool} gave an unexpected answer")
+    return found
+
+
+def find_launches(config, recipes):
+    """{recipe: (launch path, [wrapper outputs]) or the MigrateError}. All
+    in one evaluation, or each alone when one of them fails."""
+    try:
+        return dict(zip(recipes, nix_launches(config, recipes), strict=True))
+    except MigrateError as e:
+        if len(recipes) == 1:
+            return {recipes[0]: e}
+    found = {}
+    for r in recipes:
+        found.update(find_launches(config, [r]))
+    return found
+
+
+def deferred_profile(store, launch, outputs):
+    """(app ID, profile path) of the wrapper that a launcher made, or None
+    if it is not there."""
+    try:
+        with open(os.path.join(launch, "app-id"), encoding="utf-8") as f:
+            app_id = f.read().strip()
+    except FileNotFoundError:
+        if os.path.lexists(launch):
+            raise MigrateError(f"{launch} has no app ID") from None
+        return None
+    except (OSError, ValueError) as e:
+        raise MigrateError(f"{launch}: {e}") from e
+    if not APP_ID_RE.match(app_id):
+        raise MigrateError(f"{launch} has no valid app ID")
+    for out in outputs:
+        path = os.path.join(out, "share", "flatnix", f"{app_id}.profile.json")
+        if load_profile(path, app_id, store) is not None:
+            return app_id, path
+    raise MigrateError(f"its wrapper has no profile of {app_id}")
+
+
+def add_deferred(config, user, apps):
+    """Add the deferred apps that have a wrapper to `apps` (load_apps), after
+    the installed ones. Returns their names in the configuration, {app ID:
+    names}, and the others, [Deferred]."""
+    store = config.get("storeDir", "/nix/store")
+    sections = [
+        [
+            Deferred(e)
+            for e in section
+            if isinstance(e, dict) and is_store_path(store, e.get("recipe"))
+        ]
+        for section in index_sections(
+            config.get("deferred", []), store, user, "list of deferred apps", list
+        )
+    ]
+    recipes = list(dict.fromkeys(d.recipe for section in sections for d in section))
+    if not recipes:
+        return {}, []
+    launches = find_launches(config, recipes)
+    names, waiting = {}, {}
+    for section in sections:
+        here = {}
+        for d in section:
+            try:
+                launch = launches[d.recipe]
+                if isinstance(launch, MigrateError):
+                    raise launch
+                found = deferred_profile(store, *launch)
+            except MigrateError as e:
+                d.problem = str(e)
+                found = None
+            if found is None:
+                waiting.setdefault(d.recipe, d)
+                continue
+            app_id, path = found
+            names.setdefault(app_id, set()).update(d.names)
+            # two packages with one app ID in one list: as in the app index
+            here[app_id] = path if here.get(app_id, path) == path else None
+        for app_id, path in here.items():
+            apps.setdefault(app_id, path)
+    return names, list(waiting.values())
+
+
 def resolve_app(name, config, home):
     """App for an app ID or a package/program name (docs/configuration.md,
     "Choosing the app and the paths")."""
     store = config.get("storeDir", "/nix/store")
     apps = load_apps(config, current_user())
+    names, waiting = {}, []
+    if name not in apps:
+        names, waiting = add_deferred(config, current_user(), apps)
     if name in apps:
         if apps[name] is None:
             raise MigrateError(f"{name} is provided by more than one package. Refused")
@@ -236,27 +434,62 @@ def resolve_app(name, config, home):
         if path is None:
             continue
         prof = load_profile(path, app_id, store)
-        if prof is not None and name in profile_names(prof):
+        if prof is not None and (name in profile_names(prof) or name in names.get(app_id, ())):
             found[app_id] = prof
-    if len(found) == 1:
+    # a launcher next to its installed app is no second app
+    pnames = {((p.get("match") or {}).get("package") or {}).get("pname") for p in found.values()}
+    asked = [
+        d
+        for d in waiting
+        if name == d.app_id or (name in d.names and (d.pname is None or d.pname not in pnames))
+    ]
+    if len(found) == 1 and not asked:
         app_id, prof = next(iter(found.items()))
         return App(app_id, prof)
     if found:
+        every = sorted(found) + sorted(f"{d.label} (not started yet)" for d in asked)
         raise MigrateError(
-            "{} names more than one app: {}. Give the app ID".format(name, ", ".join(sorted(found)))
+            "{} names more than one app: {}. Give the app ID".format(name, ", ".join(every))
         )
+    if len(asked) > 1:
+        raise MigrateError(
+            "{} names more than one app: {}. Give the package name".format(
+                name, ", ".join(sorted(d.label for d in asked))
+            )
+        )
+    if asked:
+        raise asked[0].not_there()
+    unstarted = ", ".join(sorted({d.label for d in waiting if not d.problem}))
     if APP_ID_RE.match(name) and os.path.isdir(os.path.join(home, ".var", "app", name)):
         # not (or no longer) installed through flatnix, but its directory
         # exists: copy by app ID only (no profile checks)
         warn(f"{name} is not in the flatnix app index, using ~/.var/app/{name} without its profile")
+        if unstarted:
+            warn(
+                f"if it is one of these apps, start it once first to have its profile: {unstarted}"
+            )
         return App(name)
     err = no_index_error(config)
     if err:
         raise err
+    warn_problems(waiting)
+    if unstarted:
+        raise MigrateError(
+            f"{name} is not known as an app ID, package or program name. These apps have no"
+            f" flatnix sandbox on this machine yet, so not all their names are known: {unstarted}."
+            " If it is one of them, start it once, close it and run this command again."
+            " `flatnix-migrate --list` lists all apps"
+        )
     raise MigrateError(
         f"no installed flatnix app is called {name} (by app ID, package or program name)."
         " `flatnix-migrate --list` lists them"
     )
+
+
+def warn_problems(waiting):
+    for d in waiting:
+        if d.problem:
+            warn(str(d.not_there()))
 
 
 def no_index_error(config):
@@ -279,13 +512,20 @@ def list_apps(config):
     if err:
         raise err
     apps = load_apps(config, current_user())
-    if not apps:
+    more, waiting = add_deferred(config, current_user(), apps)
+    if not apps and not waiting:
         print("no flatnix apps found in " + ", ".join(config.get("indexes", [])))
         return
     for app_id, path in sorted(apps.items()):
         prof = load_profile(path, app_id, store) if path else None
-        names = profile_names(prof) if prof else ["(ambiguous)" if path is None else "(unreadable)"]
+        names = ["(ambiguous)" if path is None else "(unreadable)"]
+        if prof:
+            names = sorted({*profile_names(prof), *more.get(app_id, ())})
         say(f"{app_id:<40} {' '.join(names)}")
+    for d in sorted(waiting, key=lambda d: (d.app_id or "~", d.label)):
+        note = "(not found)" if d.problem else "(not started yet)"
+        say(f"{d.app_id or '-':<40} {' '.join(d.names)} {note}")
+    warn_problems(waiting)
 
 
 # ---------------------------------------------------------------------------

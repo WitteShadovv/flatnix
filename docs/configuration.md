@@ -1572,6 +1572,19 @@ Manager installs its own index and also reads that file. An index or a profile
 that does not resolve into the Nix store is ignored. So a file planted in your
 home directory can't redirect the copy.
 
+An app of [deferred-apps](https://github.com/WitteShadovv/deferred-apps) in
+recipe mode gets its sandbox at its first start. After that you can name it like
+an installed app, and the same rules apply to its paths. Before that
+`flatnix-migrate` copies nothing and asks you to start the app once. This is also
+the case after an update or a garbage collection, until the next start makes the
+sandbox again. The first start may write default settings, so you may need
+`--force` to replace them.
+
+`flatnix-migrate --list` shows such an app as `(not started yet)`, with the app ID
+that flatnix expects from the configuration, or `-` if it knows none. The names
+are in `/etc/flatnix/deferred-apps.json`, or in Home Manager's own list. Nix looks
+up where the sandbox is. It only evaluates and starts no build and no download.
+
 Each path goes where the app looks for it, below `~/.var/app/<appId>`:
 
 | Host path | Destination |

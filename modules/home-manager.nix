@@ -399,7 +399,18 @@ let
   # /etc/flatnix/apps.json indexes home.packages. Standalone they are added
   # by the `apply` below; the command shows this configuration's report
   # (linked into the data directory below), then a NixOS host's.
-  migrateFor = wrapped: appIndex.migrate (indexesFor wrapped);
+  # flatnix-migrate also reads the lists of the apps that a launcher fetches
+  # at their first start.
+  migrateFor =
+    wrapped:
+    appIndex.migrate {
+      indexes = indexesFor wrapped;
+      deferred = [
+        "${appIndex.deferred { apps = glue.deferredApps [ glue.wrap ] wrapped; }}"
+        "/etc/flatnix/deferred-apps.json"
+      ];
+      inherit (glue) nixInstantiate;
+    };
   reportDir = "${config.xdg.dataHome or "${config.home.homeDirectory}/.local/share"}/flatnix";
   commandFor =
     wrapped:

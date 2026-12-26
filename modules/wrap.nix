@@ -833,6 +833,60 @@ let
     in
     if l == null then [ p ] else lib.optional (startsWrapper [ wrap ] l) (wrap l.package);
 
+  # The apps that the launchers among `packages` start in a flatnix wrapper
+  # that they make at the first start, for flatnix-migrate
+  # (modules/app-index.nix deferred). No index has them: their wrapper is not
+  # part of the configuration.
+  #   name:    the name the launcher gives the app
+  #   package: { name; pname; } of the app, or null
+  #   program: the program it starts (passthru.deferred.exe), or null
+  #   appId:   the app ID as far as evaluation knows it: from the settings of
+  #            the wrapper, else the curated alias of the package name. Only
+  #            the wrapper has the real one.
+  #   recipe:  the store path of the recipe. `launch.nix` in it evaluates to
+  #            the derivation of the checked start commands: its output has
+  #            the file `app-id`, its `wrapperOutputs` are the wrapper.
+  deferredApps =
+    wrapFns: packages:
+    let
+      plain = builtins.unsafeDiscardStringContext;
+      entry =
+        p:
+        let
+          l = deferredLauncher p;
+          u = if p.flatnixWrapped or false then p.unwrapped or p else p;
+          exe = u.deferred.exe or null;
+          pname = plain (lib.getName l.package);
+          used = lib.filter (f: startsWrapper [ f ] l) wrapFns;
+          override = ((builtins.head used) l.package).flatnixSpec.appIdOverride or null;
+          e = {
+            name = l.alias;
+            package =
+              if l.package == null then
+                null
+              else
+                {
+                  name = plain l.package.name;
+                  inherit pname;
+                };
+            program = if builtins.isString exe && exe != "" then plain exe else null;
+            appId =
+              if used == [ ] then
+                null
+              else if override != null then
+                override
+              else
+                broadAliases.${pname} or null;
+            recipe = "${l.recipe}";
+          };
+          r = builtins.tryEval (
+            if l != null && l.usesFlatnix && lib.isDerivation l.recipe then builtins.deepSeq e e else null
+          );
+        in
+        lib.optional (r.success && r.value != null) r.value;
+    in
+    lib.unique (lib.concatMap entry (lib.filter lib.isDerivation packages));
+
   # The names among `keys` that match no `lib.getName` of `candidates`
   # (originals) or `extraPackagesToWrap`, each with up to five installed
   # names it may be a typo of. For a launcher that fetches its app
@@ -1000,7 +1054,10 @@ in
     chromiumSandbox
     zypakRequests
     zypakByDefault
+    deferredApps
     ;
+  # next to the nix-store of the wrappers (lib/wrapPackage.nix defaultTools)
+  nixInstantiate = "${dirOf (checkedTools.nixStore or "${pkgs.nix}/bin/nix-store")}/nix-instantiate";
 
   # docs/updates.md 1: the database age (report and warning).
   inherit databaseAge;

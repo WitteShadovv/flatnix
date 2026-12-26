@@ -4,12 +4,16 @@
 # into its flatnix directory ~/.var/app/<appId> (docs/configuration.md,
 # "Moving existing app data"). The modules install it with the app indexes of
 # their configuration; `indexes` are read in order and must resolve into the
-# store.
+# store. So must the lists of apps that a launcher fetches at their first
+# start (`deferred`, modules/app-index.nix). `nixInstantiate` evaluates where
+# their wrappers are.
 {
   lib,
   runCommand,
   python3,
   indexes ? [ "/etc/flatnix/apps.json" ],
+  deferred ? [ "/etc/flatnix/deferred-apps.json" ],
+  nixInstantiate ? "/run/current-system/sw/bin/nix-instantiate",
 }:
 let
   # the project version (VERSION; flatnix_migrate.py keeps a copy that
@@ -26,13 +30,13 @@ in
 runCommand "flatnix-migrate-${version}"
   {
     config = builtins.toJSON {
-      inherit indexes;
+      inherit indexes deferred nixInstantiate;
       inherit (builtins) storeDir;
     };
     passAsFile = [ "config" ];
     nativeBuildInputs = [ python3 ];
     passthru = {
-      inherit indexes;
+      inherit indexes deferred;
       # never wrapped by the flatnix package hooks (no desktop entry anyway)
       flatnixSkip = true;
     };
