@@ -377,17 +377,20 @@ fn extra_bind_of_a_parent_masks_the_override_dir() {
     });
     let a = e.args(&[]);
     let bind = find(&a, &["--bind", &local, &local]).expect("the bind");
-    let pin1 = find(&a, &["--bind", &share, &share]).expect("the pin of share");
-    let pin2 = find(&a, &["--bind", &flatnix, &flatnix]).expect("the pin of flatnix");
+    let pin = |p: &str| format!("{{fd:pin:{}}}", p);
+    let pin1 = find(&a, &["--bind-fd", &pin(&share), &share]).expect("the pin of share");
+    let pin2 = find(&a, &["--bind-fd", &pin(&flatnix), &flatnix]).expect("the pin of flatnix");
     let mask = find(&a, &["--tmpfs", &ov]).expect("the mask");
     assert!(bind < pin1 && pin1 < pin2 && pin2 < mask, "{:?}", a);
-    // a read-only one needs no pins
+    // the pins of a read-only one are read-only: another app may be able to
+    // write there and put a link in the place of one
     e.profile(|v| {
         v["permissions"]["extraBinds"] = json!([{ "src": "~/.local", "dest": "~/.local", "mode": "ro" }]);
     });
     let a = e.args(&[]);
     assert!(find(&a, &["--tmpfs", &ov]).is_some(), "{:?}", a);
-    assert!(find(&a, &["--bind", &share, &share]).is_none(), "{:?}", a);
+    let pin = find(&a, &["--ro-bind-fd", &pin(&share), &share]).expect("the pin of share");
+    assert!(pin < find(&a, &["--tmpfs", &ov]).unwrap(), "{:?}", a);
     // bound elsewhere: masked at the destination
     e.profile(|v| {
         v["permissions"]["extraBinds"] = json!([{ "src": "~/.local/share", "dest": "/srv/share", "mode": "ro" }]);
@@ -1050,7 +1053,7 @@ fn a_dry_run_says_what_the_launch_cannot_create() {
         assert_eq!(cannot_hide(&dry), said);
         assert_eq!(said.len(), 1, "{}", stderr(&launched));
         let why = format!(
-            "{}/flatpak does not exist and cannot be created (Permission denied",
+            "{}/flatpak does not exist and cannot be created (mkdir flatpak: Permission denied",
             share
         );
         assert!(said[0].contains(&why), "{}", said[0]);
@@ -1464,26 +1467,22 @@ fn cli_bind_of_a_parent_masks_the_override_dir() {
     let proj = e.p("home/proj");
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(e.p("home/.local/share/keep")).unwrap();
-    for (bind, pinned) in [
-        (
-            json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "rw" }),
-            true,
-        ),
-        (
-            json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "rw", "readOnly": ["keep"] }),
-            true,
-        ),
-        (
-            json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "ro" }),
-            false,
-        ),
+    for bind in [
+        json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "rw" }),
+        json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "rw", "readOnly": ["keep"] }),
+        json!({ "src": "~/.local/share", "dest": "/srv/share", "mode": "ro" }),
     ] {
         e.cli_profile(|v| v["cli"]["binds"] = json!([bind.clone()]));
         let a = cli_dry(&e, &proj).unwrap_or_else(|o| panic!("{}: {}", bind, stderr(&o)));
         let ov = "/srv/share/flatnix/overrides";
         assert_eq!(seen(&a, ov), ("--tmpfs", ov), "{}: {:?}", bind, a);
-        let pin = seen(&a, "/srv/share/flatnix").1 == "/srv/share/flatnix";
-        assert_eq!(pin, pinned, "{}: {:?}", bind, a);
+        let pin = "/srv/share/flatnix";
+        let opt = if bind["mode"] == "ro" {
+            "--ro-bind-fd"
+        } else {
+            "--bind-fd"
+        };
+        assert_eq!(seen(&a, pin), (opt, pin), "{}: {:?}", bind, a);
         if bind["readOnly"].is_array() {
             let keep = "/srv/share/keep";
             assert_eq!(seen(&a, keep), ("--ro-bind-fd", keep), "{}: {:?}", bind, a);
@@ -2104,6 +2103,199 @@ fn a_link_into_the_apps_own_directory_is_hidden() {
     }
 }
 
+/// What a program in place of bwrap got.
+struct Got {
+    out: Output,
+    args: Vec<String>,
+    /// What each of its file descriptors is.
+    fds: std::collections::HashMap<String, String>,
+}
+
+/// A launch of `profile.json` in which each of `dirs` becomes a link to the
+/// directory `keys` after the launcher's checks and before bwrap mounts
+/// anything, as an app that already runs could do it. The directory itself is
+/// at `<dir>.old` then. `bwrap` runs after that.
+fn launch_swapped(e: &Env, dirs: &[&str], bwrap: Option<&str>, args: &[&str], cwd: &str) -> Got {
+    let stub = e.p("swap");
+    let prof = e.p("profile.json");
+    let mut script = format!("#!/bin/sh\nPATH={}\n", std::env::var("PATH").unwrap());
+    for d in dirs {
+        script += &format!("mv {0} {0}.old\nln -s {1} {0}\n", d, e.p("keys"));
+    }
+    script += &format!(
+        "cat /proc/self/fd/$2 > {0}/args\n\
+         for f in /proc/$$/fd/*; do echo \"${{f##*/}} $(readlink $f)\"; done > {0}/fds\n",
+        e.p("")
+    );
+    script += &bwrap.map(|b| format!("exec {} \"$@\"\n", b)).unwrap_or_default();
+    std::fs::write(&stub, script).unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&prof).unwrap()).unwrap();
+    v["tools"]["bwrap"] = json!(stub);
+    v["options"]["systemdScope"] = json!(false);
+    std::fs::write(&prof, v.to_string()).unwrap();
+    let out = e
+        .cmd(&[&["--profile", prof.as_str()], args].concat())
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    for d in dirs {
+        assert!(std::fs::read_link(d).is_ok(), "{} was not swapped: {}", d, stderr(&out));
+        std::fs::remove_file(d).unwrap();
+        std::fs::rename(format!("{}.old", d), d).unwrap();
+    }
+    let args = std::fs::read_to_string(e.p("args")).unwrap();
+    let fds = std::fs::read_to_string(e.p("fds")).unwrap();
+    Got {
+        out,
+        args: args.split_terminator('\0').map(str::to_string).collect(),
+        fds: fds
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(n, to)| (n.to_string(), to.to_string()))
+            .collect(),
+    }
+}
+
+/// The directories above a hidden one are mounted over themselves. The app
+/// that owns them may run already and put a link in the place of one after
+/// the checks. So bwrap gets each as an open file and never as a path.
+#[test]
+fn a_directory_above_a_hidden_one_is_mounted_as_it_was_checked() {
+    let Some(e) = Env::new("pins-by-fd") else { return };
+    let own = e.p(&format!("home/.var/app/{}", APP));
+    let share = e.p("home/.local/share");
+    let (above, fonts) = (format!("{}/data/s", own), format!("{}/fonts/s", share));
+    let flatnix = format!("{}/flatnix", share);
+    for d in [
+        &above,
+        &fonts,
+        &e.p("keys"),
+        &e.p("home/proj"),
+        &e.p("home/.local/share/keep"),
+    ] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    // the mount of `dir` at `dest` is of the directory that was checked
+    let check = |g: &Got, dir: &str, dest: &str, opt: &str| {
+        let i = g
+            .args
+            .windows(3)
+            .rposition(|w| w[0].contains("bind") && w[2] == dest)
+            .unwrap_or_else(|| panic!("nothing at {}: {:?}", dest, g.args));
+        assert_eq!(g.args[i], opt, "{} is bound by path: {:?}", dest, &g.args[i..i + 3]);
+        assert_eq!(g.fds.get(&g.args[i + 1]), Some(&format!("{}.old", dir)), "{}", dest);
+        assert!(!g.args.windows(2).any(|w| w[0].contains("bind") && w[1] == dir));
+    };
+    // the app's own data
+    for at in [".local/share/flatpak", ".var/cli"] {
+        let at = e.p(&format!("home/{}", at));
+        let _ = std::fs::remove_dir_all(&at);
+        symlink(format!("{}/d", above), &at).unwrap();
+        for grants in [json!([]), json!(["home"]), json!(["host-root"])] {
+            e.profile(|v| v["permissions"]["context"]["filesystems"] = grants.clone());
+            let g = launch_swapped(&e, &[&above], None, &[], &e.home());
+            assert_eq!(g.out.status.code(), Some(0), "{}", stderr(&g.out));
+            check(&g, &above, "/var/data/s", "--bind-fd");
+            check(&g, &above, &above, "--bind-fd");
+            if grants == json!(["host-root"]) {
+                check(&g, &above, &format!("/run/host/root{}", above), "--bind-fd");
+            }
+        }
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir(&at).unwrap();
+    }
+    // the fonts, which another app may be able to write
+    let at = format!("{}/flatpak", share);
+    std::fs::remove_dir(&at).unwrap();
+    symlink(format!("{}/d", fonts), &at).unwrap();
+    std::fs::create_dir(format!("{}/d", fonts)).unwrap();
+    e.profile(|_| {});
+    let g = launch_swapped(&e, &[&fonts], None, &[], &e.home());
+    check(&g, &fonts, "/run/host/user-fonts/s", "--ro-bind-fd");
+    std::fs::remove_file(&at).unwrap();
+    // extraBinds and cli binds
+    for (mode, opt) in [("rw", "--bind-fd"), ("ro", "--ro-bind-fd")] {
+        e.profile(|v| {
+            v["permissions"]["extraBinds"] = json!([{ "src": "~/.local", "dest": "/srv/l", "mode": mode }]);
+        });
+        let g = launch_swapped(&e, &[&flatnix], None, &[], &e.home());
+        check(&g, &flatnix, "/srv/l/share/flatnix", opt);
+    }
+    for (mode, opt) in [("rw", "--bind-fd"), ("ro", "--ro-bind-fd")] {
+        e.cli_profile(|v| {
+            v["cli"]["binds"] = json!([{ "src": "~/.local", "dest": "/srv/l", "mode": mode }]);
+        });
+        let g = launch_swapped(&e, &[&flatnix], None, &[], &e.p("home/proj"));
+        check(&g, &flatnix, "/srv/l/share/flatnix", opt);
+    }
+}
+
+/// The real bwrap for a launch that starts the app, whose closure the profile
+/// gets.
+fn real_bwrap(e: &Env) -> Option<String> {
+    let Ok(bwrap) = std::env::var("FLATNIX_TEST_BWRAP") else {
+        common::skip("FLATNIX_TEST_BWRAP not set");
+        return None;
+    };
+    let o = Command::new("nix-store").args(["-qR", &e.s.a]).output().unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    std::fs::write(e.p("closure"), &o.stdout).unwrap();
+    Some(bwrap)
+}
+
+/// The same with a real bwrap: the app does not get the directory that the
+/// link leads to.
+#[test]
+fn a_link_that_appears_above_a_hidden_directory_is_not_followed() {
+    let Some(e) = Env::new("swapped") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    e.put("keys/share/id", "secret\n");
+    e.put("keys/id", "secret\n");
+    e.put("home/.local/share/id", "mine\n");
+    std::fs::create_dir_all(e.p("keys/share/flatnix/overrides")).unwrap();
+    let app = |script: &str, dirs: &[&str]| {
+        launch_swapped(
+            &e,
+            dirs,
+            Some(&bwrap),
+            &["--", e.s.a_exe.as_str(), "-c", script],
+            &e.home(),
+        )
+        .out
+    };
+    let unchanged = || {
+        for id in ["keys/share/id", "keys/id"] {
+            assert_eq!(std::fs::read_to_string(e.p(id)).unwrap(), "secret\n");
+        }
+    };
+    // above the source of a bind: the app gets the directory that was there
+    let script = "read -r l < /srv/l/share/id; echo \"$l\"; echo x > /srv/l/share/new";
+    for mode in ["rw", "ro"] {
+        e.profile(|v| {
+            v["permissions"]["extraBinds"] = json!([{ "src": "~/.local", "dest": "/srv/l", "mode": mode }]);
+        });
+        let o = app(script, &[&e.p("home/.local")]);
+        assert_eq!(stdout(&o), "mine\n", "{}", stderr(&o));
+        assert!(!std::path::Path::new(&e.p("keys/share/new")).exists());
+        unchanged();
+    }
+    // in the app's own data: it does not start
+    let above = e.p(&format!("home/.var/app/{}/data/s", APP));
+    std::fs::create_dir_all(format!("{}/d", above)).unwrap();
+    // the bind has created it
+    std::fs::remove_dir(e.p("home/.local/share/flatpak")).unwrap();
+    symlink(format!("{}/d", above), e.p("home/.local/share/flatpak")).unwrap();
+    e.profile(|_| {});
+    let script = "echo started; echo x >> /var/data/s/id";
+    let o = app(script, &[]);
+    assert_eq!(stdout(&o), "started\n", "{}", stderr(&o));
+    let o = app(script, &[&above]);
+    assert_eq!(stdout(&o), "", "{}", stderr(&o));
+    assert!(!o.status.success());
+    unchanged();
+}
+
 /// Every app can read the fonts, icons and themes of the user. What a link
 /// to a hidden directory leads to there is hidden.
 #[test]
@@ -2159,7 +2351,15 @@ fn a_link_into_fonts_icons_or_themes_is_hidden() {
             let (a, _) = start();
             let place = format!("{}/sub/d", dest);
             assert_eq!(seen(&a, &place), ("--tmpfs", place.as_str()), "{}: {:?}", what, a);
-            assert_eq!(seen(&a, &format!("{}/sub/f", dest)).1, dest, "{}: {:?}", what, a);
+            // what lies next to it is not
+            let sub = format!("{}/sub", dest);
+            assert_eq!(
+                seen(&a, &format!("{}/f", sub)),
+                ("--ro-bind-fd", sub.as_str()),
+                "{}: {:?}",
+                what,
+                a
+            );
             std::fs::remove_file(&at).unwrap();
             // the directory itself: the app does not get it
             symlink(e.p(&format!("home/{}/sub", d)), &at).unwrap();

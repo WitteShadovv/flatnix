@@ -18,7 +18,7 @@
 //!    (`add_path_expose_fd`), so that the path cannot be swapped for a
 //!    symbolic link between the check and bwrap's mount.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::os::fd::OwnedFd;
 
 use super::bwrap::{Bwrap, FdSource};
@@ -161,6 +161,11 @@ pub struct Exports {
     /// [+] real paths of the directories [`Exports::add_path_hidden`] hid:
     /// also hidden below /run/host/root.
     hidden: Vec<String>,
+    /// [+] the directories to pin below /run/host/root, opened by
+    /// `pin_hidden`: path -> fd.
+    root_pins: BTreeMap<String, OwnedFd>,
+    /// [+] why `pin_hidden` failed.
+    pub not_pinned: Option<String>,
     /// the fd of each exported path, opened when it was checked.
     opened: HashMap<String, OwnedFd>,
     /// what the sandbox can write (`settle`).
@@ -203,7 +208,7 @@ fn never_export_as_symlink(path: &str) -> bool {
 /// Open `path`, a path without links (other than /tmp and /var/tmp
 /// themselves), without following any: O_PATH, the source of a mount.
 /// `wait_ms`: how long an automount may take.
-fn open_real(path: &str, wait_ms: i32) -> std::io::Result<OwnedFd> {
+pub fn open_real(path: &str, wait_ms: i32) -> std::io::Result<OwnedFd> {
     use std::os::fd::AsRawFd;
     let real = real_tmp(path);
     let open = || {
@@ -234,10 +239,19 @@ fn open_real(path: &str, wait_ms: i32) -> std::io::Result<OwnedFd> {
     }
 }
 
+fn changed(path: &str, why: &str) -> ExportError {
+    ExportError::Other(format!("\"{}\" changed while it was checked: {}", path, why))
+}
+
+/// Open the directory `path` (a real path) to mount it over itself.
+fn open_pin(path: &str) -> Result<OwnedFd, ExportError> {
+    open_real(path, AUTOFS_GRANT_MS).map_err(|e| changed(path, &e.to_string()))
+}
+
 /// How long a grant's automount may take (Flatpak's limit: the grant is
 /// left out then), and that of a bind the user asked for.
 const AUTOFS_GRANT_MS: i32 = 200;
-const AUTOFS_BIND_MS: i32 = 60_000;
+pub const AUTOFS_BIND_MS: i32 = 60_000;
 
 /// `check_if_autofs_works`: open the directory in a child with a
 /// timeout, so a hanging automount cannot block the launch.
@@ -453,12 +467,12 @@ impl Exports {
             // writable: all pins first, parents before children, so that
             // no pin covers a mask.
             let hidden: Vec<&String> = self.hidden.iter().filter(|h| path_is_dir_nofollow(h)).collect();
-            if self.host_root == FsMode::ReadWrite as i32 {
-                let mut pins: Vec<String> = hidden.iter().flat_map(|h| parent_dirs(h)).collect();
-                pins.sort();
-                pins.dedup();
-                for p in pins {
-                    bw.add(&["--bind", &p, &format!("/run/host/root{}", p)]);
+            for (p, fd) in std::mem::take(&mut self.root_pins) {
+                let dest = format!("/run/host/root{}", p);
+                if bw.dry {
+                    bw.add(&["--bind", &p, &dest]);
+                } else {
+                    bw.add_host_fd("--bind-fd", &format!("pin:{}", p), FdSource::Owned(fd), &p, &dest);
                 }
             }
             for h in hidden {
@@ -847,10 +861,7 @@ impl Exports {
             return Ok(());
         }
         self.refuse_trace(path, &t).map_err(|e| e.msg().to_string())?;
-        use std::os::fd::AsRawFd;
-        let root =
-            util::open_fd("/", libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0).map_err(|e| e.to_string())?;
-        super::mkdir_open_beneath(root.as_raw_fd(), &real_tmp(&t.real), mode).map(|_| ())
+        super::mkdir_real(&real_tmp(&t.real), mode)
     }
 
     /// `_exports_path_expose`.
@@ -990,8 +1001,7 @@ impl Exports {
         }
         // what is mounted is what is at the checked path now, or nothing
         if mode >= FsMode::ReadOnly as i32 {
-            let fd = open_real(&canonical, AUTOFS_GRANT_MS)
-                .map_err(|e| ExportError::Other(format!("\"{}\" changed while it was checked: {}", canonical, e)))?;
+            let fd = open_real(&canonical, AUTOFS_GRANT_MS).map_err(|e| changed(&canonical, &e.to_string()))?;
             self.opened.insert(canonical.clone(), fd);
         }
         self.do_export_path(&canonical, mode);
@@ -1070,19 +1080,32 @@ impl Exports {
     pub fn pin_hidden(&mut self) -> Result<(), ExportError> {
         for real in self.hidden.clone() {
             self.pin_parents(&real)?;
+            if self.host_root == FsMode::ReadWrite as i32 {
+                for parent in parent_dirs(&real) {
+                    let fd = open_pin(&parent)?;
+                    self.root_pins.insert(parent, fd);
+                }
+            }
         }
         Ok(())
     }
 
     /// [+] Bind every parent of `real` (a real path) that the sandbox can
-    /// write over itself, so that it cannot be renamed and replaced.
+    /// write over itself, so that it cannot be renamed and replaced. An app
+    /// that already runs may put a link there: that is an error, for the
+    /// link must not be followed.
     pub fn pin_parents(&mut self, real: &str) -> Result<(), ExportError> {
         for parent in parent_dirs(real) {
-            if !self.hash.contains_key(&parent)
-                && self.path_get_mode(&parent) == FsMode::ReadWrite
-                && path_is_dir_nofollow(&parent)
-            {
-                self.expose(FsMode::ReadWrite as i32, &parent, 0)?;
+            if path_is_symlink(&parent) {
+                if never_export_as_symlink(&parent) {
+                    continue;
+                }
+                return Err(changed(&parent, "it is a symbolic link now"));
+            }
+            if !self.hash.contains_key(&parent) && self.path_get_mode(&parent) == FsMode::ReadWrite {
+                let fd = open_pin(&parent)?;
+                self.opened.insert(parent.clone(), fd);
+                self.do_export_path(&parent, FsMode::ReadWrite as i32);
             }
         }
         Ok(())
@@ -1432,6 +1455,7 @@ mod tests {
             e.add_path_hidden(&other).unwrap();
             e.hide_below_host_root(&ov);
             e.hide_below_host_root(&format!("{}/missing", d));
+            e.pin_hidden().unwrap();
             let mut bw = Bwrap::new(true);
             e.append_bwrap_args(&mut bw, None);
             let a = bw.render_dry();

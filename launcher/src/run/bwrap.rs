@@ -44,6 +44,8 @@ pub struct Mount {
     pub writable: bool,
     /// The index of the argument after it.
     pub end: usize,
+    /// Its opened source, when it has one.
+    fd: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -149,13 +151,17 @@ impl Bwrap {
         while i < self.args.len() {
             let opt = text(i).unwrap_or_default();
             i += 1;
+            let fd = match self.args.get(i) {
+                Some(Arg::Fd(n)) => Some(*n),
+                _ => None,
+            };
             let (src, dest) = match opt.as_str() {
                 "--bind" | "--bind-try" | "--dev-bind" | "--dev-bind-try" | "--ro-bind" | "--ro-bind-try" => {
                     (text(i), text(i + 1))
                 }
-                "--bind-fd" | "--ro-bind-fd" => match self.args.get(i) {
-                    Some(Arg::Fd(n)) => (self.fds[*n].path.clone(), text(i + 1)),
-                    _ => continue,
+                "--bind-fd" | "--ro-bind-fd" => match fd {
+                    Some(n) => (self.fds[n].path.clone(), text(i + 1)),
+                    None => continue,
                 },
                 "--tmpfs" => (None, text(i)),
                 _ => continue,
@@ -176,14 +182,25 @@ impl Bwrap {
                 dest: util::canonicalize_filename(&dest),
                 writable: !opt.starts_with("--ro-"),
                 end: i,
+                fd,
             });
         }
         out
     }
 
-    /// [+] Put `args` in front of the argument with index `at`.
-    pub fn insert(&mut self, at: usize, args: Vec<String>) {
-        self.args.splice(at..at, args.into_iter().map(Arg::S));
+    /// [+] The opened source of the mount `m` (`None`: it is mounted by
+    /// path, or this is a dry run).
+    pub fn source_fd(&self, m: &Mount) -> Option<RawFd> {
+        match &self.fds[m.fd?].src {
+            FdSource::Owned(f) => Some(f.as_raw_fd()),
+            _ => None,
+        }
+    }
+
+    /// [+] Move the arguments from index `from` on in front of the one with
+    /// index `to`.
+    pub fn move_back(&mut self, from: usize, to: usize) {
+        self.args[to..].rotate_left(from - to);
     }
 
     /// `flatpak_bwrap_add_args_data`.
@@ -354,7 +371,9 @@ mod tests {
             got,
             [(Some("/"), "/a/b", false), (Some("/h"), "/c", true), (None, "/g", true)]
         );
-        bw.insert(m[0].end, vec!["--tmpfs".into(), "/a/b/c".into()]);
+        let from = bw.len();
+        bw.add(&["--tmpfs", "/a/b/c"]);
+        bw.move_back(from, m[0].end);
         assert_eq!(
             bw.render_dry()[2..8],
             ["--ro-bind", "/", "/a/./b", "--tmpfs", "/a/b/c", "--remount-ro"]
