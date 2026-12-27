@@ -564,22 +564,18 @@ fn main() {
             };
             let apps: Vec<cves::App> = if req.app_ids.is_empty() {
                 let user = shim::user_name();
-                let mut apps = Vec::new();
-                for (id, p) in shim::indexed_apps(&cfg.indexes, &cfg.store_dir, user.as_deref(), &mut warn) {
-                    let Some(p) = p else {
-                        warn(format!(
-                            "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ) and was not scanned",
-                            id
-                        ));
-                        continue;
-                    };
-                    match shim::check_profile(&cfg.store_dir, &id, &p) {
-                        Lookup::Found(_, prof) => apps.push(cves::App::of(&id, &prof)),
-                        Lookup::Refused(e) => warn(format!("{}, not scanned", e)),
-                        Lookup::NotFlatnix => {}
-                    }
-                }
-                apps
+                let deferred = deferred::Apps::load(&cfg.deferred(), user.as_deref(), &mut warn);
+                inspect::sandboxed_apps(
+                    &cfg.indexes,
+                    &cfg.store_dir,
+                    user.as_deref(),
+                    &deferred,
+                    &mut warn,
+                    &|e| format!("{}, not scanned", e),
+                )
+                .iter()
+                .map(|(id, _, prof)| cves::App::of(id, prof))
+                .collect()
             } else {
                 let mut apps = Vec::new();
                 for id in &req.app_ids {

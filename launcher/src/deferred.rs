@@ -13,12 +13,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::context;
+use crate::run::host::host_nix_command;
 use crate::shim::{self, Lookup};
 use crate::util;
 
@@ -59,6 +60,9 @@ pub enum Missing {
     NotStarted,
     /// It could not be looked up.
     Unknown(String),
+    /// Launchers of one list have the app with different sandboxes. None of
+    /// them is chosen.
+    Conflict(String),
 }
 
 /// An app of a list that has no sandbox (yet).
@@ -89,7 +93,7 @@ impl Waiting {
     pub fn state(&self) -> &'static str {
         match self.missing {
             Missing::NotStarted => "not-started",
-            Missing::Unknown(_) => "unknown",
+            Missing::Unknown(_) | Missing::Conflict(_) => "unknown",
         }
     }
 
@@ -101,7 +105,9 @@ impl Waiting {
                  also after an update or a garbage collection. Start the app once and try again",
                 self.label
             ),
-            Missing::Unknown(e) => format!("the flatnix sandbox of {} cannot be looked up: {}", self.label, e),
+            Missing::Unknown(e) | Missing::Conflict(e) => {
+                format!("the flatnix sandbox of {} cannot be looked up: {}", self.label, e)
+            }
         }
     }
 }
@@ -109,8 +115,7 @@ impl Waiting {
 /// The sandbox of an app of a list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ready {
-    /// Its profile. `None`: two apps of one list have the app ID.
-    pub profile: Option<String>,
+    pub profile: String,
     /// The names it has in the lists.
     pub names: BTreeSet<String>,
 }
@@ -122,10 +127,59 @@ pub struct Apps {
     pub waiting: Vec<Waiting>,
 }
 
-/// An entry of a list.
+/// An entry of a list, and what is known about its app.
 struct Entry {
     recipe: String,
+    /// Tells the sandboxes of the entries apart (modules/wrap.nix
+    /// deferredApps `sandbox`). `None`: like no other recipe's.
+    sandbox: Option<String>,
+    /// The index of its section.
+    section: usize,
+    /// `app.app_id` as the list has it.
+    expected: Option<String>,
+    /// The profile, once the app has started. `app.app_id` is the real one
+    /// then.
+    profile: Option<String>,
     app: Waiting,
+}
+
+impl Entry {
+    /// Whether `o` is a launcher of the same app: one with its app ID, or
+    /// with the expected one while the real one of either is not known. An
+    /// entry that expects none goes by the name of its package.
+    fn same_app(&self, o: &Entry) -> bool {
+        if self.recipe == o.recipe {
+            return true;
+        }
+        match (&self.app.app_id, &o.app.app_id) {
+            (Some(a), Some(b)) => {
+                let both_real = self.profile.is_some() && o.profile.is_some();
+                a == b || !both_real && self.expected.is_some() && self.expected == o.expected
+            }
+            _ => self.app.label == o.app.label,
+        }
+    }
+
+    /// Take in `o`, a later launcher of the same app. The first section that
+    /// has an app decides, also while the app has not started there.
+    fn join(&mut self, o: Entry) {
+        if self.profile.is_none() && (o.profile.is_some() || self.app.app_id.is_none()) {
+            self.app.app_id.clone_from(&o.app.app_id);
+        }
+        if self.section != o.section {
+            return;
+        }
+        if self.recipe != o.recipe && (self.sandbox.is_none() || self.sandbox != o.sandbox) {
+            // two packages with one app ID: never guessed, whichever started
+            self.profile = None;
+            let [a, b] = [&self.app, &o.app].map(|a| a.package.as_ref().unwrap_or(&a.label));
+            self.app.missing = Missing::Conflict(match &self.app.app_id {
+                Some(id) => format!("{} and {} have the app ID {} and different sandboxes", a, b, id),
+                None => format!("{} and {} are one app with different sandboxes", a, b),
+            });
+        }
+        self.app.names.extend(o.app.names);
+    }
 }
 
 fn is_store_path(store_dir: &str, p: &str) -> bool {
@@ -144,7 +198,7 @@ fn is_store_path(store_dir: &str, p: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"+._?=-".contains(c))
 }
 
-fn entry(store_dir: &str, v: &Value) -> Option<Entry> {
+fn entry(store_dir: &str, section: usize, v: &Value) -> Option<Entry> {
     // printed in a row of `list`
     let text = |v: Option<&Value>| {
         v.and_then(Value::as_str)
@@ -165,21 +219,28 @@ fn entry(store_dir: &str, v: &Value) -> Option<Entry> {
         .flatten()
         .collect();
     let app_id = text(v.get("appId")).filter(|i| context::is_valid_app_id(i));
-    let app = Waiting {
-        label,
-        package,
-        pname,
-        app_id,
-        names,
-        missing: Missing::NotStarted,
-    };
-    Some(Entry { recipe, app })
+    Some(Entry {
+        recipe,
+        sandbox: text(v.get("sandbox")),
+        section,
+        expected: app_id.clone(),
+        profile: None,
+        app: Waiting {
+            label,
+            package,
+            pname,
+            app_id,
+            names,
+            missing: Missing::NotStarted,
+        },
+    })
 }
 
-/// The sections of the lists that count for `user`, in order: each list's
+/// The entries of the sections that count for `user`, in order: each list's
 /// section of the user, then its `apps`.
-fn sections(src: &Source, user: Option<&str>, warn: &mut dyn FnMut(String)) -> Vec<Vec<Entry>> {
+fn entries(src: &Source, user: Option<&str>, warn: &mut dyn FnMut(String)) -> Vec<Entry> {
     let mut found = vec![];
+    let mut n = 0;
     for path in src.lists {
         let Some(data) = shim::read_store_file(src.store_dir, "list of deferred apps", path, warn) else {
             continue;
@@ -200,14 +261,15 @@ fn sections(src: &Source, user: Option<&str>, warn: &mut dyn FnMut(String)) -> V
         }
         let own = user.and_then(|u| list.get("users")?.get(u));
         for section in [own, list.get("apps")].into_iter().flatten() {
-            let Some(entries) = section.as_array() else {
+            n += 1;
+            let Some(section) = section.as_array() else {
                 warn(format!(
                     "list of deferred apps {}: a section is not a list. Ignored",
                     path
                 ));
                 continue;
             };
-            found.push(entries.iter().filter_map(|e| entry(src.store_dir, e)).collect());
+            found.extend(section.iter().filter_map(|e| entry(src.store_dir, n, e)));
         }
     }
     found
@@ -217,25 +279,28 @@ fn sections(src: &Source, user: Option<&str>, warn: &mut dyn FnMut(String)) -> V
 /// started, and the outputs of the app's wrapper.
 type Launch = (String, Vec<String>);
 
+/// Recipes for one run of Nix. More could pass the limit for the arguments
+/// of a program.
+const MAX_RECIPES: usize = 200;
+
+/// What Nix says about each recipe.
+type Answers = Vec<Result<Launch, String>>;
+
+/// Why Nix stopped.
 enum NixError {
-    /// Nix refused these recipes. Others may be fine.
+    /// It refused the next recipe. The ones after it may be fine.
     Refused(String),
-    /// Nix itself does not work.
+    /// It does not work.
     Broken(String),
 }
 
-/// Evaluate `recipes` with nix-instantiate. The user's Nix configuration is
-/// left out, as the launchers do: it can name a library that Nix loads.
-fn evaluate(src: &Source, recipes: &[&str], deadline: Instant) -> Result<Vec<Launch>, NixError> {
+/// Evaluate `recipes` with nix-instantiate, which reads the system's
+/// configuration only. It prints one answer after the other, so the
+/// answers before a refused recipe are there too.
+fn evaluate(src: &Source, recipes: &[&str], deadline: Instant) -> Result<Answers, (Answers, NixError)> {
     let nix = src.nix_instantiate;
-    // is_store_path: the paths hold nothing that a Nix string would expand
-    let list: String = recipes.iter().map(|r| format!(" \"{}\"", r)).collect();
-    let expr = format!(
-        "map (recipe: let launch = import (recipe + \"/launch.nix\"); in \
-         {{ launch = launch.outPath; wrapper = launch.wrapperOutputs; }}) [{} ]",
-        list
-    );
-    let mut cmd = Command::new(nix);
+    let broken = |e: String| (vec![], NixError::Broken(e));
+    let mut cmd = host_nix_command(nix);
     cmd.args(["--eval", "--strict", "--json"]);
     for (option, value) in [
         ("substitute", "false"),
@@ -246,22 +311,21 @@ fn evaluate(src: &Source, recipes: &[&str], deadline: Instant) -> Result<Vec<Lau
         cmd.args(["--option", option, value]);
     }
     let mut child = cmd
-        .args(["-E", &expr])
-        .env_remove("NIX_CONFIG")
+        .arg("-E")
+        // is_store_path: the paths hold nothing that a Nix string would expand
+        .args(recipes.iter().map(|r| {
+            format!(
+                "let f = \"{}/launch.nix\"; l = import f; in if builtins.pathExists f then \
+                 {{ launch = l.outPath or null; wrapper = l.wrapperOutputs or null; }} else null",
+                r
+            )
+        }))
         .env_remove("NIX_PATH")
-        .env("NIX_USER_CONF_FILES", "/dev/null")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| {
-            let msg = format!("{}: {}", nix, e);
-            match e.raw_os_error() {
-                // too many recipes for one argument: `launches` splits them
-                Some(libc::E2BIG) => NixError::Refused(msg),
-                _ => NixError::Broken(msg),
-            }
-        })?;
+        .map_err(|e| broken(format!("{}: {}", nix, e)))?;
     fn reader(from: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut v = vec![];
@@ -279,7 +343,7 @@ fn evaluate(src: &Source, recipes: &[&str], deadline: Instant) -> Result<Vec<Lau
             r => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(NixError::Broken(match r {
+                return Err(broken(match r {
                     Err(e) => format!("{}: {}", nix, e),
                     _ => format!("{} did not answer", nix),
                 }));
@@ -287,47 +351,63 @@ fn evaluate(src: &Source, recipes: &[&str], deadline: Instant) -> Result<Vec<Lau
         }
     };
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    if !status.success() {
-        let err = String::from_utf8_lossy(&err);
-        let lines = || err.lines().map(str::trim).filter(|l| !l.is_empty());
-        let last = lines()
-            .rfind(|l| l.starts_with("error: "))
-            .or_else(|| lines().next_back());
-        return Err(NixError::Refused(last.map_or_else(
-            || format!("{} failed", nix),
-            // a recipe can put any text into it
-            |l| util::one_line(&l.chars().take(MAX_ERROR).collect::<String>()),
-        )));
-    }
     let path = |v: &Value| {
         v.as_str()
             .filter(|p| is_store_path(src.store_dir, p))
             .map(str::to_string)
     };
-    let launch = |v: &Value| -> Option<Launch> {
-        let wrapper = v.get("wrapper")?.as_array()?.iter().map(path).collect::<Option<_>>()?;
-        Some((path(v.get("launch")?)?, wrapper))
+    let launch = |v: Value| match (&v, &v["launch"], &v["wrapper"]) {
+        (Value::Null, ..) => Err("its recipe has no launch.nix".to_string()),
+        (_, Value::Null, _) | (.., Value::Null) => Err("its recipe names no wrapper".to_string()),
+        (_, launch, wrapper) => path(launch)
+            .zip(
+                wrapper
+                    .as_array()
+                    .and_then(|w| w.iter().map(path).collect::<Option<_>>()),
+            )
+            .ok_or_else(|| format!("{} gave an unexpected answer", nix)),
     };
-    serde_json::from_slice::<Vec<Value>>(&out)
-        .ok()
-        .and_then(|v| v.iter().map(launch).collect::<Option<Vec<_>>>())
-        .filter(|v| v.len() == recipes.len())
-        .ok_or_else(|| NixError::Refused(format!("{} gave an unexpected answer", nix)))
+    let answers: Vec<Value> = serde_json::Deserializer::from_slice(&out)
+        .into_iter()
+        .map_while(Result::ok)
+        .collect();
+    let complete = answers.len() == recipes.len();
+    if status.success() != complete || answers.len() > recipes.len() {
+        return Err(broken(format!("{} gave an unexpected answer", nix)));
+    }
+    let answers = answers.into_iter().map(launch).collect();
+    if complete {
+        return Ok(answers);
+    }
+    let err = String::from_utf8_lossy(&err);
+    let lines = || err.lines().map(str::trim).filter(|l| !l.is_empty());
+    let last = lines()
+        .rfind(|l| l.starts_with("error: "))
+        .or_else(|| lines().next_back());
+    let refused = last.map_or_else(
+        || format!("{} failed", nix),
+        // a recipe can put any text into it
+        |l| util::one_line(&l.chars().take(MAX_ERROR).collect::<String>()),
+    );
+    Err((answers, NixError::Refused(refused)))
 }
 
-/// Evaluate `recipes` at once, or the two halves alone when Nix refuses
-/// one of them, so that a broken recipe hides no other app.
-fn launches(src: &Source, recipes: &[&str], deadline: Instant) -> Vec<Result<Launch, String>> {
-    match evaluate(src, recipes, deadline) {
-        Ok(v) => v.into_iter().map(Ok).collect(),
-        Err(NixError::Refused(_)) if recipes.len() > 1 => {
-            let (a, b) = recipes.split_at(recipes.len() / 2);
-            let mut v = launches(src, a, deadline);
-            v.extend(launches(src, b, deadline));
-            v
+/// Evaluate all `recipes`. After one that Nix refuses, the ones behind it
+/// are asked for again, so that a broken recipe hides no other app.
+fn launches(src: &Source, recipes: &[&str], deadline: Instant) -> Answers {
+    let mut found = vec![];
+    while found.len() < recipes.len() {
+        let rest = &recipes[found.len()..];
+        match evaluate(src, &rest[..rest.len().min(MAX_RECIPES)], deadline) {
+            Ok(answers) => found.extend(answers),
+            Err((answers, NixError::Refused(e))) => {
+                found.extend(answers);
+                found.push(Err(e));
+            }
+            Err((_, NixError::Broken(e))) => found.resize(recipes.len(), Err(e)),
         }
-        Err(NixError::Refused(e) | NixError::Broken(e)) => vec![Err(e); recipes.len()],
     }
+    found
 }
 
 /// The app ID and profile of the wrapper that a launcher made, `None` if it
@@ -362,14 +442,9 @@ impl Apps {
     /// The apps that the lists have for `user`. Nix runs only if there are
     /// any.
     pub fn load(src: &Source, user: Option<&str>, warn: &mut dyn FnMut(String)) -> Apps {
-        let sections = sections(src, user, warn);
-        let recipes: Vec<&str> = sections
-            .iter()
-            .flatten()
-            .map(|e| e.recipe.as_str())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let mut entries = entries(src, user, warn);
+        let recipes: BTreeSet<String> = entries.iter().map(|e| e.recipe.clone()).collect();
+        let recipes: Vec<&str> = recipes.iter().map(String::as_str).collect();
         let mut apps = Apps::default();
         if recipes.is_empty() {
             return apps;
@@ -380,37 +455,44 @@ impl Apps {
             .zip(launches(src, &recipes, Instant::now() + NIX_TIMEOUT))
             .map(|(r, l)| (r, l.and_then(|l| sandbox(src.store_dir, &l))))
             .collect();
-        let mut seen = BTreeSet::new();
-        let mut problems: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for section in &sections {
-            let mut here: BTreeMap<&str, Ready> = BTreeMap::new();
-            for e in section {
-                match &found[e.recipe.as_str()] {
-                    Ok(Some((id, path))) => {
-                        let r = here.entry(id).or_insert_with(|| Ready {
-                            profile: Some(path.clone()),
-                            names: BTreeSet::new(),
-                        });
-                        // two packages with one app ID: never guessed
-                        if r.profile.as_ref() != Some(path) {
-                            r.profile = None;
-                        }
-                        r.names.extend(e.app.names.iter().cloned());
-                    }
-                    _ if !seen.insert(e.recipe.as_str()) => {}
-                    Ok(None) => apps.waiting.push(e.app.clone()),
-                    Err(m) => {
-                        problems.entry(m).or_default().push(&e.app.label);
-                        apps.waiting.push(Waiting {
-                            missing: Missing::Unknown(m.clone()),
-                            ..e.app.clone()
-                        });
-                    }
+        for e in &mut entries {
+            match &found[e.recipe.as_str()] {
+                Ok(Some((id, profile))) => {
+                    e.app.app_id = Some(id.clone());
+                    e.profile = Some(profile.clone());
                 }
+                Ok(None) => {}
+                Err(m) => e.app.missing = Missing::Unknown(m.clone()),
             }
-            // as in the app index: the first section that has an ID decides
-            for (id, r) in here {
-                apps.ready.entry(id.to_string()).or_insert(r);
+        }
+        // what is known best first: it speaks for the others of its section
+        entries.sort_by_key(|e| (e.section, e.profile.is_none(), e.app.missing != Missing::NotStarted));
+        let mut launchers: Vec<Entry> = vec![];
+        for e in entries {
+            match launchers.iter_mut().find(|l| l.same_app(&e)) {
+                Some(l) => l.join(e),
+                None => launchers.push(e),
+            }
+        }
+        let mut problems: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for Entry { profile, app, .. } in launchers {
+            match (profile, app) {
+                (
+                    Some(profile),
+                    Waiting {
+                        app_id: Some(id),
+                        names,
+                        ..
+                    },
+                ) => {
+                    apps.ready.insert(id, Ready { profile, names });
+                }
+                (_, app) => {
+                    if let Missing::Unknown(m) | Missing::Conflict(m) = &app.missing {
+                        problems.entry(m.clone()).or_default().push(app.label.clone());
+                    }
+                    apps.waiting.push(app);
+                }
             }
         }
         for (m, labels) in problems {
@@ -427,14 +509,12 @@ impl Apps {
 
     /// The sandbox of `app_id`, by the rules of `shim::lookup_in`.
     pub fn lookup(&self, store_dir: &str, app_id: &str) -> Lookup {
-        match self.ready.get(app_id) {
-            None => Lookup::NotFlatnix,
-            Some(Ready { profile: Some(p), .. }) => shim::check_profile(store_dir, app_id, p),
-            Some(_) => Lookup::Refused(format!(
-                "{} is the app ID of more than one app that a launcher sandboxes at its first start. \
-                 Refusing to choose",
-                app_id
-            )),
+        if let Some(r) = self.ready.get(app_id) {
+            return shim::check_profile(store_dir, app_id, &r.profile);
+        }
+        match self.waiting.iter().find(|w| w.app_id.as_deref() == Some(app_id)) {
+            Some(w) if matches!(w.missing, Missing::Conflict(_)) => Lookup::Refused(w.message()),
+            _ => Lookup::NotFlatnix,
         }
     }
 }
@@ -497,6 +577,7 @@ mod tests {
     fn entries_keep_what_is_valid() {
         let e = entry(
             S,
+            0,
             &json!({
                 "name": "player", "package": { "name": "vid-1.2-rc1", "pname": "vid" },
                 "program": "vidplay", "appId": "org.example.Vid", "recipe": RECIPE, "later": 1,
@@ -512,13 +593,14 @@ mod tests {
         );
         let e = entry(
             S,
+            0,
             &json!({ "name": "a\tb", "package": null, "program": 3, "appId": "x", "recipe": RECIPE }),
         )
         .unwrap();
         assert_eq!(e.app.label, "0000000000000000000000000000000r-recipe");
         assert!(e.app.names.is_empty() && e.app.app_id.is_none() && e.app.version().is_none());
         for bad in [json!(null), json!("x"), json!({}), json!({ "recipe": "/etc/x" })] {
-            assert!(entry(S, &bad).is_none(), "{}", bad);
+            assert!(entry(S, 0, &bad).is_none(), "{}", bad);
         }
     }
 }

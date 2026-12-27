@@ -40,6 +40,8 @@ struct Fixture {
     dir: Dir,
     /// The entries of the list's `apps`.
     entries: Vec<Value>,
+    /// The list's `users`.
+    users: Value,
     /// The cases of the nix-instantiate script.
     cases: String,
 }
@@ -59,6 +61,7 @@ impl Fixture {
         let f = Fixture {
             dir: Dir(std::fs::canonicalize(&d).unwrap()),
             entries: vec![],
+            users: json!({}),
             cases: String::new(),
         };
         let profile = f.profile('a', "org.example.App", "example");
@@ -107,9 +110,36 @@ impl Fixture {
             "name": format!("{}-launcher", pname),
             "package": { "name": format!("{}-1.2", pname), "pname": pname },
             "program": format!("{}-bin", pname), "appId": expected, "recipe": recipe,
+            "sandbox": self.store(c, "sandbox"),
         }));
         let answer = json!({ "launch": self.store(c, "launch"), "wrapper": [self.store(c, "wrapper-doc"), self.store(c, "wrapper")] });
-        self.cases += &format!("*'{}'*) printf '%s' \"$sep\" '{}'; sep=, ;;\n", recipe, answer);
+        self.cases += &format!("*'{}/launch.nix'*) echo '{}' ;;\n", recipe, answer);
+    }
+
+    /// `app` in the section of `user`.
+    fn app_of(&mut self, user: &str, c: char, pname: &str, expected: Option<&str>) {
+        self.app(c, pname, expected);
+        let e = self.entries.pop().unwrap();
+        match self.users[user].as_array_mut() {
+            Some(section) => section.push(e),
+            None => self.users[user] = json!([e]),
+        }
+    }
+
+    /// Take the first start of the app of `c` back.
+    fn stop(&self, c: char) {
+        for name in ["launch", "wrapper"] {
+            std::fs::remove_dir_all(self.store(c, name)).unwrap();
+        }
+    }
+
+    /// Nix gives `answer` for the recipe of `c`, or refuses it.
+    fn answer(&mut self, c: char, answer: Option<&str>) {
+        let act = match answer {
+            Some(a) => format!("echo '{}'", a),
+            None => "echo 'error: no such launch' >&2; exit 1".to_string(),
+        };
+        self.cases = format!("*'{}/launch.nix'*) {} ;;\n{}", self.store(c, "recipe"), act, self.cases);
     }
 
     /// The first start of the app of `c`: its wrapper has the ID `id`.
@@ -123,30 +153,26 @@ impl Fixture {
     /// A recipe that Nix refuses.
     fn broken(&mut self, c: char, pname: &str) {
         self.app(c, pname, None);
-        self.cases = format!(
-            "*'{}'*) echo 'error: no such launch' >&2; exit 1 ;;\n{}",
-            self.store(c, "recipe"),
-            self.cases
-        );
+        self.answer(c, None);
     }
 
     fn list(&self) -> String {
         self.store_file(
             "d-deferred",
-            &json!({ "schemaVersion": 1, "apps": self.entries, "users": {} }),
+            &json!({ "schemaVersion": 1, "apps": self.entries, "users": self.users }),
         )
     }
 
-    /// nix-instantiate: logs its arguments and environment and answers each
-    /// recipe of the expression in order.
+    /// nix-instantiate: logs its arguments, environment and directory and
+    /// answers one recipe after the other.
     fn nix(&self) -> String {
         let p = self.d("nix-instantiate");
         script(
             &p,
             &format!(
-                "printf '%s\\n' \"$*\" \"config=$NIX_CONFIG|$NIX_PATH|$NIX_USER_CONF_FILES\" >> {log}\n\
-                 for expr; do :; done\nset -f\nsep=\nprintf '['\n\
-                 for word in $expr; do case \"$word\" in\n{cases}esac; done\nprintf ']'\n",
+                "printf '%s\\n' \"$*\" \
+                 \"config=$NIX_CONFIG|$NIX_CONF_DIR|$NIX_PATH|$NIX_USER_CONF_FILES|$PWD\" >> {log}\n\
+                 for expr; do case \"$expr\" in\n{cases}esac; done\n",
                 log = self.d("nix.log").display(),
                 cases = self.cases
             ),
@@ -180,6 +206,7 @@ impl Fixture {
             .env("FLATPAK_USER_DIR", self.d("fp-user"))
             .env("FLATPAK_SYSTEM_DIR", self.d("fp-sys"))
             .env("NIX_CONFIG", "plugin-files = /x")
+            .env("NIX_CONF_DIR", "/x")
             .env("NIX_PATH", "nixpkgs=/x")
             .output()
             .unwrap()
@@ -249,15 +276,18 @@ fn list_marks_an_app_until_its_first_start() {
         "{}",
         stdout(&o)
     );
-    // Nix only evaluates, without the user's configuration
+    // Nix only evaluates, with the system's configuration, and in a
+    // directory that exists
     let log = f.nix_ran().unwrap();
     assert!(
         log.contains("--eval --strict --json --option substitute false"),
         "{}",
         log
     );
-    assert!(log.contains("--option allow-import-from-derivation false"), "{}", log);
-    assert!(log.contains("\nconfig=||/dev/null\n"), "{}", log);
+    for option in ["allow-import-from-derivation", "pure-eval", "restrict-eval"] {
+        assert!(log.contains(&format!("--option {} false", option)), "{}", log);
+    }
+    assert!(log.contains("\nconfig=|||/dev/null|/\n"), "{}", log);
     // the ID is the one that the sandbox has, whatever was expected
     let prof = f.start('v', "org.example.Video", "vid");
     let o = f.flatnix(&["list"]);
@@ -359,14 +389,211 @@ fn names_of_no_app_and_of_two_apps() {
         assert!(stderr(&o).contains("no flatnix app"), "{}", stderr(&o));
         assert!(stderr(&o).contains("marked not-started"), "{}", stderr(&o));
     }
-    // two apps with one ID: not guessed
-    f.start('w', "org.example.Video", "vid");
-    let o = f.flatnix(&["info", "org.example.Video"]);
-    assert_eq!(o.status.code(), Some(125), "{}", stdout(&o));
-    assert!(stderr(&o).contains("Refusing to choose"), "{}", stderr(&o));
-    let o = f.flatnix(&["list"]);
-    assert_eq!(stdout(&o), INSTALLED);
-    assert!(stderr(&o).contains("Not listed"), "{}", stderr(&o));
+}
+
+#[test]
+fn the_first_section_with_an_app_decides() {
+    let Some(mut f) = Fixture::new("sections") else { return };
+    let Some(me) = flatnix::shim::user_name() else {
+        common::skip("the user has no name");
+        return;
+    };
+    let id = "org.example.Vid";
+    f.app('s', "vid", Some(id));
+    f.app_of("someone-else", 'x', "foreign", Some("org.example.Foreign"));
+    let system = f.start('s', id, "vid");
+    f.start('x', "org.example.Foreign", "foreign");
+    let run = |f: &Fixture, id: &str| {
+        let o = f.shim(None, &["run", id]);
+        (o.status.code().unwrap(), f.ran("run"), stderr(&o))
+    };
+    let rows = |f: &Fixture| stdout(&f.flatnix(&["list", "--columns=application,installation"]));
+    // nothing of another user's section
+    assert_eq!(run(&f, id).1, Some(format!("--profile {} --", system)));
+    let (code, ran, err) = run(&f, "org.example.Foreign");
+    assert_eq!((code, ran), (127, None), "{}", err);
+    assert!(err.contains("is not an installed flatnix app"), "{}", err);
+    assert_eq!(rows(&f), "org.example.App\tflatnix\norg.example.Vid\tflatnix\n");
+    assert_eq!(f.flatnix(&["info", "foreign"]).status.code(), Some(1));
+    // the user's own section has the app and it has not started there. It is
+    // the same app by the expected ID, or by its package without one
+    for expected in [Some(id), None] {
+        f.users[&me] = json!([]);
+        f.app_of(&me, 'o', "vid", expected);
+        let (code, ran, err) = run(&f, id);
+        assert_eq!((code, ran), (127, None), "{:?}: {}", expected, err);
+        assert!(err.contains("Start the app once"), "{:?}: {}", expected, err);
+        assert_eq!(
+            rows(&f),
+            "org.example.App\tflatnix\norg.example.Vid\tnot-started\n",
+            "{:?}",
+            expected
+        );
+        for name in [id, "vid", "vid-bin"] {
+            let o = f.flatnix(&["info", name]);
+            assert!(stdout(&o).contains("Installation: not-started\n"), "{}", stdout(&o));
+        }
+        assert_eq!(f.flatnix(&["permissions", id]).status.code(), Some(1));
+    }
+    // the real ID is not the expected one
+    f.stop('s');
+    f.start('s', "org.example.Video", "vid");
+    f.users[&me][0]["appId"] = json!(id);
+    assert_eq!(run(&f, "org.example.Video").0, 127);
+    f.stop('s');
+    let system = f.start('s', id, "vid");
+    // Nix refuses the user's own
+    let cases = f.cases.clone();
+    f.answer('o', None);
+    let (code, ran, err) = run(&f, id);
+    assert_eq!((code, ran), (127, None), "{}", err);
+    assert!(err.contains("cannot be looked up: error: no such launch"), "{}", err);
+    assert_eq!(rows(&f), "org.example.App\tflatnix\norg.example.Vid\tunknown\n");
+    f.cases = cases;
+    // it has started
+    let own = f.start('o', id, "vid");
+    assert_eq!(run(&f, id).1, Some(format!("--profile {} --", own)));
+    let o = f.flatnix(&["list", "--columns=profile"]);
+    assert!(
+        stdout(&o).contains(&own) && !stdout(&o).contains(&system),
+        "{}",
+        stdout(&o)
+    );
+    // the lists, in order: that of standalone Home Manager is the first
+    f.stop('o');
+    let entry = |c: char| {
+        f.users[&me][0].clone().as_object_mut().map(|e| {
+            e.insert("recipe".into(), json!(f.store(c, "recipe")));
+            json!(e)
+        })
+    };
+    let list = |name: &str, c: char| f.store_file(name, &json!({ "schemaVersion": 1, "apps": [entry(c)] }));
+    let (first, second) = (list("first", 'o'), list("second", 's'));
+    for (lists, want) in [([&first, &second], "not-started"), ([&second, &first], "flatnix")] {
+        let o = f.output(
+            FLATNIX,
+            f.config(&lists.map(String::as_str)),
+            &["list", "--columns=installation"],
+        );
+        assert_eq!(stdout(&o), format!("flatnix\n{}\n", want), "{}", stderr(&o));
+    }
+    // one recipe in both sections is one app
+    f.users[&me] = json!([f.entries[0]]);
+    assert_eq!(rows(&f).lines().count(), 2);
+    f.stop('s');
+    assert_eq!(rows(&f), "org.example.App\tflatnix\norg.example.Vid\tnot-started\n");
+}
+
+/// Two launchers of one package in one section, `v` and `w`. What is
+/// started makes no difference to what they mean.
+#[test]
+fn launchers_of_one_package_are_one_app() {
+    let Some(mut f) = Fixture::new("launchers") else { return };
+    let id = "org.example.Vid";
+    f.app('v', "vid", Some(id));
+    f.app('w', "vid", Some(id));
+    f.entries[1]["name"] = json!("second-launcher");
+    f.entries[1]["program"] = json!("second-bin");
+    let started: [&[char]; 4] = [&[], &['v'], &['w'], &['v', 'w']];
+    let sandbox = f.entries[1]["sandbox"].clone();
+    for expected in [Some(id), None] {
+        for e in &mut f.entries {
+            e["appId"] = json!(expected);
+        }
+        // one sandbox, two programs
+        f.entries[1]["sandbox"] = f.entries[0]["sandbox"].clone();
+        for now in started {
+            let profiles: Vec<String> = now.iter().map(|c| f.start(*c, id, "vid")).collect();
+            let o = f.shim(None, &["run", id]);
+            match profiles.first() {
+                Some(p) => assert_eq!(f.ran("run"), Some(format!("--profile {} --", p)), "{}", stderr(&o)),
+                None => assert_eq!((o.status.code(), f.ran("run")), (Some(127), None), "{}", stderr(&o)),
+            }
+            let state = if now.is_empty() { "not-started" } else { "flatnix" };
+            let o = f.flatnix(&["list", "--columns=name,installation"]);
+            assert_eq!(stdout(&o), format!("example\tflatnix\nvid\t{}\n", state), "{:?}", now);
+            assert_eq!(stderr(&o), "", "{:?}", now);
+            for name in ["vid", "vid-launcher", "vid-bin", "second-launcher", "second-bin"] {
+                let o = f.flatnix(&["info", name]);
+                assert!(o.status.success(), "{:?} {}: {}", now, name, stderr(&o));
+                assert!(
+                    stdout(&o).contains(&format!("Installation: {}\n", state)),
+                    "{}",
+                    stdout(&o)
+                );
+            }
+            now.iter().for_each(|c| f.stop(*c));
+        }
+        // two sandboxes, also when the list does not know: neither is chosen
+        for (a, b) in [
+            (f.entries[0]["sandbox"].clone(), sandbox.clone()),
+            (Value::Null, Value::Null),
+        ] {
+            let before = f.entries[0]["sandbox"].clone();
+            f.entries[0]["sandbox"] = a;
+            f.entries[1]["sandbox"] = b;
+            for now in started {
+                now.iter().for_each(|c| drop(f.start(*c, id, "vid")));
+                if expected.is_some() || !now.is_empty() {
+                    let o = f.shim(None, &["run", id]);
+                    assert_eq!((o.status.code(), f.ran("run")), (Some(125), None), "{:?}", now);
+                    assert!(stderr(&o).contains("different sandboxes"), "{}", stderr(&o));
+                    assert_eq!(f.flatnix(&["info", id]).status.code(), Some(125), "{:?}", now);
+                }
+                let o = f.flatnix(&["list", "--columns=name,installation"]);
+                assert_eq!(stdout(&o), "example\tflatnix\nvid\tunknown\n", "{:?}", now);
+                assert!(stderr(&o).contains("different sandboxes"), "{}", stderr(&o));
+                for name in ["vid", "second-bin"] {
+                    let o = f.flatnix(&["info", name]);
+                    assert_eq!((o.status.code(), stdout(&o)), (Some(125), String::new()), "{:?}", now);
+                }
+                now.iter().for_each(|c| f.stop(*c));
+            }
+            f.entries[0]["sandbox"] = before;
+        }
+    }
+}
+
+#[test]
+fn an_installed_app_that_is_also_deferred_is_one_app() {
+    let Some(mut f) = Fixture::new("both") else { return };
+    let id = "org.example.App";
+    let installed = format!("{}/share/flatnix/{}.profile.json", f.store('a', "wrapper"), id);
+    for expected in [Some(id), None] {
+        f.entries.clear();
+        f.app('v', "example", expected);
+        assert_eq!(stdout(&f.flatnix(&["list"])), INSTALLED, "{:?}", expected);
+        // the installed one is the app, also after a start of the other
+        f.start('v', id, "example");
+        assert_eq!(stdout(&f.flatnix(&["list"])), INSTALLED, "{:?}", expected);
+        let o = f.flatnix(&["list", "--columns=profile"]);
+        assert_eq!(stdout(&o), format!("{}\n", installed));
+        f.stop('v');
+    }
+}
+
+#[test]
+fn cves_scans_the_apps_that_have_started() {
+    let Some(mut f) = Fixture::new("cves") else { return };
+    f.app('v', "vid", Some("org.example.Vid"));
+    f.app('p', "plain", None);
+    let vulnix = f.d("vulnix");
+    script(&vulnix, "echo '[]'\n");
+    let cves = |f: &Fixture, index: &str| {
+        let mut cfg = f.config(&[&f.list()]);
+        cfg["vulnix"] = json!(vulnix);
+        cfg["indexes"] = json!([f.store('0', index)]);
+        f.output(FLATNIX, cfg, &["cves"])
+    };
+    let o = cves(&f, "i-index");
+    assert!(stdout(&o).contains("1 app scanned"), "{}{}", stdout(&o), stderr(&o));
+    assert_eq!(cves(&f, "none").status.code(), Some(1));
+    f.start('v', "org.example.Vid", "vid");
+    let o = cves(&f, "i-index");
+    assert!(stdout(&o).contains("2 apps scanned"), "{}{}", stdout(&o), stderr(&o));
+    assert!(stdout(&o).contains("org.example.Vid  vid-51.0\n"), "{}", stdout(&o));
+    let o = cves(&f, "none");
+    assert!(stdout(&o).contains("1 app scanned"), "{}{}", stdout(&o), stderr(&o));
 }
 
 #[test]
@@ -444,6 +671,36 @@ fn a_broken_recipe_hides_no_other_app() {
     let o = f.flatnix(&["info", "bad"]);
     assert!(stdout(&o).contains("Installation: unknown\n"), "{}", stdout(&o));
     assert!(!stdout(&o).contains("first start"), "{}", stdout(&o));
+    // Nix goes on behind a recipe that it refuses, and one that has nothing
+    // to refuse costs no second run
+    let runs = |f: &Fixture| f.nix_ran().unwrap().matches("config=").count();
+    f.nix_ran();
+    f.flatnix(&["list"]);
+    assert_eq!(runs(&f), 2);
+    for c in ['1', '2', '3', '4', 'c'] {
+        f.app(c, &format!("more{}", c), None);
+    }
+    f.answer('1', Some("null"));
+    f.answer('2', Some(r#"{"launch":null,"wrapper":null}"#));
+    f.answer('c', None);
+    let o = f.flatnix(&["list", "--columns=name,installation"]);
+    assert_eq!(runs(&f), 3);
+    assert_eq!(
+        stdout(&o),
+        "example\tflatnix\nvid\tflatnix\nbad\tunknown\nmore1\tunknown\nmore2\tunknown\n\
+         more3\tnot-started\nmore4\tnot-started\nmorec\tunknown\nplain\tnot-started\n"
+    );
+    assert!(
+        stderr(&o).contains("of more1: its recipe has no launch.nix"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(
+        stderr(&o).contains("of more2: its recipe names no wrapper"),
+        "{}",
+        stderr(&o)
+    );
+    f.entries.truncate(3);
     // a wrapper without its profile, and a launch without an app ID
     std::fs::remove_dir_all(f.store('v', "wrapper")).unwrap();
     std::fs::create_dir_all(f.store('p', "launch")).unwrap();
@@ -506,8 +763,11 @@ fn a_broken_list_or_nix_leaves_the_installed_apps() {
     for body in [
         None,
         Some("exit 1"),
-        Some("echo '[{\"launch\":\"/nonexistent\",\"wrapper\":[]}]'"),
+        Some("echo '{\"launch\":\"/nonexistent\",\"wrapper\":[]}'"),
         Some("echo '[]'"),
+        Some("echo null; echo null"),
+        Some("echo null; exit 1"),
+        Some("echo '{'"),
     ] {
         if let Some(b) = body {
             script(&bad, b);
@@ -585,25 +845,24 @@ fn texts_of_a_list_and_of_nix_forge_no_line() {
 #[test]
 fn a_huge_list_is_evaluated_in_parts() {
     let Some(mut f) = Fixture::new("huge") else { return };
-    // more than fits into one argument of a program (128 KiB)
+    // more than fits into the arguments of a program (2 MiB)
     let name = "long".repeat(40);
-    for i in 0..3000 {
+    for i in 0..6000 {
         let recipe = format!("{}/{:032}-{}", f.d("store").display(), i, name);
         f.entries.push(json!({ "name": format!("app{}", i), "recipe": recipe }));
     }
     let nix = f.d("nix-parts");
     script(
         &nix,
-        "for expr; do :; done\nset -f\nsep=\nprintf '['\n\
-         for word in $expr; do case \"$word\" in */store/*) r=${word#\\\"}; r=${r%\\\"}\n\
-         printf '%s{\"launch\":\"%s-launch\",\"wrapper\":[]}' \"$sep\" \"$r\"; sep=, ;; esac; done\nprintf ']'\n",
+        "for expr; do case \"$expr\" in 'let f ='*) r=${expr#*\\\"}; r=${r%%/launch.nix*}\n\
+         printf '{\"launch\":\"%s-launch\",\"wrapper\":[]}\\n' \"$r\" ;; esac; done\n",
     );
     let mut cfg = f.config(&[&f.list()]);
     cfg["nixInstantiate"] = json!(nix);
     let o = f.output(FLATNIX, cfg, &["list", "--columns=installation"]);
     assert_eq!(stderr(&o), "");
     let out = stdout(&o);
-    assert_eq!(out.lines().filter(|l| *l == "not-started").count(), 3000);
+    assert_eq!(out.lines().filter(|l| *l == "not-started").count(), 6000);
     assert!(out.starts_with("flatnix\n"), "{}", &out[..100]);
 }
 

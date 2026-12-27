@@ -246,11 +246,43 @@ fn waiting_column(col: &str, w: &deferred::Waiting) -> String {
     .to_string()
 }
 
-/// The rows of `list` with columns `cols`: every app `user` has in the
-/// indexes, or in `deferred` with a sandbox, whose profile passes the
-/// shim's checks; the others are named through `warn`. Then the apps of
-/// `deferred` without a sandbox (`waiting_column`). With `header`, the
-/// column names first (as flatpak's on a terminal).
+/// Every app that `user` has in the indexes, or in `deferred` with a
+/// sandbox, in app ID order: the ID, its profile's path and the profile, as
+/// the shim checks it. The others are named through `warn`, which adds what
+/// they are left out of. An installed app comes before one of `deferred`.
+pub fn sandboxed_apps(
+    indexes: &[String],
+    store_dir: &str,
+    user: Option<&str>,
+    deferred: &deferred::Apps,
+    warn: &mut dyn FnMut(String),
+    left_out: &dyn Fn(String) -> String,
+) -> Vec<(String, String, Box<Profile>)> {
+    let installed = shim::indexed_apps(indexes, store_dir, user, warn);
+    let ids: BTreeSet<&String> = installed.keys().chain(deferred.ready.keys()).collect();
+    let mut apps = vec![];
+    for id in ids {
+        let found = match installed.get(id) {
+            Some(Some(p)) => shim::check_profile(store_dir, id, p),
+            Some(None) => Lookup::Refused(format!(
+                "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ)",
+                id
+            )),
+            None => deferred.lookup(store_dir, id),
+        };
+        match found {
+            Lookup::Found(path, p) => apps.push((id.clone(), path, p)),
+            Lookup::Refused(e) => warn(left_out(e)),
+            Lookup::NotFlatnix => {}
+        }
+    }
+    apps
+}
+
+/// The rows of `list` with columns `cols`: `sandboxed_apps`, then the apps
+/// of `deferred` without a sandbox (`waiting_column`) that are not installed
+/// as well. With `header`, the column names first (as flatpak's on a
+/// terminal).
 pub fn list(
     indexes: &[String],
     store_dir: &str,
@@ -264,38 +296,28 @@ pub fn list(
     if cols.is_empty() {
         return out;
     }
-    if header {
-        out.push_str(&cols.join("\t"));
+    let mut row = |value: &dyn Fn(&str) -> String| {
+        let values: Vec<String> = cols.iter().map(|c| value(c)).collect();
+        out.push_str(&values.join("\t"));
         out.push('\n');
+    };
+    if header {
+        row(&|c| c.to_string());
     }
-    let installed = shim::indexed_apps(indexes, store_dir, user, warn);
-    let ids: BTreeSet<&String> = installed.keys().chain(deferred.ready.keys()).collect();
-    for id in ids {
-        let found = match installed.get(id) {
-            Some(Some(p)) => shim::check_profile(store_dir, id, p),
-            Some(None) => {
-                warn(format!(
-                    "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ). Not listed",
-                    id
-                ));
-                continue;
-            }
-            None => deferred.lookup(store_dir, id),
-        };
-        match found {
-            Lookup::Found(path, prof) => {
-                let row: Vec<String> = cols.iter().map(|c| column(c, id, &path, &prof)).collect();
-                out.push_str(&row.join("\t"));
-                out.push('\n');
-            }
-            Lookup::Refused(e) => warn(format!("{}. Not listed", e)),
-            Lookup::NotFlatnix => {}
-        }
+    let apps = sandboxed_apps(indexes, store_dir, user, deferred, warn, &|e| {
+        format!("{}. Not listed", e)
+    });
+    for (id, path, p) in &apps {
+        row(&|c| column(c, id, path, p));
     }
     for w in &deferred.waiting {
-        let row: Vec<String> = cols.iter().map(|c| waiting_column(c, w)).collect();
-        out.push_str(&row.join("\t"));
-        out.push('\n');
+        let installed = apps.iter().any(|(id, _, p)| match &w.app_id {
+            Some(expected) => expected == id,
+            None => w.pname.is_some() && w.pname == p.match_.package.pname,
+        });
+        if !installed {
+            row(&|c| waiting_column(c, w));
+        }
     }
     out
 }
@@ -527,8 +549,8 @@ pub fn find_deferred(name: &str, deferred: &deferred::Apps, store_dir: &str) -> 
         Lookup::Refused(e) => Err(Error::usage(e)),
         Lookup::NotFlatnix => Ok(None),
     };
-    if deferred.ready.contains_key(name) {
-        return load(name);
+    if let Some(app) = load(name)? {
+        return Ok(Some(app));
     }
     let mut ids = vec![];
     let mut pnames = vec![];
@@ -552,6 +574,7 @@ pub fn find_deferred(name: &str, deferred: &deferred::Apps, store_dir: &str) -> 
     match (ids.as_slice(), waiting.as_slice()) {
         ([], []) => Ok(None),
         ([id], []) => load(id),
+        ([], [w]) if matches!(w.missing, deferred::Missing::Conflict(_)) => Err(Error::usage(w.message())),
         ([], [w]) => Ok(Some(Found::Waiting((*w).clone()))),
         _ => Err(Error {
             code: 1,
