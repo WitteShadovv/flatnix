@@ -158,7 +158,8 @@ def exit_status(
 ) -> list[str]:
     """Why the report job fails (empty: it passes). Ordinary app FAILs never
     fail it: the matrix is the record. More than `max_error_share` of the
-    tested apps in ERROR is an infrastructure problem."""
+    tested apps in ERROR is an infrastructure problem. With as many that do
+    not build in nixpkgs, the run says too little about flatnix."""
     why = []
     if diff["securityNew"]:
         why.append(f"{len(diff['securityNew'])} new security FAIL(s)")
@@ -174,6 +175,9 @@ def exit_status(
         why.append(
             f"{len(errors)} of {len(tested)} tested apps ended in ERROR (infrastructure{disk})"
         )
+    unbuilt = [r for r in tested if (r["category"], r.get("cause")) == ("build", "environment")]
+    if len(unbuilt) > max_error_share * len(tested):
+        why.append(f"{len(unbuilt)} of {len(tested)} tested apps do not build in nixpkgs")
     return why
 
 
