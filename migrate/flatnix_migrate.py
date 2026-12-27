@@ -249,7 +249,7 @@ LAUNCH_EXPR = (
     " { launch = l.outPath or null; wrapper = l.wrapperOutputs or null; } else null"
 )
 MAX_RECIPES = 200  # for one run of Nix: more could pass the limit for arguments
-NIX_TIMEOUT = 60
+NIX_TIMEOUT = 20
 
 
 class Deferred:

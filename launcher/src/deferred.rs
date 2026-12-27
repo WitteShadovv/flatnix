@@ -24,7 +24,7 @@ use crate::shim::{self, Lookup};
 use crate::util;
 
 /// For all evaluations of one call together.
-const NIX_TIMEOUT: Duration = Duration::from_secs(60);
+const NIX_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ANSWER: u64 = 16 * 1024 * 1024;
 const MAX_APP_ID_FILE: u64 = 4096;
 /// Characters of an error of Nix that are shown.

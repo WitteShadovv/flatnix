@@ -412,6 +412,15 @@ class DeferredApps(Env):
         self.assertIn("cannot be found", err)
         self.assertNotIn("Start the app", err)
 
+    def test_more_answers_than_recipes(self):
+        with open(self.nix, "w") as f:
+            f.write("#!/bin/sh\necho null; echo null; exit 1\n")
+        self.write_deferred([self.deferred("reader")])
+        rc, out, err = self.run_main("--list")
+        self.assertEqual(rc, 0)
+        self.assertIn("reader reader-2.0 (not found)", out)
+        self.assertIn("gave an unexpected answer", err)
+
     def test_without_nix(self):
         self.write_deferred([self.deferred("reader", started=self.reader())])
         self.config["nixInstantiate"] = os.path.join(self.tmp.name, "missing")

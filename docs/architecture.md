@@ -3813,10 +3813,11 @@ outside the store is ignored with a warning, and a recipe that Nix refuses hides
 no other app.
 
 The first section that has an app decides, as in the index, also while the app
-has not started there. The system's sandbox of an app never runs in the place of
-the user's own. Entries belong to one app if they have the same app ID, the real
+has not started there. A deferred app of the system then does not run in the place
+of the user's own. Entries belong to one app if they have the same app ID, the real
 one or the expected one. An entry that expects none goes by the name of its
-package. Two launchers in one section that start the same sandbox are one app,
+package. If the two packages have different names, nothing says that they are one
+app until both have started. An `appId` for the app settles it. Two launchers in one section that start the same sandbox are one app,
 and it counts as started once one of them has. With different sandboxes none of
 them is chosen, whichever has started: the state is `unknown`, and `flatpak run`
 and `flatnix info` exit 125.
