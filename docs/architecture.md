@@ -3406,13 +3406,16 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    [+] A cli tool often leaves something running, such as a server it started
    in the background. The pid 1 waits for that too, so the terminal would stay
    blocked. When the tool itself has exited, the launcher takes the terminal
-   back and gives the rest 0.3 seconds to end. Then it names what still runs on
-   stderr and sends it SIGTERM. Two seconds later, or at once if the launcher
-   gets a stop signal such as ^C, it kills the pid 1 and the whole pid namespace
-   with it. The exit status stays the tool's. If a signal killed `bwrap`, the
-   tool may handle it and go on. Then the launcher first waits until the tool
-   (process 2 of the pid namespace) is gone. Graphical apps are left alone,
-   because their first process may start the real one and exit.
+   back and looks at the rest every 0.3 seconds. While a process uses CPU time,
+   waits for a disk, starts or ends, all of them may go on, for up to five
+   seconds. If nothing happens between two looks, the launcher names what still
+   runs on stderr and sends it SIGTERM. Two seconds later, or at once if the
+   launcher gets a stop signal such as ^C, it kills all processes but the pid 1.
+   Once that is alone it exits with the tool's status. If it does not within
+   half a second, it is killed as well. If a signal killed `bwrap`, the tool may
+   handle it and go on. Then the launcher first waits until the tool (process 2
+   of the pid namespace) is gone. Graphical apps are left alone, because their
+   first process may start the real one and exit.
 4. **Job control.** `bwrap` can stop with a job-control signal (^Z or SIGTSTP
    to the sandbox's group, or SIGTTIN and SIGTTOU in a background job). The
    launcher then takes the terminal back and stops itself with SIGSTOP, so the
