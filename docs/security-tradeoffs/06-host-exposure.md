@@ -1086,9 +1086,9 @@ fields of each entry.
   Links straight into the store are always followed. Home Manager makes
   such links. A link never brings in the host's system or a Nix profile.
 
-  Grants and binds are mounted from the file descriptor that was checked.
-  `extraBinds` with `mode = "dev"` are the exception and are mounted by
-  path. If another program replaces a granted file while the app starts,
+  Grants and binds are opened when they are checked, and `bwrap` gets them as
+  open files. `extraBinds` with `mode = "dev"` are the exception. `bwrap` gets
+  their paths. If another program replaces a granted file while the app starts,
   the launch can fail. Start the app again.
 
   The rule applies to every start of a sandbox. That includes D-Bus

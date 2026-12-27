@@ -12,7 +12,7 @@
 - Apps can no longer read these directories if a link to them leads into your font,
   icon or theme directories. If the link leads to a whole font, icon or theme
   directory, apps do not get that one and the launcher prints a warning.
-- An app with a read-write `extraBinds` entry can no longer get another directory
-  of yours if a program replaces one in the entry during the start. The app gets
-  the directory that was there or does not start. You are affected only if the
+- The launcher opens the directories in a read-write `extraBinds` entry when it
+  checks them. Before, an app could easily get another directory of yours if a
+  program replaced one in the entry during the start. You are affected only if the
   entry holds a directory that flatnix hides, such as Flatpak's.
