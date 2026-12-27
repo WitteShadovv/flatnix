@@ -2290,7 +2290,12 @@ class MappingTest(unittest.TestCase):
     def test_guesses(self):
         self.assertIn("text-editor", mapping.guess_names("org.gnome.TextEditor"))
         self.assertIn("localsend", mapping.guess_names("org.localsend.localsend_app"))
-        self.assertEqual(mapping.guess_names("org.gnome.Loupe")[0], "loupe")
+        self.assertIn("loupe", mapping.guess_names("org.gnome.Loupe"))
+        # nixpkgs' `boxes` and `weather` are other programs
+        self.assertEqual(mapping.guess_names("org.gnome.Boxes")[0], "gnome-boxes")
+        self.assertEqual(mapping.guess_names("org.gnome.SimpleScan")[0], "gnome-simplescan")
+        self.assertEqual(mapping.guess_names("org.kde.okular")[0], "kdePackages.okular")
+        self.assertNotIn("gnome-localsend", mapping.guess_names("org.localsend.localsend_app"))
 
     def test_propose_order(self):
         rev = {"org.example.App": ["example-app"]}

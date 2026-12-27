@@ -14,6 +14,10 @@ from typing import Any
 
 from .common import CURATED_SKIPS, SCHEMA_VERSION
 
+# How nixpkgs names the apps of the two desktops: gnome-boxes, kdePackages.ark.
+# Tried first, because `boxes` or `weather` alone are other programs.
+_DESKTOPS = {"org.gnome.": "gnome-", "org.kde.": "kdePackages."}
+
 # Variants that are rarely what a Flathub user runs: tried after the others.
 _VARIANT = re.compile(r"-(bin|esr|beta|unstable|nightly|devel|dev|git|unwrapped|wayland|mobile)$")
 
@@ -32,7 +36,8 @@ def reverse_aliases(aliases: dict[str, Any]) -> dict[str, list[str]]:
 def guess_names(app_id: str) -> list[str]:
     """Candidate attribute names from the ID's last component:
     org.gnome.TextEditor -> texteditor, text-editor;
-    org.localsend.localsend_app -> localsend-app, localsend_app, localsend."""
+    org.localsend.localsend_app -> localsend-app, localsend_app, localsend.
+    Those of GNOME and KDE also as their nixpkgs names (_DESKTOPS)."""
     last = app_id.rsplit(".", 1)[-1]
     kebab = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", last).lower()
     out = [
@@ -42,6 +47,9 @@ def guess_names(app_id: str) -> list[str]:
         last.lower().replace("_", "-"),
         re.sub(r"[-_](app|desktop|client)$", "", kebab.replace("_", "-")),
     ]
+    for prefix, name in _DESKTOPS.items():
+        if app_id.startswith(prefix):
+            out = [name + n for n in out] + out
     seen: list[str] = []
     for n in out:
         if n and n not in seen:
