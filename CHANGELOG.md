@@ -7,6 +7,225 @@ git history has the details.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+One change can stop your next rebuild: each app ID now belongs to one installed
+package. The first section says what to do. Everything else works without changes.
+
+### Upgrading from 0.3
+
+- **Breaking: one installed package per app ID, as in Flatpak.** Two packages with
+  one app ID in the same list shared `~/.var/app/<appId>`, the portal permissions
+  and the desktop file. That is an error now, with a message that names both
+  packages. There is no setting for the old behaviour.
+  - The usual case is `programs.firefox.enable = true` together with `pkgs.firefox`
+    in `environment.systemPackages`. Remove `pkgs.firefox` from the list. To use
+    another build, set `programs.firefox.package`. The same goes for
+    `programs.steam` and similar options.
+  - To keep both packages, add the line from the message for one of them, for example
+    `security.flatnix.apps.example-editor-nightly.appId = "org.example.Editor.nightly";`.
+    It starts with an empty `~/.var/app/<new ID>`. If the new ID is not on Flathub, it
+    also gets the strict profile. Grant what it needs with `apps.<name>.permissions`.
+  - Two packages with the same package name, such as `firefox` and `firefox-esr`, need
+    different names first: `(pkgs.firefox-esr // { pname = "firefox-esr"; })`.
+
+  The system's list and a user's list may each have the app
+  ([troubleshooting](docs/troubleshooting.md#two-packages-with-one-app-id),
+  [reasons](docs/security-tradeoffs/04-identity-permissions-and-data.md#419-one-package-per-app-id)).
+- If you come from 0.2, some apps have another ID since 0.3.0 and start with an empty
+  data directory. The old data is still in `~/.var/app/<old ID>`. The activation
+  summary now names both directories. Copy the data with
+  `flatnix-migrate --from-app-id <old ID> <app>` or keep the old ID with
+  `apps.<name>.appId` ([updates](docs/updates.md#33-when-an-apps-id-changes)).
+
+### Security
+
+- A coding agent in a CLI sandbox can no longer change the project files from which
+  agents run commands on your host. Before, it could add a hook to
+  `.claude/settings.json`, and the next agent without a sandbox ran it.
+  `protectHostExecuted` now covers the settings, hooks, MCP servers and plugins of
+  Claude Code, Codex, Gemini CLI, Grok Build, Cursor, Copilot CLI and opencode. They
+  are read-only inside if they exist at the start. New ones are reported at exit.
+  - Claude Code can't save "don't ask again" in an existing
+    `.claude/settings.local.json`. It also can't write skills, subagents or commands
+    in a project that already has some.
+  - The tool does not start if one of these paths is a symbolic link. The message
+    names the link and the entry to drop.
+  - An entry with its own `protectHostExecuted` list keeps it
+    ([the list and the reasons](docs/cli-sandbox.md#files-your-host-runs-by-itself-protecthostexecuted)).
+- A CLI sandbox with `allowNixDaemon` gets a file of `/etc/nix` only if every user can
+  reach it. If your `nix.conf` is a link into a private home, Nix inside runs without
+  its settings and the launcher says so
+  ([cli-sandbox.md](docs/cli-sandbox.md#the-hosts-nix-configuration)).
+
+### Added
+
+- `nix run github:WitteShadovv/flatnix#demo-vm` starts a throwaway VM with a few
+  sandboxed apps and a list of things to try.
+- [`examples/`](examples/README.md) has commented configurations to copy from, and
+  `nix flake init -t github:WitteShadovv/flatnix#home-manager` makes a flake for
+  standalone Home Manager.
+- The new page [tested apps](docs/tested-apps.md) says for each of Flathub's 100 most
+  installed apps whether it starts and what its warnings mean.
+- You get a warning if NixOS or Home Manager writes a configuration file that the
+  sandboxed app does not read. A read-only grant of the file silences it.
+  `warnIgnoredConfig = false` turns it off
+  ([why](docs/security-tradeoffs/04-identity-permissions-and-data.md#420-configuration-written-outside-the-sandbox-is-not-read)).
+- You get a warning if a Home Manager `apps.<name>` entry replaces a NixOS entry and
+  drops some of its settings
+  ([why](docs/security-tradeoffs/04-identity-permissions-and-data.md#421-home-manager-apps-entries-replace-nixos-ones)).
+- `binds` of a CLI sandbox can show files below `/etc`, for example the rules that an
+  administrator set for a tool. They are read-only and only root may be able to change
+  them ([cli-sandbox.md](docs/cli-sandbox.md#rules-of-an-administrator)).
+- `flatnix doctor` shows the state of SELinux and AppArmor. It warns if a confined
+  login may keep apps from starting. It also lists override files in places that
+  flatnix no longer reads.
+- A second program checks each wrapper after its build. It warns in the build log about
+  anything that would start outside the sandbox and is not in the report
+  ([how it works](docs/security-core.md#310-the-check-of-a-finished-wrapper)).
+
+### Changed
+
+- The README, the FAQ, the option descriptions and most messages are shorter and
+  easier to read. A script that matches the exact text of a message may need an update.
+- Apps started from a menu now write the launcher's warnings to the journal. Read them
+  with `journalctl -t flatnix-run`.
+- The templates use `stateVersion` 26.11.
+
+### Fixed
+
+Apps:
+
+- Apps see the fonts in your Nix profiles. On other distributions they also see the
+  system's fonts. Some apps showed boxes instead of text before. The names of your font
+  packages are visible to apps now
+  ([host fonts](docs/security-tradeoffs/06-host-exposure.md#610-host-fonts-system-fonts-and-your-nix-profiles-fonts)).
+- Apps on other distributions with Home Manager use your language and no longer fall
+  back to the C locale.
+- A Flatseal or `flatpak override` file that grants X11 no longer removes the X11
+  fallback of an app.
+- A crafted value in a dconf database can no longer delay the start of an app for more
+  than a minute.
+- If the compositor's security context fails, the launcher names the reason. It blamed
+  the app's permissions before.
+- `flatpak run --command=<cmd> <appId>` no longer prints advice about a failed start if
+  the command ends with an error.
+- `flatpak` commands work again in a terminal whose desktop entry was removed while it
+  was open.
+- The message for a broken Flatpak override file has the full command that removes it.
+
+CLI sandboxes:
+
+- `nix-shell -p` and `<nixpkgs>` work inside with `allowNixDaemon`. `NIX_PATH` comes from
+  the host. Set `env.NIX_PATH` to change it
+  ([cli-sandbox.md](docs/cli-sandbox.md#the-search-path-nix_path)).
+- If you remove a file from `binds`, no empty read-only file stays behind in the tool's
+  home. Files that earlier versions left are still there
+  ([how to find them](docs/cli-sandbox.md#94-mount-points-on-the-host)).
+- The check at exit names the protected paths in a new directory and no longer reports
+  directories without any.
+
+Configuration:
+
+- A wrapper from `wrapPackage` or `lib.wrapCli` works as the `package` of a module.
+  `programs.firefox` of Home Manager no longer fails with "attribute 'override'
+  missing", and Firefox policies are no longer lost.
+- Wrappers that Home Manager and NixOS share are recognised. The same goes for variants
+  such as `anki-with-addons`. They no longer cause warnings.
+- The warning about `apps.<name>` entries that match no package is right in more cases.
+  It knows wrapped packages in scripts and units, and the packages in
+  `services.dbus.packages` and `systemd.packages`
+  ([troubleshooting](docs/troubleshooting.md#an-apps-or-exclude-entry-matches-no-installed-package)).
+- Standalone Home Manager warns again if `flatpak` in the `PATH` of systemd is missing or
+  is not the one from flatnix.
+
+Tools:
+
+- `flatnix-migrate` knows the apps of
+  [deferred-apps](https://github.com/WitteShadovv/deferred-apps) and apps that keep
+  their whole home, such as Steam. It works with a linked `~/.var`, with file names that
+  are not UTF-8 and below a directory that you can't list. If it can't read a file, it
+  says so in the plan and copies nothing. A full disk leaves no cut-off files behind.
+  Ctrl-C ends it without a traceback.
+- `flatnix doctor` suggests a portal backend that has a file chooser and accepts
+  `default=none` in `portals.conf`. It names the right option for runtime overrides.
+- `flatnix check` and `flatnix doctor` accept desktop entries of yours that set
+  variables with `env`.
+- `flatnix info <package>` shows the app ID and ref. It showed the package name twice.
+- The report has a `CHECK` for udev rules that start a program of a sandboxed package.
+  `report.txt` also names programs in combined packages that run outside the sandbox. A
+  file name can no longer look like a line of the report.
+- The `permissions-diff-comment` GitHub Action works with the default `github.token`.
+
+## [0.3.8] - 2026-12-27
+
+Update if you use CLI sandboxes, or if Flatpak's directory, `~/.var` or a font, icon
+or theme directory of yours is a symbolic link. Restart your apps afterwards. The
+terminal no longer hangs when a tool in a CLI sandbox exits. A server that the tool
+started ends with it. If you want to keep one, start it in a `flatnix-shell` of its
+own.
+
+### Fixed
+
+- The terminal comes back when a tool in a CLI sandbox exits. Before, the
+  launcher waited for every background process the tool had left, and ^C did
+  not help. Now a process that still works gets up to five seconds. One that
+  only waits, such as a server, is asked to exit after 0.3 seconds and killed
+  two seconds later. The launcher names what it stops
+  ([cli-sandbox.md](docs/cli-sandbox.md#513-processes-and-the-terminal)).
+- `apps.<name>` entries for
+  [deferred-apps](https://github.com/WitteShadovv/deferred-apps) in recipe
+  mode no longer get the warning that they match no installed package. The
+  entry of an app applies if its launcher starts the app in a sandbox of the
+  same configuration. "Did you mean" now names the app and not the launcher
+  (`deferred-<name>`), because an entry with the launcher's name loses its
+  settings. An entry that already has the launcher's name gets the warning
+  with the right name. The `exclude` warning follows the same rules
+  ([troubleshooting](docs/troubleshooting.md#an-entry-for-a-deferred-app)).
+- An `apps.<name>` entry for an app whose launcher does not use flatnix gets
+  a warning of its own that says so and what to do.
+- An app that can write your whole home no longer loses what it saves if
+  `~/.local/share/flatpak` is a link to the app's data directory. It starts with a
+  warning and can use that directory until you remove the link.
+- An app now starts if one of its persistent directories is a link in your home and
+  a grant leads through the link. An example is `--persist=.config` with
+  `--filesystem=~/.config/foo` when `~/.config` is a link.
+
+### Security
+
+- An app with `host-root` can no longer read the data of other apps below
+  `/run/host/root` if `$HOME` is not your home directory in the user database.
+  Up to 0.3.7 `~/.var/app` and `~/.var/cli` of that directory were visible
+  there, and writable without `:ro`. You are affected only if you start apps with
+  another `$HOME`.
+- An app can no longer read or change Flatpak's directory, flatnix's override files
+  or the data of cli tools through a link that leads into the app's own data
+  directory. Before, it could give itself more access that way. You are affected
+  only if one of these directories is such a link. An app does not start if the
+  link leads to its whole data directory or to `data` or `config` in it. It also
+  does not start if it could replace a part of the path. The message names the
+  link to remove. If the link leads to another directory in the app's data, the
+  app sees that one empty and what it saves there is gone when it exits. Apps
+  that can write your whole home start with a warning and may still reach the
+  directory. An `extraBinds` entry of yours can still show the data of cli tools
+  through such a link.
+- Apps can no longer read these directories if a link to them leads into your font,
+  icon or theme directories. If the link leads to a whole font, icon or theme
+  directory, apps do not get that one and the launcher prints a warning.
+- The launcher opens the directories in a read-write `extraBinds` entry when it
+  checks them. Before, an app could easily get another directory of yours if a
+  program replaced one in the entry during the start. You are affected only if the
+  entry holds a directory that flatnix hides, such as Flatpak's.
+- A filesystem grant that the launcher does not share no longer counts as access
+  to your whole home. Flatpak's directory, flatnix's override files and the data
+  of other apps and cli tools stay protected as without this grant.
+  `flatnix-run --file-access` reports the same. You are affected only if you
+  grant a link that leads to your home and that the app could have made, or that
+  goes through the Nix store like the links of Home Manager. This includes a link
+  in the data that an app kept before Flathub renamed it. The app may not start
+  now, or its other grants become read-only. If you made the link yourself, grant
+  your home by name.
+
 ## [0.3.7] - 2026-12-26
 
 Update if a directory in your home is a symbolic link, if you list sandboxed
