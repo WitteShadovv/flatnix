@@ -834,7 +834,7 @@ let
     if l == null then [ p ] else lib.optional (startsWrapper [ wrap ] l) (wrap l.package);
 
   # The apps that the launchers among `packages` start in a flatnix wrapper
-  # that they make at the first start, for flatnix-migrate
+  # that they make at the first start, for the readers of the app index
   # (modules/app-index.nix deferred). No index has them: their wrapper is not
   # part of the configuration.
   #   name:    the name the launcher gives the app

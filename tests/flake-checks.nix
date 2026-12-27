@@ -2518,6 +2518,18 @@ in
       hmMigrate = migrateOf hmPkgs;
       index = sys.config.environment.etc."flatnix/apps.json".source;
       deferred = sys.config.environment.etc."flatnix/deferred-apps.json".source;
+      # bob's list for every user, as the user of the build reads it
+      deferredForAll = pkgs.runCommand "deferred-for-all.json" {
+        inherit deferred;
+      } "${pkgs.jq}/bin/jq '.apps = .users.bob' $deferred > $out";
+      commandOf = lib.findFirst (x: lib.getName x == "flatnix-command") null;
+      shimConfigOf =
+        ps:
+        builtins.fromJSON (
+          builtins.unsafeDiscardStringContext
+            (lib.findFirst (x: lib.getName x == "flatnix-flatpak-shim") null ps).config
+        );
+      plain = map builtins.unsafeDiscardStringContext;
     in
     assert lib.assertMsg (
       sysMigrate != null && sysMigrate.indexes == [ "/etc/flatnix/apps.json" ]
@@ -2527,6 +2539,28 @@ in
       && builtins.length hmMigrate.deferred == 2
       && lib.last hmMigrate.deferred == "/etc/flatnix/deferred-apps.json"
     ) "app-index: flatnix-migrate does not read the lists of deferred apps";
+    # the `flatnix` command and the shim read the same lists
+    assert lib.assertMsg (lib.all
+      (
+        x:
+        (commandOf x.ps).deferred == x.lists
+        && (shimConfigOf x.ps).deferred == plain x.lists
+        && lib.all (c: lib.hasSuffix "/bin/nix-instantiate" c.nixInstantiate) [
+          (builtins.fromJSON (builtins.unsafeDiscardStringContext (commandOf x.ps).config))
+          (shimConfigOf x.ps)
+        ]
+      )
+      [
+        {
+          ps = sys.config.environment.systemPackages;
+          lists = sysMigrate.deferred;
+        }
+        {
+          ps = hmPkgs;
+          lists = hmMigrate.deferred;
+        }
+      ]
+    ) "app-index: the flatnix command or the shim does not read the lists of deferred apps";
     assert lib.assertMsg (
       migrateOf disabled.config.environment.systemPackages == null
       && !(disabled.config.environment.etc ? "flatnix/apps.json")
@@ -2542,6 +2576,13 @@ in
         cfg = builtins.toJSON {
           indexes = [ "${index}" ];
           deferred = [ "${deferred}" ];
+          nixInstantiate = "${pkgs.nix}/bin/nix-instantiate";
+          inherit (builtins) storeDir;
+        };
+        commandCfg = builtins.toJSON {
+          schemaVersion = 1;
+          indexes = [ ];
+          deferred = [ "${deferredForAll}" ];
           nixInstantiate = "${pkgs.nix}/bin/nix-instantiate";
           inherit (builtins) storeDir;
         };
@@ -2655,6 +2696,19 @@ in
           grep -F 'vlc has no flatnix sandbox on this machine yet' err
         done
         test ! -e $HOME/.var
+        # the same in the `flatnix` command
+        echo "$commandCfg" > command.json
+        export XDG_RUNTIME_DIR=$TMPDIR/rt
+        flatnix() {
+          NIX_REMOTE=dummy:// ${sys.config.security.flatnix.package}/bin/flatnix \
+            --flatnix-config=$PWD/command.json -- "$@"
+        }
+        flatnix list --columns=application,installation 2> err | tee list
+        printf '%s\t%s\n' org.gnome.Calculator flatnix org.example.Shot unknown \
+          org.videolan.VLC not-started | cmp - list
+        grep -F 'flatnix: no such launch' err
+        flatnix info gnome-calculator | grep -E '^ +ID: org.gnome.Calculator$'
+        flatnix info vlc | grep -E '^ +ID: org.videolan.VLC [(]expected[)]$'
       '';
 
   # The `flatnix` command (flatnix list/info/report): on PATH with the app
@@ -4139,6 +4193,8 @@ in
           flatnixRun = "${enabled.config.security.flatnix.package}/bin/flatnix-run";
           realFlatpak = null;
           indexes = [ "/etc/flatnix/apps.json" ];
+          deferred = [ "/etc/flatnix/deferred-apps.json" ];
+          inherit (configOf on) nixInstantiate; # checked in app-index
           inherit (builtins) storeDir;
           hostFlatpak = "dispatch";
         }
@@ -4421,6 +4477,8 @@ in
       shim = wiring.package {
         realFlatpak = null;
         indexes = [ "${index}" ];
+        deferred = [ ];
+        nixInstantiate = "";
       };
     in
     pkgs.runCommand "flatnix-flatpak-shim-index" { nativeBuildInputs = [ pkgs.jq ]; } ''
