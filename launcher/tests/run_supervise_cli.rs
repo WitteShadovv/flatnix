@@ -578,6 +578,55 @@ fn an_app_in_a_pid_namespace_gets_the_terminal() {
     }
 }
 
+/// ^C ends bwrap, also if the app handles it and goes on. ^Z has to give the
+/// terminal back after that too.
+#[test]
+fn an_app_that_handled_ctrl_c_can_be_stopped() {
+    if !pid_namespace() {
+        return;
+    }
+    for name in ["stop-app", "stop-tool"] {
+        let Some(mut e) = Env::new(name) else { return };
+        if name == "stop-tool" {
+            e.cli();
+        }
+        std::fs::create_dir_all(e.p("home/proj")).unwrap();
+        let app = format!(
+            "trap 'echo >{}' INT; echo >{}; {}",
+            e.p("int"),
+            e.p("armed"),
+            e.wait_go()
+        );
+        std::fs::write(e.p("app"), app).unwrap();
+        // a shell starts background processes with SIGINT ignored
+        e.sandbox(
+            &format!("env --default-signal=INT bash {} &", e.p("app")),
+            "exec sleep 300",
+        );
+        let script = format!(
+            "set -m; cd {}; $RUN; echo $? >{}; read a; fg; echo $? >{}; read z",
+            e.p("home/proj"),
+            e.p("stopped"),
+            e.p("code")
+        );
+        let (m, leader) = e.on_tty(&script);
+        wait_until("the app did not start", || {
+            exists(&e.p("armed")) && foreground(&m) != leader
+        });
+        type_in(&m, "\x03");
+        wait_until("the app got no ^C", || exists(&e.p("int")));
+        type_in(&m, "\x1a");
+        let stopped = (128 + libc::SIGSTOP).to_string() + "\n";
+        wait_until("^Z did not stop the job", || has(&e.p("stopped"), &stopped));
+        assert_eq!(foreground(&m), leader, "the app still has the terminal");
+        type_in(&m, "a\n");
+        wait_until("fg did not give the app the terminal", || foreground(&m) != leader);
+        std::fs::write(e.p("go"), "").unwrap();
+        wait_until("the app did not go on", || has(&e.p("code"), "0\n"));
+        type_in(&m, "end\n");
+    }
+}
+
 /// A process that a cli tool left behind, in a session of its own, does not
 /// keep the terminal: it is asked to exit, and the launcher names it.
 #[test]
