@@ -24,7 +24,7 @@
     },
     "reasons": {"type": "array", "items": {"type": "string"}},
     "cause": {
-      "description": "with fail, from the control run without flatnix: flatnix (the unwrapped app passes), environment (it fails too), unknown (no control run possible)",
+      "description": "with fail, from the control run without flatnix: flatnix (the unwrapped app passes), environment (it fails too, or nixpkgs cannot build the package), unknown (no control run possible)",
       "enum": [null, "flatnix", "environment", "unknown"]
     },
     "attempts": {"type": "integer", "minimum": 0},

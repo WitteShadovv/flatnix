@@ -2364,6 +2364,17 @@ def exp(**apps):
     return {"schemaVersion": 1, "source": {"run": "https://x", "date": "2026-12-18"}, "apps": apps}
 
 
+class UnbuildableTest(unittest.TestCase):
+    def test_many_unbuildable_packages_fail_the_report(self):
+        apps = [res(f"a.b.C{i}", "fail", "build", cause="environment") for i in range(2)]
+        apps += [res(f"a.b.D{i}", "pass") for i in range(18)]
+        doc = report.merge(apps, {})
+        diff = report.compare(None, doc)
+        self.assertEqual(report.exit_status(diff, doc, "regression"), [])
+        why = report.exit_status(diff, doc, "regression", 0.05)
+        self.assertEqual(why, ["2 of 20 tested apps do not build in nixpkgs"])
+
+
 class ExpectedTest(unittest.TestCase):
     WANT = exp(
         **{
@@ -2999,8 +3010,11 @@ class RealiseTest(unittest.TestCase):
     def test_build_failures(self):
         r, _ = self.realise({"aaaa-app": (1, [], "error: builder for x failed", 3.0)})
         self.assertEqual((r["final"]["status"], r["final"]["category"]), ("fail", "build"))
+        # the package itself, without anything of flatnix
+        self.assertEqual(r["final"]["cause"], "environment")
         r, _ = self.realise({"cccc-app": (1, [], "error: mkprofile failed", 3.0)})
         self.assertEqual((r["final"]["status"], r["final"]["category"]), ("fail", "build"))
+        self.assertEqual(r["final"]["cause"], "flatnix")
         self.assertIn("wrapper", r["final"]["reasons"][0])
 
     def test_passed_through_by_the_wrapper_build(self):
@@ -3192,6 +3206,25 @@ class ReportCommandTest(unittest.TestCase):
         )
         diff = common.load_json(os.path.join(self.out, "diff.json"))
         self.assertEqual([r["appId"] for r in diff["regressions"]], ["com.spotify.Client"])
+
+    def test_a_package_nixpkgs_cannot_build_is_listed(self):
+        # the daily run of 2026-12-27: Proton VPN did not build in nixpkgs
+        path, base = (os.path.join(self.tmp.name, x) for x in ("expected.json", "baseline"))
+        common.write_json(path, exp(**{"com.spotify.Client": {"verdict": "pass"}}))
+        common.write_json(
+            os.path.join(base, "results.json"),
+            report.merge([res("com.spotify.Client", "pass")], {}),
+        )
+        d = os.path.join(self.tmp.name, "shards", "app-matrix-shard-1", "com.spotify.Client")
+        args = ("--expected", path, "--baseline", base, "--max-error-share", "1")
+        for cause, code in (("environment", 0), ("flatnix", 1)):
+            bad = res("com.spotify.Client", "fail", "build", cause=cause, reasons=["realise: x"])
+            common.write_json(os.path.join(d, "result.json"), bad)
+            self.assertEqual(self.report(*args), code, cause)
+        # so many that the run says little about flatnix
+        bad["cause"] = "environment"
+        common.write_json(os.path.join(d, "result.json"), bad)
+        self.assertEqual(self.report("--expected", path, "--baseline", base), 1)
 
     def test_worse_than_expected_fails_the_report(self):
         path = os.path.join(self.tmp.name, "expected.json")

@@ -396,6 +396,8 @@ def realise(
     if st != 0:
         if any(s in err for s in NETWORK_ERRORS):
             return {"final": R.error(res, f"realise: {err[-400:]}")}
+        # the package as nixpkgs has it: nothing of flatnix is in it yet
+        res["cause"] = "environment"
         R.fail(res, "build", f"realise: {err[-400:]}")
         return {"final": R.finalize(res)}
     # B2: the wrapper (always built here: allowSubstitutes = false)
@@ -403,6 +405,8 @@ def realise(
         [f"{app['wrapperDrv']}^out"], f"{roots}/{app['appId']}/wrapper", WRAP_TIMEOUT_S, max_jobs
     )
     res["times"]["wrapS"] = round(secs, 1)
+    if st != 0 or not paths:
+        res["cause"] = "flatnix"
     if st == 124:
         R.fail(res, "build", f"wrapper: no result after {WRAP_TIMEOUT_S} s")
         return {"final": R.finalize(res)}
