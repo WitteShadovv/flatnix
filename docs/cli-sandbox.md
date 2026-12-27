@@ -1903,7 +1903,10 @@ When the tool has exited, the launcher looks at what still runs:
 
 - A process that still works may go on for up to five seconds, for example
   git when it cleans up the repository after a commit. After one second the
-  launcher says what it waits for.
+  launcher says what it waits for. If the clean-up takes longer in a very large
+  repository, every commit starts it again. Set
+  `git config maintenance.autoDetach false` there, and git finishes before it
+  exits.
 - A process that only waits is asked to exit (SIGTERM) after 0.3 seconds, and
   the launcher names it. A process works if it used CPU time or waited for a
   disk since the last look. An upload that waits for the network counts as

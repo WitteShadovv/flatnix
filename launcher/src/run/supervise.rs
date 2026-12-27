@@ -70,8 +70,11 @@ const FORWARD: &[libc::c_int] = &[
     libc::SIGTSTP,
 ];
 
-/// What a cli tool leaves running (`Leftovers`). Between two looks at it: what
-/// did nothing since the last one only waits, as a server does.
+/// What a cli tool leaves running (`Leftovers`). Most tools leave nothing, and
+/// then all is over before the first look, which reads all of `/proc`.
+const LEFTOVER_FIRST: Duration = Duration::from_millis(20);
+/// Between two looks: what did nothing since the last one only waits, as a
+/// server does.
 const LEFTOVER_LOOK: Duration = Duration::from_millis(300);
 /// How long it may go on if it still works, such as a repository's clean-up.
 const LEFTOVER_WORK: Duration = Duration::from_secs(5);
@@ -918,6 +921,9 @@ impl Leftovers {
     /// When to look again at processes that still work and have time left.
     fn working(&mut self, pgid: libc::pid_t, since: Instant) -> Option<Duration> {
         let Some((at, before)) = &self.seen else {
+            if let Some(d) = left_of(since, LEFTOVER_FIRST) {
+                return Some(d);
+            }
             self.seen = Some((Instant::now(), work(pgid)));
             return Some(LEFTOVER_LOOK);
         };
@@ -931,12 +937,12 @@ impl Leftovers {
         }
         if !self.told && left_of(since, LEFTOVER_TELL).is_none() {
             self.told = true;
-            let names: Vec<String> = now.into_iter().map(|w| w.name).collect();
+            let names: Vec<String> = now.iter().map(|w| w.name.clone()).collect();
             if !names.is_empty() {
                 crate::error(&format!("waiting for {} (^C stops it)", left_running(&names)));
             }
         }
-        self.seen = Some((Instant::now(), work(pgid)));
+        self.seen = Some((Instant::now(), now));
         Some(LEFTOVER_LOOK)
     }
 }
@@ -1166,6 +1172,17 @@ mod tests {
             left_running(&names(&["node", "e", "node", "d", "c"])),
             "5 processes that the tool left running in the sandbox: c, d, e, ..."
         );
+    }
+
+    #[test]
+    fn a_tool_that_leaves_nothing_costs_no_look() {
+        let mut l = Leftovers::default();
+        let d = l.working(libc::pid_t::MAX, Instant::now()).unwrap();
+        assert!(d <= LEFTOVER_FIRST && l.seen.is_none());
+        std::thread::sleep(d);
+        let start = Instant::now().checked_sub(LEFTOVER_FIRST).unwrap();
+        assert_eq!(l.working(libc::pid_t::MAX, start), Some(LEFTOVER_LOOK));
+        assert!(l.seen.is_some());
     }
 
     #[test]
