@@ -2231,6 +2231,29 @@ fn a_directory_above_a_hidden_one_is_mounted_as_it_was_checked() {
     }
 }
 
+/// Every directory above a hidden one is opened before it is mounted over
+/// itself. The app does not start if one cannot be opened: it could move that
+/// one away. Here the launch may not open as many files as there are
+/// directories.
+#[test]
+fn a_directory_above_a_hidden_one_that_cannot_be_opened_refuses_the_start() {
+    let Some(e) = Env::new("pin-fails") else { return };
+    let own = e.p(&format!("home/.var/app/{}", APP));
+    let deep = format!("{}/data{}", own, "/s".repeat(200));
+    std::fs::create_dir_all(&deep).unwrap();
+    symlink(&deep, e.p("home/.local/share/flatpak")).unwrap();
+    let o = launch(&e, &[], &|_| {});
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let mut c = e.cmd(&["--profile", &e.p("profile.json")]);
+    limit_files(&mut c, 128, true);
+    refused(
+        &c.output().unwrap(),
+        125,
+        "This app could move a directory that flatnix hides",
+        "",
+    );
+}
+
 /// The real bwrap for a launch that starts the app, whose closure the profile
 /// gets.
 fn real_bwrap(e: &Env) -> Option<String> {
@@ -2386,6 +2409,262 @@ fn an_app_with_the_whole_home_keeps_its_data() {
     }
 }
 
+/// A home whose `.var` is at `var`, with a link `l` to the home in the app's
+/// data, in the tool's home, in the documents and in `disk`. Returns these
+/// directories.
+fn links_to_the_home(e: &Env, var: &str) -> [String; 4] {
+    let dirs = [
+        e.p(&format!("{}/app/{}/data", var, APP)),
+        e.p(&format!("{}/cli/my-agent", var)),
+        e.p("home/Documents"),
+        e.p("disk"),
+    ];
+    std::fs::create_dir(e.p("home/.local/share/flatpak")).unwrap();
+    std::fs::create_dir(e.p("other")).unwrap();
+    if var != "home/.var" {
+        std::fs::rename(e.p("home/.var"), e.p(var)).unwrap();
+        symlink(e.p(var), e.p("home/.var")).unwrap();
+    }
+    for d in &dirs {
+        std::fs::create_dir_all(d).unwrap();
+        symlink(e.home(), format!("{}/l", d)).unwrap();
+    }
+    dirs
+}
+
+/// A cli dry run in `project` with the filesystem grants `grants`.
+fn tool_in(e: &Env, project: &str, grants: Value) -> Result<Vec<String>, Output> {
+    e.cli_profile(|v| v["permissions"]["context"]["filesystems"] = grants);
+    cli_dry(e, project)
+}
+
+/// A grant that the launch does not share gives the app nothing. So a link to
+/// the home that the app can have made does not count as the whole home.
+#[test]
+fn a_grant_that_is_not_shared_is_not_the_whole_home() {
+    for var in ["home/.var", "var"] {
+        let Some(e) = Env::new("not-shared") else { return };
+        let [data, _, docs, disk] = links_to_the_home(&e, var);
+        let link = |dir: &str| format!("{}/l", dir);
+        // it is not in the home
+        std::fs::remove_dir_all(e.p("fp-user")).unwrap();
+        symlink(&data, e.p("fp-user")).unwrap();
+        let start = |grants: Value| {
+            let o = launch(&e, &[], &|v| {
+                v["permissions"]["context"]["filesystems"] = grants.clone()
+            });
+            (o, e.access(&format!("{}/f", data)))
+        };
+        for grants in [json!([docs, link(&docs)]), json!([link(&data)])] {
+            let (o, access) = start(grants.clone());
+            assert_eq!(access, "hidden", "{}", grants);
+            refused(&o, 125, "where this app keeps its data", &grants.to_string());
+        }
+        // the link is the user's
+        let (o, access) = start(json!([link(&disk)]));
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert_eq!(access, "read-write");
+    }
+}
+
+/// The same for a tool, which can also write its project.
+#[test]
+fn a_grant_that_is_not_shared_is_not_the_whole_home_of_a_tool() {
+    let Some(e) = Env::new("not-shared-cli") else { return };
+    let [_, tool, _, disk] = links_to_the_home(&e, "var");
+    let config = format!("{}/.config", tool);
+    std::fs::create_dir(&config).unwrap();
+    std::fs::remove_dir_all(e.p("fp-user")).unwrap();
+    symlink(&config, e.p("fp-user")).unwrap();
+    for from in [&disk, &tool] {
+        match tool_in(&e, &disk, json!([format!("{}/l", from)])) {
+            Err(o) => refused(&o, 125, "where this app keeps its data", from),
+            Ok(a) => panic!("{}: {:?}", from, a),
+        }
+    }
+    // in another project the link in `disk` is the user's
+    let a = tool_in(&e, &e.p("other"), json!([format!("{}/l", disk)])).unwrap_or_else(|o| panic!("{}", stderr(&o)));
+    assert_ne!(seen(&a, &config).0, "--tmpfs", "{:?}", a);
+}
+
+/// Nor does such a grant keep the grants inside the home read-write.
+#[test]
+fn a_grant_that_is_not_shared_keeps_no_other_writable() {
+    let Some(e) = Env::new("not-shared-ro") else { return };
+    let [data, tool, _, disk] = links_to_the_home(&e, "var");
+    let share = e.p("home/.local/share");
+    std::fs::remove_dir(format!("{}/flatpak", share)).unwrap();
+    std::fs::create_dir(format!("{}/other", share)).unwrap();
+    std::fs::create_dir(e.p("flatpak")).unwrap();
+    symlink(e.p("flatpak"), format!("{}/flatpak", share)).unwrap();
+    let grants = |dir: &str| json!(["xdg-data", format!("{}/l", dir)]);
+    for (dir, access) in [(&data, "read-only"), (&disk, "read-write")] {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = grants(dir));
+        assert_eq!(e.access(&format!("{}/other", share)), access, "{}", dir);
+    }
+    // a bind lets the app write next to the link too
+    for (mode, access) in [("rw", "read-only"), ("ro", "read-write")] {
+        let bind = json!([{ "src": disk, "dest": "/srv/x", "mode": mode }]);
+        e.profile(|v| {
+            v["permissions"]["context"]["filesystems"] = grants(&disk);
+            v["permissions"]["extraBinds"] = bind.clone();
+        });
+        assert_eq!(e.access(&format!("{}/other", share)), access, "{}", mode);
+        e.cli_profile(|v| {
+            v["permissions"]["context"]["filesystems"] = grants(&disk);
+            v["cli"]["binds"] = bind;
+        });
+        let a = cli_dry(&e, &e.p("other")).unwrap_or_else(|o| panic!("{}", stderr(&o)));
+        let opt = if mode == "rw" { "--ro-bind" } else { "--bind" };
+        assert_eq!(
+            seen(&a, &format!("{}/other", share)),
+            (opt, share.as_str()),
+            "{}: {:?}",
+            mode,
+            a
+        );
+    }
+    for (project, dir, opt) in [
+        (&disk, &tool, "--ro-bind"),
+        (&disk, &disk, "--ro-bind"),
+        (&e.p("other"), &disk, "--bind"),
+    ] {
+        let a = tool_in(&e, project, grants(dir)).unwrap_or_else(|o| panic!("{}", stderr(&o)));
+        assert_eq!(
+            seen(&a, &format!("{}/other", share)),
+            (opt, share.as_str()),
+            "{}: {:?}",
+            dir,
+            a
+        );
+    }
+}
+
+/// `links_to_the_home`, but the links in the app's data and in the documents
+/// lead there through a directory whose name is not UTF-8.
+fn odd_links_to_the_home(e: &Env) -> [String; 4] {
+    use std::os::unix::ffi::OsStringExt;
+    let dirs = links_to_the_home(e, "home/.var");
+    let mut odd = e.p("odd").into_bytes();
+    odd.push(0xff);
+    let odd = PathBuf::from(std::ffi::OsString::from_vec(odd));
+    std::fs::create_dir(&odd).unwrap();
+    for dir in [&dirs[0], &dirs[2]] {
+        let link = format!("{}/l", dir);
+        std::fs::remove_file(&link).unwrap();
+        symlink(odd.join("../home"), &link).unwrap();
+        assert_eq!(std::fs::canonicalize(&link).unwrap(), PathBuf::from(e.home()));
+    }
+    dirs
+}
+
+/// The exports do not follow a link to a name that is not UTF-8. So a grant
+/// through one shares nothing, although the link leads to the home.
+#[test]
+fn a_grant_through_a_name_that_is_not_utf8_is_not_the_whole_home() {
+    let Some(e) = Env::new("not-shared-bytes") else { return };
+    let [data, _, docs, disk] = odd_links_to_the_home(&e);
+    std::fs::remove_dir_all(e.p("fp-user")).unwrap();
+    symlink(&data, e.p("fp-user")).unwrap();
+    let start = |grants: &Value| {
+        launch(&e, &[], &|v| {
+            v["permissions"]["context"]["filesystems"] = grants.clone()
+        })
+    };
+    let file = format!("{}/f", data);
+    let link = |dir: &str| format!("{}/l", dir);
+    for grants in [json!([docs, link(&docs)]), json!([link(&data)])] {
+        let o = start(&grants);
+        refused(&o, 125, "where this app keeps its data", &grants.to_string());
+        assert_eq!(e.access(&file), "hidden", "{}", grants);
+    }
+    // the home itself, and a link that the user made
+    for grants in [json!(["home"]), json!([link(&disk)])] {
+        let o = start(&grants);
+        assert_eq!(o.status.code(), Some(0), "{}: {}", grants, stderr(&o));
+        assert_eq!(e.access(&file), "read-write", "{}", grants);
+    }
+}
+
+/// Nor does such a grant keep the grants inside the home read-write.
+#[test]
+fn a_grant_through_a_name_that_is_not_utf8_keeps_no_other_writable() {
+    let Some(e) = Env::new("not-shared-bytes-ro") else {
+        return;
+    };
+    let [data, _, docs, disk] = odd_links_to_the_home(&e);
+    let share = e.p("home/.local/share");
+    let other = format!("{}/other", share);
+    std::fs::create_dir(&other).unwrap();
+    std::fs::remove_dir(format!("{}/flatpak", share)).unwrap();
+    std::fs::create_dir(e.p("flatpak")).unwrap();
+    symlink(e.p("flatpak"), format!("{}/flatpak", share)).unwrap();
+    let link = |dir: &str| format!("{}/l", dir);
+    for (grants, opt, access) in [
+        (json!(["xdg-data", docs, link(&docs)]), "--ro-bind", "read-only"),
+        (json!(["xdg-data", link(&data)]), "--ro-bind", "read-only"),
+        (json!(["xdg-data", "home"]), "--bind", "read-write"),
+        (json!(["xdg-data", link(&disk)]), "--bind", "read-write"),
+    ] {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = grants.clone());
+        let a = e.args(&[]);
+        assert_eq!(seen(&a, &other), (opt, share.as_str()), "{}: {:?}", grants, a);
+        assert_eq!(e.access(&other), access, "{}", grants);
+    }
+}
+
+/// The app can also write the data of the ID that Flathub renamed it from,
+/// and its own where that is on another disk. A link there is not the user's,
+/// at a launch and for --file-access.
+#[test]
+fn a_grant_through_the_data_of_a_former_id_is_not_the_whole_home() {
+    let Some(e) = Env::new("not-shared-former") else { return };
+    let (share, disk) = (e.p("home/.local/share"), e.p("disk"));
+    let other = format!("{}/other", share);
+    for d in [&other, &e.p("flatpak"), &disk, &e.p("beside")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    symlink(e.p("flatpak"), format!("{}/flatpak", share)).unwrap();
+    for d in [&disk, &e.p("beside")] {
+        symlink(e.home(), format!("{}/l", d)).unwrap();
+    }
+    let (new, old) = (APP, "org.example.Old");
+    let app = |id: &str| e.p(&format!("home/.var/app/{}", id));
+    // (the link to the disk, the app's new directory, the link in the grant,
+    // what the app gets)
+    for (id, exists, dir, access) in [
+        (old, true, "disk", "read-only"),
+        // the launch moves it
+        (old, false, "disk", "read-only"),
+        (new, true, "disk", "read-only"),
+        (old, true, "beside", "read-write"),
+    ] {
+        let what = format!("{} {} {}", id, exists, dir);
+        for id in [new, old] {
+            let _ = std::fs::remove_file(app(id)).or_else(|_| std::fs::remove_dir_all(app(id)));
+        }
+        symlink(&disk, app(id)).unwrap();
+        if id == old && exists {
+            std::fs::create_dir(app(new)).unwrap();
+        }
+        e.profile(|v| {
+            v["match"]["eolRebasedFrom"] = json!(old);
+            v["permissions"]["context"]["filesystems"] = json!(["xdg-data", e.p(&format!("{}/l", dir))]);
+        });
+        assert_eq!(e.access(&other), access, "{}", what);
+        let g = launch_swapped(&e, &[], None, &[], &e.home());
+        assert_eq!(g.out.status.code(), Some(0), "{}: {}", what, stderr(&g.out));
+        assert_eq!(std::fs::read_link(app(new)).is_ok(), id == new || !exists, "{}", what);
+        let opt = match access {
+            "read-only" => "--ro-bind-fd",
+            _ => "--bind-fd",
+        };
+        assert_eq!(seen(&g.args, &other), (opt, share.as_str()), "{}: {:?}", what, g.args);
+        // the next start finds what this one left
+        assert_eq!(e.access(&other), access, "{}", what);
+    }
+}
+
 /// The same with a real bwrap: what the app saves is there at the next start.
 #[test]
 fn what_an_app_with_the_whole_home_saves_is_there_at_the_next_start() {
@@ -2513,6 +2792,24 @@ fn a_link_into_fonts_icons_or_themes_is_hidden() {
         }
     }
     assert_eq!(start().0, plain);
+}
+
+/// A launch creates the override directory if it is missing. A link above it
+/// can lead into the fonts. The directory is hidden there at this start too.
+#[test]
+fn a_directory_that_the_launch_creates_in_the_fonts_is_hidden() {
+    let Some(e) = Env::new("hidden-created") else { return };
+    let above = e.p("home/.local/share/flatnix");
+    let fonts = e.p("home/.local/share/fonts/s");
+    std::fs::remove_dir_all(&above).unwrap();
+    std::fs::create_dir_all(&fonts).unwrap();
+    symlink(&fonts, &above).unwrap();
+    e.profile(|_| {});
+    let g = launch_swapped(&e, &[], None, &[], &e.home());
+    assert_eq!(g.out.status.code(), Some(0), "{}", stderr(&g.out));
+    assert!(PathBuf::from(&fonts).join("overrides").is_dir(), "not created");
+    let place = "/run/host/user-fonts/s/overrides";
+    assert_eq!(seen(&g.args, place), ("--tmpfs", place), "{:?}", g.args);
 }
 
 /// Runtime overrides can grant, but never the runtime directory's
@@ -3806,14 +4103,32 @@ fn cli_binds_through_project_links_are_refused() {
     assert!(o.status.success(), "{}", stderr(&o));
 }
 
+/// `c` starts with a limit of `n` open files. `hard`: it cannot raise it.
+fn limit_files(c: &mut Command, n: libc::rlim_t, hard: bool) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        c.pre_exec(move || {
+            let mut l: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut l);
+            l.rlim_cur = n;
+            if hard {
+                l.rlim_max = n;
+            }
+            match libc::setrlimit(libc::RLIMIT_NOFILE, &l) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    };
+}
+
 /// Each protected path is an open file until bwrap has mounted it. A launch
 /// can need more of them than the soft limit allows. bwrap, and so the app,
 /// still gets the limit that the launch was started with, and numbers below
 /// it for its own files.
 #[test]
 fn many_protected_paths_leave_the_app_its_file_limit() {
-    use std::os::unix::process::CommandExt;
-    const LIMIT: libc::rlim_t = 128;
     let Some(e) = Env::new("file-limit") else { return };
     for i in 0..30 {
         e.put(&format!("home/src/r{}/.git/config", i), "[core]\n");
@@ -3836,18 +4151,7 @@ fn many_protected_paths_leave_the_app_its_file_limit() {
     });
     let mut c = e.cmd(&["--profile", &e.p("profile.json")]);
     c.current_dir(e.p("home/src"));
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        c.pre_exec(|| {
-            let mut l: libc::rlimit = std::mem::zeroed();
-            libc::getrlimit(libc::RLIMIT_NOFILE, &mut l);
-            l.rlim_cur = LIMIT;
-            match libc::setrlimit(libc::RLIMIT_NOFILE, &l) {
-                0 => Ok(()),
-                _ => Err(std::io::Error::last_os_error()),
-            }
-        })
-    };
+    limit_files(&mut c, 128, false);
     let o = c.output().unwrap();
     assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
     let limits = String::from_utf8_lossy(&o.stdout).into_owned();

@@ -28,7 +28,7 @@ feature branch  ->  development  ->  main  ->  tag v<version>
 
 flatnix uses [Semantic Versioning](https://semver.org/):
 `<version>` is `<major>.<minor>.<patch>`, and its tag is `v<version>`.
-flatnix is at version 0.3. The first release was `v0.1.0`.
+flatnix is at version 0.4. The first release was `v0.1.0`.
 
 **The components have the project's version.** The launcher (`flatnix-run`
 and the `flatnix` command), `flatnix-mkprofile`, `flatnix-migrate` and
@@ -107,10 +107,10 @@ Only the newest release line receives fixes, next to `main`:
 
 | Release line | Branch | Receives |
 |---|---|---|
-| 0.3 | `release-0.3.x` | bug fixes, security fixes and database refreshes (section 3) |
+| 0.4 | `release-0.4.x` | bug fixes, security fixes and database refreshes (section 3) |
 
-`release-0.1.x` and `release-0.2.x` stay for reference, so that pinned
-inputs keep resolving, and get no further fixes. The same happens to a line
+`release-0.1.x`, `release-0.2.x` and `release-0.3.x` stay for reference, so
+that pinned inputs keep resolving, and get no further fixes. The same happens to a line
 when the next one is released.
 
 ## 2. Cutting a release

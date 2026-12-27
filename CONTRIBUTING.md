@@ -281,8 +281,10 @@ other job succeeded.
 | `build-aarch64` | every package and every check that is not a VM test (aarch64 runners have no KVM) | `changes` |
 | `ci-result` | requires all of the above | all |
 
-The `build-*` and `checks-*` jobs each run against nixos-unstable (the lock
-file) and nixos-26.11. So do the `vm-tests` jobs, except in a pull request into
+The `build-*` and `checks-*` jobs each run against nixos-unstable and
+nixos-26.11. Unstable is the lock file's nixpkgs. The daily run takes today's
+instead, so that a change in nixpkgs that breaks flatnix shows within a day.
+Both branches are used by the `vm-tests` jobs, except in a pull request into
 `development`, where they run against nixos-unstable only. GitHub runs at most
 20 jobs at a time per account, and the second branch doubles the VM jobs. A
 pull request into `main`, and so every release, runs the VM tests on both. So

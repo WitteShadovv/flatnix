@@ -719,6 +719,10 @@ in
               soft(status == 42, f"exit 42 -> {status}")
               status, _ = rc_of(f"cd {P} && agent signal TERM")
               soft(status == 143, f"signal TERM -> {status}")
+              # what the tool leaves running does not keep the terminal
+              status, out = rc_of(f"cd {P} && timeout 30 agent leave 5 vmcli-left")
+              soft(status == 5 and "left running" in out, f"leave 5 -> {status}: {out!r}")
+              machine.wait_until_succeeds(no_process("-f 'vmcli-lef[t]'"), timeout=15)
               alice(f"cd {P} && rm -f /tmp/vmcli-w.*; setsid -f sh -c 'echo $$ >/tmp/vmcli-w.sh; agent wait vmcli-mark >/tmp/vmcli-w.out 2>&1 </dev/null; echo $? >/tmp/vmcli-w.rc' </dev/null >/dev/null 2>&1")
               machine.wait_until_succeeds("grep -q READY /tmp/vmcli-w.out", timeout=60)
               launcher = sh("pgrep -P $(cat /tmp/vmcli-w.sh)").split()[0]
