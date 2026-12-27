@@ -3742,7 +3742,8 @@ The shim decides like this for each invocation (argv without argv[0]):
    refused (exit 125). `null` (launcher entries for the ID whose sandboxes
    differ, §5.1.2), a profile of another app ID or a cli profile give 125 too.
    Nothing in a writable directory is read, and `$XDG_DATA_DIRS` is not
-   searched.
+   searched. An ID that no index has is looked up among the apps that a launcher
+   fetches (below).
 3. A real Flatpak installation may also have the ID of a flatnix app
    (`$FLATPAK_USER_DIR`/`$XDG_DATA_HOME/flatpak`, `$FLATPAK_SYSTEM_DIR`/
    `/var/lib/flatpak`, `installations.d`). Then the call goes to the real
@@ -3784,10 +3785,11 @@ Standalone Home Manager indexes the packages before the shim inside the
 
 **Apps that a launcher fetches** at their first start (deferred-apps in recipe
 mode) are not in the index, because their wrapper is not part of the
-configuration. flatnix-migrate finds them through a second list with the same
+configuration. flatnix-migrate, the `flatnix` command and the shim
+(`launcher/src/deferred.rs`) find them through a second list with the same
 sections, `/etc/flatnix/deferred-apps.json` (standalone Home Manager has its own).
-It is a separate file because the shim and the `flatnix` command refuse an index
-with unknown fields. Each entry of the list has:
+It is a separate file because the readers of the index refuse unknown fields.
+Each entry of the list has:
 
 * `name`: the name the launcher gives the app (`passthru.deferred.name`)
 * `package`: `name` and `pname` of the app, or `null`
@@ -3797,12 +3799,32 @@ with unknown fields. Each entry of the list has:
 * `recipe`: the store path of `passthru.deferredFlatnixRecipe`
 
 `launch.nix` in the recipe evaluates to the derivation that the launcher builds at
-each start. flatnix-migrate runs `nix-instantiate --eval` on it, which builds and
+each start. The readers run `nix-instantiate --eval` on it, which builds and
 fetches nothing and writes nothing to the store. It reads two things: the output
 path, which holds the file `app-id` once the app has started, and
 `wrapperOutputs`, the outputs of the wrapper with the profile. The user's Nix
 configuration is left out, because it can name a library that Nix loads. All
-paths have to be in the store.
+paths have to be in the store. A list that is broken or outside the store is
+ignored with a warning, and a recipe that Nix refuses hides no other app.
+
+The `flatnix` command and the shim ask Nix only when a list has entries and the
+index does not have the app. `flatnix list` always asks. An installed app of the
+index comes first. The shim answers for an app of the list like this:
+
+| Command | Before the first start | After it |
+|---|---|---|
+| `flatpak run` | goes to the real flatpak, or exits 127 and says to start the app once | starts the app with the profile of its wrapper |
+| `flatpak info` | the same as `run` | answers from that profile |
+| `flatpak list` | leaves the app out | lists it |
+| `flatpak ps`, `flatpak kill` | use the running instances, not the lists | the same |
+
+Before the first start there is nothing to run. A program that reads that an app
+is installed goes on to run it, so the shim says so only while the wrapper is in
+the store. `flatpak run` also never starts the download, because a portal's line
+at login is no request for it. After the first start the wrapper is an ordinary
+one. The autostart entry that the app asked the Background portal for then starts
+it, by the same rules as for an installed app. After an update or a garbage
+collection the wrapper is missing again until the launcher has made it.
 
 **One app ID belongs to one installed package per list**, as in a Flatpak
 installation. The lists are `apps` and each `users.<name>` section of the

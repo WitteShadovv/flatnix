@@ -432,6 +432,11 @@ when the sandbox is there, and `flatnix-migrate` needs them to check the paths.
 Start the app once in its sandbox, close it and try again
 ([configuration.md](configuration.md#choosing-the-app-and-the-paths)).
 
+`flatnix list` shows such an app as `not-started`, and `flatnix info` prints what
+your configuration says about it
+([Inspecting the effective permissions](#inspecting-the-effective-permissions)).
+The `flatpak` shim has the app once its sandbox is there.
+
 ## When an app fails at start
 
 The launcher reports an app that ends within 10 seconds of its start with a
@@ -1256,6 +1261,27 @@ shim's `flatpak info --show-permissions` and `--file-access=<path>` print the
 same answers. They look in the app index (`/etc/flatnix/apps.json`), as the
 shim's `flatpak run` does. `flatnix info` then also looks in
 `$XDG_DATA_DIRS`.
+
+An app of [deferred-apps](https://github.com/WitteShadovv/deferred-apps) in
+recipe mode gets its sandbox at its first start. From then on all of this works
+as for an installed app. Before that, `flatnix list` shows it with the word
+`not-started` instead of `flatnix`:
+
+```console
+$ flatnix list
+name	application	version	branch	installation
+gnome-calculator	org.gnome.Calculator	50.0	stable	flatnix
+vlc	org.videolan.VLC	3.0.21	-	not-started
+```
+
+The app ID is the one that flatnix expects from the configuration. A `-` stands
+for what only the sandbox tells. `flatnix info vlc` prints the same facts with
+exit status 0. The permissions, the ref, the location and the runtime are known
+after the first start. Before it the options that ask for them exit with 1. An
+update or a garbage collection can remove the sandbox until the next start. The
+word `unknown` means that Nix could not look the app up, and a warning says why.
+A script that wants only the apps with a sandbox takes the rows with `flatnix` in
+the `installation` column. Nothing is built or downloaded for these answers.
 
 An app that is installed only through desktop entries that start it, such as
 Home Manager's `xdg.desktopEntries`, has a profile per entry,
