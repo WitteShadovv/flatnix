@@ -59,7 +59,7 @@ there is nothing to configure and no sandbox that can break an app.
 | NixOS `programs.*` modules | packages they add to `environment.systemPackages` are wrapped | use the wrapped package yourself | use the wrapped package yourself | none | `wrappedBinaries` | `services.flatpak` |
 | CLI and TUI tools | opt-in, `security.flatnix.cli.<name>` | yes | yes (devshell preset) | yes | yes | Flatpak apps only |
 | Licence | GPL-3.0-or-later | EUPL-1.2 | GPL-3.0 | GPL-3.0 | GPL-2.0 | LGPL-2.1-or-later (nix-flatpak: Apache-2.0) |
-| Maturity | 0.3, first release December 2026 ([status](../README.md#status-and-limits)) | since 2022 | since 2024, versioned releases | since 2025 | first release 2014 | years of use on many distributions, outside security research |
+| Maturity | 0.4, first release December 2026 ([status](../README.md#status-and-limits)) | since 2022 | since 2024, versioned releases | since 2025 | first release 2014 | years of use on many distributions, outside security research |
 
 [The rows in detail](#the-rows-in-detail) has the sources.
 

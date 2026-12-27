@@ -1430,7 +1430,7 @@ from a fetched copy of the repository:
 let
   flatnix = fetchTarball {
     # use the latest release
-    url = "https://github.com/WitteShadovv/flatnix/archive/v0.3.5.tar.gz";
+    url = "https://github.com/WitteShadovv/flatnix/archive/v0.4.0.tar.gz";
     # sha256 = "...";  # pin it: Nix prints the hash on the first build
   };
 in

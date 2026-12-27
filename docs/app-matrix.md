@@ -484,7 +484,9 @@ A plan made with `--strictness narrowed` also has
 - `cause` with `fail`, from the control run. `flatnix` means the app passes
   the same steps without flatnix. `environment` means it fails too.
   `unknown` means that no control run was possible, or that the control runs
-  of the two attempts disagree.
+  of the two attempts disagree. A FAIL `build` has no control run. There
+  `environment` means that nixpkgs cannot build the package itself, and
+  `flatnix` that the wrapper does not build.
 - `warnings[].kind`: `stderr`, `dbus-denials`, `coredump`, `oom`,
   `wider-than-flathub`, `broad-grant`, `outside-sandbox`,
   `sandbox-unverified`, `flaky`, `unclean-teardown`, `old-app-id`,
@@ -890,6 +892,7 @@ The report job fails when:
 - there is any regression (8.2), with `fail-on: regression`
 - more than 10 % of the tested apps ended in ERROR, which is an
   infrastructure problem
+- more than 10 % of the tested apps do not build in nixpkgs
 
 App FAILs alone do not fail the run, because the pass rate starts below
 100 %.
@@ -1053,8 +1056,8 @@ The comparison is per app ID:
     flatnix stopped sandboxing it
 - Not a regression:
   - An ERROR or a pass on retry (WARN `flaky`).
-  - A FAIL whose control run without flatnix failed too (`cause`
-    `environment`). It is listed under "New failures that happen without
+  - A FAIL whose control run without flatnix failed too, or a package that
+    nixpkgs cannot build (`cause` `environment`). It is listed under "New failures that happen without
     flatnix too" and does not fail the run. Otherwise one app that breaks on
     its own would turn the weekly run red and freeze its baseline.
   - A FAIL of an app that `expected.json` marks `flaky` (5.5), unless it is
@@ -1085,8 +1088,8 @@ does not show it.
   - a `security` FAIL that the entry does not expect, whatever the entry's
     verdict (PASS, WARN, a FAIL of another step, or a SKIP)
 
-  If the control run without flatnix failed too (`cause` `environment`), a FAIL
-  other than `security` is listed as worse "without flatnix too". It does not
+  If the control run without flatnix failed too or nixpkgs cannot build the
+  package (`cause` `environment`), a FAIL other than `security` is listed as worse "without flatnix too". It does not
   fail the run, as in 8.2. A sandbox violation always fails it.
 - Known flaky: what would be worse, for an entry marked `flaky` (5.5),
   other than a `security` FAIL or SKIP `not-sandboxed`. It is listed with

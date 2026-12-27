@@ -278,12 +278,18 @@ pub fn variant_type_is_definite(t: &str) -> bool {
     unsafe { g_variant_type_string_is_valid(c.as_ptr()) != 0 && g_variant_type_is_definite(c.as_ptr()) != 0 }
 }
 
-/// A value of the definite type `t` from untrusted `data`: whether it is
-/// in normal form (`g_variant_is_normal_form`), whether `data` is also
-/// what GLib's serialiser writes for the value (`rebuild`: GLib calls a
-/// few other byte strings normal too, such as an empty tuple whose
+/// A value of the definite type `t` from untrusted `data`: `None` if it is
+/// not in normal form (`g_variant_is_normal_form`), else whether `data` is
+/// also what GLib's serialiser writes for the value (`rebuild`: GLib calls
+/// a few other byte strings normal too, such as an empty tuple whose
 /// framing offset is missing), and `g_variant_print(v, TRUE)`.
-pub fn variant_normal_print(t: &str, data: &[u8]) -> (bool, bool, String) {
+///
+/// The children of a value that is not in normal form are never read. Its
+/// type may be 129 levels deep, the type scanner's limit, and GLib fails an
+/// assertion on the child of such a value (`g_variant_get_child_value`,
+/// GLib 2.90). It trusts a value once it has found it normal and leaves
+/// that check out.
+pub fn variant_normal_print(t: &str, data: &[u8]) -> Option<(bool, String)> {
     let c = CString::new(t).expect("no NUL");
     // GLib wants the data aligned for the type (8 bytes at most)
     let mut aligned = vec![0u64; data.len().div_ceil(8)];
@@ -300,7 +306,10 @@ pub fn variant_normal_print(t: &str, data: &[u8]) -> (bool, bool, String) {
             ptr::null(),
             ptr::null_mut(),
         ));
-        let normal = g_variant_is_normal_form(v) != 0;
+        if g_variant_is_normal_form(v) == 0 {
+            g_variant_unref(v);
+            return None;
+        }
         let n = rebuild(v);
         let size = g_variant_get_size(n);
         let p = g_variant_get_data(n) as *const u8;
@@ -308,7 +317,7 @@ pub fn variant_normal_print(t: &str, data: &[u8]) -> (bool, bool, String) {
         g_variant_unref(n);
         let printed = take(g_variant_print(v, 1)).unwrap_or_default();
         g_variant_unref(v);
-        (normal, canonical, printed)
+        Some((canonical, printed))
     }
 }
 
@@ -316,7 +325,7 @@ pub fn variant_normal_print(t: &str, data: &[u8]) -> (bool, bool, String) {
 /// afresh (`g_variant_get_normal_form` returns a value GLib calls normal
 /// as it is). Returns a full reference.
 ///
-/// SAFETY: `v` is a valid GVariant.
+/// SAFETY: `v` is a valid GVariant that GLib has found in normal form.
 unsafe fn rebuild(v: *mut c_void) -> *mut c_void {
     // containers only: GLib aborts on the children of a basic value
     let kids = |v: *mut c_void| -> Vec<*mut c_void> {
