@@ -691,6 +691,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             notify: s.notify_fd.map(|fd| (fd, instance_id.clone())),
             cleanup: Vec::new(),
             spare_outer: true,
+            stop_leftovers: false,
             landlock,
             network: None,
             nix_proxy: None,

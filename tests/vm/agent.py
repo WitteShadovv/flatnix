@@ -24,6 +24,8 @@ ops JSON      run the operations of the JSON list and print one line
                 ["term"]                  curses.setupterm($TERM): "OK" or "ERR:<msg>"
 exit N        exit with status N
 signal SIG    kill itself with SIG
+leave N MARK  start a process in a session of its own that ignores SIGTERM, and
+              exit with status N
 wait MARK     print READY, sleep; SIGTERM/SIGHUP/SIGINT print "GOT <SIG>"
               and exit 100+N
 tty           report the terminal (JSON after "TTY "), try TIOCSTI, then
@@ -219,12 +221,18 @@ def main() -> None:
         signal.signal(sig, signal.SIG_DFL)
         os.kill(os.getpid(), sig)
         time.sleep(5)
+    elif cmd == "leave":
+        if os.fork() == 0:
+            os.setsid()
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            time.sleep(300)
+        sys.exit(int(sys.argv[2]))
     elif cmd == "wait":
         wait()
     elif cmd == "tty":
         tty()
     else:
-        sys.exit("usage: agent ops JSON | exit N | signal SIG | wait MARK | tty")
+        sys.exit("usage: agent ops JSON | exit N | signal SIG | leave N MARK | wait MARK | tty")
 
 
 if __name__ == "__main__":
