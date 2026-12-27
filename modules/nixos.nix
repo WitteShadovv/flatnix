@@ -96,7 +96,11 @@ let
   # (docs/security-tradeoffs.md 3.1, 3.5)
   dlApps = shimWiring.dynamicLauncherApps cfg.apps;
   # flatnix-migrate and the `flatnix` command (below)
-  migratePackage = appIndex.migrate [ "/etc/flatnix/apps.json" ];
+  migratePackage = appIndex.migrate {
+    indexes = [ "/etc/flatnix/apps.json" ];
+    deferred = [ "/etc/flatnix/deferred-apps.json" ];
+    inherit (glue) nixInstantiate;
+  };
   commandPackage = appIndex.command {
     launcher = cfg.package;
     indexes = [ "/etc/flatnix/apps.json" ];
@@ -371,15 +375,26 @@ let
   # The `flatpak` shim and flatnix-migrate read it. Built from the hooked
   # (wrapped) lists; nothing on the apply path reads it.
   appIndex = import ./app-index.nix { inherit lib pkgs; };
+  packagesOfUsers = lib.zipAttrsWith (_: lib.concatLists) (
+    lib.mapAttrsToList (n: u: {
+      ${u.name} = u.packages ++ (hmUsers.${n}.home.packages or [ ]);
+    }) config.users.users
+  );
   appIndexFile = appIndex.index {
     apps = config.environment.systemPackages;
     label = "environment.systemPackages";
-    users = lib.zipAttrsWith (_: lib.concatLists) (
-      lib.mapAttrsToList (n: u: {
-        ${u.name} = u.packages ++ (hmUsers.${n}.home.packages or [ ]);
-      }) config.users.users
-    );
+    users = packagesOfUsers;
   };
+  # The apps in the same lists that a launcher fetches at their first start,
+  # for flatnix-migrate (/etc/flatnix/deferred-apps.json)
+  deferredAppsFile =
+    let
+      of = glue.deferredApps ([ glue.wrap ] ++ hmWrapFns);
+    in
+    appIndex.deferred {
+      apps = of config.environment.systemPackages;
+      users = lib.mapAttrs (_: of) packagesOfUsers;
+    };
   # Explicit app ID clashes per user (users.users.<n>.packages with Home
   # Manager's home.packages, one list as in the app index). Only those with
   # a package of users.users.<n>.packages: the Home Manager module asserts
@@ -772,6 +787,7 @@ in
         etc = {
           "flatnix/wrap.nix" = lib.mkIf imperativeRunOn { source = glue.imperativeRunFile; };
           "flatnix/apps.json".source = appIndexFile;
+          "flatnix/deferred-apps.json".source = deferredAppsFile;
           "flatnix/report.txt".source = "${config.system.build.flatnixReport}/report.txt";
           "flatnix/report.json".source = "${config.system.build.flatnixReport}/report.json";
         };

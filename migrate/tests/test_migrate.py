@@ -188,6 +188,298 @@ class Resolve(Env):
         self.assertIn("shared-tool viewer viewer-1.0", out)
 
 
+# A stand-in for nix-instantiate: a recipe's "launch.nix" is JSON here, the
+# answer for it. Every call is noted, with its environment.
+FAKE_NIX = """#!{python} -IB
+import json, os, re, sys
+with open({log!r}, "a") as f:
+    f.write(json.dumps([sys.argv[1:], dict(os.environ)]) + "\\n")
+answers = []
+for recipe in re.findall('"([^" ]+)"', sys.argv[-1].partition("[ ")[2]):
+    try:
+        with open(recipe + "/launch.nix") as f:
+            answers.append(json.load(f))
+    except OSError:
+        sys.exit("error:\\n  at x\\n\\n  error: path '" + recipe + "/launch.nix' does not exist")
+print(json.dumps(answers))
+"""
+
+
+class DeferredApps(Env):
+    """Apps that a launcher fetches and sandboxes at their first start: the
+    list of the modules, a recipe in the store and what Nix says about it."""
+
+    def setUp(self):
+        super().setUp()
+        self.n = 0
+        self.log = os.path.join(self.tmp.name, "nix.log")
+        self.nix = os.path.join(self.tmp.name, "nix-instantiate")
+        with open(self.nix, "w") as f:
+            f.write(FAKE_NIX.format(python=sys.executable, log=self.log))
+        os.chmod(self.nix, 0o755)
+        self.mk(".config/reader/settings")
+
+    def store_path(self, name):
+        self.n += 1
+        return os.path.join(self.store, f"{self.n:032d}-{name}")
+
+    def deferred(self, pname, program=None, app_id=None, started=None, **more):
+        """An entry of the list. `started`: the profile of the wrapper that
+        its first start made."""
+        recipe, launch, out, doc = (
+            self.store_path(f"{pname}{x}") for x in ("-recipe", "-launch", "", "-doc")
+        )
+        os.mkdir(recipe)
+        with open(f"{recipe}/launch.nix", "w") as f:
+            json.dump({"launch": launch, "wrapper": [doc, out]}, f)
+        if started is not None:
+            os.makedirs(f"{out}/share/flatnix")
+            os.mkdir(launch)
+            with open(f"{launch}/app-id", "w") as f:
+                f.write(started["appId"])
+            with open(f"{out}/share/flatnix/{started['appId']}.profile.json", "w") as f:
+                json.dump(started, f)
+        return {
+            "name": pname,
+            "package": {"name": f"{pname}-2.0", "pname": pname},
+            "program": program,
+            "appId": app_id,
+            "recipe": recipe,
+            **more,
+        }
+
+    def write_deferred(self, apps, users=None, path=None):
+        path = path or os.path.join(self.store, "deferred-apps.json")
+        with open(path, "w") as f:
+            json.dump({"schemaVersion": 1, "apps": apps, "users": users or {}}, f)
+        self.config.update(deferred=[path], nixInstantiate=self.nix)
+        with open(self.config_file, "w") as f:
+            json.dump(self.config, f)
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(line) for line in f]
+
+    def reader(self, **more):
+        return profile("org.example.Reader", "reader", ["reader", "reader-tool"], **more)
+
+    def test_started_app_by_every_name(self):
+        self.write_deferred(
+            [self.deferred("reader", "reader", started=self.reader(), name="my-reader")]
+        )
+        for name in ("org.example.Reader", "reader", "reader-2.0", "reader-tool", "my-reader"):
+            with self.subTest(name):
+                rc, _out, err = self.run_main("--yes", "--force", name, self.h(".config/reader"))
+                self.assertEqual((rc, err), (0, ""))
+                self.assertEqual(
+                    self.read(".var/app/org.example.Reader/config/reader/settings"), "x"
+                )
+
+    def test_started_app_has_the_checks_of_its_profile(self):
+        self.mk(".reader/x")
+        self.mk(".kept/x")
+        started = self.reader(filesystems=["xdg-config/reader"], persistent=[".kept"])
+        self.write_deferred([self.deferred("reader", started=started)])
+        for name in ("org.example.Reader", "reader"):
+            rc, _, err = self.run_main("-n", name, self.h(".config/reader"))
+            self.assertEqual(rc, 1)
+            self.assertIn("is granted xdg-config/reader", err)
+            rc, _, err = self.run_main("-n", name, self.h(".reader"))
+            self.assertEqual(rc, 1)
+            self.assertIn("does not see ~/.reader", err)
+            rc, out, _ = self.run_main("-n", name, self.h(".kept"))
+            self.assertEqual(rc, 0)
+            self.assertIn("-> ~/.var/app/org.example.Reader/.kept", out)
+
+    def test_not_started_yet(self):
+        """Every name that evaluation knows, also with a directory of that ID."""
+        self.write_deferred([self.deferred("reader", "read", "org.example.Reader")])
+        os.makedirs(self.app_dir("org.example.Reader"))
+        for name in ("org.example.Reader", "reader", "reader-2.0", "read"):
+            with self.subTest(name):
+                rc, out, err = self.run_main("--yes", name, self.h(".config/reader"))
+                self.assertEqual((rc, out), (1, ""))
+                self.assertIn("reader has no flatnix sandbox on this machine yet", err)
+                self.assertIn("Start the app once, close it and run this command again", err)
+                self.assertNotIn("installed", err)
+        self.assertEqual(os.listdir(self.app_dir("org.example.Reader")), [])
+
+    def test_unknown_name_next_to_apps_that_have_not_started(self):
+        self.write_deferred([self.deferred("reader"), self.deferred("player")])
+        rc, _, err = self.run_main("-n", "org.example.Reader", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("not all their names are known: player, reader.", err)
+        self.assertIn("start it once", err)
+        self.assertNotIn("no installed", err)
+        # without its profile, as for every app ID that no index has
+        os.makedirs(self.app_dir("org.example.Reader"))
+        rc, _out, err = self.run_main("-n", "org.example.Reader", self.h(".config/reader"))
+        self.assertEqual(rc, 0)
+        self.assertIn("without its profile", err)
+        self.assertIn("start it once first to have its profile: player, reader", err)
+
+    def test_nothing_unstarted_keeps_the_old_message(self):
+        self.write_deferred([self.deferred("reader", started=self.reader())])
+        rc, _, err = self.run_main("-n", "nothing", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("no installed flatnix app is called nothing", err)
+
+    def test_list(self):
+        self.write_deferred(
+            [
+                self.deferred("reader", started=self.reader()),
+                self.deferred("player", "play", "org.example.Player"),
+                self.deferred("painter"),
+            ]
+        )
+        rc, out, err = self.run_main("--list")
+        self.assertEqual((rc, err), (0, ""))
+        lines = [" ".join(x.split()) for x in out.splitlines()]
+        self.assertIn("org.example.Editor editor editor-1.0", lines)
+        self.assertIn("org.example.Reader reader reader-1.0 reader-2.0 reader-tool", lines)
+        self.assertEqual(
+            lines[-2:],
+            [
+                "org.example.Player play player player-2.0 (not started yet)",
+                "- painter painter-2.0 (not started yet)",
+            ],
+        )
+
+    def test_list_with_deferred_apps_only(self):
+        self.write_index({})
+        self.write_deferred([self.deferred("painter")])
+        rc, out, _ = self.run_main("--list")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.split(), "- painter painter-2.0 (not started yet)".split())
+
+    def test_nix_only_evaluates_and_only_when_needed(self):
+        self.write_deferred([self.deferred("reader"), self.deferred("player")])
+        # an installed app by its ID needs no answer
+        self.assertEqual(self.run_main("-n", "org.example.Editor", self.mk("x"))[0], 1)
+        self.assertEqual(self.calls(), [])
+        more = {
+            "NIX_CONFIG": "plugin-files = /x",
+            "NIX_PATH": "/x",
+            "NIX_USER_CONF_FILES": "/x",
+        }
+        with mock.patch.dict(os.environ, more):
+            self.run_main("--list")
+        ((args, env),) = self.calls()  # one call for all
+        self.assertEqual(args[:3], ["--eval", "--strict", "--json"])
+        for option in ("substitute", "allow-import-from-derivation"):
+            i = args.index(option)
+            self.assertEqual((args[i - 1], args[i + 1]), ("--option", "false"))
+        self.assertNotIn("--read-write-mode", args)
+        self.assertNotIn("NIX_CONFIG", env)
+        self.assertNotIn("NIX_PATH", env)
+        self.assertEqual(env["NIX_USER_CONF_FILES"], "/dev/null")
+
+    def test_a_recipe_nix_cannot_evaluate_hides_no_other(self):
+        broken = self.deferred("broken")
+        os.unlink(broken["recipe"] + "/launch.nix")
+        self.write_deferred([broken, self.deferred("reader", started=self.reader())])
+        rc, out, err = self.run_main("--list")
+        self.assertEqual(rc, 0)
+        self.assertIn("org.example.Reader", out)
+        self.assertRegex(out, r"broken broken-2.0 \(not found\)")
+        self.assertIn("the flatnix sandbox of broken cannot be found: error: path", err)
+        # it is not told to start the app: that would not help
+        rc, _, err = self.run_main("-n", "broken", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot be found", err)
+        self.assertNotIn("Start the app", err)
+
+    def test_without_nix(self):
+        self.write_deferred([self.deferred("reader", started=self.reader())])
+        self.config["nixInstantiate"] = os.path.join(self.tmp.name, "missing")
+        with open(self.config_file, "w") as f:
+            json.dump(self.config, f)
+        rc, _, err = self.run_main("-n", "reader", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("No such file or directory", err)
+        # installed apps do not need it
+        self.mk(".config/editor/x")
+        self.assertEqual(self.run_main("-n", "editor", self.h(".config/editor"))[0], 0)
+
+    def test_answers_and_files_outside_the_store_do_not_count(self):
+        planted = os.path.join(self.home, "planted")
+        os.makedirs(planted)
+        entry = self.deferred("reader", started=self.reader())
+        with open(entry["recipe"] + "/launch.nix") as f:
+            real = json.load(f)
+        for answer in (
+            {**real, "launch": planted},
+            {**real, "wrapper": [planted]},
+            {**real, "wrapper": "x"},
+            {"launch": real["launch"]},
+        ):
+            with self.subTest(answer), open(entry["recipe"] + "/launch.nix", "w") as f:
+                json.dump(answer, f)
+                f.flush()
+                self.write_deferred([entry])
+                rc, _, err = self.run_main("-n", "reader", self.h(".config/reader"))
+                self.assertEqual(rc, 1)
+                self.assertIn("cannot be found", err)
+        # a recipe, and the list itself
+        os.unlink(self.log)
+        self.write_deferred([{**entry, "recipe": f'{planted}" ]; x = [ "'}])
+        self.assertNotIn("reader", self.run_main("--list")[1])
+        self.write_deferred([entry], path=os.path.join(planted, "deferred-apps.json"))
+        rc, out, err = self.run_main("--list")
+        self.assertNotIn("reader", out)
+        self.assertIn("is not a file in", err)
+        self.assertEqual(self.calls(), [])
+
+    def test_profile_of_another_app_is_refused(self):
+        entry = self.deferred("reader", started=self.reader())
+        with open(entry["recipe"] + "/launch.nix") as f:
+            launch = json.load(f)["launch"]
+        with open(f"{launch}/app-id", "w") as f:
+            f.write("org.example.Liar")
+        self.write_deferred([entry])
+        rc, _, err = self.run_main("-n", "reader", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("no profile of org.example.Liar", err)
+
+    def test_names_of_several_apps(self):
+        # an installed app with a program of that name, and one not started
+        self.write_deferred([self.deferred("shared-tool"), self.deferred("viewer")])
+        rc, _, err = self.run_main("-n", "shared-tool", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("shared-tool (not started yet)", err)
+        # the launcher of an app that is also installed
+        rc, _, err = self.run_main("-n", "viewer", self.h(".config/reader"))
+        self.assertEqual((rc, err), (0, ""))
+        # two that have not started
+        self.write_deferred([self.deferred("a", "same"), self.deferred("b", "same")])
+        rc, _, err = self.run_main("-n", "same", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("same names more than one app: a, b. Give the package name", err)
+
+    def test_sections(self):
+        """The user's apps before the system's, nobody else's, one app ID per
+        list, and an installed app before a deferred one."""
+        mine = self.reader(persistent=[".mine"])
+        self.write_deferred(
+            [
+                self.deferred("reader", started=self.reader()),
+                self.deferred("editor", started=profile("org.example.Editor", "other-editor")),
+                self.deferred("twin", started=profile("org.example.Twin", "twin")),
+                self.deferred("twin", started=profile("org.example.Twin", "twin")),
+            ],
+            {USER: [self.deferred("reader", started=mine)], "nobody-else": [self.deferred("x")]},
+        )
+        app = M.resolve_app("org.example.Reader", self.config, self.home)
+        self.assertEqual(app.persistent(), [".mine"])
+        app = M.resolve_app("org.example.Editor", self.config, self.home)
+        self.assertEqual(app.profile["match"]["package"]["pname"], "editor")
+        with self.assertRaisesRegex(M.MigrateError, "more than one package"):
+            M.resolve_app("org.example.Twin", self.config, self.home)
+        self.assertNotIn("x-2.0", self.run_main("--list")[1])
+
+
 class Mapping(Env):
     def dest(self, path, app="editor", to=None):
         a = M.resolve_app(app, self.config, self.home)

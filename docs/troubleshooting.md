@@ -412,8 +412,25 @@ is installed that fetches the app later and does not use the entry:
 Turn on recipe mode for the app or install the app itself. If you want to run
 it without flatnix, remove the entry.
 
+An app that is given to deferred-apps by name (`apps`, `cliApps`, or `extraApps`
+without `package`) can't use recipe mode, and its package name may be another
+one. The warning then asks for the app as a package. Move it to `packages` or
+`cliPackages`, or set `extraApps.<name>.package`, and use its package name in
+the entry.
+
 flatnix recognises such a launcher by its `passthru.deferred` attribute and
 not by its name.
+
+### `flatnix-migrate` asks to start the app first
+
+```text
+flatnix-migrate: vlc has no flatnix sandbox on this machine yet. Its launcher makes it when the app starts, also after an update or a garbage collection. Start the app once, close it and run this command again
+```
+
+The app comes from deferred-apps in recipe mode. Its permissions are known only
+when the sandbox is there, and `flatnix-migrate` needs them to check the paths.
+Start the app once in its sandbox, close it and try again
+([configuration.md](configuration.md#choosing-the-app-and-the-paths)).
 
 ## When an app fails at start
 

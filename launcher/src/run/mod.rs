@@ -17,6 +17,7 @@ pub mod bwrap;
 pub mod cli;
 pub mod env;
 pub mod ephemeral;
+pub mod etcfiles;
 pub mod exports;
 pub mod fallback_x11;
 pub mod fhs;
@@ -28,6 +29,7 @@ pub mod landlock;
 pub mod linktrust;
 pub mod messages;
 pub mod monitor;
+pub mod mountpoints;
 pub mod netns;
 pub mod nixdaemon;
 pub mod notice;
@@ -1656,6 +1658,49 @@ fn open_mounts(dir: Option<&OwnedFd>, mounts: &[cli::Mount], what: &str) -> Resu
             _ => Ok(FdSource::Dry),
         })
         .collect()
+}
+
+/// [+] A cli `binds` entry below `/etc` (etcfiles.rs): its mounts, and the
+/// store paths to bind for it. `src` is the source `shown` of the profile,
+/// with `~/` expanded.
+fn add_etc_bind(
+    bw: &mut Bwrap,
+    shown: &str,
+    src: &str,
+    dest: &str,
+    trust: &storelinks::Trust,
+    store: &storelinks::Store,
+) -> Result<BTreeSet<String>> {
+    let found =
+        etcfiles::collect(src, dest, trust).map_err(|e| Error::usage(format!("binds: source {}: {}", shown, e)))?;
+    for op in &found.ops {
+        // no -try: a file that went away since is a rule that is missing
+        match op {
+            storelinks::Op::Bind(real, d) => bw.add(&["--ro-bind", real, d]),
+            op => bw.add(&op.args()),
+        }
+    }
+    for (p, why) in &found.left {
+        // the user reads it on the host, so the tool may expect it
+        if *why == etcfiles::Left::Private && util::may_read(p) {
+            crate::warn(&format!(
+                "binds: {} is left out of {} in the sandbox: not every user can read it",
+                p, dest
+            ));
+        } else {
+            crate::debug(&format!("binds: {} is left out of {} ({:?})", p, dest, why));
+        }
+    }
+    let (paths, refused) = storelinks::closures(&found.roots, trust, store);
+    if !refused.is_empty() {
+        crate::warn(&format!(
+            "binds: {} is bound without the store paths it names, because they hold a host profile or \
+             the system: {}",
+            shown,
+            refused.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(paths)
 }
 
 /// [+] Mounts `mounts` from their opened sources `fds`, one for each.
@@ -3580,10 +3625,8 @@ fn prepare_full(
         closure: &closure_of,
         deny: &deny,
     };
-    let mut ro_bind = |bw: &mut Bwrap, opt: &str, src: &str, source: Source, dest: &str| {
-        let plan = storelinks::plan(src, dest, &storelinks::Trust::system(), &store);
-        let new: Vec<String> = plan
-            .store_paths
+    let mut add_paths = |bw: &mut Bwrap, paths: BTreeSet<String>| {
+        let new: Vec<String> = paths
             .into_iter()
             .filter(|p| !whole_store && !all_store.contains(p))
             .collect();
@@ -3591,6 +3634,9 @@ fn prepare_full(
         for p in &new {
             add_store_bind(bw, p, &all_store);
         }
+    };
+    let ro_bind = |bw: &mut Bwrap, opt: &str, src: &str, source: Source, dest: &str| -> BTreeSet<String> {
+        let plan = storelinks::plan(src, dest, &storelinks::Trust::system(), &store);
         match plan.ops {
             Some(ops) => {
                 crate::debug(&format!("bind {}: re-created with its links into the store", src));
@@ -3600,6 +3646,7 @@ fn prepare_full(
             }
             None => source.bind(bw, opt, dest),
         }
+        plan.store_paths
     };
     for b in &profile.permissions.extra_binds {
         let src = expand_bind_path(&b.src, &h, false);
@@ -3646,7 +3693,8 @@ fn prepare_full(
         };
         let real = source.path.clone();
         if b.mode == "ro" {
-            ro_bind(&mut bw, opt, &src, source, &dest);
+            let paths = ro_bind(&mut bw, opt, &src, source, &dest);
+            add_paths(&mut bw, paths);
         } else {
             source.bind(&mut bw, opt, &dest);
         }
@@ -3823,8 +3871,17 @@ fn prepare_full(
                         )))
                     }
                 };
+                if etcfiles::is_below(dest) {
+                    // file by file from where the links lead, as the Nix
+                    // configuration below (etcfiles.rs)
+                    let src = expand_bind_path(&b.src, &h, false);
+                    let paths = add_etc_bind(&mut bw, &b.src, &src, dest, &storelinks::Trust::system(), &store)?;
+                    add_paths(&mut bw, paths);
+                    continue;
+                }
                 if ro {
-                    ro_bind(&mut bw, opt, src, source, dest);
+                    let paths = ro_bind(&mut bw, opt, src, source, dest);
+                    add_paths(&mut bw, paths);
                 } else {
                     source.bind(&mut bw, opt, dest);
                 }
@@ -3881,7 +3938,7 @@ fn prepare_full(
                             return Ok(None);
                         }
                         util::mkdir_p(dir, 0o700).map_err(|e| format!("{}: {}", dir, e))?;
-                        let (conf, _) = cli::nix_config_files("/etc/nix");
+                        let conf = etcfiles::nix_config("/etc/nix", "/").files();
                         let argv = nixdaemon::proxy_argv(&bwrap_path, nix, dir, &conf);
                         crate::debug(&format!(
                             "allowNixDaemon: starting the untrusted daemon proxy: {}",
@@ -3906,15 +3963,40 @@ fn prepare_full(
             // the host's Nix configuration, file by file at its resolved
             // target: on NixOS /etc/nix/* are links into /etc/static, which
             // the sandbox does not have (docs/cli-sandbox.md 5.9)
-            let (files, skipped) = cli::nix_config_files("/etc/nix");
+            let conf = etcfiles::nix_config("/etc/nix", "/");
+            let files = conf.files();
             for (real, dest) in &files {
                 bw.add(&["--ro-bind", real, dest]);
             }
-            if !skipped.is_empty() {
+            for w in etcfiles::nix_config_warnings(&conf, "/", &util::may_read) {
+                crate::warn(&format!("allowNixDaemon: {}", w));
+            }
+            if !conf.left.is_empty() {
+                let left: Vec<&str> = conf.left.iter().map(|(p, _)| p.as_str()).collect();
                 crate::debug(&format!(
                     "allowNixDaemon: not bound (not a file every user can read): {}",
-                    skipped.join(" ")
+                    left.join(" ")
                 ));
+            }
+            // the search path of nix-shell and <nixpkgs>, unless the user
+            // set or unset it (env, envPassthrough)
+            if !bw.env.contains_key("NIX_PATH") && !ctx.env.contains_key("NIX_PATH") {
+                let host = match std::env::var("NIX_PATH") {
+                    Ok(v) => Some(v),
+                    Err(std::env::VarError::NotPresent) => None,
+                    // nothing of it is kept
+                    Err(std::env::VarError::NotUnicode(_)) => Some(":".into()),
+                };
+                let (value, dropped) = cli::nix_path(host.as_deref(), cli::nix_conf_sets_path(&files), &util::realpath);
+                if let Some(v) = value {
+                    bw.set_env("NIX_PATH", &v);
+                }
+                if !dropped.is_empty() {
+                    crate::debug(&format!(
+                        "allowNixDaemon: left out of NIX_PATH (not in the store or the flake registry): {}",
+                        cli::nix_path_names(&dropped)
+                    ));
+                }
             }
         }
         if !whole_store {
@@ -4090,6 +4172,21 @@ fn prepare_full(
         first_start,
         wayland_context_failure,
     };
+    // [+] the mount points on the host, once this instance is visible to
+    // the app's other launches (mountpoints.rs)
+    let state = state_home(&h);
+    let others_run = || {
+        instance::running_app_instances(&base, &app_id)
+            .iter()
+            .any(|(id, _)| *id != instance_id)
+    };
+    let own = mountpoints::Own {
+        dir: &app_id_dir,
+        state_home: &state,
+        app_id: &app_id,
+        others_run: &others_run,
+    };
+    mountpoints::prepare(&bw.mount_args(), (!ephemeral).then_some(&own), &h.real_rt);
     let fin = bw.finish(&bwrap_path, files)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());

@@ -1006,7 +1006,16 @@ inside the project cannot change the shared configuration but commits. In a
 project without the default paths nothing is left on the host after a launch
 (and the tool can create `.envrc`). A link planted at a default path
 (`.direnv -> /tmp`) exits 125 with a message that says it may have been
-planted and does not suggest dropping the entry.
+planted and how to drop the entry.
+
+In a project with `.claude/settings.json`, `.claude/hooks/check.sh`, `.codex`
+and `.mcp.json` these are `EROFS`, a temporary file renamed over them is
+`EBUSY`, and they are unchanged on the host. A new skill in an existing
+`.claude/skills` is `EROFS` too. Other files in `.claude` stay writable. At
+exit a new `.claude/settings.local.json` and a new `.claude/skills` are
+reported, a new `.github` with only a workflow is not. A linked
+`.claude/skills` exits 125 with a message that names the link and the entry
+to drop.
 
 Started in a directory of checkouts (`~/ws` with `~/ws/repo1/.git`, no
 `.git` of its own) the protected files of `repo1` are `EROFS` too, the rest
@@ -1070,13 +1079,18 @@ The grants:
 With `allowNixDaemon`, `/etc/nix/nix.conf` (a link into `/etc/static` on the
 host) is the host's file and not a link, `nix config show` reports the
 host's experimental features and substituters, and a mode-0600
-`/etc/nix/netrc` and `/etc/static` are invisible.
+`/etc/nix/netrc` and `/etc/static` are invisible. A `NIX_PATH` entry that is a
+link in the home directory arrives as the store path it leads to, one for a
+private file does not arrive.
 
 A read-write bind with `readOnly = [ "hooks" "settings.json" "plugins" ]`: a
 new file reaches the host, the listed paths are `EROFS` and cannot be
 renamed, the missing `plugins` cannot be created, and a link at `hooks`
 refuses the launch. Started in the bind's source or its parent (the
 read-write project root would hold the `readOnly` paths) it exits 125.
+
+A bind of `/etc/vmtool` shows the rules in it, a link into `/etc/static` on the
+host, and not the mode-0600 key beside them. The tool cannot change it.
 
 A read-write bind of `~/.local` shows Flatpak's user directory and flatnix's
 override directory empty. Writes there do not reach the host, and neither they

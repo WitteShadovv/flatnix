@@ -72,8 +72,32 @@ in
         ${pkgs.python3}/bin/python3 -I ${./app-index.py} "$NIX_ATTRS_JSON_FILE" "$out"
       '';
 
-  # flatnix-migrate reading `indexes` (absolute paths, in order).
-  migrate = indexes: pkgs.callPackage ../migrate/package.nix { inherit indexes; };
+  # The list of the apps that a launcher fetches and sandboxes at their first
+  # start (modules/wrap.nix deferredApps), with the sections of the index. A
+  # file of its own: other readers of the index refuse fields they do not
+  # know, also those of an older generation.
+  deferred =
+    {
+      apps,
+      users ? { },
+    }:
+    pkgs.writeText "flatnix-deferred-apps.json" (
+      builtins.toJSON {
+        schemaVersion = 1;
+        inherit apps;
+        users = lib.filterAttrs (_: v: v != [ ]) users;
+      }
+    );
+
+  # flatnix-migrate reading `indexes` and `deferred` (absolute paths, in
+  # order), with the nix-instantiate of the configuration.
+  migrate =
+    {
+      indexes,
+      deferred,
+      nixInstantiate,
+    }:
+    pkgs.callPackage ../migrate/package.nix { inherit indexes deferred nixInstantiate; };
 
   # The `flatnix` command (`flatnix list`, `flatnix info`, `flatnix report`;
   # launcher/src/bin/flatnix.rs) of `launcher`, reading `indexes` (as the
