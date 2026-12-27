@@ -601,7 +601,8 @@ fn an_app_that_handled_ctrl_c_can_be_stopped() {
         // a shell starts background processes with SIGINT ignored
         e.sandbox(
             &format!("env --default-signal=INT bash {} &", e.p("app")),
-            "exec sleep 300",
+            // this shell may ignore a ^C while it waits for a command
+            &format!("echo >{}; exec sleep 300", e.p("outer")),
         );
         let script = format!(
             "set -m; cd {}; $RUN; echo $? >{}; read a; fg; echo $? >{}; read z",
@@ -611,7 +612,7 @@ fn an_app_that_handled_ctrl_c_can_be_stopped() {
         );
         let (m, leader) = e.on_tty(&script);
         wait_until("the app did not start", || {
-            exists(&e.p("armed")) && foreground(&m) != leader
+            exists(&e.p("armed")) && exists(&e.p("outer")) && foreground(&m) != leader
         });
         type_in(&m, "\x03");
         wait_until("the app got no ^C", || exists(&e.p("int")));
@@ -625,6 +626,67 @@ fn an_app_that_handled_ctrl_c_can_be_stopped() {
         wait_until("the app did not go on", || has(&e.p("code"), "0\n"));
         type_in(&m, "end\n");
     }
+}
+
+/// The same with the output in a pipe. The launcher's job has the terminal
+/// there, and the app gets it when it reads from it.
+#[test]
+fn an_app_in_a_pipe_gets_the_terminal_after_ctrl_c_and_fg() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("stop-pipe") else { return };
+    let app = format!(
+        "trap 'echo >{}' INT; echo >{}; {}; read x </dev/tty; echo \"$x\" >{}",
+        e.p("int"),
+        e.p("armed"),
+        e.wait_go(),
+        e.p("read")
+    );
+    std::fs::write(e.p("app"), app).unwrap();
+    e.sandbox(
+        &format!("env --default-signal=INT bash {} &", e.p("app")),
+        &format!("echo >{}; exec sleep 300", e.p("outer")),
+    );
+    let script = format!(
+        "set -m; $RUN | (trap '' INT; cat); echo >{}; read a; fg; read z",
+        e.p("stopped")
+    );
+    let (m, leader) = e.on_tty(&script);
+    wait_until("the app did not start", || {
+        exists(&e.p("armed")) && exists(&e.p("outer")) && foreground(&m) != leader
+    });
+    type_in(&m, "\x03");
+    wait_until("the app got no ^C", || exists(&e.p("int")));
+    type_in(&m, "\x1a");
+    wait_until("^Z did not stop the job", || exists(&e.p("stopped")));
+    type_in(&m, "a\n");
+    wait_until("fg did not continue the job", || foreground(&m) != leader);
+    std::fs::write(e.p("go"), "").unwrap();
+    // time for a wrong stop of the job
+    std::thread::sleep(Duration::from_millis(600));
+    assert_ne!(foreground(&m), leader, "the job stopped when the app read the terminal");
+    type_in(&m, "key\n");
+    wait_until("the app got no key", || has(&e.p("read"), "key\n"));
+}
+
+/// Without a terminal nobody would continue the launcher: it does not stop
+/// with a tool that something else stops and continues.
+#[test]
+fn a_stopped_tool_without_a_terminal_does_not_stop_the_launcher() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("stop-no-tty") else { return };
+    e.cli();
+    e.sandbox(
+        "bash -c '(sleep 0.6; kill -CONT $$) & kill -STOP $$; exit 7' & tool=$!",
+        "kill -INT $BASHPID; sleep 300",
+    );
+    let inside = std::fs::read_to_string(e.p("inside")).unwrap();
+    std::fs::write(e.p("inside"), inside.replace("\nwait", "\nwait $tool; exit $?")).unwrap();
+    let c = e.start_tool();
+    assert_eq!(e.code_within(c, 20), Some(7));
 }
 
 /// A process that a cli tool left behind, in a session of its own, does not

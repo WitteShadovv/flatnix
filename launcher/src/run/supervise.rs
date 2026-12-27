@@ -551,6 +551,7 @@ fn supervise(
     let mut inner: Option<libc::c_int> = None;
     let mut forwarded = false;
     let mut tool = Tool::default();
+    let mut asked_to_stop = false;
 
     // Continue the sandbox, with the terminal if `give` and it is ours.
     let resume = |give: bool| {
@@ -641,8 +642,15 @@ fn supervise(
         // handle that signal and go on. A stop of the tool is not reported then.
         let killed = outer.is_some_and(|o| !libc::WIFEXITED(o));
         let alone = killed && (leftovers.is_some() || tty.fd.is_some()) && tool.runs(pid);
-        if alone && tool.stopped() {
-            stop();
+        // Without a terminal nobody would continue the launcher.
+        if alone && tty.fd.is_some() && tool.stopped() {
+            if tty.ours() && !asked_to_stop {
+                // the app uses the terminal (rule 2)
+                resume(true);
+            } else {
+                stop();
+            }
+            asked_to_stop = false;
             continue;
         }
         // [+] cli mode: the terminal does not wait for what the tool left
@@ -695,6 +703,7 @@ fn supervise(
             s if forward.contains(&s) => {
                 crate::debug(&format!("forwarding signal {} to the sandbox", s));
                 forwarded |= STOP.contains(&s);
+                asked_to_stop |= s == libc::SIGTSTP;
                 if STOP.contains(&s) {
                     if let Some(l) = &mut leftovers {
                         l.hurry();
