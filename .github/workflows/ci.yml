@@ -42,8 +42,9 @@ on:
       CACHIX_CI_AUTH_TOKEN:
         required: false
   schedule:
-    # daily: catch nixpkgs changes that break the module, and fill the binary cache
-    # for the nixpkgs revisions users have just updated to
+    # daily, on today's nixos-unstable instead of the lock file's: catch nixpkgs
+    # changes that break the module, and fill the binary cache for the nixpkgs
+    # revisions users have just updated to
     - cron: "23 4 * * *"
 
 permissions:
@@ -73,9 +74,7 @@ jobs:
       docs_only: ${{ steps.plan.outputs.docs_only }}
       vm_groups: ${{ steps.plan.outputs.vm_groups }}
       vm_nixpkgs: ${{ steps.plan.outputs.vm_nixpkgs }}
-      pin_branch: ${{ steps.pin.outputs.branch }}
-      pin_nixpkgs: ${{ steps.pin.outputs.nixpkgs }}
-      pin_home_manager: ${{ steps.pin.outputs.home_manager }}
+      pins: ${{ steps.pin.outputs.pins }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,10 +124,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       # The commits of nixos-26.11 and Home Manager's release-26.11, resolved
       # once, so that every job of this run builds the same ones
-      # (scripts/ci-build).
+      # (scripts/ci-build). The daily run does the same for nixos-unstable, in
+      # every other run `unstable` is the lock file.
       - id: pin
         env:
-          BRANCH: "26.11"
+          DAILY: ${{ github.event_name == 'schedule' }}
         run: |
           rev() { # REPO REF: the commit, retried; fails the job if unresolved
             local out
@@ -142,14 +142,17 @@ jobs:
             echo "::error::could not resolve $1 $2" >&2
             return 1
           }
-          nixpkgs=$(rev NixOS/nixpkgs "nixos-$BRANCH")
-          home_manager=$(rev nix-community/home-manager "release-$BRANCH")
-          echo "nixos-$BRANCH: $nixpkgs, home-manager release-$BRANCH: $home_manager"
-          {
-            echo "branch=$BRANCH"
-            echo "nixpkgs=$nixpkgs"
-            echo "home_manager=$home_manager"
-          } >> "$GITHUB_OUTPUT"
+          pins='{}'
+          pin() { # NAME NIXPKGS-BRANCH HOME-MANAGER-BRANCH
+            local n h
+            n=$(rev NixOS/nixpkgs "$2")
+            h=$(rev nix-community/home-manager "$3")
+            pins=$(jq -c --arg b "$1" --arg n "$n" --arg h "$h" '.[$b] = {nixpkgs: $n, home_manager: $h}' <<< "$pins")
+          }
+          pin 26.11 nixos-26.11 release-26.11
+          if [ "$DAILY" = true ]; then pin unstable nixos-unstable master; fi
+          echo "$pins"
+          echo "pins=$pins" >> "$GITHUB_OUTPUT"
 
   lint:
     runs-on: ubuntu-24.04
@@ -205,9 +208,7 @@ jobs:
     timeout-minutes: 120
     env: &nixpkgs-env
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
-      PIN_BRANCH: ${{ needs.changes.outputs.pin_branch }}
-      PIN_NIXPKGS: ${{ needs.changes.outputs.pin_nixpkgs }}
-      PIN_HOME_MANAGER: ${{ needs.changes.outputs.pin_home_manager }}
+      PINS: ${{ needs.changes.outputs.pins }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -318,9 +319,7 @@ jobs:
     timeout-minutes: 120
     env:
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
-      PIN_BRANCH: ${{ needs.changes.outputs.pin_branch }}
-      PIN_NIXPKGS: ${{ needs.changes.outputs.pin_nixpkgs }}
-      PIN_HOME_MANAGER: ${{ needs.changes.outputs.pin_home_manager }}
+      PINS: ${{ needs.changes.outputs.pins }}
       GROUP: ${{ matrix.group }}
     steps:
       - *checkout

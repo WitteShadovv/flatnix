@@ -1062,12 +1062,13 @@ pub fn gvariant_glib(data: &[u8]) {
     let Some(ty) = ty else { return };
     assert_eq!(ty.type_string(), t);
     let mine = gvariant::from_data(&ty, body, cfg!(target_endian = "big"));
-    let (normal, canonical, printed) = glib_ffi::variant_normal_print(t, body);
+    let glib = glib_ffi::variant_normal_print(t, body);
     // GLib's check also passes a few byte strings its serialiser never
     // writes (an empty tuple whose framing offset is missing): this reader
     // refuses those
-    assert_eq!(mine.is_some(), normal && canonical, "normal form of {} {:?}", t, body);
-    if let Some(v) = mine {
+    let printed = glib.and_then(|(canonical, printed)| canonical.then_some(printed));
+    assert_eq!(mine.is_some(), printed.is_some(), "normal form of {} {:?}", t, body);
+    if let (Some(v), Some(printed)) = (mine, printed) {
         assert_eq!(gvariant::print(&ty, &v, true), printed, "print of {} {:?}", t, body);
         // the other byte order's encoding of the same value reads back to it
         let other = !cfg!(target_endian = "big");

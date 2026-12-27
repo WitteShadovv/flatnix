@@ -1429,12 +1429,13 @@ fields of each entry.
     form, the only form dconf writes. It is fuzzed, also against GLib itself.
     It has a fixed work budget and limits of 100,000 keys and directories, 256
     directory levels below a path and 8 MiB of output. Past any of them it
-    gives up with a warning. The app then starts without the files.
+    gives up with a warning. The app then starts without the files. It skips a
+    value that holds more than about a million values inside it.
   - **These limits have gaps:**
     - The work budget counts operations, not time. It counts the items each
       lookup scans and the parents it follows. It also counts the bytes it
-      hashes, compares, lists and parses, and the bytes of the paths the walk
-      builds. A database can be built to make every lookup slow, with all items
+      hashes, compares, lists and parses, the values inside each value and the
+      bytes of the paths the walk builds. A database can be built to make every lookup slow, with all items
       in one hash bucket or directories nested deep. It uses the budget up in
       well under a second. The walk checks the total of all databases once per
       key or directory, and a database whose own lookups pass the budget
@@ -1442,10 +1443,9 @@ fields of each entry.
       only after it ends, so a profile naming many such databases takes longer.
     - The output cap counts each value as it is printed. If many keys share one
       large value, the reader stops after a few of them. It does not limit a
-      single value. One value as large as the file is parsed and printed whole
-      before the cap stops the walk. That takes a few seconds and, for a
-      moment, memory many times the file's size (gigabytes near the 32 MiB file
-      limit).
+      single string. One as large as the file is parsed and printed whole
+      before the cap stops the walk. For a moment that takes memory many times
+      the file's size.
     - A directory listing whose names pass 16 MiB reads as empty in that
       database. A lock table whose names pass 16 MiB stops the reader.
     - Reading the files is not counted. Every database the profile names is

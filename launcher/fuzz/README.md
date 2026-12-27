@@ -198,6 +198,15 @@ mkprofile (`PackageReaderProperties`, not a cargo-fuzz target):
   build. The metainfo is now read as having no IDs, and the MIME file is
   refused like any invalid XML.
 
+GLib (`gvariant_glib`):
+
+- GLib 2.90 fails an assertion and aborts when it reads a child of a value
+  whose type is 129 levels deep (the type scanner's limit) and whose data
+  is not in normal form. The launcher does not use GLib and refuses such
+  data. The target asks GLib for normal form first and reads children only
+  then (`seeds/gvariant_glib/deepest-maybe-not-normal`,
+  `deepest-array-not-normal`).
+
 Known limits that are not bugs: GLib's key-file format cannot carry a
 string that starts with a form feed (the reader drops leading blanks and
 there is no escape for it), nor a permission named `if`. Flatpak has the
