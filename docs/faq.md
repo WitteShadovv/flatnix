@@ -43,7 +43,7 @@
 
 ## What state is flatnix in? Is it ready for daily use?
 
-flatnix is at version 0.3 and most of Flathub's popular apps
+flatnix is at version 0.4 and most of Flathub's popular apps
 [start under it](#which-apps-have-been-tested). It is also easy to back out
 of. `apps.<name>.enable = false` turns it off for one app and
 `security.flatnix.enable = false` for all of them.
