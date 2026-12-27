@@ -1549,14 +1549,25 @@ profile, so a hand-written profile cannot turn it on.
 
 ### 5.13 Processes and the terminal
 
-As in architecture.md §6.12: the sandbox runs in its own process group,
-gets the terminal's foreground when the launcher had it, signals are
-forwarded, ^Z stops the launcher too, and the exit status is the tool's
-(128+N for a signal). Child processes the tool starts (language servers,
-dev servers) live in the sandbox's pid namespace and end with the tool. The
-launcher names those that still run 0.3 seconds after the tool has exited
-and sends them SIGTERM. Two seconds later it kills them. ^C does that at
-once. To keep a server running, start it in a `flatnix-shell` of its own.
+This works as in architecture.md §6.12. The sandbox runs in its own
+process group and gets the terminal's foreground when the launcher had it.
+Signals are forwarded, and ^Z stops the launcher too. The exit status is
+the tool's (128+N for a signal). Child processes the tool starts, such as
+language servers and dev servers, live in the sandbox's pid namespace and
+end with the tool.
+
+When the tool has exited, the launcher looks at what still runs:
+
+- A process that still works may go on for up to five seconds, for example
+  git when it cleans up the repository after a commit. After one second the
+  launcher says what it waits for.
+- A process that only waits is asked to exit (SIGTERM) after 0.3 seconds, and
+  the launcher names it. A process works if it used CPU time or waited for a
+  disk since the last look. An upload that waits for the network counts as
+  waiting and is cut off.
+- What still runs two seconds after that is killed. ^C does it at once.
+
+To keep a server running, start it in a `flatnix-shell` of its own.
 
 Known limitation: bwrap's `--dev` gives a new `devpts`, so `ttyname()` of
 the inherited terminal fails inside (`tty` prints "not a tty"). `isatty`,

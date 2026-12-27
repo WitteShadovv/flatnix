@@ -320,6 +320,18 @@ fn type_in(m: &OwnedFd, text: &str) {
     assert_eq!(n, text.len() as isize);
 }
 
+/// The CPU time that a process has used, in clock ticks.
+fn cpu_ticks(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid)).unwrap();
+    let after = stat[stat.rfind(')').unwrap() + 1..].to_string();
+    after
+        .split_whitespace()
+        .skip(11)
+        .take(2)
+        .map(|n| n.parse::<u64>().unwrap())
+        .sum()
+}
+
 /// Whether PID_NS works here.
 fn pid_namespace() -> bool {
     let mut words = PID_NS.split(' ');
@@ -576,7 +588,7 @@ fn what_a_cli_tool_leaves_running_is_stopped() {
     let Some(mut e) = Env::new("left") else { return };
     e.cli();
     let left = format!(
-        "trap 'echo bye >{}; exit' TERM; echo >{}; while :; do sleep 0.02; done",
+        "trap 'echo bye >{}; exit' TERM; echo >{}; sleep 300 & wait",
         e.p("bye"),
         e.p("armed")
     );
@@ -592,7 +604,71 @@ fn what_a_cli_tool_leaves_running_is_stopped() {
     assert_eq!(e.code_within(c, 20), Some(7));
     assert!(has(&e.p("bye"), "bye\n"), "it was not asked to exit");
     let err = std::fs::read_to_string(e.p("err")).unwrap();
-    assert!(err.contains("left running") && err.contains("bash"), "{}", err);
+    assert!(err.contains("stopping 2 processes") && err.contains("bash"), "{}", err);
+}
+
+/// One that is stopped gets the request too.
+#[test]
+fn a_stopped_leftover_is_asked_to_exit() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("left-stopped") else { return };
+    e.cli();
+    let left = format!(
+        "trap 'echo bye >{}; exit' TERM; echo \\$\\$ >{}; kill -STOP \\$\\$",
+        e.p("bye"),
+        e.p("armed")
+    );
+    e.sandbox(
+        &format!(
+            "setsid bash -c \"{}\" & until grep -q 'State:.T' /proc/$(cat {} || echo 1)/status; do sleep 0.02; done",
+            left,
+            e.p("armed")
+        ),
+        "exit 0",
+    );
+    let c = e.start_tool();
+    assert_eq!(e.code_within(c, 20), Some(0));
+    assert!(has(&e.p("bye"), "bye\n"), "it did not get the request");
+}
+
+/// Work that a tool finishes in the background, such as the clean-up of a
+/// repository, is not cut off.
+#[test]
+fn a_leftover_that_works_may_finish() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("left-busy") else { return };
+    e.cli();
+    let work = format!(
+        "e=$((SECONDS + 2)); while [ $SECONDS -lt $e ]; do :; done; echo >{}",
+        e.p("done")
+    );
+    std::fs::write(e.p("work"), work).unwrap();
+    e.sandbox(&format!("setsid bash {} &", e.p("work")), "exit 4");
+    let c = e.start_tool();
+    assert_eq!(e.code_within(c, 20), Some(4));
+    assert!(exists(&e.p("done")), "its work was cut off");
+    let err = std::fs::read_to_string(e.p("err")).unwrap();
+    assert!(!err.contains("stopping"), "{}", err);
+}
+
+/// But only for a while, and the caller learns what the launcher waits for.
+#[test]
+fn a_leftover_that_works_on_and_on_is_stopped() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("left-endless") else { return };
+    e.cli();
+    e.sandbox("setsid bash -c 'while :; do :; done' &", "exit 0");
+    let c = e.start_tool();
+    assert_eq!(e.code_within(c, 20), Some(0));
+    let err = std::fs::read_to_string(e.p("err")).unwrap();
+    let (wait, stop) = (err.find("waiting for a process"), err.find("stopping a process"));
+    assert!(wait.is_some() && wait < stop, "{}", err);
 }
 
 /// One that ignores the request is killed.
@@ -606,6 +682,51 @@ fn a_leftover_that_ignores_sigterm_is_killed() {
     e.sandbox("trap '' TERM; setsid sleep 300 &", "exit 0");
     let c = e.start_tool();
     assert_eq!(e.code_within(c, 20), Some(0));
+}
+
+/// The terminal is the caller's again while the launcher waits, and ^C ends
+/// the waiting.
+#[test]
+fn ctrl_c_ends_the_wait_for_leftovers() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("left-hurry") else { return };
+    e.cli();
+    e.sandbox("trap '' TERM INT; setsid sleep 300 &", "exit 6");
+    let (m, leader) = e.on_tty(&format!(
+        "trap : INT; cd {}; $RUN 2>{}; echo $? >{}; read z",
+        e.p("home/proj"),
+        e.p("err"),
+        e.p("code")
+    ));
+    wait_until("the leftover was not named", || {
+        std::fs::read_to_string(e.p("err")).is_ok_and(|s| s.contains("stopping"))
+    });
+    assert_eq!(foreground(&m), leader, "the sandbox still has the terminal");
+    let start = Instant::now();
+    type_in(&m, "\x03");
+    wait_until("the launcher still waits", || has(&e.p("code"), "6\n"));
+    assert!(start.elapsed() < Duration::from_millis(1500), "^C did not end the wait");
+    type_in(&m, "end\n");
+}
+
+/// The exit status is the tool's, also if bwrap was killed and the leftover
+/// has to be.
+#[test]
+fn a_killed_leftover_does_not_change_the_exit_status() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("left-status") else { return };
+    e.cli();
+    // process 2 is the tool
+    e.sandbox(
+        "trap 'exit 8' EXIT; trap '' TERM; sleep 0; setsid sleep 300 &",
+        "kill -KILL $$",
+    );
+    let c = e.start_tool();
+    assert_eq!(e.code_within(c, 20), Some(8));
 }
 
 /// Processes that end by themselves right after the tool are not worth a line.
@@ -636,8 +757,20 @@ fn a_tool_that_outlives_bwrap_is_not_stopped() {
     e.sandbox(&format!("bash {} & setsid sleep 300 &", e.p("tool")), "kill -KILL $$");
     let c = e.start_tool();
     wait_until("the sandbox did not start", || exists(&e.p("ready")));
+    // looking for the tool reads all of /proc, so it must not go on
+    let many: Vec<Child> = (0..300)
+        .map(|_| Command::new(which("sleep")).arg("30").spawn().unwrap())
+        .collect();
+    std::thread::sleep(Duration::from_secs(1));
+    let before = cpu_ticks(e.children[c].id());
     std::thread::sleep(Duration::from_secs(4));
+    let used = cpu_ticks(e.children[c].id()) - before;
+    for mut p in many {
+        let _ = p.kill();
+        let _ = p.wait();
+    }
     assert!(e.children[c].try_wait().unwrap().is_none(), "the tool was stopped");
+    assert!(used <= 3, "the launcher used {} clock ticks in 4 seconds", used);
     std::fs::write(e.p("go"), "").unwrap();
     e.code_within(c, 20);
     assert!(exists(&e.p("done")), "the tool did not finish");

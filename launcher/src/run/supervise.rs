@@ -70,11 +70,18 @@ const FORWARD: &[libc::c_int] = &[
     libc::SIGTSTP,
 ];
 
-/// What a cli tool leaves running (`Leftovers`): how long it may end by
-/// itself, how long after it was asked to, and how often a tool that
-/// outlived `bwrap` is looked for.
-const LEFTOVER_QUIET: Duration = Duration::from_millis(300);
+/// What a cli tool leaves running (`Leftovers`). Between two looks at it: what
+/// did nothing since the last one only waits, as a server does.
+const LEFTOVER_LOOK: Duration = Duration::from_millis(300);
+/// How long it may go on if it still works, such as a repository's clean-up.
+const LEFTOVER_WORK: Duration = Duration::from_secs(5);
+/// After this long the launcher says what it waits for.
+const LEFTOVER_TELL: Duration = Duration::from_secs(1);
+/// How long it may take to exit once it was asked to.
 const LEFTOVER_GRACE: Duration = Duration::from_secs(2);
+/// How long the sandbox's pid 1 may take to exit once it is alone.
+const LEFTOVER_LAST: Duration = Duration::from_millis(500);
+/// How often a tool that outlived `bwrap` is looked for.
 const TOOL_POLL: Duration = Duration::from_millis(200);
 
 fn sig_ignored(sig: libc::c_int) -> bool {
@@ -817,13 +824,22 @@ fn ppid(p: libc::pid_t) -> Option<libc::pid_t> {
 /// What still runs in the sandbox of a cli tool that has exited: servers and
 /// shells it started in the background, often in sessions of their own. The
 /// launcher waits for the sandbox's pid 1, which waits for all of them, and a
-/// ^C does not reach them. So they are asked to exit and then killed
-/// (architecture.md 6.12).
+/// ^C does not reach them. So they may finish what they are at, are then asked
+/// to exit and at last killed (architecture.md 6.12).
 #[derive(Default)]
 struct Leftovers {
+    /// The tool, if it was seen to outlive `bwrap`.
+    tool: Option<OwnedFd>,
     /// When the tool was seen to have exited.
     since: Option<Instant>,
-    asked: bool,
+    /// The last look at what the processes do.
+    seen: Option<(Instant, Vec<Work>)>,
+    /// The caller knows what the launcher waits for.
+    told: bool,
+    /// When they were asked to exit.
+    asked: Option<Instant>,
+    /// When they were killed.
+    ended: Option<Instant>,
     /// The caller wants to stop: no more waiting.
     hurry: bool,
     /// The sandbox's pid 1 was killed here. How it ended says nothing about
@@ -844,7 +860,7 @@ impl Leftovers {
             None => {
                 // `bwrap` exits when the tool does. If a signal killed it,
                 // the tool may handle that signal and go on.
-                if !libc::WIFEXITED(outer) && tool_runs(pgid) {
+                if !libc::WIFEXITED(outer) && self.tool_runs(pgid) {
                     return TOOL_POLL;
                 }
                 // ^C is the caller's again
@@ -852,22 +868,31 @@ impl Leftovers {
                 *self.since.insert(Instant::now())
             }
         };
-        let t = since.elapsed();
-        if t < LEFTOVER_QUIET && !self.hurry {
-            return LEFTOVER_QUIET - t;
-        }
-        if !self.asked && !self.hurry {
-            self.asked = true;
-            let (first, left) = in_sandbox(pgid);
-            let all = [first, left.clone()].concat();
-            let names: Vec<String> = left.iter().filter_map(|p| terminate(*p, &all)).collect();
-            if !names.is_empty() {
-                crate::error(&leftovers_message(&names));
+        if !self.hurry {
+            let asked = match self.asked {
+                Some(t) => t,
+                None => {
+                    if let Some(d) = self.working(pgid, since) {
+                        return d;
+                    }
+                    let names = signal_all(pgid, &[libc::SIGTERM, libc::SIGCONT]);
+                    if !names.is_empty() {
+                        crate::error(&format!("stopping {}", left_running(&names)));
+                    }
+                    *self.asked.insert(Instant::now())
+                }
+            };
+            if let Some(d) = left_of(asked, LEFTOVER_GRACE) {
+                return d;
             }
         }
-        let end = LEFTOVER_QUIET + LEFTOVER_GRACE;
-        if t < end && !self.hurry {
-            return end - t;
+        // First all but pid 1: once it is alone it exits with the tool's status.
+        let ended = *self.ended.get_or_insert_with(|| {
+            signal_all(pgid, &[libc::SIGKILL]);
+            Instant::now()
+        });
+        if let Some(d) = left_of(ended, LEFTOVER_LAST) {
+            return d;
         }
         // pid 1 takes the whole PID namespace with it
         self.killed = true;
@@ -877,16 +902,59 @@ impl Leftovers {
         }
         LEFTOVER_GRACE
     }
+
+    /// Whether the tool still runs. It is searched for once: that reads all of
+    /// `/proc`, and a tool that handled a ^C may go on for hours.
+    fn tool_runs(&mut self, pgid: libc::pid_t) -> bool {
+        if let Some(fd) = &self.tool {
+            return crate::spawn::sys::pidfd_alive(fd);
+        }
+        let Some(p) = tool(pgid) else { return false };
+        // the number may be another process's by the time the pidfd is open
+        self.tool = crate::spawn::sys::pidfd_open(p).ok().filter(|_| tool(pgid) == Some(p));
+        true
+    }
+
+    /// When to look again at processes that still work and have time left.
+    fn working(&mut self, pgid: libc::pid_t, since: Instant) -> Option<Duration> {
+        let Some((at, before)) = &self.seen else {
+            self.seen = Some((Instant::now(), work(pgid)));
+            return Some(LEFTOVER_LOOK);
+        };
+        if let Some(d) = left_of(*at, LEFTOVER_LOOK) {
+            return Some(d);
+        }
+        let now = work(pgid);
+        let idle = now == *before && !now.iter().any(|w| w.disk);
+        if idle || left_of(since, LEFTOVER_WORK).is_none() {
+            return None;
+        }
+        if !self.told && left_of(since, LEFTOVER_TELL).is_none() {
+            self.told = true;
+            let names: Vec<String> = now.into_iter().map(|w| w.name).collect();
+            if !names.is_empty() {
+                crate::error(&format!("waiting for {} (^C stops it)", left_running(&names)));
+            }
+        }
+        self.seen = Some((Instant::now(), work(pgid)));
+        Some(LEFTOVER_LOOK)
+    }
 }
 
-fn leftovers_message(names: &[String]) -> String {
+/// What is left of `time` that began at `start`.
+fn left_of(start: Instant, time: Duration) -> Option<Duration> {
+    time.checked_sub(start.elapsed()).filter(|d| !d.is_zero())
+}
+
+/// `names` of processes, for a message.
+fn left_running(names: &[String]) -> String {
     let mut shown: Vec<&str> = names.iter().map(String::as_str).collect();
     shown.sort_unstable();
     shown.dedup();
     let more = shown.len() > 3;
     shown.truncate(3);
     format!(
-        "stopping {} that the tool left running in the sandbox: {}{}",
+        "{} that the tool left running in the sandbox: {}{}",
         match names.len() {
             1 => "a process".to_string(),
             n => format!("{} processes", n),
@@ -894,6 +962,39 @@ fn leftovers_message(names: &[String]) -> String {
         shown.join(", "),
         if more { ", ..." } else { "" }
     )
+}
+
+/// What one process has done so far.
+#[derive(Debug, PartialEq)]
+struct Work {
+    pid: libc::pid_t,
+    name: String,
+    /// CPU time in clock ticks, with that of its children that have ended.
+    cpu: u64,
+    /// It waits for a disk.
+    disk: bool,
+}
+
+/// The processes below the sandbox's pid 1 that have not ended.
+fn work(pgid: libc::pid_t) -> Vec<Work> {
+    let mut v: Vec<Work> = below(pgid)
+        .into_iter()
+        .filter_map(|p| work_of(p, &stat_line(p)?))
+        .collect();
+    v.sort_unstable_by_key(|w| w.pid);
+    v
+}
+
+/// The same for one line of `/proc/<pid>/stat`.
+fn work_of(pid: libc::pid_t, stat: &str) -> Option<Work> {
+    let state = stat_state(stat)?;
+    let cpu = (11..=14).filter_map(|n| stat_field::<u64>(stat, n)).sum();
+    (state != 'Z').then_some(Work {
+        pid,
+        name: stat_name(stat)?,
+        cpu,
+        disk: state == 'D',
+    })
 }
 
 /// The members of the sandbox's group that are the launcher's own children:
@@ -918,14 +1019,27 @@ fn in_sandbox(pgid: libc::pid_t) -> (Vec<libc::pid_t>, Vec<libc::pid_t>) {
     (found, below)
 }
 
-/// Whether the tool itself runs: `bwrap`'s pid 1 starts it as process 2 of
-/// the sandbox's PID namespace.
-fn tool_runs(pgid: libc::pid_t) -> bool {
-    let level = nspids(std::process::id() as libc::pid_t).len() + 1;
-    in_sandbox(pgid).1.iter().any(|p| {
-        let n = nspids(*p);
-        n.len() == level && n[level - 1] == 2
-    })
+/// The processes of the sandbox without its pid 1.
+fn below(pgid: libc::pid_t) -> Vec<libc::pid_t> {
+    let mut v = in_sandbox(pgid).1;
+    v.retain(|p| number_in_sandbox(*p) != Some(1));
+    v
+}
+
+/// The tool itself: `bwrap`'s pid 1 starts it as process 2 of the sandbox's
+/// PID namespace.
+fn tool(pgid: libc::pid_t) -> Option<libc::pid_t> {
+    let mut all = in_sandbox(pgid).1.into_iter();
+    all.find(|p| nspids(*p).len() == sandbox_level() + 1 && number_in_sandbox(*p) == Some(2))
+}
+
+/// The place of the sandbox's PID namespace in `nspids`.
+fn sandbox_level() -> usize {
+    nspids(std::process::id() as libc::pid_t).len()
+}
+
+fn number_in_sandbox(p: libc::pid_t) -> Option<libc::pid_t> {
+    nspids(p).get(sandbox_level()).copied()
 }
 
 /// The numbers of a process in each PID namespace, from the outside in.
@@ -935,10 +1049,17 @@ fn nspids(p: libc::pid_t) -> Vec<libc::pid_t> {
     line.split_whitespace().filter_map(|n| n.parse().ok()).collect()
 }
 
-/// SIGTERM to a leftover, and SIGCONT in case it is stopped. Returns its name,
-/// made safe for the terminal. None if it is gone or a zombie. `sandbox`: the
-/// processes found in the sandbox.
-fn terminate(p: libc::pid_t, sandbox: &[libc::pid_t]) -> Option<String> {
+/// `signals` to every process below the sandbox's pid 1. Returns the names of
+/// those that got them.
+fn signal_all(pgid: libc::pid_t, signals: &[libc::c_int]) -> Vec<String> {
+    let (first, left) = in_sandbox(pgid);
+    let all = [first, left].concat();
+    below(pgid).iter().filter_map(|p| signal(*p, &all, signals)).collect()
+}
+
+/// `signals` to a leftover. Returns its name, made safe for the terminal. None
+/// if it is gone or a zombie. `sandbox`: the processes found in the sandbox.
+fn signal(p: libc::pid_t, sandbox: &[libc::pid_t], signals: &[libc::c_int]) -> Option<String> {
     let fd = crate::spawn::sys::pidfd_open(p).ok()?;
     // the pidfd may be of another process that got the number since: one of
     // the sandbox has its parent there too
@@ -946,20 +1067,20 @@ fn terminate(p: libc::pid_t, sandbox: &[libc::pid_t]) -> Option<String> {
     if !sandbox.contains(&stat_field(&stat, 1)?) || stat_state(&stat) == Some('Z') {
         return None;
     }
-    let name = stat.get(stat.find('(')? + 1..stat.rfind(')')?)?;
-    for s in [libc::SIGTERM, libc::SIGCONT] {
+    let name = stat_name(&stat)?;
+    for s in signals {
         // SAFETY: plain syscall on our pidfd.
         unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
                 fd.as_raw_fd(),
-                s,
+                *s,
                 std::ptr::null::<libc::siginfo_t>(),
                 0,
             )
         };
     }
-    Some(super::cli::shown(name.as_ref()))
+    Some(name)
 }
 
 /// Whether process `p` is still running after the stop signal `sig` and may
@@ -986,8 +1107,14 @@ fn stat_pgrp(stat: &str) -> Option<libc::pid_t> {
 
 /// Field `n` after the command name, which may contain spaces and
 /// parentheses: 0 is the state, 1 the parent, 2 the process group.
-fn stat_field(stat: &str, n: usize) -> Option<libc::pid_t> {
+fn stat_field<T: std::str::FromStr>(stat: &str, n: usize) -> Option<T> {
     stat[stat.rfind(')')? + 1..].split_whitespace().nth(n)?.parse().ok()
+}
+
+/// The command name, made safe for the terminal.
+fn stat_name(stat: &str) -> Option<String> {
+    let name = stat.get(stat.find('(')? + 1..stat.rfind(')')?)?;
+    Some(super::cli::shown(name.as_ref()))
 }
 
 fn stat_state(stat: &str) -> Option<char> {
@@ -1029,16 +1156,26 @@ mod tests {
     }
 
     #[test]
-    fn leftovers_message_is_short() {
+    fn names_of_leftovers_are_few() {
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            leftovers_message(&names(&["node"])),
-            "stopping a process that the tool left running in the sandbox: node"
+            left_running(&names(&["node"])),
+            "a process that the tool left running in the sandbox: node"
         );
         assert_eq!(
-            leftovers_message(&names(&["node", "e", "node", "d", "c"])),
-            "stopping 5 processes that the tool left running in the sandbox: c, d, e, ..."
+            left_running(&names(&["node", "e", "node", "d", "c"])),
+            "5 processes that the tool left running in the sandbox: c, d, e, ..."
         );
+    }
+
+    #[test]
+    fn what_a_process_has_done() {
+        let stat = |state: &str, times: &str| format!("7 (a b) c) {} 1 34 34 0 -1 0 0 0 0 0 {} 20 0 1 0", state, times);
+        let w = work_of(7, &stat("S", "1 20 300 4000")).unwrap();
+        assert_eq!((w.cpu, w.disk, w.name.as_str()), (4321, false, "a b) c"));
+        assert_ne!(Some(w), work_of(7, &stat("S", "1 21 300 4000")));
+        assert!(work_of(7, &stat("D", "0 0 0 0")).unwrap().disk);
+        assert_eq!(work_of(7, &stat("Z", "0 0 0 0")), None);
     }
 
     #[test]
@@ -1093,6 +1230,16 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
         // a socket whose listener is gone, as a killed proxy leaves it
         drop(std::os::unix::net::UnixListener::bind(&dead).unwrap());
+        // a process that another test starts right now holds a copy of the
+        // listener until it runs its program
+        let wait_closed = |path: &str| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while std::os::unix::net::UnixStream::connect(path).is_ok() {
+                assert!(Instant::now() < end, "{} still listens", path);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_closed(&dead);
         let pidfd = || {
             // SAFETY: plain syscall; a fresh fd we own.
             let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) };
@@ -1109,6 +1256,7 @@ mod tests {
         assert!(std::path::Path::new(&live).exists(), "removed a listening socket");
         assert!(!std::path::Path::new(&dead).exists(), "left a stale socket");
         drop(listener);
+        wait_closed(&live);
         let gone = Watch {
             pidfd: pidfd(),
             sockets: vec![live.clone()],
@@ -1125,6 +1273,32 @@ mod tests {
         }
         .proxy_gone());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// With a proxy to watch, too, the launcher wakes up to look at what a
+    /// tool left running.
+    #[test]
+    fn a_wait_next_to_the_proxy_ends_for_a_look() {
+        // SAFETY: valid set; fresh fds we own.
+        let (sfd, pidfd) = unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            let s = libc::signalfd(-1, &set, libc::SFD_CLOEXEC);
+            let p = libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) as RawFd;
+            assert!(s >= 0 && p >= 0);
+            (OwnedFd::from_raw_fd(s), OwnedFd::from_raw_fd(p))
+        };
+        let mut w = super::super::proxy::Watch {
+            pidfd,
+            sockets: vec![],
+            log: None,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let look = Some(Duration::from_millis(50));
+            tx.send(matches!(wait_signal_or_proxy(&sfd, &mut w, None, look), Wake::Again))
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
     }
 
     /// [+] A proxy that still listens but accepts nothing (stopped or hung,
