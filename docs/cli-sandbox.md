@@ -383,7 +383,9 @@ injection. For them you want the opposite default:
 * no access to your desktop session (bus, display, sound, keyring) unless
   you grant it;
 * the terminal behaves as usual: TUIs, ^C, ^Z, resizing and exit codes
-  work.
+  work;
+* background processes end with the tool: what it leaves running is asked to
+  exit and killed two seconds later (§5.13).
 
 Each entry of `security.flatnix.cli` puts the programs of one package on
 `PATH` as wrappers ([Using CLI sandboxes](#using-cli-sandboxes)). Run in a
@@ -1551,7 +1553,10 @@ As in architecture.md §6.12: the sandbox runs in its own process group,
 gets the terminal's foreground when the launcher had it, signals are
 forwarded, ^Z stops the launcher too, and the exit status is the tool's
 (128+N for a signal). Child processes the tool starts (language servers,
-dev servers) live in the sandbox's pid namespace and end with it.
+dev servers) live in the sandbox's pid namespace and end with the tool. The
+launcher names those that still run 0.3 seconds after the tool has exited
+and sends them SIGTERM. Two seconds later it kills them. ^C does that at
+once. To keep a server running, start it in a `flatnix-shell` of its own.
 
 Known limitation: bwrap's `--dev` gives a new `devpts`, so `ttyname()` of
 the inherited terminal fails inside (`tty` prints "not a tty"). `isatty`,
@@ -1823,6 +1828,8 @@ group, reads `hello`, gets the window size, and `TIOCSTI` fails. The shell
 has the terminal back afterwards. `agent exit 42` gives 42; `agent signal
 TERM` gives 143. SIGINT to the launcher reaches the agent's handler. ^Z
 stops and `SIGCONT` resumes. Nothing of the sandbox outlives the launcher.
+`agent leave 5` starts a process in a session of its own that ignores SIGTERM,
+and exits. The launcher returns 5 within seconds and names the process.
 A TUI under a `$TERM` whose entry exists only in the system profile's
 terminfo (a test package installs it there) loads that entry through the
 rewritten `TERMINFO_DIRS`.

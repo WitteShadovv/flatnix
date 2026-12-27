@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 
 const BIN: &str = env!("CARGO_BIN_EXE_flatnix-run");
 const EXAMPLE: &str = include_str!("../../docs/examples/org.gnome.TextEditor.profile.json");
+const CLI_EXAMPLE: &str = include_str!("../../docs/examples/org.flatnix.cli.my-agent.profile.json");
 const APP: &str = "org.gnome.TextEditor";
 /// A PID namespace whose first process is in a process group from outside:
 /// getpgrp() is 0 there.
@@ -61,6 +62,9 @@ struct Env {
     root: PathBuf,
     /// The program of the profile. The scripts in place of bwrap never run it.
     exe: String,
+    /// Its store path.
+    store: String,
+    filters: String,
     children: Vec<Child>,
 }
 
@@ -94,25 +98,14 @@ impl Env {
         let (store, exe) = store_exe();
         let e = Env {
             root,
-            exe: exe.clone(),
+            exe,
+            store,
+            filters,
             children: Vec::new(),
         };
-        std::fs::write(e.p("closure"), format!("{}\n", store)).unwrap();
+        std::fs::write(e.p("closure"), format!("{}\n", e.store)).unwrap();
         let mut v: Value = serde_json::from_str(EXAMPLE).unwrap();
-        v["command"]["default"] = json!([exe]);
-        v["command"]["binaries"] = json!({ "x": exe });
-        v["command"]["path"] = json!([format!("{}/bin", store)]);
-        v["command"]["xdgDataDirs"] = json!([]);
-        v["command"]["xdgConfigDirs"] = json!([]);
-        v["storeClosure"] = json!(e.p("closure"));
-        v["hostClosures"] = json!({ "index": [], "fallback": "none" });
-        v["seccomp"]["filtersDir"] = json!(filters);
-        v["tools"]["bwrap"] = json!(e.p("bwrap"));
-        v["tools"]["xdgDbusProxy"] = json!(exe);
-        v["tools"]["nixStore"] = Value::Null;
-        v["tools"]["gpgconf"] = Value::Null;
-        v["fhs"]["binSh"] = json!(exe);
-        v["fhs"]["usrBinEnv"] = json!(exe);
+        e.common(&mut v);
         v["permissions"]["context"] = json!({
             "shared": [], "sockets": [], "devices": [], "features": [],
             "filesystems": [], "persistent": []
@@ -123,6 +116,77 @@ impl Env {
         }
         std::fs::write(e.p("profile.json"), v.to_string()).unwrap();
         Some(e)
+    }
+
+    /// What every profile gets from this harness.
+    fn common(&self, v: &mut Value) {
+        v["command"]["default"] = json!([self.exe]);
+        v["command"]["binaries"] = json!({ "x": self.exe });
+        v["command"]["path"] = json!([format!("{}/bin", self.store)]);
+        v["command"]["xdgDataDirs"] = json!([]);
+        v["command"]["xdgConfigDirs"] = json!([]);
+        v["storeClosure"] = json!(self.p("closure"));
+        v["hostClosures"] = json!({ "index": [], "fallback": "none" });
+        v["seccomp"]["filtersDir"] = json!(self.filters);
+        v["tools"]["bwrap"] = json!(self.p("bwrap"));
+        v["tools"]["xdgDbusProxy"] = json!(self.exe);
+        v["tools"]["nixStore"] = Value::Null;
+        v["tools"]["gpgconf"] = Value::Null;
+        v["fhs"]["binSh"] = json!(self.exe);
+        v["fhs"]["usrBinEnv"] = json!(self.exe);
+    }
+
+    /// Makes `profile.json` that of a cli tool, with a project to start in.
+    fn cli(&self) {
+        let mut v: Value = serde_json::from_str(CLI_EXAMPLE).unwrap();
+        self.common(&mut v);
+        v["cli"]["shell"] = json!(self.exe);
+        v["options"]["systemdScope"] = json!(false);
+        std::fs::write(self.p("profile.json"), v.to_string()).unwrap();
+        std::fs::create_dir_all(self.p("home/proj/.git")).unwrap();
+    }
+
+    /// bwrap and the sandbox's first process: a PID namespace in bwrap's
+    /// process group whose first process runs `inside` and then waits. bwrap
+    /// goes on with `outside` once `inside` is done.
+    fn sandbox(&self, inside: &str, outside: &str) {
+        std::fs::write(self.p("inside"), format!("{}\necho >{}\nwait", inside, self.p("ready"))).unwrap();
+        self.bwrap(&format!(
+            "export PATH={}; {} {} {} & while [ ! -e {} ]; do sleep 0.02; done; {}",
+            std::env::var("PATH").unwrap(),
+            PID_NS,
+            which("bash"),
+            self.p("inside"),
+            self.p("ready"),
+            outside
+        ));
+    }
+
+    /// Starts the tool of `cli` in its project, with stderr in `err`.
+    fn start_tool(&mut self) -> usize {
+        let err = std::fs::File::create(self.p("err")).unwrap();
+        let c = self
+            .launch()
+            .current_dir(self.p("home/proj"))
+            .stdout(Stdio::null())
+            .stderr(err)
+            .spawn()
+            .unwrap();
+        self.children.push(c);
+        self.children.len() - 1
+    }
+
+    /// The exit code of a child that has to end within `seconds`.
+    fn code_within(&mut self, child: usize, seconds: u64) -> Option<i32> {
+        let end = Instant::now() + Duration::from_secs(seconds);
+        loop {
+            if let Some(st) = self.children[child].try_wait().unwrap() {
+                return st.code();
+            }
+            let err = std::fs::read_to_string(self.p("err")).unwrap_or_default();
+            assert!(Instant::now() < end, "the launcher still waits: {}", err);
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn p(&self, rel: &str) -> String {
@@ -500,6 +564,102 @@ fn an_app_in_a_pid_namespace_gets_the_terminal() {
         type_in(&m, "key\n");
         wait_until("the app got no key", || has(&e.p("read"), "key\n"));
     }
+}
+
+/// A process that a cli tool left behind, in a session of its own, does not
+/// keep the terminal: it is asked to exit, and the launcher names it.
+#[test]
+fn what_a_cli_tool_leaves_running_is_stopped() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("left") else { return };
+    e.cli();
+    let left = format!(
+        "trap 'echo bye >{}; exit' TERM; echo >{}; while :; do sleep 0.02; done",
+        e.p("bye"),
+        e.p("armed")
+    );
+    e.sandbox(
+        &format!(
+            "setsid bash -c \"{}\" & while [ ! -e {} ]; do sleep 0.02; done",
+            left,
+            e.p("armed")
+        ),
+        "exit 7",
+    );
+    let c = e.start_tool();
+    assert_eq!(e.code_within(c, 20), Some(7));
+    assert!(has(&e.p("bye"), "bye\n"), "it was not asked to exit");
+    let err = std::fs::read_to_string(e.p("err")).unwrap();
+    assert!(err.contains("left running") && err.contains("bash"), "{}", err);
+}
+
+/// One that ignores the request is killed.
+#[test]
+fn a_leftover_that_ignores_sigterm_is_killed() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("left-deaf") else { return };
+    e.cli();
+    e.sandbox("trap '' TERM; setsid sleep 300 &", "exit 0");
+    let c = e.start_tool();
+    assert_eq!(e.code_within(c, 20), Some(0));
+}
+
+/// Processes that end by themselves right after the tool are not worth a line.
+#[test]
+fn a_leftover_that_ends_at_once_is_not_named() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("left-short") else { return };
+    e.cli();
+    e.sandbox("setsid sleep 0.05 &", "exit 3");
+    let c = e.start_tool();
+    assert_eq!(e.code_within(c, 20), Some(3));
+    let err = std::fs::read_to_string(e.p("err")).unwrap();
+    assert!(!err.contains("left running"), "{}", err);
+}
+
+/// A signal can kill bwrap while the tool handles it and goes on. The tool is
+/// the namespace's process 2. Only its end starts the clean-up.
+#[test]
+fn a_tool_that_outlives_bwrap_is_not_stopped() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("left-alive") else { return };
+    e.cli();
+    std::fs::write(e.p("tool"), format!("{}; echo >{}", e.wait_go(), e.p("done"))).unwrap();
+    e.sandbox(&format!("bash {} & setsid sleep 300 &", e.p("tool")), "kill -KILL $$");
+    let c = e.start_tool();
+    wait_until("the sandbox did not start", || exists(&e.p("ready")));
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(e.children[c].try_wait().unwrap().is_none(), "the tool was stopped");
+    std::fs::write(e.p("go"), "").unwrap();
+    e.code_within(c, 20);
+    assert!(exists(&e.p("done")), "the tool did not finish");
+}
+
+/// The first process of a graphical app may start the real one and exit.
+#[test]
+fn an_app_may_go_on_after_its_first_process() {
+    if !pid_namespace() {
+        return;
+    }
+    let Some(mut e) = Env::new("left-app") else { return };
+    std::fs::create_dir_all(e.p("home/proj")).unwrap();
+    std::fs::write(e.p("app"), format!("{}; echo >{}", e.wait_go(), e.p("done"))).unwrap();
+    e.sandbox(&format!("setsid bash {} &", e.p("app")), "exit 0");
+    let c = e.start_tool();
+    wait_until("the sandbox did not start", || exists(&e.p("ready")));
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(e.children[c].try_wait().unwrap().is_none(), "the app was stopped");
+    std::fs::write(e.p("go"), "").unwrap();
+    assert_eq!(e.code_within(c, 20), Some(0));
+    assert!(exists(&e.p("done")), "the app did not finish");
 }
 
 /// While bwrap still mounts (it takes its own locks after that) another
