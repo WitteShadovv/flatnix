@@ -45,7 +45,8 @@ for t in "${targets[@]}"; do
     if ! "$bin/$t" "corpus/$t" $(seeds "$t") -max_total_time="$seconds" -rss_limit_mb=1024 \
         -timeout=10 -print_final_stats=1 -artifact_prefix="artifacts/$t/" >"artifacts/$t.log" 2>&1; then
         failed+=("$t")
-        grep -E -A20 'panicked|ERROR: libFuzzer' "artifacts/$t.log" | head -40 || true
+        # GLib's own assertion failures print no panic message
+        grep -E -A20 'panicked|^GLib.*:ERROR:|ERROR: libFuzzer' "artifacts/$t.log" | head -40 || true
         for f in "artifacts/$t"/*; do
             [ -f "$f" ] || continue
             echo "-- $f (base64):"
