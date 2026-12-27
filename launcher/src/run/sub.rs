@@ -669,6 +669,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         }),
         None => None,
     };
+    let pending = super::netns::Pending::new(&mut bw, None)?;
     let fin = bw.finish(&bwrap_path, None)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
@@ -695,7 +696,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             spare_outer: true,
             stop_leftovers: false,
             landlock,
-            network: None,
+            pending,
             nix_proxy: None,
             bus_proxy: None,
             audit: None,
@@ -891,6 +892,20 @@ mod tests {
     }
 
     fn dry_args_at(base: &std::path::Path, exe: &str, io_uring: &str, cwd: Option<String>) -> Result<Vec<String>> {
+        build(base, exe, io_uring, cwd, None).map(|o| match o {
+            Outcome::Printed(d) => d.bwrap,
+            Outcome::Exec(_) => panic!("a dry run started a sandbox"),
+        })
+    }
+
+    /// The same, or with `exposes` the launch itself.
+    fn build(
+        base: &std::path::Path,
+        exe: &str,
+        io_uring: &str,
+        cwd: Option<String>,
+        exposes: Option<Vec<Exposed>>,
+    ) -> Result<Outcome> {
         let b = |rel: &str| base.join(rel).to_str().unwrap().to_string();
         let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
         v["options"]["ioUring"] = serde_json::json!(io_uring);
@@ -903,7 +918,7 @@ mod tests {
         // a store path in the profile; a test directory here
         p.seccomp.filters_dir = b("filters");
         let root = dir_fd(base);
-        let pidfd = dir_fd(base);
+        let pidfd = crate::spawn::sys::pidfd_open(std::process::id() as libc::pid_t).unwrap();
         // SAFETY: trivial syscalls.
         let (uid, gid, pid) = unsafe { (libc::getuid(), libc::getgid(), libc::getpid()) };
         let h = Host {
@@ -920,7 +935,7 @@ mod tests {
             data_home: b("home/.local/share"),
         };
         let s = SubSandbox {
-            dry: true,
+            dry: exposes.is_none(),
             profile: &p,
             caller_id: "1",
             caller_root_id: "1",
@@ -931,17 +946,38 @@ mod tests {
             clear_env: true,
             env: Vec::new(),
             unset_env: Vec::new(),
-            exposes: Vec::new(),
+            exposes: exposes.unwrap_or_default(),
             pid_mode: PidMode::New,
             cwd,
             command: b"/bin/sh".to_vec(),
             args: Vec::new(),
             notify_fd: None,
         };
-        build_sandbox(s, h).map(|(o, _)| match o {
-            Outcome::Printed(d) => d.bwrap,
-            Outcome::Exec(_) => panic!("a dry run started a sandbox"),
-        })
+        build_sandbox(s, h).map(|(o, _)| o)
+    }
+
+    /// The caller can write to what it exposes. So bwrap waits until the
+    /// launcher has checked an expose inside another one (places.rs).
+    #[test]
+    fn an_expose_inside_another_one_is_checked() {
+        let Some((base, exe)) = dry_fixture("exposes") else {
+            return;
+        };
+        std::fs::create_dir_all(base.join("home/docs/in")).unwrap();
+        crate::spawn::identity::tests_support::chmod(&base.join("rt"), 0o700);
+        for (dirs, waits) in [(&["home/docs"][..], false), (&["home/docs", "home/docs/in"], true)] {
+            let exposes = dirs.iter().map(|d| Exposed {
+                fd: dir_fd(&base.join(d)),
+                dest: base.join(d).to_str().unwrap().into(),
+                writable: true,
+            });
+            match build(&base, &exe, "allow", None, Some(exposes.collect())).map_err(|e| e.msg) {
+                Ok(Outcome::Exec(l)) => assert_eq!(l.pending.is_some(), waits, "{:?}", dirs),
+                Ok(_) => panic!("a dry run"),
+                Err(e) => panic!("{}", e),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Every Flatpak sandbox has `/app`, so a caller may ask for it as the

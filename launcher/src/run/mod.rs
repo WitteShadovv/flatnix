@@ -34,6 +34,7 @@ pub mod netns;
 pub mod nixdaemon;
 pub mod notice;
 pub mod notify;
+pub mod places;
 pub mod portal;
 pub mod proxy;
 pub mod qttheme;
@@ -1845,9 +1846,8 @@ pub struct Launch {
     pub stop_leftovers: bool,
     /// Landlock ruleset the child applies before it execs bwrap.
     pub landlock: Option<landlock::Ruleset>,
-    /// [+] `options.network`: connect the sandbox's network namespace
-    /// before bwrap starts the app (netns.rs).
-    pub network: Option<Box<netns::Pending>>,
+    /// [+] What to do before bwrap starts the app (netns.rs).
+    pub pending: Option<Box<netns::Pending>>,
     /// The untrusted Nix daemon proxy (`allowNixDaemon`): killed when the
     /// launcher exits.
     pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
@@ -2918,8 +2918,8 @@ fn prepare_full(
     }
     // [+] options.network (netns.rs): bwrap waits on --block-fd until the
     // launcher has connected its namespace (supervise.rs), and reports its
-    // child's pid on --json-status-fd
-    let net_pending = if private_net {
+    // child's pid on --json-status-fd (netns::Pending::new)
+    let net = if private_net {
         let mode = profile
             .options
             .network
@@ -2945,16 +2945,7 @@ fn prepare_full(
             net_dry = Some(netns::dry_argv(&pasta));
             None
         } else {
-            let (block_r, block_w) = util::pipe_cloexec().map_err(|e| Error::setup(format!("pipe: {}", e)))?;
-            let (status_r, status_w) = util::pipe_cloexec().map_err(|e| Error::setup(format!("pipe: {}", e)))?;
-            bw.add_fd_arg("--block-fd", "net-block", FdSource::Owned(block_r), None);
-            bw.add_fd_arg("--json-status-fd", "net-status", FdSource::Owned(status_w), None);
-            Some(Box::new(netns::Pending {
-                mode,
-                pasta,
-                block: block_w,
-                status: status_r,
-            }))
+            Some((mode, pasta))
         }
     } else {
         None
@@ -4193,6 +4184,12 @@ fn prepare_full(
         others_run: &others_run,
     };
     mountpoints::prepare(&bw.mount_args(), (!ephemeral).then_some(&own), &h.real_rt);
+    // of a setuid bwrap the launcher sees nothing in /proc
+    let pending = if bwrap_unprivileged {
+        netns::Pending::new(&mut bw, net)?
+    } else {
+        None
+    };
     let fin = bw.finish(&bwrap_path, files)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
@@ -4245,7 +4242,7 @@ fn prepare_full(
                 // the relaunch gets the profile's own decision, as a normal
                 // launch of it would (sub.rs does the same)
                 landlock,
-                network: net_pending,
+                pending,
                 nix_proxy,
                 bus_proxy,
                 audit: None,
@@ -4279,7 +4276,7 @@ fn prepare_full(
             spare_outer: false,
             stop_leftovers: profile.cli.is_some(),
             landlock,
-            network: net_pending,
+            pending,
             nix_proxy,
             bus_proxy,
             audit: audit_pending,

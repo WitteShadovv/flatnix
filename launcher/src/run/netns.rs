@@ -67,6 +67,8 @@
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
+use super::bwrap::{Bwrap, FdSource};
+use super::places::{self, Place};
 use crate::util;
 
 /// The modes of `options.network` (profile::NETWORK_MODES).
@@ -203,14 +205,36 @@ pub fn pasta_args(userns: &str, netns: &str, ipv4_only: bool) -> Vec<String> {
     v
 }
 
-/// What the launcher keeps for a launch with a private network namespace:
-/// the write end of bwrap's `--block-fd` and the read end of its
-/// `--json-status-fd`.
+/// What the launcher does before bwrap starts the app: compare the mounts
+/// that lie in a host directory (places.rs), and connect a private network
+/// namespace. With the write end of bwrap's `--block-fd` and the read end of
+/// its `--json-status-fd`.
 pub struct Pending {
-    pub mode: Mode,
-    pub pasta: String,
+    pub places: Vec<Place>,
+    /// The mode and pasta.
+    pub net: Option<(Mode, String)>,
     pub block: OwnedFd,
     pub status: OwnedFd,
+}
+
+impl Pending {
+    /// Let bwrap wait. `None` if there is nothing to do.
+    pub fn new(bw: &mut Bwrap, net: Option<(Mode, String)>) -> crate::util::Result<Option<Box<Pending>>> {
+        let places = places::of(&bw.mount_args());
+        if places.is_empty() && net.is_none() {
+            return Ok(None);
+        }
+        let pipe = || util::pipe_cloexec().map_err(|e| util::Error::setup(format!("pipe: {}", e)));
+        let ((block_r, block), (status, status_w)) = (pipe()?, pipe()?);
+        bw.add_fd_arg("--block-fd", "block", FdSource::Owned(block_r), None);
+        bw.add_fd_arg("--json-status-fd", "status", FdSource::Owned(status_w), None);
+        Ok(Some(Box::new(Pending {
+            places,
+            net,
+            block,
+            status,
+        })))
+    }
 }
 
 /// pasta's argv for a dry run (namespace paths as placeholders).
@@ -227,8 +251,9 @@ pub fn parse_child_pid(line: &[u8]) -> Option<libc::pid_t> {
     (p > 1 && p <= libc::pid_t::MAX as i64).then_some(p as libc::pid_t)
 }
 
-/// Read bwrap's first status line (up to the newline).
-fn read_status_line(fd: RawFd) -> Result<Vec<u8>, String> {
+/// Read bwrap's first status line (up to the newline). `None`: bwrap has
+/// exited without one.
+fn read_status_line(fd: RawFd) -> Result<Option<Vec<u8>>, String> {
     let mut line = Vec::new();
     let mut b = [0u8; 1];
     loop {
@@ -241,10 +266,10 @@ fn read_status_line(fd: RawFd) -> Result<Vec<u8>, String> {
             return Err(format!("reading bwrap's status: {}", std::io::Error::last_os_error()));
         }
         if n == 0 {
-            return Err("bwrap exited before it reported the sandbox's pid".into());
+            return Ok(None);
         }
         if b[0] == b'\n' {
-            return Ok(line);
+            return Ok(Some(line));
         }
         line.push(b[0]);
         if line.len() > 4096 {
@@ -445,7 +470,7 @@ pub fn host_addrs() -> Result<Host, String> {
     Ok(Host::from_addrs(&v))
 }
 
-/// Connect the sandbox to the outside, then let bwrap start the app.
+/// Do what is `Pending`, then let bwrap start the app.
 /// Called by the supervisor right after it started bwrap in process group
 /// `pgid`. Returns the status pipe, which the caller keeps open while the
 /// sandbox runs: bwrap writes its exit status there as well, and a closed
@@ -458,7 +483,7 @@ pub fn host_addrs() -> Result<Host, String> {
 /// process kills the sandbox first then (`Guard`).
 pub fn attach(p: Pending, pgid: libc::pid_t) -> Result<OwnedFd, String> {
     let mut child = None;
-    match connect(&p, pgid, &mut child) {
+    match prepare(&p, pgid, &mut child) {
         Ok(()) => {
             let Pending { status, block, .. } = p;
             drop(block);
@@ -479,13 +504,35 @@ pub fn attach(p: Pending, pgid: libc::pid_t) -> Result<OwnedFd, String> {
     }
 }
 
-fn connect(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) -> Result<(), String> {
-    let line = read_status_line(p.status.as_raw_fd())?;
+fn prepare(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) -> Result<(), String> {
+    let for_net = |e: String| format!("options.network: {} (docs/troubleshooting.md, \"Network control\")", e);
+    let Some(line) = read_status_line(p.status.as_raw_fd())? else {
+        // bwrap says why, and the launcher takes its exit status
+        return match &p.net {
+            None => Ok(()),
+            Some(_) => Err(for_net("bwrap exited before it reported the sandbox's pid".into())),
+        };
+    };
     let child = parse_child_pid(&line)
         .ok_or_else(|| format!("bwrap's status has no child pid: {}", String::from_utf8_lossy(&line)))?;
     *child_out = Some(child);
     // stopped (dropped) once the set-up is over, either way
     let _guard = Guard::start(pgid, child)?;
+    places::check(child, &p.places)?;
+    if let Some((mode, pasta)) = &p.net {
+        connect(*mode, pasta, child).map_err(for_net)?;
+    }
+    // SAFETY: one byte from a valid buffer to our pipe.
+    let n = unsafe { libc::write(p.block.as_raw_fd(), b"n".as_ptr() as *const libc::c_void, 1) };
+    // without a reader bwrap has failed, as above
+    if n != 1 && (p.net.is_some() || util::errno() != libc::EPIPE) {
+        return Err(format!("releasing bwrap: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Connect the sandbox of bwrap's child `child` to the outside.
+fn connect(mode: Mode, pasta: &str, child: libc::pid_t) -> Result<(), String> {
     let netns_path = format!("/proc/{}/ns/net", child);
     let netns = open_ro(&netns_path)?;
     // bwrap made a new one (--unshare-net); never configure our own
@@ -506,11 +553,11 @@ fn connect(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) 
     // The prohibit rules can only follow pasta: the kernel checks the
     // gateway of each route pasta adds with a lookup that they would refuse.
     let host = host_addrs()?;
-    let (before, after) = rule_messages(p.mode, &host);
+    let (before, after) = rule_messages(mode, &host);
     let v6 = add_rules(&userns, &netns, &before)?;
     // the filter as well: pasta needs nothing it refuses. Without IPv6 rules
     // there is no IPv6, or pasta leaves it unconnected.
-    add_filter(&userns, &netns, &filter_batches(p.mode, &host, v6 == V6::Ruled))?;
+    add_filter(&userns, &netns, &filter_batches(mode, &host, v6 == V6::Ruled))?;
     // pasta closes inherited fds before it opens the paths, so the user
     // namespace is named through this process, which keeps the fd open
     // until pasta has finished its set-up and gone to the background
@@ -519,19 +566,19 @@ fn connect(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) 
     let args = pasta_args(&userns_path, &netns_path, v6 == V6::Ipv4Only);
     crate::debug(&format!(
         "network {} ({:?}): {} {}",
-        p.mode.name(),
+        mode.name(),
         v6,
-        p.pasta,
+        pasta,
         args.iter().map(|a| util::quote(a)).collect::<Vec<_>>().join(" ")
     ));
     // pasta forks into the background; the launcher (a subreaper) inherits
     // it and leaves it a zombie once it quits, until the launcher exits
-    let st = std::process::Command::new(&p.pasta)
+    let st = std::process::Command::new(pasta)
         .args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .status()
-        .map_err(|e| format!("{}: {}", p.pasta, e))?;
+        .map_err(|e| format!("{}: {}", pasta, e))?;
     if !st.success() {
         return Err(format!(
             "pasta could not connect the sandbox's network namespace ({})",
@@ -543,13 +590,6 @@ fn connect(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) 
         if v6 == V6::Ruled && v6_after != V6::Ruled {
             return Err("adding the routing rules failed: the kernel refused the IPv6 ones".into());
         }
-    }
-    drop(userns);
-    drop(netns);
-    // SAFETY: one byte from a valid buffer to our pipe.
-    let n = unsafe { libc::write(p.block.as_raw_fd(), b"n".as_ptr() as *const libc::c_void, 1) };
-    if n != 1 {
-        return Err(format!("releasing bwrap: {}", std::io::Error::last_os_error()));
     }
     Ok(())
 }
@@ -2302,8 +2342,8 @@ mod tests {
             .unwrap();
             let r = attach(
                 Pending {
-                    mode,
-                    pasta: pasta.into(),
+                    places: Vec::new(),
+                    net: Some((mode, pasta.into())),
                     block: block_w,
                     status: status_r,
                 },
@@ -2372,8 +2412,8 @@ mod tests {
             drop(status_w);
             let keep = attach(
                 Pending {
-                    mode,
-                    pasta: pasta.clone(),
+                    places: Vec::new(),
+                    net: Some((mode, pasta.clone())),
                     block: block_w,
                     status: status_r,
                 },

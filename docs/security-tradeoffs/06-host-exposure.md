@@ -1088,7 +1088,16 @@ fields of each entry.
 
   Grants and binds are opened when they are checked, and `bwrap` gets them as
   open files. `extraBinds` with `mode = "dev"` are the exception. `bwrap` gets
-  their paths. If another program replaces a granted file while the app starts,
+  their paths.
+
+  A mount can lie inside another shared directory, for example a grant of
+  `~/Documents/work` next to one of `~/Documents`. Another program that can write
+  there could replace a directory during the start. So the launcher compares
+  these mounts with what it opened before the app runs ([architecture.md
+  §6.3](../architecture.md#63-bwrap-argv-canonical-order)). If one is not in its
+  place, the app does not start.
+
+  If another program replaces a granted file or directory while the app starts,
   the launch can fail. Start the app again.
 
   The rule applies to every start of a sandbox. That includes D-Bus
@@ -1131,6 +1140,7 @@ fields of each entry.
 - **Recommended.** Grant real paths:
   `apps.<name>.permissions = [ "--filesystem=/mnt/disk/Documents" ]`.
 - **Evidence.** `launcher/src/run/linktrust.rs`,
+  `launcher/src/run/places.rs`,
   `launcher/src/run/exports.rs`, `launcher/src/run/refusal_tests.rs`,
   `launcher/tests/run_refusals_cli.rs`, `vm-sandbox` and `vm-spawn`. The VM
   tests do not cover impermanence, automounts and directories that ignore

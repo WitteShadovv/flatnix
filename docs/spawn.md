@@ -968,7 +968,10 @@ view").
 
 Accepted exposes are mounted by object (`--ro-bind-fd`/`--bind-fd` of the
 verified fd) at `D`, after the tmpfs `$HOME`. The sub-instance sees them
-where the caller does. flatpak-portal's own check (same inode at the
+where the caller does. If one expose is inside another, the launcher also checks
+that each mount is in its place before the command runs ([architecture.md
+§6.3](architecture.md#63-bwrap-argv-canonical-order)). The caller could swap a
+directory in between. flatpak-portal's own check (same inode at the
 readlink path from the host) only ignores failures. flatnix's checks fail
 the request.
 

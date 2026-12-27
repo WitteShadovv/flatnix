@@ -2448,6 +2448,43 @@ the home stays writable and ephemeral while `/` is read-only. Chromium's
 `~/.pki` and apps that ignore XDG need this. Paths under `$HOME` (`.var/app`,
 persist) are mounted on top as in Flatpak.
 
+**Mounts in a host directory** (`launcher/src/run/places.rs`). `bwrap` mounts by
+path. It turns the file descriptor of `--bind-fd` back into its path and looks
+up the place of each mount below the mounts before it. The place of a grant of
+`~/Documents/work` next to one of `~/Documents` is in a directory that other
+programs can write. One of them could replace a directory during the start and
+change what `bwrap` finds. `bwrap` compares the two files at the end. But it
+looks up the place once more for that and can find the directory as the outer
+grant shows it.
+
+So the launcher compares these mounts itself before the app runs:
+
+* A mount counts if its place is below an earlier bind of a host directory. If
+  one of these mounts has a source on the host, `bwrap` gets `--block-fd` and
+  `--json-status-fd`. A source in the store does not count, because no app can
+  change it. Other starts do not wait. A dry run does not print these two
+  options, except for `options.network`. With a setuid `bwrap` nothing is
+  compared, because the launcher cannot look at its child in `/proc`.
+  The wait makes such a start 1 to 2 ms longer.
+* `bwrap` reports the PID of its child before it mounts, and reads `--block-fd`
+  after its last mount. The launcher waits until `/proc/<pid>/root` is the root
+  of the sandbox.
+* At each place there must be a mount of the file that the launcher opened (the
+  same device and inode). It must be read-only if the launcher asked for that,
+  and a mask must be a tmpfs. One mount counts for one place only. `bwrap`
+  makes one mount for each argument. So if all of them are in their places, none
+  of them shows another directory elsewhere.
+* The device number is the one that `stat` returns, as in `bwrap`'s own
+  comparison. btrfs subvolumes, overlay and FUSE file systems need no special
+  case.
+* If a mount is not in its place, the launcher kills the sandbox before the app
+  runs and exits with 126. The message names the place and says to start the app
+  again. If the launcher dies while `bwrap` waits, a guard process kills the
+  sandbox.
+
+An editor that replaces a granted file at that moment ends the start as well,
+because Linux removes a mount when its mount point is replaced.
+
 ### 6.4 Host closures (`/etc/flatnix/host.json`)
 
 Wrappers must not depend on the host configuration (§3). So the module
@@ -3665,8 +3702,9 @@ the launcher.
 becomes readable is theme data and toolkit settings. A GTK 3 theme's or the
 user's `settings.ini` can name GTK modules (`gtk-modules`), but only by paths
 that exist inside the sandbox. The launcher opens sources outside the store
-when it checks them and hands `bwrap` the file descriptor. So an app cannot
-swap them in between. Only store paths go by name.
+when it checks them and hands `bwrap` the file descriptor. It compares the
+mounts before the app runs (§6.3). So an app cannot swap them in between. Only
+store paths go by name.
 
 Qt plugins are code that runs inside the app's sandbox. Only plugins that the
 user's own configuration put into a Nix profile or the host's
