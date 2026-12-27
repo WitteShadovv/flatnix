@@ -840,6 +840,9 @@ let
   #   name:    the name the launcher gives the app
   #   package: { name; pname; } of the app, or null
   #   program: the program it starts (passthru.deferred.exe), or null
+  #   sandbox: the store path of the wrapper before the launcher adds itself
+  #            as an input, or null. Launchers with one value start one
+  #            sandbox, whatever program they start in it.
   #   appId:   the app ID as far as evaluation knows it: from the settings of
   #            the wrapper, else the curated alias of the package name. Only
   #            the wrapper has the real one.
@@ -858,7 +861,8 @@ let
           exe = u.deferred.exe or null;
           pname = plain (lib.getName l.package);
           used = lib.filter (f: startsWrapper [ f ] l) wrapFns;
-          override = ((builtins.head used) l.package).flatnixSpec.appIdOverride or null;
+          wrapper = (builtins.head used) l.package;
+          override = wrapper.flatnixSpec.appIdOverride or null;
           e = {
             name = l.alias;
             package =
@@ -870,6 +874,7 @@ let
                   inherit pname;
                 };
             program = if builtins.isString exe && exe != "" then plain exe else null;
+            sandbox = if used == [ ] then null else plain wrapper.outPath;
             appId =
               if used == [ ] then
                 null

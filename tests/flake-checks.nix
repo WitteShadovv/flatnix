@@ -2665,6 +2665,7 @@ in
             ("vlc", "vlc", "org.videolan.VLC"),
             ("flameshot", "flameshot", "org.example.Shot"),
         ], d
+        assert len({e["sandbox"] for e in d["apps"]}) == 3, d
         json.dump(d, open("deferred.json", "w"))
         PY
         cat > run.py <<'PY'
