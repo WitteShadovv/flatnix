@@ -14,14 +14,14 @@
       "mapping": "alias",
       "unfree": true
     },
-    "com.brave.Browser": {
-      "attr": "brave",
-      "mapping": "alias"
-    },
     "com.discordapp.Discord": {
       "attr": "discord",
       "mapping": "alias",
       "unfree": true
+    },
+    "com.brave.Browser": {
+      "attr": "brave",
+      "mapping": "alias"
     },
     "com.usebottles.bottles": {
       "attr": "bottles",
@@ -37,6 +37,10 @@
       "mapping": "alias",
       "unfree": true
     },
+    "org.kicad.KiCad": {
+      "attr": "kicad",
+      "mapping": "alias"
+    },
     "org.videolan.VLC": {
       "attr": "vlc",
       "mapping": "alias"
@@ -50,20 +54,20 @@
       "mapping": "alias",
       "unfree": true
     },
-    "com.obsproject.Studio": {
-      "attr": "obs-studio",
-      "mapping": "alias"
-    },
     "org.telegram.desktop": {
       "attr": "telegram-desktop",
+      "mapping": "alias"
+    },
+    "com.obsproject.Studio": {
+      "attr": "obs-studio",
       "mapping": "alias"
     },
     "com.github.tchx84.Flatseal": {
       "skip": "not-in-nixpkgs",
       "why": "no nixpkgs package (a Flatpak permission editor)"
     },
-    "org.onlyoffice.desktopeditors": {
-      "attr": "onlyoffice-desktopeditors",
+    "org.localsend.localsend_app": {
+      "attr": "localsend",
       "mapping": "alias"
     },
     "it.mijorus.gearlever": {
@@ -71,8 +75,8 @@
       "mapping": "curated",
       "why": "named after the ID; checked: nixpkgs' gearlever is the app of mijorus.it/projects/gearlever"
     },
-    "org.localsend.localsend_app": {
-      "attr": "localsend",
+    "org.onlyoffice.desktopeditors": {
+      "attr": "onlyoffice-desktopeditors",
       "mapping": "alias"
     },
     "com.mattjakeman.ExtensionManager": {
@@ -80,37 +84,17 @@
       "mapping": "curated",
       "why": "nixpkgs name differs from the ID"
     },
-    "org.kicad.KiCad": {
-      "attr": "kicad",
-      "mapping": "alias"
-    },
-    "io.github.phase1geo.minder": {
-      "attr": "minder",
-      "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' minder is the app of github.com/phase1geo/Minder"
-    },
     "org.prismlauncher.PrismLauncher": {
       "attr": "prismlauncher",
-      "mapping": "alias"
-    },
-    "org.libreoffice.LibreOffice": {
-      "attr": "libreoffice",
       "mapping": "alias"
     },
     "org.ppsspp.PPSSPP": {
       "attr": "ppsspp",
       "mapping": "alias"
     },
-    "com.visualstudio.code": {
-      "attr": "vscode",
-      "mapping": "curated",
-      "why": "the guess `code` is an unrelated package; vscode is the Microsoft build",
-      "unfree": true
-    },
-    "md.obsidian.Obsidian": {
-      "attr": "obsidian",
-      "mapping": "alias",
-      "unfree": true
+    "org.libreoffice.LibreOffice": {
+      "attr": "libreoffice",
+      "mapping": "alias"
     },
     "org.qbittorrent.qBittorrent": {
       "attr": "qbittorrent",
@@ -120,6 +104,11 @@
       "attr": "protonup-qt",
       "mapping": "curated",
       "why": "nixpkgs name differs from the ID"
+    },
+    "md.obsidian.Obsidian": {
+      "attr": "obsidian",
+      "mapping": "alias",
+      "unfree": true
     },
     "org.gimp.GIMP": {
       "attr": "gimp",
@@ -133,22 +122,41 @@
       "attr": "lutris",
       "mapping": "alias"
     },
-    "io.gitlab.librewolf-community": {
-      "attr": "librewolf",
+    "com.visualstudio.code": {
+      "attr": "vscode",
+      "mapping": "curated",
+      "why": "the guess `code` is an unrelated package; vscode is the Microsoft build",
+      "unfree": true
+    },
+    "com.bitwarden.desktop": {
+      "attr": "bitwarden-desktop",
       "mapping": "alias"
     },
-    "io.missioncenter.MissionCenter": {
-      "attr": "mission-center",
+    "io.gitlab.librewolf-community": {
+      "attr": "librewolf",
       "mapping": "alias"
     },
     "org.DolphinEmu.dolphin-emu": {
       "attr": "dolphin-emu",
       "mapping": "alias"
     },
+    "io.github.phase1geo.minder": {
+      "attr": "minder",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' minder is the app of github.com/phase1geo/Minder"
+    },
+    "io.missioncenter.MissionCenter": {
+      "attr": "mission-center",
+      "mapping": "alias"
+    },
     "com.vysp3r.ProtonPlus": {
       "attr": "protonplus",
       "mapping": "curated",
       "why": "named after the ID; checked: nixpkgs' protonplus is the app of github.com/Vysp3r/ProtonPlus"
+    },
+    "app.zen_browser.zen": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package (packaged in third-party flakes only)"
     },
     "com.protonvpn.www": {
       "attr": "proton-vpn",
@@ -158,29 +166,12 @@
       "attr": "chromium",
       "mapping": "alias"
     },
-    "app.zen_browser.zen": {
-      "skip": "not-in-nixpkgs",
-      "why": "no nixpkgs package (packaged in third-party flakes only)"
-    },
-    "com.bitwarden.desktop": {
-      "attr": "bitwarden-desktop",
-      "mapping": "alias"
-    },
-    "com.github.Matoking.protontricks": {
-      "attr": "protontricks",
-      "mapping": "alias"
-    },
     "com.stremio.Stremio": {
       "attr": "stremio-linux-shell",
       "mapping": "alias"
     },
-    "org.kde.kdenlive": {
-      "attr": "kdePackages.kdenlive",
-      "mapping": "curated",
-      "why": "in the KDE package set"
-    },
-    "io.freetubeapp.FreeTube": {
-      "attr": "freetube",
+    "com.github.Matoking.protontricks": {
+      "attr": "protontricks",
       "mapping": "alias"
     },
     "com.bambulab.BambuStudio": {
@@ -188,32 +179,29 @@
       "mapping": "alias",
       "unfree": true
     },
-    "net.kuribo64.melonDS": {
-      "attr": "melonds",
+    "io.freetubeapp.FreeTube": {
+      "attr": "freetube",
+      "mapping": "alias"
+    },
+    "org.kde.kdenlive": {
+      "attr": "kdePackages.kdenlive",
       "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' melonds is the app of melonds.kuribo64.net"
+      "why": "in the KDE package set"
     },
     "com.ktechpit.whatsie": {
       "attr": "whatsie",
       "mapping": "curated",
       "why": "named after the ID; checked: nixpkgs' whatsie is the app of github.com/keshavbhatt/whatsie"
     },
+    "net.kuribo64.melonDS": {
+      "attr": "melonds",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' melonds is the app of melonds.kuribo64.net"
+    },
     "org.fedoraproject.MediaWriter": {
       "attr": "mediawriter",
       "mapping": "curated",
       "why": "named after the ID; checked: nixpkgs' mediawriter is the app of github.com/FedoraQt/MediaWriter"
-    },
-    "com.rustdesk.RustDesk": {
-      "attr": "rustdesk",
-      "mapping": "alias"
-    },
-    "dev.vencord.Vesktop": {
-      "attr": "vesktop",
-      "mapping": "alias"
-    },
-    "app.xemu.xemu": {
-      "attr": "xemu",
-      "mapping": "alias"
     },
     "com.epicgames.launcher": {
       "attr": "epic-games-launcher",
@@ -221,14 +209,30 @@
       "unfree": true,
       "why": "nixpkgs runs the Windows launcher with GE-Proton, as the Flathub app does with Wine"
     },
+    "com.rustdesk.RustDesk": {
+      "attr": "rustdesk",
+      "mapping": "alias"
+    },
+    "app.xemu.xemu": {
+      "attr": "xemu",
+      "mapping": "alias"
+    },
+    "dev.vencord.Vesktop": {
+      "attr": "vesktop",
+      "mapping": "alias"
+    },
     "org.kde.krita": {
       "attr": "krita",
       "mapping": "alias"
     },
-    "org.mozilla.thunderbird": {
-      "attr": "thunderbird",
+    "com.moonlight_stream.Moonlight": {
+      "attr": "moonlight-qt",
       "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' thunderbird is the app of www.thunderbird.net"
+      "why": "nixpkgs' moonlight is an unrelated Discord client modification; moonlight-qt is the game streaming client of moonlight-stream.org"
+    },
+    "org.freecad.FreeCAD": {
+      "attr": "freecad",
+      "mapping": "alias"
     },
     "org.torproject.torbrowser-launcher": {
       "attr": "tor-browser",
@@ -238,56 +242,17 @@
       "attr": "peazip",
       "mapping": "alias"
     },
-    "org.freecad.FreeCAD": {
-      "attr": "freecad",
-      "mapping": "alias"
-    },
-    "org.fcitx.Fcitx5": {
-      "skip": "no-window",
-      "why": "an input method daemon (nixpkgs fcitx5): it opens no window of its own"
-    },
-    "com.moonlight_stream.Moonlight": {
-      "attr": "moonlight-qt",
-      "mapping": "curated",
-      "why": "nixpkgs' moonlight is an unrelated Discord client modification; moonlight-qt is the game streaming client of moonlight-stream.org"
-    },
-    "com.microsoft.Edge": {
-      "attr": "microsoft-edge",
-      "mapping": "alias",
-      "unfree": true
-    },
-    "io.github.streetpea.Chiaki4deck": {
-      "attr": "chiaki-ng",
-      "mapping": "alias"
-    },
-    "com.github.wwmm.easyeffects": {
-      "attr": "easyeffects",
-      "mapping": "alias"
-    },
-    "com.orcaslicer.OrcaSlicer": {
-      "attr": "orca-slicer",
-      "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' orca-slicer is the app of github.com/OrcaSlicer/OrcaSlicer"
-    },
     "org.keepassxc.KeePassXC": {
       "attr": "keepassxc",
       "mapping": "alias"
     },
-    "org.blender.Blender": {
-      "attr": "blender",
-      "mapping": "alias"
-    },
-    "org.scummvm.ScummVM": {
-      "attr": "scummvm",
-      "mapping": "alias"
-    },
-    "com.rtosta.zapzap": {
-      "attr": "zapzap",
+    "org.mozilla.thunderbird": {
+      "attr": "thunderbird",
       "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' zapzap is the app of rtosta.com/zapzap"
+      "why": "named after the ID; checked: nixpkgs' thunderbird is the app of www.thunderbird.net"
     },
-    "io.github.shiiion.primehack": {
-      "attr": "dolphin-emu-primehack",
+    "com.github.wwmm.easyeffects": {
+      "attr": "easyeffects",
       "mapping": "alias"
     },
     "org.gnome.baobab": {
@@ -295,154 +260,1111 @@
       "mapping": "curated",
       "why": "named after the ID; checked: nixpkgs' baobab is the app of apps.gnome.org/Baobab"
     },
-    "org.gnome.Loupe": {
-      "attr": "loupe",
-      "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' loupe is the app of gitlab.gnome.org/GNOME/loupe"
-    },
-    "com.github.unrud.VideoDownloader": {
-      "attr": "video-downloader",
-      "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' video-downloader is the app of github.com/Unrud/video-downloader"
-    },
-    "com.supermodel3.Supermodel": {
+    "org.fcitx.Fcitx5": {
       "skip": "no-window",
-      "why": "a command-line arcade emulator (nixpkgs supermodel): it opens a window only for a ROM set given as an argument"
-    },
-    "org.signal.Signal": {
-      "attr": "signal-desktop",
-      "mapping": "alias"
-    },
-    "org.winehq.Wine": {
-      "skip": "no-window",
-      "why": "a compatibility layer (nixpkgs wine): `wine` alone opens no window, and it is a console application on Flathub"
+      "why": "an input method daemon (nixpkgs fcitx5): it opens no window of its own"
     },
     "org.vinegarhq.Vinegar": {
       "attr": "vinegar",
       "mapping": "curated",
       "why": "named after the ID; checked: nixpkgs' vinegar is the app of github.com/vinegarhq/vinegar"
     },
+    "org.blender.Blender": {
+      "attr": "blender",
+      "mapping": "alias"
+    },
+    "com.microsoft.Edge": {
+      "attr": "microsoft-edge",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "com.orcaslicer.OrcaSlicer": {
+      "attr": "orca-slicer",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' orca-slicer is the app of github.com/OrcaSlicer/OrcaSlicer"
+    },
+    "org.scummvm.ScummVM": {
+      "attr": "scummvm",
+      "mapping": "alias"
+    },
+    "com.github.unrud.VideoDownloader": {
+      "attr": "video-downloader",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' video-downloader is the app of github.com/Unrud/video-downloader"
+    },
+    "io.github.shiiion.primehack": {
+      "attr": "dolphin-emu-primehack",
+      "mapping": "alias"
+    },
+    "org.gnome.Loupe": {
+      "attr": "loupe",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' loupe is the app of gitlab.gnome.org/GNOME/loupe"
+    },
+    "com.supermodel3.Supermodel": {
+      "skip": "no-window",
+      "why": "a command-line arcade emulator (nixpkgs supermodel): it opens a window only for a ROM set given as an argument"
+    },
+    "com.rtosta.zapzap": {
+      "attr": "zapzap",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' zapzap is the app of rtosta.com/zapzap"
+    },
+    "org.winehq.Wine": {
+      "skip": "no-window",
+      "why": "a compatibility layer (nixpkgs wine): `wine` alone opens no window, and it is a console application on Flathub"
+    },
+    "io.mrarm.mcpelauncher": {
+      "attr": "mcpelauncher-ui-qt",
+      "mapping": "alias"
+    },
     "fr.handbrake.ghb": {
       "attr": "handbrake",
       "mapping": "alias"
     },
-    "net.nokyan.Resources": {
-      "attr": "resources",
-      "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' resources is the app of gitlab.gnome.org/GNOME/Incubator/resources"
-    },
-    "us.zoom.Zoom": {
-      "attr": "zoom-us",
-      "mapping": "alias",
-      "unfree": true
-    },
-    "org.gnome.Snapshot": {
-      "attr": "snapshot",
-      "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' snapshot is the app of gitlab.gnome.org/GNOME/snapshot"
+    "org.signal.Signal": {
+      "attr": "signal-desktop",
+      "mapping": "alias"
     },
     "org.gnome.Calculator": {
       "attr": "gnome-calculator",
       "mapping": "curated",
       "why": "nixpkgs name differs from the ID"
     },
-    "org.mozilla.thunderbird_esr": {
-      "attr": "thunderbird-esr",
-      "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' thunderbird-esr is the app of www.thunderbird.net"
-    },
     "org.jellyfin.JellyfinDesktop": {
       "attr": "jellyfin-desktop",
       "mapping": "curated",
       "why": "named after the ID; checked: nixpkgs' jellyfin-desktop is the app of github.com/jellyfin/jellyfin-desktop"
     },
-    "io.gitlab.adhami3310.Impression": {
-      "attr": "impression",
+    "org.gnome.Snapshot": {
+      "attr": "snapshot",
       "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' impression is the app of gitlab.com/adhami3310/Impression"
+      "why": "named after the ID; checked: nixpkgs' snapshot is the app of gitlab.gnome.org/GNOME/snapshot"
     },
-    "com.fightcade.Fightcade": {
-      "skip": "not-in-nixpkgs",
-      "why": "no nixpkgs package"
+    "org.audacityteam.Audacity": {
+      "attr": "audacity",
+      "mapping": "alias"
+    },
+    "app.ryujinx.Ryujinx": {
+      "attr": "ryubing",
+      "mapping": "alias"
     },
     "com.github.PintaProject.Pinta": {
       "attr": "pinta",
       "mapping": "alias"
-    },
-    "io.mrarm.mcpelauncher": {
-      "attr": "mcpelauncher-ui-qt",
-      "mapping": "alias"
-    },
-    "org.gnome.Papers": {
-      "attr": "papers",
-      "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' papers is the app of gitlab.gnome.org/GNOME/papers"
     },
     "org.gnome.Showtime": {
       "attr": "showtime",
       "mapping": "curated",
       "why": "named after the ID; checked: nixpkgs' showtime is the app of apps.gnome.org/Showtime"
     },
-    "net.pcsx2.PCSX2": {
-      "attr": "pcsx2",
-      "mapping": "alias"
+    "org.gnome.Papers": {
+      "attr": "papers",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' papers is the app of gitlab.gnome.org/GNOME/papers"
     },
-    "org.audacityteam.Audacity": {
-      "attr": "audacity",
+    "io.gitlab.adhami3310.Impression": {
+      "attr": "impression",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' impression is the app of gitlab.com/adhami3310/Impression"
+    },
+    "us.zoom.Zoom": {
+      "attr": "zoom-us",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "io.github.linx_systems.ClamUI": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.mozilla.thunderbird_esr": {
+      "attr": "thunderbird-esr",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' thunderbird-esr is the app of www.thunderbird.net"
+    },
+    "net.nokyan.Resources": {
+      "attr": "resources",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' resources is the app of gitlab.gnome.org/GNOME/Incubator/resources"
+    },
+    "org.inkscape.Inkscape": {
+      "attr": "inkscape",
       "mapping": "alias"
     },
     "dev.lizardbyte.app.Sunshine": {
       "skip": "no-window",
       "why": "a game streaming server (nixpkgs sunshine) configured through a web interface: it opens no window"
     },
-    "io.github.flattool.Warehouse": {
-      "attr": "warehouse",
-      "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' warehouse is the app of github.com/flattool/warehouse"
-    },
-    "org.inkscape.Inkscape": {
-      "attr": "inkscape",
+    "net.pcsx2.PCSX2": {
+      "attr": "pcsx2",
       "mapping": "alias"
+    },
+    "de.haeckerfelix.Shortwave": {
+      "attr": "shortwave",
+      "mapping": "alias"
+    },
+    "com.mojang.Minecraft": {
+      "skip": "not-in-nixpkgs",
+      "why": "the nixpkgs launcher was removed (minecraft throws), so Prism Launcher is tested instead under its own ID"
     },
     "com.vscodium.codium": {
       "attr": "vscodium",
       "mapping": "curated",
       "why": "nixpkgs name differs from the ID"
     },
-    "de.haeckerfelix.Shortwave": {
-      "attr": "shortwave",
-      "mapping": "alias"
-    },
-    "ru.linux_gaming.PortProton": {
-      "skip": "not-in-nixpkgs",
-      "why": "no nixpkgs package"
-    },
-    "io.github.jeffshee.Hidamari": {
-      "skip": "not-in-nixpkgs",
-      "why": "no nixpkgs package"
-    },
-    "com.mojang.Minecraft": {
-      "skip": "not-in-nixpkgs",
-      "why": "the nixpkgs launcher was removed (minecraft throws), so Prism Launcher is tested instead under its own ID"
-    },
-    "app.rufin.rufin": {
-      "attr": "rufin",
+    "io.github.flattool.Warehouse": {
+      "attr": "warehouse",
       "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' rufin is the app of github.com/rufin-app/rufin"
-    },
-    "io.github.ilya_zlobintsev.LACT": {
-      "attr": "lact",
-      "mapping": "curated",
-      "why": "named after the ID; checked: nixpkgs' lact is the app of github.com/ilya-zlobintsev/LACT"
+      "why": "named after the ID; checked: nixpkgs' warehouse is the app of github.com/flattool/warehouse"
     },
     "com.github.jeromerobert.pdfarranger": {
       "attr": "pdfarranger",
       "mapping": "curated",
       "why": "named after the ID; checked: nixpkgs' pdfarranger is the app of github.com/pdfarranger/pdfarranger"
     },
+    "io.github.ilya_zlobintsev.LACT": {
+      "attr": "lact",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' lact is the app of github.com/ilya-zlobintsev/LACT"
+    },
+    "ru.linux_gaming.PortProton": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "io.github.streetpea.Chiaki4deck": {
+      "attr": "chiaki-ng",
+      "mapping": "alias"
+    },
+    "io.github.Faugus.faugus-launcher": {
+      "attr": "faugus-launcher",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.github.jeffshee.Hidamari": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
     "io.github.ungoogled_software.ungoogled_chromium": {
       "attr": "ungoogled-chromium",
       "mapping": "alias"
+    },
+    "com.modrinth.ModrinthApp": {
+      "attr": "modrinth-app",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "com.fightcade.Fightcade": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "tv.kodi.Kodi": {
+      "attr": "kodi",
+      "mapping": "alias"
+    },
+    "com.wps.Office": {
+      "attr": "wpsoffice",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "com.dec05eba.gpu_screen_recorder": {
+      "attr": "gpu-screen-recorder",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.nickvision.tubeconverter": {
+      "attr": "parabolic",
+      "mapping": "curated",
+      "why": "the app was renamed to Parabolic"
+    },
+    "org.gnome.TextEditor": {
+      "attr": "gnome-text-editor",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.remmina.Remmina": {
+      "attr": "remmina",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "rocks.shy.VacuumTube": {
+      "attr": "vacuum-tube",
+      "mapping": "alias"
+    },
+    "org.gnome.Boxes": {
+      "attr": "gnome-boxes",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.jdownloader.JDownloader": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.kde.okular": {
+      "attr": "kdePackages.okular",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.gnome.Firmware": {
+      "attr": "gnome-firmware",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.shotcut.Shotcut": {
+      "attr": "shotcut",
+      "mapping": "alias"
+    },
+    "com.vivaldi.Vivaldi": {
+      "attr": "vivaldi",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "org.gnome.Weather": {
+      "attr": "gnome-weather",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.gnome.clocks": {
+      "attr": "gnome-clocks",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.opera.opera-gx": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "com.logseq.Logseq": {
+      "attr": "logseq",
+      "mapping": "alias"
+    },
+    "com.github.IsmaelMartinez.teams_for_linux": {
+      "attr": "teams-for-linux",
+      "mapping": "alias"
+    },
+    "com.ranfdev.DistroShelf": {
+      "attr": "distroshelf",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.github.johnfactotum.Foliate": {
+      "attr": "foliate",
+      "mapping": "alias"
+    },
+    "org.openrgb.OpenRGB": {
+      "attr": "openrgb",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.prusa3d.PrusaSlicer": {
+      "attr": "prusa-slicer",
+      "mapping": "alias"
+    },
+    "org.kde.konsole": {
+      "attr": "kdePackages.konsole",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.github.alainm23.planify": {
+      "attr": "planify",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.anydesk.Anydesk": {
+      "attr": "anydesk",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "org.gnome.Maps": {
+      "attr": "gnome-maps",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.jeffser.Alpaca": {
+      "attr": "alpaca",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.opera.Opera": {
+      "skip": "not-in-nixpkgs",
+      "why": "opera was removed from nixpkgs in May 2025"
+    },
+    "net.retrodeck.retrodeck": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.gnome.Calendar": {
+      "attr": "gnome-calendar",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.kde.isoimagewriter": {
+      "attr": "kdePackages.isoimagewriter",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.overwolf.curseforge": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.kde.dolphin": {
+      "attr": "kdePackages.dolphin",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "app.rufin.rufin": {
+      "attr": "rufin",
+      "mapping": "curated",
+      "why": "named after the ID; checked: nixpkgs' rufin is the app of github.com/rufin-app/rufin"
+    },
+    "ai.lmstudio.lm-studio": {
+      "attr": "lmstudio",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "org.gnome.NetworkDisplays": {
+      "attr": "gnome-network-displays",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "be.alexandervanhee.gradia": {
+      "attr": "gradia",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.deskflow.deskflow": {
+      "attr": "deskflow",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.mpv.Mpv": {
+      "attr": "mpv",
+      "mapping": "alias"
+    },
+    "org.gnome.font-viewer": {
+      "attr": "gnome-font-viewer",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "net.waterfox.waterfox": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.gnome.SimpleScan": {
+      "attr": "simple-scan",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.calibre_ebook.calibre": {
+      "attr": "calibre",
+      "mapping": "alias"
+    },
+    "org.flameshot.Flameshot": {
+      "attr": "flameshot",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "net.ankiweb.Anki": {
+      "attr": "anki",
+      "mapping": "alias"
+    },
+    "io.github.aandrew_me.ytdn": {
+      "attr": "ytdownloader",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "io.github.cosmic_utils.camera": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "me.proton.Mail": {
+      "attr": "protonmail-desktop",
+      "mapping": "alias"
+    },
+    "org.gnome.Decibels": {
+      "attr": "decibels",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.github.xournalpp.xournalpp": {
+      "attr": "xournalpp",
+      "mapping": "alias"
+    },
+    "org.gnome.Logs": {
+      "attr": "gnome-logs",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.gnome.Characters": {
+      "attr": "gnome-characters",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.makemkv.MakeMKV": {
+      "attr": "makemkv",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "space.bigrat.mocktail": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.kde.haruna": {
+      "attr": "haruna",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "ai.opencode.opencode": {
+      "attr": "opencode-desktop",
+      "mapping": "alias"
+    },
+    "org.freedownloadmanager.Manager": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "io.github.thetumultuousunicornofdarkness.cpu-x": {
+      "attr": "cpu-x",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.google.AndroidStudio": {
+      "attr": "android-studio",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)",
+      "unfree": true
+    },
+    "eu.betterbird.Betterbird": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.filezillaproject.Filezilla": {
+      "attr": "filezilla",
+      "mapping": "alias"
+    },
+    "io.dbeaver.DBeaverCommunity": {
+      "attr": "dbeaver-bin",
+      "mapping": "alias"
+    },
+    "cc.arduino.IDE2": {
+      "attr": "arduino-ide",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "org.azahar_emu.Azahar": {
+      "attr": "azahar",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.gnome.DejaDup": {
+      "attr": "deja-dup",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.gnome.Contacts": {
+      "attr": "gnome-contacts",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.github.giantpinkrobots.bootqt": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "com.ktechpit.ultimate-media-downloader": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "io.podman_desktop.PodmanDesktop": {
+      "attr": "podman-desktop",
+      "mapping": "alias"
+    },
+    "org.strawberrymusicplayer.strawberry": {
+      "attr": "strawberry",
+      "mapping": "alias"
+    },
+    "org.godotengine.Godot": {
+      "attr": "godot",
+      "mapping": "alias"
+    },
+    "dev.zed.Zed": {
+      "attr": "zed-editor",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "xyz.xclicker.xclicker": {
+      "attr": "xclicker",
+      "mapping": "alias"
+    },
+    "org.virt_manager.virt-manager": {
+      "attr": "virt-manager",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.quadrahq.Quadra": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.gnome.FileRoller": {
+      "attr": "file-roller",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "ai.jan.Jan": {
+      "attr": "jan",
+      "mapping": "alias"
+    },
+    "com.valvesoftware.SteamLink": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.duckstation.DuckStation": {
+      "skip": "not-in-nixpkgs",
+      "why": "duckstation was removed from nixpkgs in March 2026, as its authors asked"
+    },
+    "com.nextcloud.desktopclient.nextcloud": {
+      "attr": "nextcloud-client",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "com.warlordsoftwares.youtube-downloader-4ktube": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.gnome.Connections": {
+      "attr": "gnome-connections",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "net.mkiol.SpeechNote": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "com.belmoussaoui.Authenticator": {
+      "attr": "authenticator",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "net.rpcs3.RPCS3": {
+      "attr": "rpcs3",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "io.github.flattool.Ignition": {
+      "attr": "ignition",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "me.proton.Pass": {
+      "attr": "proton-pass",
+      "mapping": "alias"
+    },
+    "tv.plex.PlexDesktop": {
+      "attr": "plex-desktop",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "org.kde.gwenview": {
+      "attr": "kdePackages.gwenview",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.github.k4zmu2a.spacecadetpinball": {
+      "attr": "space-cadet-pinball",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID",
+      "unfree": true
+    },
+    "com.surfshark.Surfshark": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "com.xnview.XnViewMP": {
+      "attr": "xnviewmp",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "net.mullvad.MullvadBrowser": {
+      "attr": "mullvad-browser",
+      "mapping": "alias"
+    },
+    "org.kde.filelight": {
+      "attr": "kdePackages.filelight",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "net.supertuxkart.SuperTuxKart": {
+      "attr": "supertuxkart",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.upscayl.Upscayl": {
+      "attr": "upscayl",
+      "mapping": "alias"
+    },
+    "com.github.Rosalie241.RMG": {
+      "attr": "rmg",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.slack.Slack": {
+      "attr": "slack",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "org.gnome.World.PikaBackup": {
+      "attr": "pika-backup",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.jellyfin.JellyfinServer": {
+      "skip": "no-window",
+      "why": "a media server (nixpkgs jellyfin) with a web interface: it opens no window"
+    },
+    "io.github.seadve.Kooha": {
+      "attr": "kooha",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "net.cozic.joplin_desktop": {
+      "attr": "joplin-desktop",
+      "mapping": "alias"
+    },
+    "org.kde.kate": {
+      "attr": "kdePackages.kate",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "app.fluxer.Fluxer": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "sh.ppy.osu": {
+      "attr": "osu-lazer",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "io.github.celluloid_player.Celluloid": {
+      "attr": "celluloid",
+      "mapping": "alias"
+    },
+    "one.ablaze.floorp": {
+      "skip": "not-in-nixpkgs",
+      "why": "floorp-bin was removed from nixpkgs in November 2026"
+    },
+    "org.darktable.Darktable": {
+      "attr": "darktable",
+      "mapping": "alias"
+    },
+    "org.flycast.Flycast": {
+      "attr": "flycast",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.github.benjamimgois.goverlay": {
+      "attr": "goverlay",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.ktechpit.red": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package (`red` there is a programming language)"
+    },
+    "no.mifi.losslesscut": {
+      "attr": "losslesscut",
+      "mapping": "alias"
+    },
+    "dev.deedles.Trayscale": {
+      "attr": "trayscale",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.github.wivrn.wivrn": {
+      "attr": "wivrn",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "dev.eden_emu.eden": {
+      "attr": "eden",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.gitlab.secu_design.usb-imager": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "com.transmissionbt.Transmission": {
+      "attr": "transmission_4-gtk",
+      "mapping": "curated",
+      "why": "the GTK client of version 4, as on Flathub"
+    },
+    "ru.yandex.Browser": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.desktop_plus.desktop-plus": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "page.tesk.Refine": {
+      "attr": "refine",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.raspberrypi.rpi-imager": {
+      "attr": "rpi-imager",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.github.unknownskl.greenlight": {
+      "attr": "greenlight-stream",
+      "mapping": "alias"
+    },
+    "im.riot.Riot": {
+      "attr": "element-desktop",
+      "mapping": "alias"
+    },
+    "org.waywallen.waywallen": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "com.play0ad.zeroad": {
+      "skip": "not-in-nixpkgs",
+      "why": "zeroad was removed from nixpkgs in November 2026"
+    },
+    "ch.tlaun.TL": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "com.jgraph.drawio.desktop": {
+      "attr": "drawio",
+      "mapping": "alias"
+    },
+    "org.kde.kcalc": {
+      "attr": "kdePackages.kcalc",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.naps2.Naps2": {
+      "attr": "naps2",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.github.diegopvlk.Cine": {
+      "attr": "cine",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.geeks3d.furmark": {
+      "attr": "furmark",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "de.schmidhuberj.DieBahn": {
+      "attr": "diebahn",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.system76.Popsicle": {
+      "attr": "popsicle",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.gnome.gitlab.somas.Apostrophe": {
+      "attr": "apostrophe",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.getpostman.Postman": {
+      "attr": "postman",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "com.adobe.Reader": {
+      "skip": "not-in-nixpkgs",
+      "why": "adobe-reader was removed from nixpkgs (`reader` there is another program)"
+    },
+    "org.luanti.luanti": {
+      "attr": "luanti",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.rafaelmardojai.Blanket": {
+      "attr": "blanket",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.kde.kolourpaint": {
+      "attr": "kdePackages.kolourpaint",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "info.cemu.Cemu": {
+      "attr": "cemu",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.github.pwr_solaar.solaar": {
+      "attr": "solaar",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.github.qarmin.czkawka": {
+      "attr": "czkawka",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.github.catpieleaf.Stud": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "me.timschneeberger.jdsp4linux": {
+      "attr": "jamesdsp",
+      "mapping": "alias"
+    },
+    "org.mozilla.vpn": {
+      "attr": "mozillavpn",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "io.github.db_mobile.resonance": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package (`resonance` there is a music player)"
+    },
+    "io.gitlab.liferooter.TextPieces": {
+      "attr": "textpieces",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.mgba.mGBA": {
+      "attr": "mgba",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "dev.edfloreshz.CosmicTweaks": {
+      "attr": "cosmic-ext-tweaks",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "org.openshot.OpenShot": {
+      "attr": "openshot-qt",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "org.gnome.Extensions": {
+      "attr": "gnome-extensions-app",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "org.bleachbit.BleachBit": {
+      "attr": "bleachbit",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.geogebra.GeoGebra": {
+      "attr": "geogebra",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "com.viber.Viber": {
+      "attr": "viber",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "ch.threema.threema-desktop": {
+      "attr": "threema-desktop",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.github.maoschanz.drawing": {
+      "attr": "drawing",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.parsecgaming.parsec": {
+      "attr": "parsec-bin",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "org.zotero.Zotero": {
+      "attr": "zotero",
+      "mapping": "alias"
+    },
+    "org.cryptomator.Cryptomator": {
+      "attr": "cryptomator",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.dupot.easyflatpak": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.kde.gcompris": {
+      "attr": "gcompris",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.turbowarp.TurboWarp": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.kde.kpat": {
+      "attr": "kdePackages.kpat",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.freac.freac": {
+      "attr": "freac",
+      "mapping": "alias"
+    },
+    "io.github.wiiznokes.fan-control": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "io.github.tobagin.karere": {
+      "attr": "karere",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.cosmic_utils.enroll": {
+      "attr": "enroll",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.github.amit9838.mousam": {
+      "attr": "mousam",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.gitlab.theevilskeleton.Upscaler": {
+      "attr": "upscaler",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.github.dail8859.NotepadNext": {
+      "attr": "notepad-next",
+      "mapping": "alias"
+    },
+    "hu.irl.cameractrls": {
+      "attr": "cameractrls",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.fkoehler.KTailctl": {
+      "attr": "ktailctl",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "dev.fredol.open-tv": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "com.jetbrains.PyCharm-Community": {
+      "attr": "jetbrains.pycharm-oss",
+      "mapping": "curated",
+      "why": "in the JetBrains package set"
+    },
+    "org.x.Warpinator": {
+      "attr": "warpinator",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.kde.digikam": {
+      "attr": "digikam",
+      "mapping": "alias"
+    },
+    "com.vixalien.sticky": {
+      "attr": "sticky-notes",
+      "mapping": "curated",
+      "why": "nixpkgs calls another app `sticky`"
+    },
+    "org.gnome.gitlab.YaLTeR.VideoTrimmer": {
+      "attr": "video-trimmer",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.bassi.Amberol": {
+      "attr": "amberol",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.musicbrainz.Picard": {
+      "attr": "picard",
+      "mapping": "alias"
+    },
+    "io.github.radiolamp.mangojuice": {
+      "attr": "mangojuice",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.kde.ark": {
+      "attr": "kdePackages.ark",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.gnome.Evolution": {
+      "attr": "evolution",
+      "mapping": "alias"
+    },
+    "com.github.taiko2k.tauonmb": {
+      "attr": "tauon",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "org.mixxx.Mixxx": {
+      "attr": "mixxx",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "xyz.z3ntu.razergenie": {
+      "attr": "razergenie",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "org.gnome.Solanum": {
+      "attr": "gnome-solanum",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "com.bilingify.readest": {
+      "attr": "readest",
+      "mapping": "alias"
+    },
+    "io.gitlab.news_flash.NewsFlash": {
+      "attr": "newsflash",
+      "mapping": "alias"
+    },
+    "io.github.heathcliff26.turbo-clicker": {
+      "skip": "not-in-nixpkgs",
+      "why": "no nixpkgs package"
+    },
+    "org.mamedev.MAME": {
+      "attr": "mame",
+      "mapping": "alias"
+    },
+    "com.collaboraoffice.Office": {
+      "attr": "collabora-desktop",
+      "mapping": "curated",
+      "why": "nixpkgs name differs from the ID"
+    },
+    "org.gnome.Aisleriot": {
+      "attr": "aisleriot",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
+    },
+    "io.gdevelop.ide": {
+      "attr": "gdevelop",
+      "mapping": "alias"
+    },
+    "com.snes9x.Snes9x": {
+      "attr": "snes9x",
+      "mapping": "alias",
+      "unfree": true
+    },
+    "org.ardour.Ardour": {
+      "attr": "ardour",
+      "mapping": "alias"
+    },
+    "org.gnome.Brasero": {
+      "attr": "brasero",
+      "mapping": "curated",
+      "why": "the same project as on Flathub (homepages compared)"
     }
   }
 }

@@ -4,12 +4,12 @@
      popular.json and apps.json (tests/apps/appmatrix/testedapps.py).
      Do not edit by hand: change expected.json and run `just tested-apps`. -->
 
-This page lists Flathub's 100 most installed apps and whether
+This page lists Flathub's 300 most installed apps and whether
 each starts under flatnix with the permissions a NixOS user would
 get. The verdicts come from flatnix's [app matrix](app-matrix.md).
 An app that is not listed may work fine too, and
 [`compatibility.md`](compatibility.md) has others. The list is
-Flathub's ranking of 2026-12-18.
+Flathub's ranking of 2026-12-27.
 
 "Starts" means that the app showed a window that is not blank and
 stayed up for 10 seconds. The test runs in a NixOS VM with a headless
@@ -49,14 +49,14 @@ which later runs changed what.
 
 | verdict | apps | meaning |
 |---|---|---|
-| starts | 19 | window shown, stayed up, sandbox checks held, nothing to report |
+| starts | 182 | window shown, stayed up, sandbox checks held, nothing to report |
 | starts, with warnings | 56 | the same, but the run recorded a warning. See [What the warnings mean](#what-the-warnings-mean) |
 | known issue | 1 | does not start with the defaults because of flatnix. The row says what to do. |
 | not sandboxed by default | 7 | flatnix leaves it unsandboxed, so it runs as without flatnix |
 | fails without flatnix too | 2 | the nixpkgs package fails without flatnix too |
-| not tested | 15 | not tested, or it fails in the test VM for another reason, such as no Steam installation. It may still work for you. |
+| not tested | 52 | not tested, or it fails in the test VM for another reason, such as no Steam installation. It may still work for you. |
 
-79 of the 100 apps were launched under flatnix in the
+242 of the 300 apps were launched under flatnix in the
 test VM. That includes the known issue. It also includes the apps
 under "fails without flatnix too" and "not tested" that failed only
 after their launch. The others had no package, open no window, were
@@ -73,103 +73,303 @@ are explained [below the warnings](#other-words-in-the-notes).
 | 1 | Firefox<br>`org.mozilla.firefox` | `firefox` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 2 | Sober<br>`org.vinegarhq.Sober` |  | not tested | no nixpkgs package (proprietary, distributed only on Flathub) |
 | 3 | Google Chrome<br>`com.google.Chrome` | `google-chrome` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 4 | Brave<br>`com.brave.Browser` | `brave` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 5 | Discord<br>`com.discordapp.Discord` | `discord` | starts, with warnings | [Chromium's GPU process did not start](#chromium-gpu-unusable)<br>[a process crashed](#coredump)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials)<br>[another program's window opened](#foreign-window) |
+| 4 | Discord<br>`com.discordapp.Discord` | `discord` | starts, with warnings | [Chromium's GPU process did not start](#chromium-gpu-unusable)<br>[a process crashed](#coredump)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials)<br>[another program's window opened](#foreign-window) |
+| 5 | Brave<br>`com.brave.Browser` | `brave` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 6 | Bottles<br>`com.usebottles.bottles` | `bottles` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
 | 7 | Bazaar<br>`io.github.kolunmi.Bazaar` | `bazaar` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 8 | Spotify<br>`com.spotify.Client` | `spotify` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 9 | VLC<br>`org.videolan.VLC` | `vlc` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 10 | Heroic<br>`com.heroicgameslauncher.hgl` | `heroic` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
-| 11 | Steam<br>`com.valvesoftware.Steam` | `steam` | known issue | no window: the default Spawn access (none) refuses the flatpak-spawn check of Steam's bootstrap. Steam needs spawn = "all" and x11 = "flatpak", and the matrix tests defaults ([details](compatibility.md)) |
-| 12 | OBS Studio<br>`com.obsproject.Studio` | `obs-studio` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 9 | KiCad<br>`org.kicad.KiCad` | `kicad` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[gets more than its Flathub permissions](#wider-than-flathub) |
+| 10 | VLC<br>`org.videolan.VLC` | `vlc` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 11 | Heroic<br>`com.heroicgameslauncher.hgl` | `heroic` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
+| 12 | Steam<br>`com.valvesoftware.Steam` | `steam` | known issue | no window: the default Spawn access (none) refuses the flatpak-spawn check of Steam's bootstrap. Steam needs spawn = "all" and x11 = "flatpak", and the matrix tests defaults ([details](compatibility.md)) |
 | 13 | Telegram<br>`org.telegram.desktop` | `telegram-desktop` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 14 | Flatseal<br>`com.github.tchx84.Flatseal` |  | not tested | no nixpkgs package (a Flatpak permission editor) |
-| 15 | ONLYOFFICE Desktop Editors<br>`org.onlyoffice.desktopeditors` | `onlyoffice-desktopeditors` | starts |  |
-| 16 | Gear Lever<br>`it.mijorus.gearlever` | `gearlever` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 17 | LocalSend<br>`org.localsend.localsend_app` | `localsend` | starts, with warnings | [a GTK error message](#gtk-critical) |
-| 18 | Extension Manager<br>`com.mattjakeman.ExtensionManager` | `gnome-extension-manager` | starts |  |
-| 19 | KiCad<br>`org.kicad.KiCad` | `kicad` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[gets more than its Flathub permissions](#wider-than-flathub) |
-| 20 | Minder<br>`io.github.phase1geo.minder` | `minder` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[runs under its old Flathub ID](#old-app-id) |
-| 21 | Prism Launcher<br>`org.prismlauncher.PrismLauncher` | `prismlauncher` | starts |  |
+| 14 | OBS Studio<br>`com.obsproject.Studio` | `obs-studio` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 15 | Flatseal<br>`com.github.tchx84.Flatseal` |  | not tested | no nixpkgs package (a Flatpak permission editor) |
+| 16 | LocalSend<br>`org.localsend.localsend_app` | `localsend` | starts, with warnings | [a GTK error message](#gtk-critical) |
+| 17 | Gear Lever<br>`it.mijorus.gearlever` | `gearlever` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 18 | ONLYOFFICE Desktop Editors<br>`org.onlyoffice.desktopeditors` | `onlyoffice-desktopeditors` | starts |  |
+| 19 | Extension Manager<br>`com.mattjakeman.ExtensionManager` | `gnome-extension-manager` | starts |  |
+| 20 | Prism Launcher<br>`org.prismlauncher.PrismLauncher` | `prismlauncher` | starts |  |
+| 21 | PPSSPP<br>`org.ppsspp.PPSSPP` | `ppsspp` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 22 | LibreOffice<br>`org.libreoffice.LibreOffice` | `libreoffice` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 23 | PPSSPP<br>`org.ppsspp.PPSSPP` | `ppsspp` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 24 | Visual Studio Code<br>`com.visualstudio.code` | `vscode` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): an editor used as a development tool, needs host toolchains and files ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
+| 23 | qBittorrent<br>`org.qbittorrent.qBittorrent` | `qbittorrent` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 24 | ProtonUp-Qt<br>`net.davidotek.pupgui2` | `protonup-qt` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 25 | Obsidian<br>`md.obsidian.Obsidian` | `obsidian` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 26 | qBittorrent<br>`org.qbittorrent.qBittorrent` | `qbittorrent` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 27 | ProtonUp-Qt<br>`net.davidotek.pupgui2` | `protonup-qt` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 28 | GNU Image Manipulation Program<br>`org.gimp.GIMP` | `gimp` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 29 | RetroArch<br>`org.libretro.RetroArch` | `retroarch` | starts | fails now and then, with and without flatnix: RetroArch 1.22.2 segfaults in its Qt settings window (CheckBox::CheckBox) before its window opens, at 0.3.0 and 0.3.1 alike ([details](app-matrix-results.md#retroarch-crashes-now-and-then)) |
-| 30 | Lutris<br>`net.lutris.Lutris` | `lutris` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
+| 26 | GNU Image Manipulation Program<br>`org.gimp.GIMP` | `gimp` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 27 | RetroArch<br>`org.libretro.RetroArch` | `retroarch` | starts | fails now and then, with and without flatnix: RetroArch 1.22.2 segfaults in its Qt settings window (CheckBox::CheckBox) before its window opens, at 0.3.0 and 0.3.1 alike ([details](app-matrix-results.md#retroarch-crashes-now-and-then)) |
+| 28 | Lutris<br>`net.lutris.Lutris` | `lutris` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
+| 29 | Visual Studio Code<br>`com.visualstudio.code` | `vscode` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): an editor used as a development tool, needs host toolchains and files ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
+| 30 | Bitwarden Password Manager<br>`com.bitwarden.desktop` | `bitwarden-desktop` | starts, with warnings | [Chromium's GPU process did not start](#chromium-gpu-unusable)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 31 | LibreWolf<br>`io.gitlab.librewolf-community` | `librewolf` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 32 | Mission Center<br>`io.missioncenter.MissionCenter` | `mission-center` | starts, with warnings | [a Rust panic message](#rust-panic) |
-| 33 | Dolphin Emulator<br>`org.DolphinEmu.dolphin-emu` | `dolphin-emu` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 34 | ProtonPlus<br>`com.vysp3r.ProtonPlus` | `protonplus` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 35 | Proton VPN<br>`com.protonvpn.www` | `proton-vpn` | starts |  |
-| 36 | Chromium Web Browser<br>`org.chromium.Chromium` | `chromium` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 37 | Zen<br>`app.zen_browser.zen` |  | not tested | no nixpkgs package (packaged in third-party flakes only) |
-| 38 | Bitwarden Password Manager<br>`com.bitwarden.desktop` | `bitwarden-desktop` | starts, with warnings | [Chromium's GPU process did not start](#chromium-gpu-unusable)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 39 | Protontricks<br>`com.github.Matoking.protontricks` | `protontricks` | not tested | fails in the test VM, not because of flatnix: the test VM has no Steam installation. Its only window is a message box, without flatnix too |
-| 40 | Stremio<br>`com.stremio.Stremio` | `stremio-linux-shell` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 41 | Kdenlive<br>`org.kde.kdenlive` | `kdePackages.kdenlive` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 32 | Dolphin Emulator<br>`org.DolphinEmu.dolphin-emu` | `dolphin-emu` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 33 | Minder<br>`io.github.phase1geo.minder` | `minder` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[runs under its old Flathub ID](#old-app-id) |
+| 34 | Mission Center<br>`io.missioncenter.MissionCenter` | `mission-center` | starts, with warnings | [a Rust panic message](#rust-panic) |
+| 35 | ProtonPlus<br>`com.vysp3r.ProtonPlus` | `protonplus` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 36 | Zen<br>`app.zen_browser.zen` |  | not tested | no nixpkgs package (packaged in third-party flakes only) |
+| 37 | Proton VPN<br>`com.protonvpn.www` | `proton-vpn` | starts |  |
+| 38 | Chromium Web Browser<br>`org.chromium.Chromium` | `chromium` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 39 | Stremio<br>`com.stremio.Stremio` | `stremio-linux-shell` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 40 | Protontricks<br>`com.github.Matoking.protontricks` | `protontricks` | not tested | fails in the test VM, not because of flatnix: the test VM has no Steam installation. Its only window is a message box, without flatnix too |
+| 41 | Bambu Studio<br>`com.bambulab.BambuStudio` | `bambu-studio` | not tested | not built (the matrix tests only packages it can fetch): the build gate (repack) would compile wxwidgets-3.1.7 |
 | 42 | FreeTube<br>`io.freetubeapp.FreeTube` | `freetube` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 43 | Bambu Studio<br>`com.bambulab.BambuStudio` | `bambu-studio` | not tested | not built (the matrix tests only packages it can fetch): the build gate (repack) would compile wxwidgets-3.1.7 |
-| 44 | melonDS<br>`net.kuribo64.melonDS` | `melonds` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 45 | Whatsie<br>`com.ktechpit.whatsie` | `whatsie` | starts |  |
+| 43 | Kdenlive<br>`org.kde.kdenlive` | `kdePackages.kdenlive` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 44 | Whatsie<br>`com.ktechpit.whatsie` | `whatsie` | starts |  |
+| 45 | melonDS<br>`net.kuribo64.melonDS` | `melonds` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 46 | Fedora Media Writer<br>`org.fedoraproject.MediaWriter` | `mediawriter` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 47 | RustDesk<br>`com.rustdesk.RustDesk` | `rustdesk` | not tested | not built (the matrix tests only packages it can fetch): the build gate (repack) would compile libsciter-4.4.8.23-bis |
-| 48 | Vesktop<br>`dev.vencord.Vesktop` | `vesktop` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 47 | Epic Games Launcher<br>`com.epicgames.launcher` | `epic-games-launcher` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 48 | RustDesk<br>`com.rustdesk.RustDesk` | `rustdesk` | not tested | not built (the matrix tests only packages it can fetch): the build gate (repack) would compile libsciter-4.4.8.23-bis |
 | 49 | xemu<br>`app.xemu.xemu` | `xemu` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 50 | Epic Games Launcher<br>`com.epicgames.launcher` | `epic-games-launcher` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 50 | Vesktop<br>`dev.vencord.Vesktop` | `vesktop` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 51 | Krita<br>`org.kde.krita` | `krita` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 52 | Thunderbird<br>`org.mozilla.thunderbird` | `thunderbird` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 53 | Tor Browser Launcher<br>`org.torproject.torbrowser-launcher` | `tor-browser` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 54 | PeaZip<br>`io.github.peazip.PeaZip` | `peazip` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 55 | FreeCAD<br>`org.freecad.FreeCAD` | `freecad` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 56 | Fcitx 5<br>`org.fcitx.Fcitx5` |  | not tested | an input method daemon (nixpkgs fcitx5): it opens no window of its own |
-| 57 | Moonlight<br>`com.moonlight_stream.Moonlight` | `moonlight-qt` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 58 | Microsoft Edge<br>`com.microsoft.Edge` | `microsoft-edge` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 59 | chiaki-ng<br>`io.github.streetpea.Chiaki4deck` | `chiaki-ng` | fails without flatnix too | does not build: not in the binary cache, and its own build fails in nixpkgs (a bundled C library) |
-| 60 | Easy Effects<br>`com.github.wwmm.easyeffects` | `easyeffects` | starts |  |
-| 61 | OrcaSlicer<br>`com.orcaslicer.OrcaSlicer` | `orca-slicer` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 62 | KeePassXC<br>`org.keepassxc.KeePassXC` | `keepassxc` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 63 | Blender<br>`org.blender.Blender` | `blender` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 64 | ScummVM<br>`org.scummvm.ScummVM` | `scummvm` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials)<br>[gets more than its Flathub permissions](#wider-than-flathub) |
-| 65 | ZapZap<br>`com.rtosta.zapzap` | `zapzap` | starts, with warnings | [another program's window opened](#foreign-window) |
-| 66 | PrimeHack<br>`io.github.shiiion.primehack` | `dolphin-emu-primehack` | starts |  |
-| 67 | Disk Usage Analyzer<br>`org.gnome.baobab` | `baobab` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 52 | Moonlight<br>`com.moonlight_stream.Moonlight` | `moonlight-qt` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 53 | FreeCAD<br>`org.freecad.FreeCAD` | `freecad` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 54 | Tor Browser Launcher<br>`org.torproject.torbrowser-launcher` | `tor-browser` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 55 | PeaZip<br>`io.github.peazip.PeaZip` | `peazip` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 56 | KeePassXC<br>`org.keepassxc.KeePassXC` | `keepassxc` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 57 | Thunderbird<br>`org.mozilla.thunderbird` | `thunderbird` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 58 | Easy Effects<br>`com.github.wwmm.easyeffects` | `easyeffects` | starts |  |
+| 59 | Disk Usage Analyzer<br>`org.gnome.baobab` | `baobab` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 60 | Fcitx 5<br>`org.fcitx.Fcitx5` |  | not tested | an input method daemon (nixpkgs fcitx5): it opens no window of its own |
+| 61 | Vinegar<br>`org.vinegarhq.Vinegar` | `vinegar` | starts |  |
+| 62 | Blender<br>`org.blender.Blender` | `blender` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 63 | Microsoft Edge<br>`com.microsoft.Edge` | `microsoft-edge` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 64 | OrcaSlicer<br>`com.orcaslicer.OrcaSlicer` | `orca-slicer` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 65 | ScummVM<br>`org.scummvm.ScummVM` | `scummvm` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials)<br>[gets more than its Flathub permissions](#wider-than-flathub) |
+| 66 | Video Downloader<br>`com.github.unrud.VideoDownloader` | `video-downloader` | starts |  |
+| 67 | PrimeHack<br>`io.github.shiiion.primehack` | `dolphin-emu-primehack` | starts |  |
 | 68 | Image Viewer<br>`org.gnome.Loupe` | `loupe` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 69 | Video Downloader<br>`com.github.unrud.VideoDownloader` | `video-downloader` | starts |  |
-| 70 | Supermodel<br>`com.supermodel3.Supermodel` |  | not tested | a command-line arcade emulator (nixpkgs supermodel): it opens a window only for a ROM set given as an argument |
-| 71 | Signal Desktop<br>`org.signal.Signal` | `signal-desktop` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 72 | Wine<br>`org.winehq.Wine` |  | not tested | a compatibility layer (nixpkgs wine): `wine` alone opens no window, and it is a console application on Flathub |
-| 73 | Vinegar<br>`org.vinegarhq.Vinegar` | `vinegar` | starts |  |
-| 74 | HandBrake<br>`fr.handbrake.ghb` | `handbrake` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 75 | Resources<br>`net.nokyan.Resources` | `resources` | not sandboxed by default | the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
-| 76 | Zoom<br>`us.zoom.Zoom` | `zoom-us` | starts, with warnings | [a process crashed](#coredump)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials)<br>[gets more than its Flathub permissions](#wider-than-flathub) |
+| 69 | Supermodel<br>`com.supermodel3.Supermodel` |  | not tested | a command-line arcade emulator (nixpkgs supermodel): it opens a window only for a ROM set given as an argument |
+| 70 | ZapZap<br>`com.rtosta.zapzap` | `zapzap` | starts, with warnings | [another program's window opened](#foreign-window) |
+| 71 | Wine<br>`org.winehq.Wine` |  | not tested | a compatibility layer (nixpkgs wine): `wine` alone opens no window, and it is a console application on Flathub |
+| 72 | Minecraft Bedrock Launcher<br>`io.mrarm.mcpelauncher` | `mcpelauncher-ui-qt` | starts |  |
+| 73 | HandBrake<br>`fr.handbrake.ghb` | `handbrake` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 74 | Signal Desktop<br>`org.signal.Signal` | `signal-desktop` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 75 | Calculator<br>`org.gnome.Calculator` | `gnome-calculator` | starts |  |
+| 76 | Jellyfin Desktop<br>`org.jellyfin.JellyfinDesktop` | `jellyfin-desktop` | starts |  |
 | 77 | Camera<br>`org.gnome.Snapshot` | `snapshot` | not tested | fails in the test VM, not because of flatnix: a blank window with a spinner, without flatnix too. The test VM's camera, a test pattern that PipeWire offers, does not change that. The app never calls the Camera portal in the test's time. The cause is not known. |
-| 78 | Calculator<br>`org.gnome.Calculator` | `gnome-calculator` | starts |  |
-| 79 | Thunderbird ESR<br>`org.mozilla.thunderbird_esr` | `thunderbird-esr` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
-| 80 | Jellyfin Desktop<br>`org.jellyfin.JellyfinDesktop` | `jellyfin-desktop` | starts |  |
-| 81 | Impression<br>`io.gitlab.adhami3310.Impression` | `impression` | starts |  |
-| 82 | Fightcade<br>`com.fightcade.Fightcade` |  | not tested | no nixpkgs package |
-| 83 | Pinta<br>`com.github.PintaProject.Pinta` | `pinta` | starts |  |
-| 84 | Minecraft Bedrock Launcher<br>`io.mrarm.mcpelauncher` | `mcpelauncher-ui-qt` | starts |  |
-| 85 | Document Viewer<br>`org.gnome.Papers` | `papers` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 86 | Video Player<br>`org.gnome.Showtime` | `showtime` | starts |  |
-| 87 | PCSX2<br>`net.pcsx2.PCSX2` | `pcsx2` | starts |  |
-| 88 | Audacity<br>`org.audacityteam.Audacity` | `audacity` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 78 | Audacity<br>`org.audacityteam.Audacity` | `audacity` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 79 | Ryujinx (Ryubing)<br>`app.ryujinx.Ryujinx` | `ryubing` | starts |  |
+| 80 | Pinta<br>`com.github.PintaProject.Pinta` | `pinta` | starts |  |
+| 81 | Video Player<br>`org.gnome.Showtime` | `showtime` | starts |  |
+| 82 | Document Viewer<br>`org.gnome.Papers` | `papers` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 83 | Impression<br>`io.gitlab.adhami3310.Impression` | `impression` | starts |  |
+| 84 | Zoom<br>`us.zoom.Zoom` | `zoom-us` | starts, with warnings | [a process crashed](#coredump)<br>[some D-Bus calls refused that Flatpak would allow](#dbus-denials)<br>[gets more than its Flathub permissions](#wider-than-flathub) |
+| 85 | ClamUI<br>`io.github.linx_systems.ClamUI` |  | not tested | no nixpkgs package |
+| 86 | Thunderbird ESR<br>`org.mozilla.thunderbird_esr` | `thunderbird-esr` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 87 | Resources<br>`net.nokyan.Resources` | `resources` | not sandboxed by default | the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
+| 88 | Inkscape<br>`org.inkscape.Inkscape` | `inkscape` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 89 | Sunshine<br>`dev.lizardbyte.app.Sunshine` |  | not tested | a game streaming server (nixpkgs sunshine) configured through a web interface: it opens no window |
-| 90 | Warehouse<br>`io.github.flattool.Warehouse` | `warehouse` | fails without flatnix too | exits before a window: the nixpkgs package fails with ModuleNotFoundError: No module named 'gi', without flatnix too |
-| 91 | Inkscape<br>`org.inkscape.Inkscape` | `inkscape` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 92 | VSCodium<br>`com.vscodium.codium` | `vscodium` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): an editor used as a development tool, needs host toolchains and files ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
-| 93 | Shortwave<br>`de.haeckerfelix.Shortwave` | `shortwave` | starts |  |
-| 94 | PortProton<br>`ru.linux_gaming.PortProton` |  | not tested | no nixpkgs package |
-| 95 | Hidamari<br>`io.github.jeffshee.Hidamari` |  | not tested | no nixpkgs package |
-| 96 | Minecraft Launcher<br>`com.mojang.Minecraft` |  | not tested | the nixpkgs launcher was removed (minecraft throws). Prism Launcher is tested instead under its own ID. |
-| 97 | Rufin<br>`app.rufin.rufin` | `rufin` | starts |  |
-| 98 | LACT<br>`io.github.ilya_zlobintsev.LACT` | `lact` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a system administration tool, needs host devices, polkit or the system bus ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
-| 99 | PDF Arranger<br>`com.github.jeromerobert.pdfarranger` | `pdfarranger` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 100 | Ungoogled Chromium<br>`io.github.ungoogled_software.ungoogled_chromium` | `ungoogled-chromium` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 90 | PCSX2<br>`net.pcsx2.PCSX2` | `pcsx2` | starts |  |
+| 91 | Shortwave<br>`de.haeckerfelix.Shortwave` | `shortwave` | starts |  |
+| 92 | Minecraft Launcher<br>`com.mojang.Minecraft` |  | not tested | the nixpkgs launcher was removed (minecraft throws). Prism Launcher is tested instead under its own ID. |
+| 93 | VSCodium<br>`com.vscodium.codium` | `vscodium` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): an editor used as a development tool, needs host toolchains and files ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
+| 94 | Warehouse<br>`io.github.flattool.Warehouse` | `warehouse` | fails without flatnix too | exits before a window: the nixpkgs package fails with ModuleNotFoundError: No module named 'gi', without flatnix too |
+| 95 | PDF Arranger<br>`com.github.jeromerobert.pdfarranger` | `pdfarranger` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
+| 96 | LACT<br>`io.github.ilya_zlobintsev.LACT` | `lact` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a system administration tool, needs host devices, polkit or the system bus ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
+| 97 | PortProton<br>`ru.linux_gaming.PortProton` |  | not tested | no nixpkgs package |
+| 98 | chiaki-ng<br>`io.github.streetpea.Chiaki4deck` | `chiaki-ng` | fails without flatnix too | does not build: not in the binary cache, and its own build fails in nixpkgs (a bundled C library) |
+| 99 | Faugus<br>`io.github.Faugus.faugus-launcher` | `faugus-launcher` | starts |  |
+| 100 | Hidamari<br>`io.github.jeffshee.Hidamari` |  | not tested | no nixpkgs package |
+| 101 | Ungoogled Chromium<br>`io.github.ungoogled_software.ungoogled_chromium` | `ungoogled-chromium` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
+| 102 | Modrinth App<br>`com.modrinth.ModrinthApp` | `modrinth-app` | starts |  |
+| 103 | Fightcade<br>`com.fightcade.Fightcade` |  | not tested | no nixpkgs package |
+| 104 | Kodi<br>`tv.kodi.Kodi` | `kodi` | starts |  |
+| 105 | WPS Office<br>`com.wps.Office` | `wpsoffice` | starts |  |
+| 106 | GPU Screen Recorder<br>`com.dec05eba.gpu_screen_recorder` | `gpu-screen-recorder` | starts |  |
+| 107 | Parabolic<br>`org.nickvision.tubeconverter` | `parabolic` | starts |  |
+| 108 | Text Editor<br>`org.gnome.TextEditor` | `gnome-text-editor` | starts |  |
+| 109 | Remmina<br>`org.remmina.Remmina` | `remmina` | starts |  |
+| 110 | VacuumTube<br>`rocks.shy.VacuumTube` | `vacuum-tube` | starts |  |
+| 111 | Boxes<br>`org.gnome.Boxes` | `gnome-boxes` | starts |  |
+| 112 | JDownloader<br>`org.jdownloader.JDownloader` |  | not tested | no nixpkgs package |
+| 113 | Okular<br>`org.kde.okular` | `kdePackages.okular` | starts |  |
+| 114 | Firmware<br>`org.gnome.Firmware` | `gnome-firmware` | starts |  |
+| 115 | Shotcut<br>`org.shotcut.Shotcut` | `shotcut` | starts |  |
+| 116 | Vivaldi<br>`com.vivaldi.Vivaldi` | `vivaldi` | starts |  |
+| 117 | Weather<br>`org.gnome.Weather` | `gnome-weather` | starts |  |
+| 118 | Clocks<br>`org.gnome.clocks` | `gnome-clocks` | starts |  |
+| 119 | Opera GX<br>`com.opera.opera-gx` |  | not tested | no nixpkgs package |
+| 120 | Logseq<br>`com.logseq.Logseq` | `logseq` | starts |  |
+| 121 | Portal for Teams<br>`com.github.IsmaelMartinez.teams_for_linux` | `teams-for-linux` | starts |  |
+| 122 | DistroShelf<br>`com.ranfdev.DistroShelf` | `distroshelf` | starts |  |
+| 123 | Foliate<br>`com.github.johnfactotum.Foliate` | `foliate` | starts |  |
+| 124 | OpenRGB<br>`org.openrgb.OpenRGB` | `openrgb` | starts |  |
+| 125 | PrusaSlicer<br>`com.prusa3d.PrusaSlicer` | `prusa-slicer` | starts |  |
+| 126 | Konsole<br>`org.kde.konsole` | `kdePackages.konsole` | starts |  |
+| 127 | Planify<br>`io.github.alainm23.planify` | `planify` | starts |  |
+| 128 | AnyDesk<br>`com.anydesk.Anydesk` | `anydesk` | starts |  |
+| 129 | Maps<br>`org.gnome.Maps` | `gnome-maps` | starts |  |
+| 130 | Alpaca<br>`com.jeffser.Alpaca` | `alpaca` | starts |  |
+| 131 | Opera<br>`com.opera.Opera` |  | not tested | opera was removed from nixpkgs in May 2025 |
+| 132 | RetroDECK<br>`net.retrodeck.retrodeck` |  | not tested | no nixpkgs package |
+| 133 | Calendar<br>`org.gnome.Calendar` | `gnome-calendar` | starts |  |
+| 134 | ISO Image Writer<br>`org.kde.isoimagewriter` | `kdePackages.isoimagewriter` | starts |  |
+| 135 | CurseForge<br>`com.overwolf.curseforge` |  | not tested | no nixpkgs package |
+| 136 | Dolphin<br>`org.kde.dolphin` | `kdePackages.dolphin` | starts |  |
+| 137 | Rufin<br>`app.rufin.rufin` | `rufin` | starts |  |
+| 138 | LM Studio<br>`ai.lmstudio.lm-studio` | `lmstudio` | starts |  |
+| 139 | GNOME Network Displays<br>`org.gnome.NetworkDisplays` | `gnome-network-displays` | starts |  |
+| 140 | Gradia<br>`be.alexandervanhee.gradia` | `gradia` | starts |  |
+| 141 | Deskflow<br>`org.deskflow.deskflow` | `deskflow` | starts |  |
+| 142 | mpv<br>`io.mpv.Mpv` | `mpv` | starts |  |
+| 143 | Fonts<br>`org.gnome.font-viewer` | `gnome-font-viewer` | starts |  |
+| 144 | Waterfox<br>`net.waterfox.waterfox` |  | not tested | no nixpkgs package |
+| 145 | Document Scanner<br>`org.gnome.SimpleScan` | `simple-scan` | starts |  |
+| 146 | calibre<br>`com.calibre_ebook.calibre` | `calibre` | starts |  |
+| 147 | Flameshot<br>`org.flameshot.Flameshot` | `flameshot` | starts |  |
+| 148 | Anki<br>`net.ankiweb.Anki` | `anki` | starts |  |
+| 149 | ytDownloader<br>`io.github.aandrew_me.ytdn` | `ytdownloader` | starts |  |
+| 150 | Camera<br>`io.github.cosmic_utils.camera` |  | not tested | no nixpkgs package |
+| 151 | Proton Mail<br>`me.proton.Mail` | `protonmail-desktop` | starts |  |
+| 152 | Audio Player<br>`org.gnome.Decibels` | `decibels` | starts |  |
+| 153 | Xournal++<br>`com.github.xournalpp.xournalpp` | `xournalpp` | starts |  |
+| 154 | Logs<br>`org.gnome.Logs` | `gnome-logs` | starts |  |
+| 155 | Characters<br>`org.gnome.Characters` | `gnome-characters` | starts |  |
+| 156 | MakeMKV<br>`com.makemkv.MakeMKV` | `makemkv` | starts |  |
+| 157 | Mocktail<br>`space.bigrat.mocktail` |  | not tested | no nixpkgs package |
+| 158 | Haruna<br>`org.kde.haruna` | `haruna` | starts |  |
+| 159 | OpenCode<br>`ai.opencode.opencode` | `opencode-desktop` | starts |  |
+| 160 | Free Download Manager<br>`org.freedownloadmanager.Manager` |  | not tested | no nixpkgs package |
+| 161 | CPU-X<br>`io.github.thetumultuousunicornofdarkness.cpu-x` | `cpu-x` | starts |  |
+| 162 | Android Studio<br>`com.google.AndroidStudio` | `android-studio` | starts |  |
+| 163 | Betterbird<br>`eu.betterbird.Betterbird` |  | not tested | no nixpkgs package |
+| 164 | FileZilla<br>`org.filezillaproject.Filezilla` | `filezilla` | starts |  |
+| 165 | DBeaver Community<br>`io.dbeaver.DBeaverCommunity` | `dbeaver-bin` | starts |  |
+| 166 | Arduino IDE v2<br>`cc.arduino.IDE2` | `arduino-ide` | starts |  |
+| 167 | Azahar<br>`org.azahar_emu.Azahar` | `azahar` | starts |  |
+| 168 | Déjà Dup Backups<br>`org.gnome.DejaDup` | `deja-dup` | starts |  |
+| 169 | Contacts<br>`org.gnome.Contacts` | `gnome-contacts` | starts |  |
+| 170 | Bootqt<br>`io.github.giantpinkrobots.bootqt` |  | not tested | no nixpkgs package |
+| 171 | Ultimate Media Downloader<br>`com.ktechpit.ultimate-media-downloader` |  | not tested | no nixpkgs package |
+| 172 | Podman Desktop<br>`io.podman_desktop.PodmanDesktop` | `podman-desktop` | starts |  |
+| 173 | Strawberry Music Player<br>`org.strawberrymusicplayer.strawberry` | `strawberry` | starts |  |
+| 174 | Godot Engine<br>`org.godotengine.Godot` | `godot` | starts |  |
+| 175 | Zed<br>`dev.zed.Zed` | `zed-editor` | starts |  |
+| 176 | XClicker<br>`xyz.xclicker.xclicker` | `xclicker` | starts |  |
+| 177 | Virtual Machine Manager<br>`org.virt_manager.virt-manager` | `virt-manager` | starts |  |
+| 178 | Quadra<br>`org.quadrahq.Quadra` |  | not tested | no nixpkgs package |
+| 179 | File Roller<br>`org.gnome.FileRoller` | `file-roller` | starts |  |
+| 180 | Jan<br>`ai.jan.Jan` | `jan` | starts |  |
+| 181 | Steam Link<br>`com.valvesoftware.SteamLink` |  | not tested | no nixpkgs package |
+| 182 | DuckStation<br>`org.duckstation.DuckStation` |  | not tested | duckstation was removed from nixpkgs in March 2026, as its authors asked |
+| 183 | Nextcloud Desktop Client<br>`com.nextcloud.desktopclient.nextcloud` | `nextcloud-client` | starts |  |
+| 184 | 4KTUBE<br>`com.warlordsoftwares.youtube-downloader-4ktube` |  | not tested | no nixpkgs package |
+| 185 | Connections<br>`org.gnome.Connections` | `gnome-connections` | starts |  |
+| 186 | Speech Note<br>`net.mkiol.SpeechNote` |  | not tested | no nixpkgs package |
+| 187 | Authenticator<br>`com.belmoussaoui.Authenticator` | `authenticator` | starts |  |
+| 188 | RPCS3<br>`net.rpcs3.RPCS3` | `rpcs3` | starts |  |
+| 189 | Ignition<br>`io.github.flattool.Ignition` | `ignition` | starts |  |
+| 190 | Proton Pass<br>`me.proton.Pass` | `proton-pass` | starts |  |
+| 191 | Plex<br>`tv.plex.PlexDesktop` | `plex-desktop` | starts |  |
+| 192 | Gwenview<br>`org.kde.gwenview` | `kdePackages.gwenview` | starts |  |
+| 193 | Space Cadet Pinball<br>`com.github.k4zmu2a.spacecadetpinball` | `space-cadet-pinball` | starts |  |
+| 194 | Surfshark<br>`com.surfshark.Surfshark` |  | not tested | no nixpkgs package |
+| 195 | XnView MP<br>`com.xnview.XnViewMP` | `xnviewmp` | starts |  |
+| 196 | Mullvad Browser<br>`net.mullvad.MullvadBrowser` | `mullvad-browser` | starts |  |
+| 197 | Filelight<br>`org.kde.filelight` | `kdePackages.filelight` | starts |  |
+| 198 | SuperTuxKart<br>`net.supertuxkart.SuperTuxKart` | `supertuxkart` | starts |  |
+| 199 | Upscayl<br>`org.upscayl.Upscayl` | `upscayl` | starts |  |
+| 200 | Rosalie's Mupen GUI<br>`com.github.Rosalie241.RMG` | `rmg` | starts |  |
+| 201 | Slack<br>`com.slack.Slack` | `slack` | starts |  |
+| 202 | Pika Backup<br>`org.gnome.World.PikaBackup` | `pika-backup` | starts |  |
+| 203 | Jellyfin Server<br>`org.jellyfin.JellyfinServer` |  | not tested | a media server (nixpkgs jellyfin) with a web interface: it opens no window |
+| 204 | Kooha<br>`io.github.seadve.Kooha` | `kooha` | starts |  |
+| 205 | Joplin<br>`net.cozic.joplin_desktop` | `joplin-desktop` | starts |  |
+| 206 | Kate<br>`org.kde.kate` | `kdePackages.kate` | starts |  |
+| 207 | Fluxer<br>`app.fluxer.Fluxer` |  | not tested | no nixpkgs package |
+| 208 | osu!<br>`sh.ppy.osu` | `osu-lazer` | starts |  |
+| 209 | Celluloid<br>`io.github.celluloid_player.Celluloid` | `celluloid` | starts |  |
+| 210 | Floorp<br>`one.ablaze.floorp` |  | not tested | floorp-bin was removed from nixpkgs in November 2026 |
+| 211 | darktable<br>`org.darktable.Darktable` | `darktable` | starts |  |
+| 212 | Flycast<br>`org.flycast.Flycast` | `flycast` | starts |  |
+| 213 | Goverlay<br>`io.github.benjamimgois.goverlay` | `goverlay` | starts |  |
+| 214 | Red<br>`com.ktechpit.red` |  | not tested | no nixpkgs package (`red` there is a programming language) |
+| 215 | LosslessCut<br>`no.mifi.losslesscut` | `losslesscut` | starts |  |
+| 216 | Trayscale<br>`dev.deedles.Trayscale` | `trayscale` | starts |  |
+| 217 | WiVRn server<br>`io.github.wivrn.wivrn` | `wivrn` | starts |  |
+| 218 | Eden<br>`dev.eden_emu.eden` | `eden` | starts |  |
+| 219 | USB Imager<br>`io.gitlab.secu_design.usb-imager` |  | not tested | no nixpkgs package |
+| 220 | Transmission<br>`com.transmissionbt.Transmission` | `transmission_4-gtk` | starts |  |
+| 221 | Yandex Browser<br>`ru.yandex.Browser` |  | not tested | no nixpkgs package |
+| 222 | Desktop Plus<br>`org.desktop_plus.desktop-plus` |  | not tested | no nixpkgs package |
+| 223 | Refine<br>`page.tesk.Refine` | `refine` | starts |  |
+| 224 | Raspberry Pi Imager<br>`org.raspberrypi.rpi-imager` | `rpi-imager` | starts |  |
+| 225 | Greenlight<br>`io.github.unknownskl.greenlight` | `greenlight-stream` | starts |  |
+| 226 | Element<br>`im.riot.Riot` | `element-desktop` | starts |  |
+| 227 | waywallen<br>`org.waywallen.waywallen` |  | not tested | no nixpkgs package |
+| 228 | 0 A.D.<br>`com.play0ad.zeroad` |  | not tested | zeroad was removed from nixpkgs in November 2026 |
+| 229 | Legacy Launcher<br>`ch.tlaun.TL` |  | not tested | no nixpkgs package |
+| 230 | draw.io<br>`com.jgraph.drawio.desktop` | `drawio` | starts |  |
+| 231 | KCalc<br>`org.kde.kcalc` | `kdePackages.kcalc` | starts |  |
+| 232 | NAPS2<br>`com.naps2.Naps2` | `naps2` | starts |  |
+| 233 | Cine<br>`io.github.diegopvlk.Cine` | `cine` | starts |  |
+| 234 | FurMark<br>`com.geeks3d.furmark` | `furmark` | starts |  |
+| 235 | Railway<br>`de.schmidhuberj.DieBahn` | `diebahn` | starts |  |
+| 236 | Popsicle<br>`com.system76.Popsicle` | `popsicle` | starts |  |
+| 237 | Apostrophe<br>`org.gnome.gitlab.somas.Apostrophe` | `apostrophe` | starts |  |
+| 238 | Postman<br>`com.getpostman.Postman` | `postman` | starts |  |
+| 239 | Adobe Reader<br>`com.adobe.Reader` |  | not tested | adobe-reader was removed from nixpkgs (`reader` there is another program) |
+| 240 | Luanti<br>`org.luanti.luanti` | `luanti` | starts |  |
+| 241 | Blanket<br>`com.rafaelmardojai.Blanket` | `blanket` | starts |  |
+| 242 | KolourPaint<br>`org.kde.kolourpaint` | `kdePackages.kolourpaint` | starts |  |
+| 243 | Cemu<br>`info.cemu.Cemu` | `cemu` | starts |  |
+| 244 | Solaar<br>`io.github.pwr_solaar.solaar` | `solaar` | starts |  |
+| 245 | Czkawka<br>`com.github.qarmin.czkawka` | `czkawka` | starts |  |
+| 246 | Stud<br>`io.github.catpieleaf.Stud` |  | not tested | no nixpkgs package |
+| 247 | JamesDSP<br>`me.timschneeberger.jdsp4linux` | `jamesdsp` | starts |  |
+| 248 | Mozilla VPN<br>`org.mozilla.vpn` | `mozillavpn` | starts |  |
+| 249 | Resonance<br>`io.github.db_mobile.resonance` |  | not tested | no nixpkgs package (`resonance` there is a music player) |
+| 250 | Text Pieces<br>`io.gitlab.liferooter.TextPieces` | `textpieces` | starts |  |
+| 251 | mGBA<br>`io.mgba.mGBA` | `mgba` | starts |  |
+| 252 | Tweaks<br>`dev.edfloreshz.CosmicTweaks` | `cosmic-ext-tweaks` | starts |  |
+| 253 | OpenShot Video Editor<br>`org.openshot.OpenShot` | `openshot-qt` | starts |  |
+| 254 | Extensions<br>`org.gnome.Extensions` | `gnome-extensions-app` | starts |  |
+| 255 | BleachBit<br>`org.bleachbit.BleachBit` | `bleachbit` | starts |  |
+| 256 | GeoGebra<br>`org.geogebra.GeoGebra` | `geogebra` | starts |  |
+| 257 | Viber<br>`com.viber.Viber` | `viber` | starts |  |
+| 258 | Threema Beta<br>`ch.threema.threema-desktop` | `threema-desktop` | starts |  |
+| 259 | Drawing<br>`com.github.maoschanz.drawing` | `drawing` | starts |  |
+| 260 | Parsec<br>`com.parsecgaming.parsec` | `parsec-bin` | starts |  |
+| 261 | Zotero<br>`org.zotero.Zotero` | `zotero` | starts |  |
+| 262 | Cryptomator<br>`org.cryptomator.Cryptomator` | `cryptomator` | starts |  |
+| 263 | Easyflatpak<br>`org.dupot.easyflatpak` |  | not tested | no nixpkgs package |
+| 264 | GCompris<br>`org.kde.gcompris` | `gcompris` | starts |  |
+| 265 | TurboWarp<br>`org.turbowarp.TurboWarp` |  | not tested | no nixpkgs package |
+| 266 | KPatience<br>`org.kde.kpat` | `kdePackages.kpat` | starts |  |
+| 267 | fre:ac<br>`org.freac.freac` | `freac` | starts |  |
+| 268 | Fan Control<br>`io.github.wiiznokes.fan-control` |  | not tested | no nixpkgs package |
+| 269 | Karere<br>`io.github.tobagin.karere` | `karere` | starts |  |
+| 270 | Enroll<br>`org.cosmic_utils.enroll` | `enroll` | starts |  |
+| 271 | Mousam<br>`io.github.amit9838.mousam` | `mousam` | starts |  |
+| 272 | Upscaler<br>`io.gitlab.theevilskeleton.Upscaler` | `upscaler` | starts |  |
+| 273 | Notepad Next<br>`com.github.dail8859.NotepadNext` | `notepad-next` | starts |  |
+| 274 | Cameractrls<br>`hu.irl.cameractrls` | `cameractrls` | starts |  |
+| 275 | KTailctl<br>`org.fkoehler.KTailctl` | `ktailctl` | starts |  |
+| 276 | Fred TV<br>`dev.fredol.open-tv` |  | not tested | no nixpkgs package |
+| 277 | PyCharm OSS<br>`com.jetbrains.PyCharm-Community` | `jetbrains.pycharm-oss` | starts |  |
+| 278 | Warpinator<br>`org.x.Warpinator` | `warpinator` | starts |  |
+| 279 | digiKam<br>`org.kde.digikam` | `digikam` | starts |  |
+| 280 | Sticky Notes<br>`com.vixalien.sticky` | `sticky-notes` | starts |  |
+| 281 | Video Trimmer<br>`org.gnome.gitlab.YaLTeR.VideoTrimmer` | `video-trimmer` | starts |  |
+| 282 | Amberol<br>`io.bassi.Amberol` | `amberol` | starts |  |
+| 283 | MusicBrainz Picard<br>`org.musicbrainz.Picard` | `picard` | starts |  |
+| 284 | Mango Juice<br>`io.github.radiolamp.mangojuice` | `mangojuice` | starts |  |
+| 285 | Ark<br>`org.kde.ark` | `kdePackages.ark` | starts |  |
+| 286 | Evolution<br>`org.gnome.Evolution` | `evolution` | starts |  |
+| 287 | Tauon<br>`com.github.taiko2k.tauonmb` | `tauon` | starts |  |
+| 288 | Mixxx DJ Software<br>`org.mixxx.Mixxx` | `mixxx` | starts |  |
+| 289 | RazerGenie<br>`xyz.z3ntu.razergenie` | `razergenie` | starts |  |
+| 290 | Solanum<br>`org.gnome.Solanum` | `gnome-solanum` | starts |  |
+| 291 | Readest<br>`com.bilingify.readest` | `readest` | starts |  |
+| 292 | Newsflash<br>`io.gitlab.news_flash.NewsFlash` | `newsflash` | starts |  |
+| 293 | Turbo Clicker<br>`io.github.heathcliff26.turbo-clicker` |  | not tested | no nixpkgs package |
+| 294 | MAME<br>`org.mamedev.MAME` | `mame` | starts |  |
+| 295 | Collabora Office<br>`com.collaboraoffice.Office` | `collabora-desktop` | starts |  |
+| 296 | Aisleriot Solitaire<br>`org.gnome.Aisleriot` | `aisleriot` | starts |  |
+| 297 | GDevelop<br>`io.gdevelop.ide` | `gdevelop` | starts |  |
+| 298 | Snes9x<br>`com.snes9x.Snes9x` | `snes9x` | starts |  |
+| 299 | Ardour<br>`org.ardour.Ardour` | `ardour` | starts |  |
+| 300 | Brasero<br>`org.gnome.Brasero` | `brasero` | starts |  |
 
 ## What the warnings mean
 
