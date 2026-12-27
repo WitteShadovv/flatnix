@@ -83,7 +83,7 @@ fn wanted(mounts: &[MountArg]) -> Vec<Wanted> {
         }
         // (a directory?, its path on the host)
         let (dir, host) = match m.src {
-            MountSrc::None => (true, None),
+            MountSrc::None | MountSrc::Link(_) => (true, None),
             MountSrc::Data => (false, None),
             MountSrc::Path(p) => match util::stat(p) {
                 Some(st) => (util::is_type(&st, libc::S_IFDIR), util::realpath(p).map(|r| (r, None))),

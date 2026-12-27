@@ -1062,7 +1062,9 @@ not cross mounts.
 
 Bind sources are file descriptors (`--ro-bind-fd`, `--bind-fd`). The
 launcher opens them below the project root, component by component with
-`O_NOFOLLOW`. A link swapped in after the check cannot redirect a bind.
+`O_NOFOLLOW`. A link swapped in after the check cannot redirect a bind. Before
+the tool runs, the launcher also checks that each of these mounts is in its place
+([architecture.md §6.3](architecture.md#63-bwrap-argv-canonical-order)).
 
 A path below a read-only entry is never bound read-write again. A path in
 both lists is masked when missing.

@@ -136,7 +136,15 @@ impl Env {
         let p = self.p("bwrap");
         // a new file: the old one may still be executed
         let _ = std::fs::remove_file(&p);
-        let script = format!("#!{}\necho >{}\n{}\n", which("bash"), self.p("started"), body);
+        // the launcher waits for bwrap's --json-status-fd (places.rs). It goes
+        // on when that is closed.
+        let script = format!(
+            "#!{}\necho >{}\nwhile IFS= read -r -d '' a; do\n\
+             [ \"$last\" != --json-status-fd ] || eval \"exec $a>&-\"\nlast=$a\ndone </proc/self/fd/$2\n{}\n",
+            which("bash"),
+            self.p("started"),
+            body
+        );
         std::fs::write(&p, script).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }

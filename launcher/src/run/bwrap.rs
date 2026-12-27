@@ -73,7 +73,9 @@ pub enum MountSrc<'a> {
     Fd(RawFd),
     /// Content that bwrap writes to a file.
     Data,
-    /// No source on the host: a tmpfs, `/proc`, a remount, a link.
+    /// Where a link leads.
+    Link(&'a str),
+    /// No source on the host: a tmpfs, `/proc`, a remount.
     None,
 }
 
@@ -340,7 +342,8 @@ impl Bwrap {
                 break;
             };
             let src = match (opt, self.args.get(i + 1)) {
-                ("--tmpfs" | "--proc" | "--dev" | "--mqueue" | "--remount-ro" | "--symlink", _) => Some(MountSrc::None),
+                ("--tmpfs" | "--proc" | "--dev" | "--mqueue" | "--remount-ro", _) => Some(MountSrc::None),
+                ("--symlink", _) => Some(MountSrc::Link(text(i + 1))),
                 ("--bind-data" | "--ro-bind-data", _) => Some(MountSrc::Data),
                 ("--bind-fd" | "--ro-bind-fd", Some(Arg::Fd(f))) => match &self.fds[*f].src {
                     FdSource::Owned(fd) => Some(MountSrc::Fd(fd.as_raw_fd())),

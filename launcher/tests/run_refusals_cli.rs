@@ -2319,6 +2319,53 @@ fn a_link_that_appears_above_a_hidden_directory_is_not_followed() {
     unchanged();
 }
 
+/// bwrap looks up the place of a mount by its path. Another program that can
+/// write the directory above may change where that leads while bwrap runs. The
+/// app does not start then. Here one mount gets another place on bwrap's
+/// command line instead.
+#[test]
+fn a_mount_that_lands_elsewhere_ends_the_start() {
+    let Some(e) = Env::new("elsewhere") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let (inner, other) = (e.p("home/proj/in"), e.p("home/proj/other"));
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let wrapper = e.p("other-place");
+    let app = |to: &str| {
+        // the arguments come as standard input
+        let script = format!(
+            "#!/bin/sh\nPATH={}\nsed -z 's|^{}$|{}|' /proc/self/fd/$2 > {4}\nshift 2\nexec {} --args 0 \"$@\" < {4}\n",
+            std::env::var("PATH").unwrap(),
+            inner,
+            to,
+            bwrap,
+            e.p("new-args"),
+        );
+        std::fs::write(&wrapper, script).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let args = ["--", e.s.a_exe.as_str(), "-c", "echo started"];
+        launch_swapped(&e, &[], Some(&wrapper), &args, &e.p("home/proj")).out
+    };
+    let check = |what: &str| {
+        let o = app(&inner);
+        assert_eq!(stdout(&o), "started\n", "{}: {}", what, stderr(&o));
+        let o = app(&other);
+        refused(&o, 126, &format!("{} changed while the app was starting", inner), what);
+        assert!(stderr(&o).contains("Start the app again"), "{}", stderr(&o));
+    };
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/in:ro"]));
+    check("two grants");
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([
+            { "src": "~/proj", "mode": "rw" },
+            { "src": "~/proj/other", "dest": "~/proj/in", "mode": "rw" },
+        ]);
+    });
+    check("extraBinds");
+    e.cli_profile(|v| v["cli"]["project"]["readOnly"] = json!(["in"]));
+    check("a read-only path of the project");
+}
+
 /// Where the app sees its own directory, and the part of it that is there.
 const OWN_PLACES: &[(&str, &str)] = &[
     ("data", "/var/data"),

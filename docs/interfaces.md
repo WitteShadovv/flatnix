@@ -228,6 +228,11 @@ that would go into the `--args` memfd, in order, then `--` and the command.
   with `{userns-of-netns}` and `/proc/{child-pid}/ns/net` for the
   namespaces it joins.
 
+A launch can also add `--block-fd` and `--json-status-fd` to compare mounts
+before the app runs ([architecture.md
+§6.3](architecture.md#63-bwrap-argv-canonical-order)). The dry run shows these two
+options only for `options.network`.
+
 Values that change between runs are replaced by stable tokens:
 
 | token | stands for |

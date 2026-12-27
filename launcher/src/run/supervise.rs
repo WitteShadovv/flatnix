@@ -419,17 +419,18 @@ pub fn run(l: Launch) -> Error {
         });
     }
     let mut l = l;
-    // [+] options.network (netns.rs): bwrap waits on its --block-fd until
-    // the sandbox's network namespace is connected. A failure ends the
-    // sandbox before the app has run.
+    // [+] bwrap waits on its --block-fd until the launcher has looked at the
+    // mounts (places.rs) and the sandbox's network namespace is connected
+    // (options.network, netns.rs). A failure ends the sandbox before the app
+    // has run.
     // held until the launcher exits (netns::attach)
-    let mut _net_status: Option<OwnedFd> = None;
-    if let Some(net) = l.network.take() {
+    let mut _status: Option<OwnedFd> = None;
+    if let Some(pending) = l.pending.take() {
         // our copies of what bwrap inherited: its status pipe must reach EOF
         // if bwrap exits before it reports the sandbox's pid
         drop(std::mem::take(&mut l.inherit));
-        match super::netns::attach(*net, pid) {
-            Ok(fd) => _net_status = Some(fd),
+        match super::netns::attach(*pending, pid) {
+            Ok(fd) => _status = Some(fd),
             Err(e) => {
                 // attach killed the sandbox before it closed --block-fd
                 loop {
@@ -443,10 +444,7 @@ pub fn run(l: Launch) -> Error {
                     remove_path(p);
                 }
                 tty.take_back(pid);
-                return Error::setup(format!(
-                    "Unable to start app: options.network: {} (docs/troubleshooting.md, \"Network control\")",
-                    e
-                ));
+                return Error::setup(format!("Unable to start app: {}", e));
             }
         }
     }
