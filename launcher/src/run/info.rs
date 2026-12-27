@@ -333,24 +333,25 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
     // in place of ~/.var/app/<id>: neither the real one nor the previous
     // IDs' directories are exposed.
     let ephemeral = profile.options.ephemeral;
-    let previous = match &profile.match_.eol_rebased_from {
-        Some(old) if !ephemeral => {
-            let installs = flatpak_installations(&h.data_home);
-            appdata::migrate(
-                &format!("{}/.var/app", h.home),
-                &profile.app_id,
-                std::slice::from_ref(old),
-                false,
-                &|id| installed_flatpak(id, &installs).is_some(),
-            )
-            .expose
-        }
-        _ => Vec::new(),
-    };
+    let previous = previous_dirs(profile, h, ephemeral, false).expose;
     let own_dir = (!ephemeral).then_some(app_id_dir.as_str());
     writable_binds(profile, h, &mut ex);
     let mut ctx = ctx.clone();
-    limit_grants(&mut ctx, profile, h, &special, true);
+    let own_paths = Own {
+        dir: own_dir,
+        previous: &previous,
+        also: &[],
+    };
+    limit_grants(&mut ctx, profile, h, &special, &own_paths, true);
+    if shares_whole_home(&ctx, profile, h, &special, &own_paths) {
+        let own: Vec<String> = own_dir
+            .map(str::to_string)
+            .into_iter()
+            .chain(previous.clone())
+            .collect();
+        let over = over_own_data(h, &own, &used_dirs(&ctx, false));
+        ex.keep_visible(over.into_iter().map(|(d, _)| d).collect());
+    }
     export_context(&ctx, &mut ex, h, &special, own_dir, &previous, false, false);
     Ok(match exposed_mode(&ex, profile, h, &target) {
         FsMode::None => "hidden",
@@ -374,7 +375,7 @@ pub(super) fn exposed_mode(ex: &Exports, profile: &Profile, h: &Host, target: &s
         if !util::has_path_prefix(&canonical, &util::canonicalize_filename(&src)) {
             continue;
         }
-        let m = if masked_by_bind(h, &src, target) {
+        let m = if masked_by_bind(ex, h, &src, target) {
             FsMode::None
         } else if b.mode == "ro" {
             FsMode::ReadOnly
@@ -385,7 +386,7 @@ pub(super) fn exposed_mode(ex: &Exports, profile: &Profile, h: &Host, target: &s
     }
     // the runtime override directory stays masked below every export
     // (export_context) and every bind of a parent (mask_hidden_below)
-    if let Some(ov) = user_overrides_real(h) {
+    if let Some(ov) = user_overrides_real(h).filter(|ov| !ex.keeps(ov)) {
         if util::has_path_prefix(&realpath_existing_prefix(target), &ov) {
             mode = FsMode::None;
         }
@@ -395,12 +396,12 @@ pub(super) fn exposed_mode(ex: &Exports, profile: &Profile, h: &Host, target: &s
 
 /// Whether a bind of `src` masks host path `target`: it is in a hidden
 /// directory (hidden_config) that `src` holds (mask_hidden_below).
-fn masked_by_bind(h: &Host, src: &str, target: &str) -> bool {
+fn masked_by_bind(ex: &Exports, h: &Host, src: &str, target: &str) -> bool {
     let real = realpath_existing_prefix(target);
     let src = realpath_existing_prefix(src);
     places(&hidden_config(h))
         .iter()
-        .any(|d| util::has_path_prefix(&real, d) && relative_below(d, &src).is_some())
+        .any(|d| util::has_path_prefix(&real, d) && relative_below(d, &src).is_some() && !ex.keeps(d))
 }
 
 /// A command-line argument that names an existing host file the sandbox

@@ -964,9 +964,9 @@ the fields of each entry.
   Links straight into the store are always followed. Home Manager makes
   such links. A link never brings in the host's system or a Nix profile.
 
-  Grants and binds are mounted from the file descriptor that was checked.
-  `extraBinds` with `mode = "dev"` are the exception and are mounted by
-  path. If another program replaces a granted file while the app starts,
+  Grants and binds are opened when they are checked, and `bwrap` gets them as
+  open files. `extraBinds` with `mode = "dev"` are the exception. `bwrap` gets
+  their paths. If another program replaces a granted file while the app starts,
   the launch can fail. Start the app again.
 
   The rule applies to every start of a sandbox. That includes D-Bus
@@ -1049,9 +1049,26 @@ the fields of each entry.
     leads into.
   - A grant such as `xdg-data/foo` is mounted a second time in the app's own data
     directory. The hidden directories are empty there too.
-  - Two places are not checked. One is the app's own data directory, which it can
-    always write. The other is your font, icon and theme directories, which every
-    app can read. Do not let a link to a hidden directory lead there.
+  - The app's own data directory stays writable. If a link to a hidden directory
+    leads into it, the app sees that directory empty and cannot move the
+    directories above it. This also applies where the launcher shows the data a
+    second time, in `/var` and in `--persist` directories. What the app saves in
+    the empty directory is gone when it exits. An app that already runs when you
+    make the link sees the directory until it exits. So may one that starts while
+    another program replaces a directory above it.
+  - An app does not start if such a link leads to its whole data directory or to
+    one that every app has there, such as `data` or `config`. The same goes for a
+    `--persist` directory. It also does not start if the link leads to a file or if
+    the app could replace a part of the path, such as another link on the way.
+  - An app that can write your whole home starts with a warning instead and may
+    still reach the directory. A grant that the launcher does not share (6.10)
+    does not count. The launcher does not hide it from this app if the
+    link leads to the whole data directory, to `data`, `config`, `cache` or
+    `.local/state` in it or to a `--persist` directory. Otherwise everything that
+    the app saves there would be lost.
+  - The hidden directories are also empty in your font, icon and theme
+    directories. If such a link leads to a whole font, icon or theme directory,
+    apps do not get that one and the launcher prints a warning.
   - A directory that belongs to you counts as writable even if its mode says
     otherwise, because the app could change the mode. This does not apply on a
     read-only mount. In a writable directory the app can also replace the
@@ -1104,8 +1121,23 @@ the fields of each entry.
   `a_directory_that_a_grant_creates_is_checked_too`,
   `links_to_the_data_of_other_apps_are_checked`,
   `the_second_mount_of_a_grant_hides_the_same_directories`,
+  `a_link_into_the_apps_own_directory_is_hidden`,
+  `a_link_into_fonts_icons_or_themes_is_hidden`,
+  `a_directory_that_the_launch_creates_in_the_fonts_is_hidden`,
+  `a_directory_above_a_hidden_one_is_mounted_as_it_was_checked`,
+  `a_link_that_appears_above_a_hidden_directory_is_not_followed`,
+  `a_directory_above_a_hidden_one_that_cannot_be_opened_refuses_the_start`,
+  `a_grant_that_is_not_shared_is_not_the_whole_home`,
+  `a_grant_that_is_not_shared_is_not_the_whole_home_of_a_tool`,
+  `a_grant_that_is_not_shared_keeps_no_other_writable`,
+  `a_grant_through_a_name_that_is_not_utf8_is_not_the_whole_home`,
+  `a_grant_through_a_name_that_is_not_utf8_keeps_no_other_writable`,
+  `a_grant_through_the_data_of_a_former_id_is_not_the_whole_home`,
+  `an_app_with_the_whole_home_keeps_its_data`,
+  `what_an_app_with_the_whole_home_saves_is_there_at_the_next_start`,
   `a_grant_through_a_link_is_checked_where_it_is_shared`,
   `a_hidden_directory_in_another_one_hides_both`,
   `a_link_to_a_name_that_is_not_utf8_is_not_left_to_the_app`,
-  `both_flatpak_directories_are_hidden`), `vm-sandbox` for `filesystems=host`
+  `both_flatpak_directories_are_hidden`,
+  `host_root_hides_the_data_below_the_passwd_home`), `vm-sandbox` for `filesystems=host`
   and `vm-cli-grants` for cli `binds`.
