@@ -305,6 +305,7 @@ unit-scripts:
     FLATNIX_PERMISSIONS_DIFF={{ justfile_directory() }}/launcher/target/debug/flatnix-permissions-diff python3 -I -B scripts/pyunit.py scripts/tests/test_permissions_diff_action.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_security_core.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_compare_bwrap_args.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_ci_build.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
