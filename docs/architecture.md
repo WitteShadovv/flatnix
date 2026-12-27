@@ -3298,7 +3298,7 @@ could swap a checked entry for a symlink to any host path (the runtime
 directory with the session bus socket) in between. So such a source is
 opened when it is checked, component by component without following any
 symlink, must be a directory or a regular file (`fstat`), and is bound with
-`--ro-bind-fd`: `bwrap` mounts that very file and verifies it did. A source
+`--ro-bind-fd`. `bwrap` then compares what it mounted with the open file. A source
 in, below or above `$XDG_RUNTIME_DIR` (as given and its realpath) is never
 mounted, and at most 512 such fds are used per launch. Configuration files
 are read the same way (no symlink followed, `O_NONBLOCK`, regular files of
