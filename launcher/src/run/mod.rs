@@ -1767,6 +1767,9 @@ pub struct Launch {
     /// Forward signals to the sandbox's processes but not to the outer
     /// bwrap (sub-instances, which run with --die-with-parent).
     pub spare_outer: bool,
+    /// [+] cli mode: end what the tool leaves running in the sandbox, so that
+    /// the terminal does not wait for it.
+    pub stop_leftovers: bool,
     /// Landlock ruleset the child applies before it execs bwrap.
     pub landlock: Option<landlock::Ruleset>,
     /// [+] `options.network`: connect the sandbox's network namespace
@@ -4160,6 +4163,7 @@ fn prepare_full(
                 notify: r.notify_fd.take().map(|fd| (fd, instance_id.clone())),
                 cleanup: eph_dir.iter().map(|e| e.backing.clone()).collect(),
                 spare_outer: true,
+                stop_leftovers: profile.cli.is_some(),
                 // flatnix-spawn runs outside the caller's Landlock domain:
                 // the relaunch gets the profile's own decision, as a normal
                 // launch of it would (sub.rs does the same)
@@ -4196,6 +4200,7 @@ fn prepare_full(
             notify: None,
             cleanup,
             spare_outer: false,
+            stop_leftovers: profile.cli.is_some(),
             landlock,
             network: net_pending,
             nix_proxy,
