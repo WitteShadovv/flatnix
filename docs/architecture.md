@@ -2210,6 +2210,9 @@ K  fonts: ro-bind user font dirs at /run/host/user-fonts (and -legacy, -cache as
    GPU (always, like Flatpak's GL extension): --symlink <realpath> /run/opengl-driver (and -32)  [≈]
 L  --symlink /app/lib/debug/source /run/build ; --symlink /usr/lib/debug/source /run/build-runtime   [=] (dangling, kept for parity)
 M  extraBinds (profile, validated)                                                         [+]
+   then, right after each mount above that would show a hidden directory (step H) below its source:
+   --tmpfs over it, and first the directories above it over themselves, each opened below that source
+   without following links (--bind-fd, --ro-bind-fd in a read-only mount)                  [+]
 N  runtime-dir symlinks: created on the host in xdg-run (E)                                [=]
 O  --remount-ro /                          (if options.readOnlyRoot)                       [+ hardening]
 P  --setenv K V …  (sorted by key)                                                         [=] format; [≈] contents (§6.6)
@@ -3091,6 +3094,20 @@ flatnix-run therefore keeps the caller's process group and supervises `bwrap`
    restored for `bwrap`. The caller's "the launcher exited" therefore always
    means "the sandbox exited" (except after SIGKILL). Sandbox processes that double-fork stay inside the pid
    namespace and die with its pid 1.
+
+   [+] A cli tool often leaves something running, such as a server it started
+   in the background. The pid 1 waits for that too, so the terminal would stay
+   blocked. When the tool itself has exited, the launcher takes the terminal
+   back and looks at the rest every 0.3 seconds. While a process uses CPU time,
+   waits for a disk, starts or ends, all of them may go on, for up to five
+   seconds. If nothing happens between two looks, the launcher names what still
+   runs on stderr and sends it SIGTERM. Two seconds later, or at once if the
+   launcher gets a stop signal such as ^C, it kills all processes but the pid 1.
+   Once that is alone it exits with the tool's status. If it does not within
+   half a second, it is killed as well. If a signal killed `bwrap`, the tool may
+   handle it and go on. Then the launcher first waits until the tool (process 2
+   of the pid namespace) is gone. Graphical apps are left alone, because their
+   first process may start the real one and exit.
 4. **Job control.** `bwrap` can stop with a job-control signal (^Z or SIGTSTP
    to the sandbox's group, or SIGTTIN and SIGTTOU in a background job). The
    launcher then takes the terminal back and stops itself with SIGSTOP, so the
@@ -3284,7 +3301,7 @@ could swap a checked entry for a symlink to any host path (the runtime
 directory with the session bus socket) in between. So such a source is
 opened when it is checked, component by component without following any
 symlink, must be a directory or a regular file (`fstat`), and is bound with
-`--ro-bind-fd`: `bwrap` mounts that very file and verifies it did. A source
+`--ro-bind-fd`. `bwrap` then compares what it mounted with the open file. A source
 in, below or above `$XDG_RUNTIME_DIR` (as given and its realpath) is never
 mounted, and at most 512 such fds are used per launch. Configuration files
 are read the same way (no symlink followed, `O_NONBLOCK`, regular files of

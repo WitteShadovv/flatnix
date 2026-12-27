@@ -7,6 +7,75 @@ git history has the details.
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-27
+
+Update if you use CLI sandboxes, or if Flatpak's directory, `~/.var` or a font, icon
+or theme directory of yours is a symbolic link. Restart your apps afterwards. The
+terminal no longer hangs when a tool in a CLI sandbox exits. A server that the tool
+started ends with it. If you want to keep one, start it in a `flatnix-shell` of its
+own.
+
+### Fixed
+
+- The terminal comes back when a tool in a CLI sandbox exits. Before, the
+  launcher waited for every background process the tool had left, and ^C did
+  not help. Now a process that still works gets up to five seconds. One that
+  only waits, such as a server, is asked to exit after 0.3 seconds and killed
+  two seconds later. The launcher names what it stops
+  ([cli-sandbox.md](docs/cli-sandbox.md#513-processes-and-the-terminal)).
+- `apps.<name>` entries for
+  [deferred-apps](https://github.com/WitteShadovv/deferred-apps) in recipe
+  mode no longer get the warning that they match no installed package. The
+  entry of an app applies if its launcher starts the app in a sandbox of the
+  same configuration. "Did you mean" now names the app and not the launcher
+  (`deferred-<name>`), because an entry with the launcher's name loses its
+  settings. An entry that already has the launcher's name gets the warning
+  with the right name. The `exclude` warning follows the same rules
+  ([troubleshooting](docs/troubleshooting.md#an-entry-for-a-deferred-app)).
+- An `apps.<name>` entry for an app whose launcher does not use flatnix gets
+  a warning of its own that says so and what to do.
+- An app that can write your whole home no longer loses what it saves if
+  `~/.local/share/flatpak` is a link to the app's data directory. It starts with a
+  warning and can use that directory until you remove the link.
+- An app now starts if one of its persistent directories is a link in your home and
+  a grant leads through the link. An example is `--persist=.config` with
+  `--filesystem=~/.config/foo` when `~/.config` is a link.
+
+### Security
+
+- An app with `host-root` can no longer read the data of other apps below
+  `/run/host/root` if `$HOME` is not your home directory in the user database.
+  Up to 0.3.7 `~/.var/app` and `~/.var/cli` of that directory were visible
+  there, and writable without `:ro`. You are affected only if you start apps with
+  another `$HOME`.
+- An app can no longer read or change Flatpak's directory, flatnix's override files
+  or the data of cli tools through a link that leads into the app's own data
+  directory. Before, it could give itself more access that way. You are affected
+  only if one of these directories is such a link. An app does not start if the
+  link leads to its whole data directory or to `data` or `config` in it. It also
+  does not start if it could replace a part of the path. The message names the
+  link to remove. If the link leads to another directory in the app's data, the
+  app sees that one empty and what it saves there is gone when it exits. Apps
+  that can write your whole home start with a warning and may still reach the
+  directory. An `extraBinds` entry of yours can still show the data of cli tools
+  through such a link.
+- Apps can no longer read these directories if a link to them leads into your font,
+  icon or theme directories. If the link leads to a whole font, icon or theme
+  directory, apps do not get that one and the launcher prints a warning.
+- The launcher opens the directories in a read-write `extraBinds` entry when it
+  checks them. Before, an app could easily get another directory of yours if a
+  program replaced one in the entry during the start. You are affected only if the
+  entry holds a directory that flatnix hides, such as Flatpak's.
+- A filesystem grant that the launcher does not share no longer counts as access
+  to your whole home. Flatpak's directory, flatnix's override files and the data
+  of other apps and cli tools stay protected as without this grant.
+  `flatnix-run --file-access` reports the same. You are affected only if you
+  grant a link that leads to your home and that the app could have made, or that
+  goes through the Nix store like the links of Home Manager. This includes a link
+  in the data that an app kept before Flathub renamed it. The app may not start
+  now, or its other grants become read-only. If you made the link yourself, grant
+  your home by name.
+
 ## [0.3.7] - 2026-12-26
 
 Update if a directory in your home is a symbolic link, if you list sandboxed
