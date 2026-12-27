@@ -1263,8 +1263,10 @@ shim's `flatpak run` does. `flatnix info` then also looks in
 `$XDG_DATA_DIRS`.
 
 An app of [deferred-apps](https://github.com/WitteShadovv/deferred-apps) in
-recipe mode gets its sandbox at its first start. From then on all of this works
-as for an installed app. Before that, `flatnix list` shows it with the word
+recipe mode gets its sandbox at its first start. From then on the `flatnix`
+command and the shim answer as for an installed app. `flatnix-run` takes the
+profile that `flatnix list --columns=application,profile` prints, with
+`--profile`. Before the first start `flatnix list` shows the app with the word
 `not-started` instead of `flatnix`:
 
 ```console
@@ -1279,7 +1281,8 @@ for what only the sandbox tells. `flatnix info vlc` prints the same facts with
 exit status 0. The permissions, the ref, the location and the runtime are known
 after the first start. Before it the options that ask for them exit with 1. An
 update or a garbage collection can remove the sandbox until the next start. The
-word `unknown` means that Nix could not look the app up, and a warning says why.
+word `unknown` means that Nix could not look the app up, or that two launchers
+have the app with different settings. A warning says why.
 A script that wants only the apps with a sandbox takes the rows with `flatnix` in
 the `installation` column. Nothing is built or downloaded for these answers.
 

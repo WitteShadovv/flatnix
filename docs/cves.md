@@ -39,6 +39,9 @@ flatnix cves --json                       # machine-readable output
 flatnix cves --mirror https://mirror.example/nvd/   # the feed from a mirror
 ```
 
+An app of [deferred-apps](https://github.com/WitteShadovv/deferred-apps) in recipe
+mode is scanned once it has started.
+
 The output has one block per app. It shows the app ID and its package, its
 broad grants and the vulnerable packages of its closure with their CVEs and
 CVSS v3 scores. Apps with findings come first, highest score first. Apps whose

@@ -2472,9 +2472,10 @@ The launcher does this for every host path it exposes
 2. If `S` is a key in an index, bind every path in that closure.
 3. Else, if `hostClosures.fallback == "nix-store"`, run
    `<tools.nixStore> -qR S` with the system's nix configuration only
-   (`NIX_USER_CONF_FILES=/dev/null`, `NIX_CONFIG` unset). An app with a home or
-   xdg-config grant can write `~/.config/nix/nix.conf`, and its `plugin-files`
-   would load into this process outside the sandbox. The result is cached in
+   (`NIX_USER_CONF_FILES=/dev/null`, `NIX_CONFIG` and `NIX_CONF_DIR` unset). An
+   app with a home or xdg-config grant can write `~/.config/nix/nix.conf`, and
+   its `plugin-files` would load into this process outside the sandbox. The
+   result is cached in
    `$XDG_RUNTIME_DIR/.flatnix/cache/v2/closures/<basename S>`. Store paths are
    immutable, so the cache is never invalidated. It is on a tmpfs and starts
    empty after a reboot.
@@ -3794,6 +3795,8 @@ Each entry of the list has:
 * `name`: the name the launcher gives the app (`passthru.deferred.name`)
 * `package`: `name` and `pname` of the app, or `null`
 * `program`: `passthru.deferred.exe`, or `null`
+* `sandbox`: the store path of the app's wrapper before the launcher adds the
+  recipe to it, or `null`. Launchers with the same value start the same sandbox.
 * `appId`: the ID that evaluation expects, from `apps.<name>.appId` or the alias
   table, or `null`
 * `recipe`: the store path of `passthru.deferredFlatnixRecipe`
@@ -3802,10 +3805,21 @@ Each entry of the list has:
 each start. The readers run `nix-instantiate --eval` on it, which builds and
 fetches nothing and writes nothing to the store. It reads two things: the output
 path, which holds the file `app-id` once the app has started, and
-`wrapperOutputs`, the outputs of the wrapper with the profile. The user's Nix
-configuration is left out, because it can name a library that Nix loads. All
-paths have to be in the store. A list that is broken or outside the store is
-ignored with a warning, and a recipe that Nix refuses hides no other app.
+`wrapperOutputs`, the outputs of the wrapper with the profile. Only the system's
+Nix configuration in `/etc/nix` counts, because another one can name a library
+that Nix loads. `NIX_CONFIG`, `NIX_CONF_DIR`, `NIX_PATH` and the user's `nix.conf`
+have no effect. All paths have to be in the store. A list that is broken or
+outside the store is ignored with a warning, and a recipe that Nix refuses hides
+no other app.
+
+The first section that has an app decides, as in the index, also while the app
+has not started there. The system's sandbox of an app never runs in the place of
+the user's own. Entries belong to one app if they have the same app ID, the real
+one or the expected one. An entry that expects none goes by the name of its
+package. Two launchers in one section that start the same sandbox are one app,
+and it counts as started once one of them has. With different sandboxes none of
+them is chosen, whichever has started: the state is `unknown`, and `flatpak run`
+and `flatnix info` exit 125.
 
 The `flatnix` command and the shim ask Nix only when a list has entries and the
 index does not have the app. `flatnix list` always asks. An installed app of the
@@ -3813,7 +3827,7 @@ index comes first. The shim answers for an app of the list like this:
 
 | Command | Before the first start | After it |
 |---|---|---|
-| `flatpak run` | goes to the real flatpak, or exits 127 and says to start the app once | starts the app with the profile of its wrapper |
+| `flatpak run` | goes to the real flatpak, or exits 127. It says to start the app once if the list has the app ID | starts the app with the profile of its wrapper |
 | `flatpak info` | the same as `run` | answers from that profile |
 | `flatpak list` | leaves the app out | lists it |
 | `flatpak ps`, `flatpak kill` | use the running instances, not the lists | the same |
