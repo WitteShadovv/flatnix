@@ -189,19 +189,19 @@ class Resolve(Env):
 
 
 # A stand-in for nix-instantiate: a recipe's "launch.nix" is JSON here, the
-# answer for it. Every call is noted, with its environment.
+# answer for it. Every call is noted, with its environment and directory.
 FAKE_NIX = """#!{python} -IB
 import json, os, re, sys
 with open({log!r}, "a") as f:
-    f.write(json.dumps([sys.argv[1:], dict(os.environ)]) + "\\n")
-answers = []
-for recipe in re.findall('"([^" ]+)"', sys.argv[-1].partition("[ ")[2]):
+    f.write(json.dumps([sys.argv[1:], dict(os.environ), os.getcwd()]) + "\\n")
+for expr in sys.argv[sys.argv.index("-E") + 1 :]:
     try:
-        with open(recipe + "/launch.nix") as f:
-            answers.append(json.load(f))
-    except OSError:
-        sys.exit("error:\\n  at x\\n\\n  error: path '" + recipe + "/launch.nix' does not exist")
-print(json.dumps(answers))
+        with open(re.match('let f = "([^"]+)"; ', expr)[1]) as f:
+            print(json.dumps(json.load(f)))
+    except FileNotFoundError:
+        print("null")
+    except ValueError:
+        sys.exit("error:\\n  at x\\n\\n  error: syntax error, unexpected end of file")
 """
 
 
@@ -245,6 +245,7 @@ class DeferredApps(Env):
             "program": program,
             "appId": app_id,
             "recipe": recipe,
+            "sandbox": self.store_path(f"{pname}-sandbox"),
             **more,
         }
 
@@ -331,6 +332,7 @@ class DeferredApps(Env):
             [
                 self.deferred("reader", started=self.reader()),
                 self.deferred("player", "play", "org.example.Player"),
+                self.deferred("editor", app_id="org.example.Editor"),  # installed as well
                 self.deferred("painter"),
             ]
         )
@@ -338,6 +340,7 @@ class DeferredApps(Env):
         self.assertEqual((rc, err), (0, ""))
         lines = [" ".join(x.split()) for x in out.splitlines()]
         self.assertIn("org.example.Editor editor editor-1.0", lines)
+        self.assertEqual(sum("org.example.Editor" in x for x in lines), 1)
         self.assertIn("org.example.Reader reader reader-1.0 reader-2.0 reader-tool", lines)
         self.assertEqual(
             lines[-2:],
@@ -361,30 +364,48 @@ class DeferredApps(Env):
         self.assertEqual(self.calls(), [])
         more = {
             "NIX_CONFIG": "plugin-files = /x",
+            "NIX_CONF_DIR": "/x",
             "NIX_PATH": "/x",
             "NIX_USER_CONF_FILES": "/x",
         }
         with mock.patch.dict(os.environ, more):
             self.run_main("--list")
-        ((args, env),) = self.calls()  # one call for all
+        ((args, env, cwd),) = self.calls()  # one call for all
         self.assertEqual(args[:3], ["--eval", "--strict", "--json"])
-        for option in ("substitute", "allow-import-from-derivation"):
+        for option in (
+            "substitute",
+            "allow-import-from-derivation",
+            "pure-eval",
+            "restrict-eval",
+        ):
             i = args.index(option)
             self.assertEqual((args[i - 1], args[i + 1]), ("--option", "false"))
         self.assertNotIn("--read-write-mode", args)
-        self.assertNotIn("NIX_CONFIG", env)
-        self.assertNotIn("NIX_PATH", env)
+        for name in ("NIX_CONFIG", "NIX_CONF_DIR", "NIX_PATH"):
+            self.assertNotIn(name, env)
         self.assertEqual(env["NIX_USER_CONF_FILES"], "/dev/null")
+        # one that exists, wherever flatnix-migrate runs
+        self.assertEqual(cwd, "/")
 
     def test_a_recipe_nix_cannot_evaluate_hides_no_other(self):
         broken = self.deferred("broken")
-        os.unlink(broken["recipe"] + "/launch.nix")
-        self.write_deferred([broken, self.deferred("reader", started=self.reader())])
+        with open(broken["recipe"] + "/launch.nix", "w") as f:
+            f.write("{")
+        old, gone = self.deferred("old"), self.deferred("gone")
+        with open(old["recipe"] + "/launch.nix", "w") as f:
+            json.dump({"launch": "/x", "wrapper": None}, f)
+        os.unlink(gone["recipe"] + "/launch.nix")
+        self.write_deferred([old, gone, broken, self.deferred("reader", started=self.reader())])
         rc, out, err = self.run_main("--list")
         self.assertEqual(rc, 0)
         self.assertIn("org.example.Reader", out)
-        self.assertRegex(out, r"broken broken-2.0 \(not found\)")
-        self.assertIn("the flatnix sandbox of broken cannot be found: error: path", err)
+        for name in ("broken", "old", "gone"):
+            self.assertRegex(out, rf"{name} {name}-2.0 \(not found\)")
+        self.assertIn("the flatnix sandbox of broken cannot be found: error: syntax error", err)
+        self.assertIn("of old cannot be found: its recipe names no wrapper", err)
+        self.assertIn("of gone cannot be found: its recipe has no launch.nix", err)
+        # only the refused one costs a second run, for those behind it
+        self.assertEqual(len(self.calls()), 2)
         # it is not told to start the app: that would not help
         rc, _, err = self.run_main("-n", "broken", self.h(".config/reader"))
         self.assertEqual(rc, 1)
@@ -475,9 +496,57 @@ class DeferredApps(Env):
         self.assertEqual(app.persistent(), [".mine"])
         app = M.resolve_app("org.example.Editor", self.config, self.home)
         self.assertEqual(app.profile["match"]["package"]["pname"], "editor")
-        with self.assertRaisesRegex(M.MigrateError, "more than one package"):
+        with self.assertRaisesRegex(M.MigrateError, "different sandboxes"):
             M.resolve_app("org.example.Twin", self.config, self.home)
         self.assertNotIn("x-2.0", self.run_main("--list")[1])
+
+    def test_the_users_own_app_that_has_not_started_decides(self):
+        """Not the system's one with other settings, whatever ID evaluation
+        expects, and also if Nix refuses the user's own."""
+        app_id = "org.example.Reader"
+        system = self.deferred("reader", None, app_id, started=self.reader())
+        for expected, broken in ((app_id, False), (None, False), (app_id, True)):
+            own = self.deferred("reader", "read", expected)
+            if broken:
+                with open(own["recipe"] + "/launch.nix", "w") as f:
+                    f.write("{")
+            self.write_deferred([system], {USER: [own]})
+            why = "cannot be found" if broken else "Start the app once"
+            for name in (app_id, "reader", "read"):
+                with self.subTest(name, expected=expected, broken=broken):
+                    with self.assertRaisesRegex(M.MigrateError, why):
+                        M.resolve_app(name, self.config, self.home)
+            self.assertEqual(self.run_main("--list")[1].count("reader"), 2)  # one row
+
+    def test_two_launchers_of_one_package(self):
+        """One app if they start the same sandbox, refused if not. It makes
+        no difference which of them has started."""
+        app_id = "org.example.Reader"
+        for expected in (app_id, None):
+            for started in ((), (0,), (1,), (0, 1)):
+                a, b = (
+                    self.deferred(
+                        "reader",
+                        program,
+                        expected,
+                        started=self.reader() if i in started else None,
+                    )
+                    for i, program in enumerate(("one", "two"))
+                )
+                with self.subTest(expected=expected, started=started):
+                    self.write_deferred([a, {**b, "sandbox": a["sandbox"]}])
+                    for name in ("reader", "one", "two"):
+                        if started:
+                            app = M.resolve_app(name, self.config, self.home)
+                            self.assertEqual(app.app_id, app_id)
+                        else:
+                            with self.assertRaisesRegex(M.MigrateError, "Start the app once"):
+                                M.resolve_app(name, self.config, self.home)
+                    for one, two in ((a, b), ({**a, "sandbox": None}, {**b, "sandbox": None})):
+                        self.write_deferred([one, two])
+                        for name in ("reader", "one", "two"):
+                            with self.assertRaisesRegex(M.MigrateError, "different sandboxes"):
+                                M.resolve_app(name, self.config, self.home)
 
 
 class Mapping(Env):
