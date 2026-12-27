@@ -124,38 +124,50 @@ impl Type {
             Type::DictEntry(_, v) => v.depth() + 1,
         }
     }
+}
 
-    /// The alignment, as a mask (alignment - 1), as in `GVariantTypeInfo`.
-    fn align(&self) -> usize {
-        match self {
+/// A type with its alignment and fixed size, as in GLib's
+/// `GVariantTypeInfo`: worked out once, since that walks the whole type and
+/// a value can have many elements of a long type.
+struct Info<'a> {
+    ty: &'a Type,
+    /// The alignment, as a mask (alignment - 1).
+    align: usize,
+    /// The fixed size, or 0 for a type whose values differ in size.
+    fixed: usize,
+    /// The types inside: a maybe's or an array's one, a tuple's members, a
+    /// dictionary entry's key and value.
+    inner: Vec<Info<'a>>,
+}
+
+impl<'a> Info<'a> {
+    fn new(ty: &'a Type) -> Info<'a> {
+        let inner: Vec<Info> = match ty {
+            Type::Basic(_) | Type::Variant => Vec::new(),
+            Type::Maybe(t) | Type::Array(t) => vec![Info::new(t)],
+            Type::Tuple(m) => m.iter().map(Info::new).collect(),
+            Type::DictEntry(k, v) => vec![Info::new(k), Info::new(v)],
+        };
+        let align = match ty {
             Type::Basic(b'b' | b'y' | b's' | b'o' | b'g') => 0,
             Type::Basic(b'n' | b'q') => 1,
             Type::Basic(b'i' | b'u' | b'h') => 3,
             Type::Basic(_) | Type::Variant => 7,
-            Type::Maybe(t) | Type::Array(t) => t.align(),
-            Type::Tuple(m) => m.iter().fold(0, |a, t| a | t.align()),
-            Type::DictEntry(k, v) => k.align() | v.align(),
-        }
-    }
-
-    /// The fixed size, or 0 for a type whose values differ in size.
-    fn fixed_size(&self) -> usize {
-        match self {
+            _ => inner.iter().fold(0, |a, t| a | t.align),
+        };
+        let fixed = match ty {
             Type::Basic(b'b' | b'y') => 1,
             Type::Basic(b'n' | b'q') => 2,
             Type::Basic(b'i' | b'u' | b'h') => 4,
             Type::Basic(b'x' | b't' | b'd') => 8,
             Type::Basic(_) | Type::Variant | Type::Maybe(_) | Type::Array(_) => 0,
-            Type::Tuple(m) => tuple_fixed_size(m, self.align()),
-            Type::DictEntry(k, v) => tuple_fixed_size(&[(**k).clone(), (**v).clone()], self.align()),
-        }
-    }
-
-    fn members(&self) -> Option<Vec<&Type>> {
-        match self {
-            Type::Tuple(m) => Some(m.iter().collect()),
-            Type::DictEntry(k, v) => Some(vec![k, v]),
-            _ => None,
+            Type::Tuple(_) | Type::DictEntry(..) => tuple_fixed_size(&inner, align),
+        };
+        Info {
+            ty,
+            align,
+            fixed,
+            inner,
         }
     }
 }
@@ -211,17 +223,16 @@ fn align_up(off: usize, mask: usize) -> usize {
     off.checked_add(mask).map(|x| x & !mask).unwrap_or(usize::MAX)
 }
 
-fn tuple_fixed_size(m: &[Type], align: usize) -> usize {
+fn tuple_fixed_size(m: &[Info], align: usize) -> usize {
     if m.is_empty() {
         return 1;
     }
     let mut off = 0usize;
     for t in m {
-        let f = t.fixed_size();
-        if f == 0 {
+        if t.fixed == 0 {
             return 0;
         }
-        off = align_up(off, t.align()) + f;
+        off = align_up(off, t.align) + t.fixed;
     }
     align_up(off, align)
 }
@@ -312,12 +323,25 @@ pub fn is_signature(s: &str) -> bool {
 /// offsets are little-endian anyway). `None` for data that is not in
 /// normal form.
 pub fn from_data(ty: &Type, data: &[u8], be: bool) -> Option<Value> {
-    let v = decode(ty, data, 0, be)?;
-    if serialise(ty, &v, be) == data {
-        Some(v)
-    } else {
-        None
-    }
+    from_data_within(ty, data, be, &mut { u64::MAX })
+}
+
+/// [`from_data`] with a limit: each value inside the value, and each byte
+/// of a type string in it, takes one from `left`. `None` too once nothing
+/// is left. Tuples need no bytes of their own, so a value can hold a
+/// hundred times more values than it has bytes.
+pub fn from_data_within(ty: &Type, data: &[u8], be: bool, left: &mut u64) -> Option<Value> {
+    let ty = Info::new(ty);
+    let v = decode(&ty, data, 0, be, left)?;
+    let mut again = Vec::new();
+    ser(&ty, &v, be, &mut again);
+    (again == data).then_some(v)
+}
+
+fn take(left: &mut u64, n: usize) -> Option<()> {
+    let enough = *left >= n as u64;
+    *left = left.saturating_sub(n as u64);
+    enough.then_some(())
 }
 
 fn num<const N: usize>(d: &[u8], be: bool) -> Option<[u8; N]> {
@@ -328,12 +352,13 @@ fn num<const N: usize>(d: &[u8], be: bool) -> Option<[u8; N]> {
     Some(a)
 }
 
-fn decode(ty: &Type, d: &[u8], depth: usize, be: bool) -> Option<Value> {
+fn decode(ty: &Info, d: &[u8], depth: usize, be: bool, left: &mut u64) -> Option<Value> {
     if depth >= MAX_DEPTH {
         return None;
     }
-    Some(match ty {
-        Type::Basic(c) => match c {
+    take(left, 1)?;
+    Some(match (ty.ty, &ty.inner[..]) {
+        (Type::Basic(c), _) => match c {
             b'b' => match d {
                 [0] => Value::Bool(false),
                 [1] => Value::Bool(true),
@@ -350,33 +375,37 @@ fn decode(ty: &Type, d: &[u8], depth: usize, be: bool) -> Option<Value> {
             b'd' => Value::Double(u64::from_le_bytes(num(d, be)?)),
             b's' => Value::Str(string_of(d)?),
             b'o' => Value::ObjectPath(string_of(d).filter(|s| is_object_path(s))?),
-            b'g' => Value::Signature(string_of(d).filter(|s| is_signature(s))?),
+            b'g' => {
+                take(left, d.len())?;
+                Value::Signature(string_of(d).filter(|s| is_signature(s))?)
+            }
             _ => return None,
         },
-        Type::Variant => {
+        (Type::Variant, _) => {
             // the last NUL separates the child's data from its type
             let sep = d.iter().rposition(|&b| b == 0)?;
+            take(left, d.len() - sep)?;
             let (child_ty, n) = Type::scan(&d[sep + 1..])?;
             if sep + 1 + n != d.len() {
                 return None;
             }
-            let f = child_ty.fixed_size();
+            let info = Info::new(&child_ty);
+            let f = info.fixed;
             // GLib's test, unsigned as there: a type 129 levels deep (the
             // scanner's limit) wraps around and passes; the value's own
             // nodes still stop at MAX_DEPTH below
             if (f != 0 && f != sep) || depth >= MAX_DEPTH.wrapping_sub(child_ty.depth()) {
                 return None;
             }
-            let child = decode(&child_ty, &d[..sep], depth + 1, be)?;
+            let child = decode(&info, &d[..sep], depth + 1, be, left)?;
             Value::Variant(child_ty, Box::new(child))
         }
-        Type::Maybe(t) => {
+        (Type::Maybe(_), [t]) => {
             if d.is_empty() {
                 return Some(Value::Maybe(None));
             }
-            let f = t.fixed_size();
-            let body = if f != 0 {
-                if d.len() != f {
+            let body = if t.fixed != 0 {
+                if d.len() != t.fixed {
                     return None;
                 }
                 d
@@ -386,17 +415,16 @@ fn decode(ty: &Type, d: &[u8], depth: usize, be: bool) -> Option<Value> {
                     _ => return None,
                 }
             };
-            Value::Maybe(Some(Box::new(decode(t, body, depth + 1, be)?)))
+            Value::Maybe(Some(Box::new(decode(t, body, depth + 1, be, left)?)))
         }
-        Type::Array(t) => {
-            let f = t.fixed_size();
+        (Type::Array(_), [t]) => {
             let mut out = Vec::new();
-            if f != 0 {
-                if d.len() % f != 0 {
+            if t.fixed != 0 {
+                if d.len() % t.fixed != 0 {
                     return None;
                 }
-                for c in d.chunks(f) {
-                    out.push(decode(t, c, depth + 1, be)?);
+                for c in d.chunks(t.fixed) {
+                    out.push(decode(t, c, depth + 1, be, left)?);
                 }
             } else if !d.is_empty() {
                 let osz = offset_size(d.len());
@@ -407,22 +435,20 @@ fn decode(ty: &Type, d: &[u8], depth: usize, be: bool) -> Option<Value> {
                 let n = (d.len() - last_end) / osz;
                 let mut prev = 0;
                 for i in 0..n {
-                    let start = align_up(prev, t.align());
+                    let start = align_up(prev, t.align);
                     let o = last_end + i * osz;
                     let end = read_le(&d[o..o + osz]);
                     if start > end || end > last_end {
                         return None;
                     }
-                    out.push(decode(t, &d[start..end], depth + 1, be)?);
+                    out.push(decode(t, &d[start..end], depth + 1, be, left)?);
                     prev = end;
                 }
             }
             Value::Array(out)
         }
-        Type::Tuple(_) | Type::DictEntry(..) => {
-            let members = ty.members().unwrap_or_default();
-            let fixed = ty.fixed_size();
-            if fixed != 0 && d.len() != fixed {
+        (Type::Tuple(_) | Type::DictEntry(..), members) => {
+            if ty.fixed != 0 && d.len() != ty.fixed {
                 return None;
             }
             let osz = offset_size(d.len());
@@ -430,13 +456,12 @@ fn decode(ty: &Type, d: &[u8], depth: usize, be: bool) -> Option<Value> {
             let mut offset = 0usize;
             let mut out = Vec::new();
             for (i, t) in members.iter().enumerate() {
-                offset = align_up(offset, t.align());
+                offset = align_up(offset, t.align);
                 if offset > d.len() {
                     return None;
                 }
-                let f = t.fixed_size();
-                let end = if f != 0 {
-                    offset.checked_add(f)?
+                let end = if t.fixed != 0 {
+                    offset.checked_add(t.fixed)?
                 } else if i + 1 == members.len() {
                     offset_ptr
                 } else {
@@ -449,10 +474,10 @@ fn decode(ty: &Type, d: &[u8], depth: usize, be: bool) -> Option<Value> {
                 if end < offset || end > offset_ptr {
                     return None;
                 }
-                out.push(decode(t, &d[offset..end], depth + 1, be)?);
+                out.push(decode(t, &d[offset..end], depth + 1, be, left)?);
                 offset = end;
             }
-            match ty {
+            match ty.ty {
                 Type::DictEntry(..) => {
                     let v = out.pop()?;
                     let k = out.pop()?;
@@ -461,6 +486,7 @@ fn decode(ty: &Type, d: &[u8], depth: usize, be: bool) -> Option<Value> {
                 _ => Value::Tuple(out),
             }
         }
+        _ => return None,
     })
 }
 
@@ -475,7 +501,7 @@ fn put_num<const N: usize>(out: &mut Vec<u8>, mut a: [u8; N], be: bool) {
 /// that does not fit the type serialises to nothing.
 pub fn serialise(ty: &Type, v: &Value, be: bool) -> Vec<u8> {
     let mut out = Vec::new();
-    ser(ty, v, be, &mut out);
+    ser(&Info::new(ty), v, be, &mut out);
     out
 }
 
@@ -485,8 +511,8 @@ fn pad(out: &mut Vec<u8>, base: usize, mask: usize) {
     }
 }
 
-fn ser(ty: &Type, v: &Value, be: bool, out: &mut Vec<u8>) {
-    match (ty, v) {
+fn ser(ty: &Info, v: &Value, be: bool, out: &mut Vec<u8>) {
+    match (ty.ty, v) {
         (Type::Basic(b'b'), Value::Bool(b)) => out.push(*b as u8),
         (Type::Basic(b'y'), Value::Byte(x)) => out.push(*x),
         (Type::Basic(b'n'), Value::Int16(x)) => put_num(out, x.to_le_bytes(), be),
@@ -504,26 +530,28 @@ fn ser(ty: &Type, v: &Value, be: bool, out: &mut Vec<u8>) {
             out.push(0);
         }
         (Type::Variant, Value::Variant(t, c)) => {
-            ser(t, c, be, out);
+            ser(&Info::new(t), c, be, out);
             out.push(0);
             out.extend_from_slice(t.type_string().as_bytes());
         }
         (Type::Maybe(_), Value::Maybe(None)) => {}
-        (Type::Maybe(t), Value::Maybe(Some(c))) => {
+        (Type::Maybe(_), Value::Maybe(Some(c))) => {
+            let t = &ty.inner[0];
             ser(t, c, be, out);
-            if t.fixed_size() == 0 {
+            if t.fixed == 0 {
                 out.push(0);
             }
         }
-        (Type::Array(t), Value::Array(items)) => {
+        (Type::Array(_), Value::Array(items)) => {
+            let t = &ty.inner[0];
             let base = out.len();
             let mut ends = Vec::new();
             for c in items {
-                pad(out, base, t.align());
+                pad(out, base, t.align);
                 ser(t, c, be, out);
                 ends.push(out.len() - base);
             }
-            if t.fixed_size() == 0 && !ends.is_empty() {
+            if t.fixed == 0 && !ends.is_empty() {
                 let osz = offset_size(total_size(out.len() - base, ends.len()));
                 for e in ends {
                     push_le(out, e, osz);
@@ -531,27 +559,26 @@ fn ser(ty: &Type, v: &Value, be: bool, out: &mut Vec<u8>) {
             }
         }
         (Type::Tuple(_) | Type::DictEntry(..), Value::Tuple(_) | Value::DictEntry(..)) => {
-            let members = ty.members().unwrap_or_default();
+            let members = &ty.inner;
             let vals: Vec<&Value> = match v {
                 Value::Tuple(m) => m.iter().collect(),
                 Value::DictEntry(k, x) => vec![k, x],
                 _ => Vec::new(),
             };
-            if members.len() != vals.len() || matches!(ty, Type::Tuple(_)) != matches!(v, Value::Tuple(_)) {
+            if members.len() != vals.len() || matches!(ty.ty, Type::Tuple(_)) != matches!(v, Value::Tuple(_)) {
                 return;
             }
             let base = out.len();
-            let fixed = ty.fixed_size();
             let mut ends = Vec::new();
             for (i, (t, c)) in members.iter().zip(vals).enumerate() {
-                pad(out, base, t.align());
+                pad(out, base, t.align);
                 ser(t, c, be, out);
-                if t.fixed_size() == 0 && i + 1 < members.len() {
+                if t.fixed == 0 && i + 1 < members.len() {
                     ends.push(out.len() - base);
                 }
             }
-            if fixed != 0 {
-                while out.len() - base < fixed {
+            if ty.fixed != 0 {
+                while out.len() - base < ty.fixed {
                     out.push(0);
                 }
             } else {
