@@ -7,7 +7,13 @@ use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
-/// `openat2(dirfd, path, {flags, 0, resolve})`.
+/// How often openat2 is tried in all while it answers EAGAIN.
+const EAGAIN_TRIES: u32 = 128;
+
+/// `openat2(dirfd, path, {flags, 0, resolve})`. With RESOLVE_BENEATH or
+/// RESOLVE_IN_ROOT the kernel answers EAGAIN if it cannot be sure about a
+/// `..` because something was renamed or mounted meanwhile, anywhere on the
+/// system. Each new try is checked in full again.
 pub fn openat2(dirfd: RawFd, path: &str, flags: i32, resolve: u64) -> io::Result<OwnedFd> {
     let c = CString::new(path).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
     // SAFETY: zeroed open_how is valid; fields set below.
@@ -15,21 +21,28 @@ pub fn openat2(dirfd: RawFd, path: &str, flags: i32, resolve: u64) -> io::Result
     how.flags = (flags | libc::O_CLOEXEC) as u64;
     how.mode = 0;
     how.resolve = resolve;
-    // SAFETY: valid pointers; size matches the struct.
-    let fd = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            dirfd,
-            c.as_ptr(),
-            &how as *const libc::open_how,
-            std::mem::size_of::<libc::open_how>(),
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
+    let mut tries = 0;
+    loop {
+        // SAFETY: valid pointers; size matches the struct.
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_openat2,
+                dirfd,
+                c.as_ptr(),
+                &how as *const libc::open_how,
+                std::mem::size_of::<libc::open_how>(),
+            )
+        };
+        if fd >= 0 {
+            // SAFETY: fresh fd we own.
+            return Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) });
+        }
+        let e = io::Error::last_os_error();
+        tries += 1;
+        if e.raw_os_error() != Some(libc::EAGAIN) || tries == EAGAIN_TRIES {
+            return Err(e);
+        }
     }
-    // SAFETY: fresh fd we own.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
 
 /// Resolve flags used for every lookup of a caller-supplied path inside a
@@ -300,6 +313,42 @@ mod tests {
             libc::ELOOP
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The kernel answers EAGAIN for a path with `..` when anything on the
+    /// system is renamed at that moment. That is no refusal.
+    #[test]
+    fn dotdot_resolves_while_others_rename() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = tmp("rename-race");
+        std::fs::create_dir_all(d.join("dir/sub")).unwrap();
+        std::fs::write(d.join("a"), b"").unwrap();
+        let fd = dirfd(&d.join("dir"));
+        let stop = AtomicBool::new(false);
+        let failed = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::fs::rename(d.join("a"), d.join("b"));
+                    let _ = std::fs::rename(d.join("b"), d.join("a"));
+                }
+            });
+            let failed: Vec<_> = (0..20_000)
+                .filter_map(|_| {
+                    openat2(fd.as_raw_fd(), "sub/../sub", libc::O_PATH, RESOLVE_BENEATH_NOLINKS)
+                        .err()
+                        .and_then(|e| e.raw_os_error())
+                })
+                .collect();
+            stop.store(true, Ordering::Relaxed);
+            failed
+        });
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(
+            failed.is_empty(),
+            "{} of 20000 failed, first errno {}",
+            failed.len(),
+            failed[0]
+        );
     }
 
     /// Every fd openat2 returns is close-on-exec, whatever the caller's

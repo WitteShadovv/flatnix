@@ -37,7 +37,17 @@
         "category": {"enum": ["not-flatnix", "environment", "known-issue"], "description": "not-flatnix: the app or its nixpkgs package, without flatnix too; environment: the test VM or CI lacks something the app needs; known-issue: flatnix's behaviour, recorded where `link` points"},
         "link": {"type": "string", "pattern": "^(https://|[A-Za-z0-9_./-]+(#[a-z0-9-]+)?$)", "description": "an issue URL, or a file of this repository (with an anchor)"},
         "why": {"type": "string", "minLength": 5},
-        "warnings": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9-]+$"}, "description": "with warn: the warning kinds and signatures of the recorded run"}
+        "warnings": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9-]+$"}, "description": "with warn: the warning kinds and signatures of the recorded run"},
+        "flaky": {
+          "type": "object",
+          "required": ["why", "link"],
+          "additionalProperties": false,
+          "description": "with pass or warn: the app is known to fail now and then, with and without flatnix. A worse verdict of a run (other than a sandbox violation, or the app no longer sandboxed) is listed as known flaky and fails neither the comparison with this file nor the one with the baseline run",
+          "properties": {
+            "why": {"type": "string", "minLength": 5},
+            "link": {"type": "string", "pattern": "^(https://|[A-Za-z0-9_./-]+(#[a-z0-9-]+)?$)", "description": "the evidence: an issue URL, or a file of this repository (with an anchor)"}
+          }
+        }
       },
       "if": {"properties": {"verdict": {"enum": ["fail", "skip"]}}},
       "then": {"required": ["detail", "category", "why"]},

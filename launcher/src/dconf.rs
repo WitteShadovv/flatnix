@@ -170,7 +170,7 @@ fn read_db(path: &str, warnings: &mut Vec<String>) -> Option<Vec<u8>> {
         Ok(d) => Some(d),
         Err(e) => {
             if std::path::Path::new(path).exists() {
-                warnings.push(format!("dconf: {}: {}; skipped", path, e));
+                warnings.push(format!("dconf: {}: {}. Skipped", path, e));
             }
             None
         }

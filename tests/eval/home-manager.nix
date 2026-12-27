@@ -91,6 +91,10 @@ let
       true
     ]
     [
+      [ "warnIgnoredConfig" ]
+      false
+    ]
+    [
       [ "broadGrantsCheck" ]
       "error"
     ]
@@ -357,6 +361,7 @@ let
             passthru = {
               deferred = {
                 name = lib.getName package;
+                exe = lib.getName package;
                 inherit package;
               };
             }
@@ -501,6 +506,27 @@ in
         && count ''apps."flameshot" (installed: "deferred-flameshot")'' nixosAppForHm.config.warnings == 1
       )
       "eval-home-manager-guards: a NixOS apps key for an app that a launcher in home.packages fetches: ${toString nixosAppForHm.config.warnings}";
+    assert lib.assertMsg
+      (
+        let
+          file = nixosAppForHm.config.environment.etc."flatnix/deferred-apps.json".source;
+          list = builtins.fromJSON (builtins.unsafeDiscardStringContext file.text);
+        in
+        list.apps == [ ]
+        &&
+          map (e: removeAttrs e [ "recipe" ]) list.users.alice == [
+            {
+              name = "vlc";
+              package = {
+                inherit (pkgs.vlc) name;
+                pname = "vlc";
+              };
+              program = "vlc";
+              appId = "org.videolan.VLC";
+            }
+          ]
+      )
+      "eval-home-manager-guards: flatnix-migrate does not get the apps that launchers in home.packages fetch";
     assert lib.assertMsg
       (
         count rawWarning (alice (rawUnit "${pkgs.flameshot}/bin/flameshot")).warnings == 1

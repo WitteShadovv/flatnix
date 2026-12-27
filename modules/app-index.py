@@ -6,7 +6,7 @@
 # flatnix-migrate and the `flatpak` shim read it (docs/configuration.md,
 # "Moving existing app data"; docs/architecture.md 6.15).
 #
-#   python3 -I app-index.py <attrs.json> <out> [<warnings>]
+#   python3 -I app-index.py <attrs.json> <out>
 #
 # <attrs.json> (structured attrs): {"flatnix": {"storeDir": "/nix/store",
 #   "apps": [<package output>...], "users": {"<name>": [<package output>...]},
@@ -16,11 +16,9 @@
 # Only profiles whose realpath is in the store, that parse, carry the app id
 # of their file name and are not command-line sandboxes are indexed. One app
 # id belongs to one installed package per section, as in a Flatpak
-# installation (docs/architecture.md 6.15): an app id that the own profiles
-# (<appId>.profile.json) of two packages claim is recorded as null, and a
-# warning naming the packages and the `appId` line that separates them is
-# printed and written to <warnings> (flatnix 0.4 fails the build instead).
-# The profiles of launcher
+# installation (docs/architecture.md 6.15): two packages whose own profiles
+# (<appId>.profile.json) claim it fail the build, naming the packages and
+# the `appId` line that separates them. The profiles of launcher
 # entries that take an app's identity (<appId>@<desktop ID>.profile.json,
 # docs/architecture.md 5.1.2) count only for an app id that no profile of
 # its own (<appId>.profile.json) has in the section, and only if they all
@@ -75,19 +73,26 @@ def store_root(store, path):
 
 
 def package_of(store, packages, real, outs):
-    """(name, pname) of the package that brought the profile `real`: the
-    listed output that is its store path if there is one (an aggregate such
-    as home-manager-path links it too), else the first listed output it was
-    found in, named from the configuration's package list, else from its
-    store path name; pname is None when unknown."""
+    """(name, pname, path) of the package that brought the profile `real`:
+    the listed output that is its store path if there is one (an aggregate
+    such as home-manager-path links it too), else the first listed output
+    it was found in, named from the configuration's package list, else from
+    its store path name; pname is None when unknown. path is the store path
+    of the package a wrapper was made from (the list's `path`), else the
+    output's."""
     root = store_root(store, real)
     root = root if root in outs else sorted(outs)[0]
     p = packages.get(root)
     if isinstance(p, dict) and isinstance(p.get("name"), str):
         pname = p.get("pname")
-        return p["name"], pname if isinstance(pname, str) and pname else None
+        path = p.get("path")
+        return (
+            p["name"],
+            pname if isinstance(pname, str) and pname else None,
+            path if isinstance(path, str) and path else root,
+        )
     base = os.path.basename(root)
-    return (base.split("-", 1)[1] if "-" in base else base), None
+    return (base.split("-", 1)[1] if "-" in base else base), None, root
 
 
 def suggested_app_id(app_id, pname):
@@ -124,13 +129,21 @@ def keeper(app_id, holders):
 
 
 def conflict_message(app_id, holders, where):
-    """`holders`: sorted [(name, pname)], at least two."""
+    """`holders`: sorted [(name, pname, path)], at least two. The store
+    paths are shown when two names are the same (two builds of one app),
+    so that each line says which package it is."""
+    names = [h[0] for h in holders]
+    twice = len(set(names)) < len(names)
     lines = [
         f"the app ID {app_id} belongs to more than one installed package in {where}:",
     ]
     lines += [
-        f"  {n}" + (f" (security.flatnix.apps.{nix_attr(p)})" if p else "") for n, p in holders
+        f"  {n}"
+        + (f" (security.flatnix.apps.{nix_attr(p)})" if p else "")
+        + (f", {path}" if twice else "")
+        for n, p, path in holders
     ]
+    holders = [(n, p) for n, p, _path in holders]
     lines.append(
         "Like Flatpak, flatnix installs one package per app ID. The app ID names"
         f" the data directory (~/.var/app/{app_id}), the portal permissions,"
@@ -164,12 +177,14 @@ def conflict_message(app_id, holders, where):
         )
     else:
         lines.append("Keep one of them.")
-    names = [n for n, _p in holders]
-    if len(set(names)) < len(names):
+    if twice:
         lines.append(
             "Packages with one name are usually one app listed twice, for example"
             " by a programs.<name>.enable option and in a package list, or in"
             " users.users.<name>.packages and in home.packages: remove one of them."
+            " A programs.<name>.enable option installs a build of its own (with its"
+            " policies, plugins or scripts): keep that one, and to install another"
+            " build, set programs.<name>.package to it instead of listing it."
         )
     for p in shared:
         lines.append(
@@ -178,7 +193,6 @@ def conflict_message(app_id, holders, where):
             f' their own, e.g. (<package> // {{ pname = "{p}-<variant>"; }}), and set'
             f' security.flatnix.apps."{p}-<variant>".appId = "{app_id}.<variant>";'
         )
-    lines.append("flatnix 0.4 refuses this: the configuration will not build.")
     lines.append('See docs/troubleshooting.md, "Two packages with one app ID".')
     return "\n".join(lines)
 
@@ -203,16 +217,16 @@ def scan(store, outputs, warn, packages=None, where="the installed packages", co
                 continue
             real = os.path.realpath(os.path.join(d, name))
             if not in_store(store, real) or not os.path.isfile(real):
-                warn(f"{d}/{name}: {real} is not a file in {store}; not indexed")
+                warn(f"{d}/{name}: {real} is not a file in {store}. Not indexed")
                 continue
             try:
                 with open(real, encoding="utf-8") as f:
                     profile = json.load(f)
             except (OSError, ValueError) as e:
-                warn(f"{real}: {e}; not indexed")
+                warn(f"{real}: {e}. Not indexed")
                 continue
             if not isinstance(profile, dict) or profile.get("appId") != app_id:
-                warn(f"{real}: appId is not {app_id}; not indexed")
+                warn(f"{real}: appId is not {app_id}. Not indexed")
                 continue
             if "cli" in profile:
                 continue
@@ -240,11 +254,11 @@ def scan(store, outputs, warn, packages=None, where="the installed packages", co
         ):
             found[app_id] = sorted(reals)[0]
         elif app_id in own:
-            found[app_id] = None  # a conflict above: warned about
+            found[app_id] = None  # a conflict above: the build fails
         else:
             warn(
                 f"{app_id} is installed only through launcher entries whose sandboxes"
-                " differ; recorded as ambiguous"
+                " differ. Recorded as ambiguous"
             )
             found[app_id] = None
     return found
@@ -275,11 +289,9 @@ def main(argv):
             for user, outputs in sorted(attrs.get("users", {}).items())
         },
     }
-    text = "".join(f"warning: flatnix: {c}\n" for c in conflicts)
-    sys.stderr.write(text)
-    if len(argv) > 3:
-        with open(argv[3], "w", encoding="utf-8") as f:
-            f.write(text)
+    if conflicts:
+        sys.stderr.write("".join(f"error: flatnix: {c}\n" for c in conflicts))
+        sys.exit(1)
     index["users"] = {u: a for u, a in index["users"].items() if a}
     with open(argv[2], "w", encoding="utf-8") as f:
         json.dump(index, f, indent=1, sort_keys=True)

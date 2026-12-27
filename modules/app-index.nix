@@ -22,8 +22,10 @@ let
     in
     map toString (if outs == [ ] then [ p ] else outs);
   pathsOf = ps: lib.unique (lib.concatMap outputsOf (lib.filter lib.isDerivation ps));
-  # output path -> { name; pname; } (the package an error message names;
-  # pname is the `apps.<name>` key, lib.getName)
+  # output path -> { name; pname; path; } (the package an error message
+  # names; pname is the `apps.<name>` key, lib.getName; path the store path
+  # of the original a wrapper was made from, which tells two builds of one
+  # name apart; never an input of the index)
   namesOf =
     ps:
     lib.listToAttrs (
@@ -34,6 +36,9 @@ let
           value = {
             inherit (p) name;
             pname = lib.getName p;
+            path = builtins.unsafeDiscardStringContext (
+              toString (if lib.isDerivation (p.unwrapped or null) then p.unwrapped else p)
+            );
           };
         }) (outputsOf p)
       ) (lib.filter lib.isDerivation ps)
@@ -42,10 +47,8 @@ in
 {
   # The app index of `apps` (every user) and `users` (name -> packages).
   # One app ID belongs to one package per section (docs/architecture.md
-  # 6.15): an app ID that the own profiles of two packages claim is null,
-  # and the `warnings` output holds a warning for it (empty without one;
-  # flatnix 0.4 fails the build instead). `label` names the `apps` list in
-  # that message.
+  # 6.15): two packages whose own profiles claim it fail the build. `label`
+  # names the `apps` list in that message.
   index =
     {
       apps,
@@ -57,10 +60,6 @@ in
         __structuredAttrs = true;
         allowSubstitutes = false;
         preferLocalBuild = true;
-        outputs = [
-          "out"
-          "warnings"
-        ];
         flatnix = {
           inherit storeDir;
           apps = pathsOf apps;
@@ -70,11 +69,35 @@ in
         };
       }
       ''
-        ${pkgs.python3}/bin/python3 -I ${./app-index.py} "$NIX_ATTRS_JSON_FILE" "$out" "$warnings"
+        ${pkgs.python3}/bin/python3 -I ${./app-index.py} "$NIX_ATTRS_JSON_FILE" "$out"
       '';
 
-  # flatnix-migrate reading `indexes` (absolute paths, in order).
-  migrate = indexes: pkgs.callPackage ../migrate/package.nix { inherit indexes; };
+  # The list of the apps that a launcher fetches and sandboxes at their first
+  # start (modules/wrap.nix deferredApps), with the sections of the index. A
+  # file of its own: other readers of the index refuse fields they do not
+  # know, also those of an older generation.
+  deferred =
+    {
+      apps,
+      users ? { },
+    }:
+    pkgs.writeText "flatnix-deferred-apps.json" (
+      builtins.toJSON {
+        schemaVersion = 1;
+        inherit apps;
+        users = lib.filterAttrs (_: v: v != [ ]) users;
+      }
+    );
+
+  # flatnix-migrate reading `indexes` and `deferred` (absolute paths, in
+  # order), with the nix-instantiate of the configuration.
+  migrate =
+    {
+      indexes,
+      deferred,
+      nixInstantiate,
+    }:
+    pkgs.callPackage ../migrate/package.nix { inherit indexes deferred nixInstantiate; };
 
   # The `flatnix` command (`flatnix list`, `flatnix info`, `flatnix report`;
   # launcher/src/bin/flatnix.rs) of `launcher`, reading `indexes` (as the

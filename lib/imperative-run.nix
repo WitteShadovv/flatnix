@@ -101,6 +101,7 @@ let
     seccomp-filters = sp settings.packages.seccompFilters;
     database = sp settings.packages.database;
     mkprofile = sp settings.packages.mkprofile;
+    build-check = sp settings.packages.buildCheck;
     zypak = sp settings.packages.zypak;
   };
 

@@ -123,6 +123,12 @@ SYSTEM_HOOK_DIRS = (
     "lib/systemd/system-sleep",
     "lib/systemd/system-shutdown",
 )
+# udev rules, which NixOS takes from services.udev.packages, and the keys that
+# start a program. RUN{builtin} and IMPORT{builtin} do not.
+UDEV_RULE_DIRS = ("lib/udev/rules.d", "etc/udev/rules.d")
+UDEV_RUN_RE = re.compile(
+    r"(?:^|[\s,\"])(?:RUN(?:\{(?!builtin\})[^}]*\})?|PROGRAM|IMPORT\{program\})\s*[-+:=!]?="
+)
 # Browsers read manifests of programs that extensions may start from
 # lib/<x>/native-messaging-hosts (and one directory deeper).
 NATIVE_HOSTS_DIR = "native-messaging-hosts"
@@ -579,12 +585,12 @@ USERNS_PIPEWIRE_LAYER = "nix-userns:pipewire"
 # merge after it and can grant them again.
 UNCONFIRMED_ID_LAYER = "nix-unconfirmed-id"
 UNCONFIRMED_ID_REASON = (
-    "withheld: the app ID is not confirmed (docs/security-tradeoffs.md 4.11); set"
+    "withheld: the app ID is not confirmed (docs/security-tradeoffs.md 4.11). Set"
     " apps.<name>.appId to confirm it"
 )
 USERNS_PIPEWIRE_REASON = (
     "withheld: allowUserNamespaces (the app could hide or forge its identity towards"
-    " PipeWire); grant it again in apps.<name>.permissions"
+    " PipeWire). Grant it again in apps.<name>.permissions"
 )
 
 
@@ -776,7 +782,7 @@ def component_mode(spec):
     if mode == "report-only":
         log(
             'warning: desktopComponents = "report-only" is deprecated: it is now'
-            ' called "sandboxed", the default; the old name works until a later release'
+            ' called "sandboxed", the default. The old name works until a later release'
         )
         mode = "sandboxed"
     if mode not in ("unsandboxed", "sandboxed"):
@@ -929,7 +935,7 @@ def _walk_tree(top, stop=frozenset()):
                 raise BuildError(f"more than {WALK_MAX} entries below {top}")
             yield p
             if p not in stop and os.path.isdir(p):
-                rp = realpath(p)
+                rp = realpath(os.path.join(above[-1], fn))  # `p` may be a long way
                 if rp not in above:
                     stack.append((p, above + (rp,)))
 
@@ -1195,22 +1201,29 @@ def unit_lines(text):
     if cur:
         raw.append("".join(cur))
     out = []
-    cont = None
+    joined = []
     for line in raw:
         if line.lstrip(" \t\n\r")[:1] in ("#", ";"):
             continue
-        p = line if cont is None else cont + line
-        escaped = False
-        for ch in p:
-            escaped = (not escaped) and ch == "\\"
-        if escaped:
-            cont = p[:-1] + " "
+        # what is joined ends with a space, so no escape goes across lines
+        if (len(line) - len(line.rstrip("\\"))) % 2:
+            joined.append(line[:-1] + " ")
             continue
-        cont = None
-        out.append(p)
-    if cont is not None:
-        out.append(cont)
+        out.append("".join([*joined, line]))
+        joined = []
+    if joined:
+        out.append("".join(joined))
     return out
+
+
+def udev_rule_starts(path):
+    """True if a rule in this file starts a program, or if it cannot be read."""
+    try:
+        lines = read_text(path).split("\n")
+    except OSError:
+        return True
+    text = "\n".join(x for x in lines if not x.lstrip().startswith("#"))
+    return bool(UDEV_RUN_RE.search(re.sub(r"\\\n[ \t]*", "", text)))
 
 
 def unit_commands(value):
@@ -1441,6 +1454,7 @@ class Plan:
         # and files that systemd or a browser would start there and that are
         # left out: [(Item, reason)] (classify_system_files)
         self.system_units = []
+        self.udev_rules = []  # the same for rules that start a program
         self.left_out = []
         self.dropped_propagated = []
         self.writes = {}  # output -> list of (rel, content|None for symlink-keep, mode)
@@ -1536,6 +1550,8 @@ class Plan:
         it names one of the owner's store paths, an Exec*= program is one of
         the package's executables, or (portal files) its DBusName= is a D-Bus
         service the package ships."""
+        if not os.path.isfile(path):  # a link can lead to /dev/ptmx
+            return False
         try:
             with open(path, "rb") as f:
                 data = f.read(SWEEP_MAX)
@@ -1575,8 +1591,8 @@ class Plan:
             pname = self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
             raise BuildError(
                 "FHS mode: {}: cannot tell which program these launchers of the FHS root"
-                " {} run: {}. flatnix runs each launcher's own /init (its runScript);"
-                " leave the package unsandboxed: apps.{}.enable = false, exclude ="
+                " {} run: {}. flatnix runs each launcher's own /init (its runScript)."
+                " Leave the package unsandboxed: apps.{}.enable = false, exclude ="
                 ' [ "{}" ], or fhs.enable = false (every FHS package)'.format(
                     self.pkg["name"],
                     self.fhs_env["rootfs"],
@@ -1702,8 +1718,8 @@ class Plan:
             it.owner = self.owner_of(it.path)
 
     def scan_system_files(self, o, unit_dirs):
-        """What the system manager and browsers start from lib/, at any depth
-        and through links. `unit_dirs`: the places of the user units, which
+        """What the system manager, udev and browsers start from lib/, at any
+        depth and through links. `unit_dirs`: the places of the user units, which
         a link may give another name."""
         root = self.orig[o]
         dirs = [("syshook", d) for d in SYSTEM_HOOK_DIRS]
@@ -1712,8 +1728,13 @@ class Plan:
         lib = [f"lib/{a}" for a in self._listdir(os.path.join(root, "lib"))]
         lib += [f"{a}/{b}" for a in lib for b in self._listdir(os.path.join(root, a))]
         dirs += [("nativehost", f"{a}/{NATIVE_HOSTS_DIR}") for a in lib]
+        dirs += [("udevrule", d) for d in UDEV_RULE_DIRS]
         for kind, d in dirs:
-            for p, _end in _walk_inside(os.path.join(root, d), self.link_dirs):
+            for p, end in _walk_inside(os.path.join(root, d), self.link_dirs):
+                if kind == "udevrule":
+                    leaves = end and end[1]
+                    if leaves or not p.endswith(".rules") or not udev_rule_starts(p):
+                        continue
                 if not os.path.isdir(p):
                     self.items.append(Item(kind, o, os.path.relpath(p, root), root))
 
@@ -1859,13 +1880,6 @@ class Plan:
             )
             return False, launchers
         allowed_links = set()
-        for u in man.get("unwrappedBins") or []:
-            if isinstance(u, dict) and isinstance(u.get("bin"), str):
-                allowed_links.add(u["bin"])
-        for g in man["groups"]:
-            if isinstance(g, dict) and g.get("passthrough"):
-                for b in g.get("bins") or []:
-                    allowed_links.update({f"bin/{b}", f"sbin/{b}"})
         rootset = set(roots)
 
         def own_file(p):
@@ -1874,6 +1888,16 @@ class Plan:
         def bad(why):
             log("warning: {}: ignoring flatnix marker: {}".format(",".join(roots), why))
             return False, launchers
+
+        passed = [g for g in man["groups"] if isinstance(g, dict) and g.get("passthrough")]
+        listed = [man.get("unwrappedBins") or [], *(g.get("bins") or [] for g in passed)]
+        if not all(isinstance(x, list) for x in listed):
+            return bad("its list of programs is not a list")
+        for u in listed[0]:
+            if isinstance(u, dict) and isinstance(u.get("bin"), str):
+                allowed_links.add(u["bin"])
+        for b in (b for bins in listed[1:] for b in bins):
+            allowed_links.update({f"bin/{b}", f"sbin/{b}"})
 
         def launcher_exec(v):
             try:
@@ -2078,7 +2102,7 @@ class Plan:
             )
             if self.unsandboxed_gui:
                 log(
-                    "warning: {} is a system component ({}); its desktop entries {} stay"
+                    "warning: {} is a system component ({}). Its desktop entries {} stay"
                     " UNSANDBOXED (extraPackagesToWrap forces wrapping)".format(
                         self.pkg["name"], self.markers[SELF][0], ", ".join(self.unsandboxed_gui)
                     )
@@ -2109,8 +2133,8 @@ class Plan:
                 it.desktop_id for it in self.items if it.kind == "desktop" and it.qualifies
             )
             log(
-                "warning: {} is a desktop component ({}); it stays UNSANDBOXED"
-                ' (desktopComponents = "unsandboxed"; "sandboxed" or extraPackagesToWrap'
+                "warning: {} is a desktop component ({}). It stays UNSANDBOXED"
+                ' (desktopComponents = "unsandboxed", "sandboxed" or extraPackagesToWrap'
                 " sandboxes it)".format(self.pkg["name"], "; ".join(self.components[SELF]))
             )
             return self._passthrough("desktop-component")
@@ -2120,7 +2144,7 @@ class Plan:
             for owner, ev in sorted(self.components.items(), key=lambda kv: str(kv[0])):
                 name = self.pkg["name"] if owner == SELF else store_name(owner)
                 log(
-                    "warning: {} is a desktop component ({}); it is SANDBOXED"
+                    "warning: {} is a desktop component ({}). It is SANDBOXED"
                     " (desktopComponents = {}) and may not work. If it is your panel,"
                     ' launcher or notification daemon and you trust it, exclude = [ "{}" ]'
                     " runs it unsandboxed".format(
@@ -2317,10 +2341,13 @@ class Plan:
           units.
         - What systemd runs as root on its own is left out.
         - A native messaging host is left out unless it can be pointed at a
-          launch script."""
+          launch script.
+        - A udev rule that starts a program stays, as a unit does, and the
+          report lists it. The file can also give access to a device. The
+          export allowlist removes the rules in etc/."""
         units = []
         for it in self.items:
-            if it.kind not in ("sysunit", "syshook", "nativehost"):
+            if it.kind not in ("sysunit", "syshook", "nativehost", "udevrule"):
                 continue
             it.group = self._sandboxed_owner_group(it.owner or SELF)
             if it.group is None:
@@ -2332,6 +2359,9 @@ class Plan:
                 if self.native_host(it) is None:
                     why = "a browser would start its program outside the sandbox"
                     self.left_out.append((it, why))
+            elif it.kind == "udevrule":
+                if it.rel.startswith("lib/"):
+                    self.udev_rules.append(it.rel)
             else:
                 units.append(it)
         names = set()  # of the units that stay
@@ -2404,6 +2434,10 @@ class Plan:
         owners -= self.self_roots | {None}
         passed = {o: g.passthrough for g in self.groups if g.passthrough for o in g.owners}
         found = {o: self.owner_excluded(o) or passed.get(o) for o in owners}
+        for o, why in found.items():
+            pn = parse_drv_name(store_name(o))[0]
+            if why == "excluded" and pn not in self.user_excludes:
+                found[o] = "builtin-exclude"  # not the user's choice
         if SELF in passed:
             for o in self.oti:
                 found[store_root(realpath(self.orig[o]))] = passed[SELF]
@@ -3268,8 +3302,8 @@ class Plan:
             for c in g.res.get("refusedOwnIds", []):
                 log(
                     f"warning: {self.pkg['name']}: not using its own ID {c} as app ID"
-                    f" ({appid_mod.own_id_refusal(self.db, c)}; using {g.res['appId']}):"
-                    f" an app that registers {c} on D-Bus cannot start; set"
+                    f" ({appid_mod.own_id_refusal(self.db, c)}, using {g.res['appId']}):"
+                    f" an app that registers {c} on D-Bus cannot start. Set"
                     " apps.<name>.appId to choose one"
                 )
         g.app_id = g.res["appId"]
@@ -3337,7 +3371,7 @@ class Plan:
             return
         if g.other_bwrap:
             log(
-                "warning: {}: starts another tool's bubblewrap sandbox ({}); sandboxed by"
+                "warning: {}: starts another tool's bubblewrap sandbox ({}). Sandboxed by"
                 " flatnix, where that bubblewrap cannot start: install the plain package,"
                 " or set apps.<name>.enable = false (security-tradeoffs.md 7.3)".format(
                     g.app_id, "; ".join(g.other_bwrap)
@@ -3352,7 +3386,7 @@ class Plan:
             raise BuildError(
                 f'{g.app_id}: allowUserNamespaces and chromiumSandbox = "zypak" exclude each'
                 " other (zypak's sub-sandboxes join the app's namespaces, which then allow"
-                " user namespaces); remove allowUserNamespaces, or set"
+                " user namespaces). Remove allowUserNamespaces, or set"
                 ' apps.<name>.chromiumSandbox = "disabled"'
             )
 
@@ -3802,7 +3836,7 @@ class Plan:
             if reach:
                 raise BuildError(
                     '{}: audio = "playback-only", but these grants reach the session\'s sound'
-                    " server, which records and controls every stream: {}; remove them"
+                    " server, which records and controls every stream: {}. Remove them"
                     ' (permissions = [ "--nofilesystem=<grant>" ]), or set audio = "full"'.format(
                         g.app_id, ", ".join(reach)
                     )
@@ -4157,7 +4191,7 @@ class Plan:
             what = f"with multiarch only if {', '.join(conds)}" if conds else "without multiarch"
             log(
                 f"note: {g.app_id}: 32-bit programs {what}: {', '.join(names)}"
-                f"{', ...' if cut else ''}; seccomp kills them (Bad system call)"
+                f"{', ...' if cut else ''}, seccomp kills them (Bad system call)"
                 f"{' where multiarch is off' if conds else ''}"
             )
         out = {"programs": names, "cut": cut}
@@ -4273,7 +4307,7 @@ class Plan:
         own = set(self.owner_paths(g))
         text = f"{sig} in {comp_mod.chain_text(e.chain, own)}"
         if e.helper:
-            text += f"; setuid helper {comp_mod.chain_text([e.helper], own)}"
+            text += f". Setuid helper {comp_mod.chain_text([e.helper], own)}"
         return text
 
     def inner_sandbox_kind(self, g):
@@ -4411,7 +4445,7 @@ class Plan:
         if nsrc in self.FORBIDDEN_SRC:
             raise BuildError(
                 f"{where}: source {src} holds the runtime directory's .flatpak and"
-                " .dbus-proxy directories; bind the directories the app needs"
+                " .dbus-proxy directories. Bind the directories the app needs"
             )
         for f in self.FORBIDDEN_DEST_PREFIX:
             if norm == f or norm.startswith(f + "/"):
@@ -4514,7 +4548,7 @@ class Plan:
         if not out:
             log(
                 f"warning: FHS root {rootfs}: no library names a store loader with an"
-                " etc/ directory; its programs get no ld.so.cache (fhs.glibcEtc is empty)"
+                " etc/ directory. Its programs get no ld.so.cache (fhs.glibcEtc is empty)"
             )
         return out
 
@@ -4533,7 +4567,7 @@ class Plan:
             check = True
             out.append(
                 f"extraBwrapArgs {norm}: not applied: a package does not pick its own"
-                " sandbox grants; use apps.<name>.extraBinds or permissions"
+                " sandbox grants. Use apps.<name>.extraBinds or permissions"
             )
         if (fe.get("extraPreBwrapCmds") or "").strip():
             check = True
@@ -4591,7 +4625,7 @@ class Plan:
             pname = self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
             raise BuildError(
                 f"FHS mode: {self.pkg['name']}: {len(inits)} bubblewrap scripts"
-                f" (at most {FHS_LAUNCHER_INITS_MAX}); leave the package unsandboxed:"
+                f" (at most {FHS_LAUNCHER_INITS_MAX}). Leave the package unsandboxed:"
                 f' apps.{nix_attr_name(pname)}.enable = false, exclude = [ "{pname}" ],'
                 " or fhs.enable = false (every FHS package)"
             )
@@ -5062,7 +5096,7 @@ class Plan:
                 if not self.service_exportable(g, name):
                     log(
                         f"warning: {it.rel}: removing D-Bus service {name} (not ownable by"
-                        f" {g.app_id}); if this package is a desktop service, exclude it"
+                        f" {g.app_id}). If this package is a desktop service, exclude it"
                     )
                     self.add_remove(it.output, it.rel)
                     g.removed_services.append(it.name)
@@ -5589,7 +5623,7 @@ class Plan:
         for g, rels in generated.values():
             why = (
                 f"MIME database files removed ({len(rels)}): only share/mime/packages/*.xml"
-                " is exported; the profile regenerates the database"
+                " is exported. The profile regenerates the database"
             )
             log(f"share/mime: {why}")
             g.dropped.append({"kind": "other", "value": "share/mime", "reason": why})
@@ -5962,6 +5996,8 @@ class Plan:
                 # a link to a file of the wrapper that may go away
                 self.add_write(it.output, it.rel, it.text)
             log(f"{it.rel}: a system unit, it runs outside the sandbox")
+        for rel in self.udev_rules:
+            log(f"{rel}: a udev rule, what it starts runs outside the sandbox")
         for it, why in self.left_out:
             if it.kind == "syshook":
                 continue  # plan_host_loaded removes the directory
@@ -6116,7 +6152,7 @@ class Plan:
             left.append((g, frel))
         if left:
             why = (
-                "not exported: share/icons keeps only icon images; index.theme,"
+                "not exported: share/icons keeps only icon images, index.theme,"
                 " cursors and caches change the host's themes"
                 " (export allowlist, security-tradeoffs.md 6.8)"
             )
@@ -6212,10 +6248,10 @@ class Plan:
                     self.pkg["name"],
                     ", ".join(self.chromium),
                     "its own sandbox is DISABLED inside flatnix (chromiumSandbox ="
-                    ' "disabled"; "zypak" keeps it)'
+                    ' "disabled", "zypak" keeps it)'
                     if "disabled" in modes
-                    else "its own sandbox cannot start inside flatnix without zypak;"
-                    " it may need --no-sandbox or fail to start",
+                    else "its own sandbox cannot start inside flatnix without zypak."
+                    " It may need --no-sandbox or fail to start",
                 )
             )
 
@@ -6684,6 +6720,7 @@ class Plan:
             "unwrappedMembers": self.unwrapped_members if self.decision == "wrapped" else [],
             # security-tradeoffs.md 5.8 (the report's CHECK and NOTE)
             "systemUnits": sorted({it.rel for it in self.system_units}),
+            "udevRules": sorted(set(self.udev_rules)),
             "leftOut": [
                 {"file": rel, "reason": why}
                 for rel, why in sorted({it.rel: why for it, why in self.left_out}.items())
@@ -6857,12 +6894,16 @@ class Mirror:
     def remove(self, rel, written=False):
         p = self.resolve(rel, create_dirs=False)
         if p and os.path.lexists(p) and (written or p not in self.written):
-            os.unlink(p)
+            self._remove(p)
 
     def remove_tree(self, rel):
         p = self.resolve(rel, create_dirs=False)
-        if not p or not os.path.lexists(p):
-            return
+        if p and os.path.lexists(p):
+            self._remove(p)
+
+    @staticmethod
+    def _remove(p):
+        # a directory can have the name of a launch file
         if os.path.isdir(p) and not os.path.islink(p):
             shutil.rmtree(p)
         else:

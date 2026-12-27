@@ -101,7 +101,7 @@ while IFS= read -r f; do
         # below runs (its *.py would otherwise only get py-lint)
         */*)
             case "${f%%/*}" in
-                .github | LICENSES | changelog.d | db | docs | launcher | lib | migrate | modules | scripts | seccomp | templates | tests | zypak) ;;
+                .github | LICENSES | changelog.d | db | docs | examples | launcher | lib | migrate | modules | scripts | seccomp | templates | tests | zypak) ;;
                 *) full "no rule for the directory of $f" ;;
             esac
             ;;

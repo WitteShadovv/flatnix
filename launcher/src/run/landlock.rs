@@ -42,7 +42,7 @@ pub const MIN_ABI: i32 = 6;
 pub const MIN_KERNEL: (u32, u32) = (6, 12);
 /// The end of the warning [`unused_notice`] prints when Landlock is
 /// missing on a kernel that should have it.
-pub const MISSING_SUFFIX: &str = "IPC scoping (abstract sockets, signals) is off; \
+pub const MISSING_SUFFIX: &str = "IPC scoping (abstract sockets, signals) is off. \
      apps.<name>.landlock = \"off\" (or the global security.flatnix.landlock) silences this";
 
 /// `struct landlock_ruleset_attr` of ABI 6 (24 bytes).
@@ -261,7 +261,7 @@ pub fn decide(f: &Facts) -> Result<(Option<Plan>, String), String> {
         Some(r) if f.mode == "require" => Err(format!("{}, but {}", r, if kernel { cause(why) } else { why })),
         // say how to accept the risk explicitly
         Some(r) => Err(format!(
-            "{}, but {}; apps.<name>.landlock = \"off\" runs it without (the X server's \
+            "{}, but {}. apps.<name>.landlock = \"off\" runs it without (the X server's \
              abstract socket then stays reachable), x11 = \"wayland-preferred\" only warns",
             r,
             if kernel { cause(why) } else { why }
@@ -270,7 +270,7 @@ pub fn decide(f: &Facts) -> Result<(Option<Plan>, String), String> {
     };
     if f.bwrap_setuid {
         // no_new_privs would break a setuid bwrap (the modules refuse one)
-        return without("bwrap is setuid; Landlock needs no_new_privs before exec".into(), false);
+        return without("bwrap is setuid. Landlock needs no_new_privs before exec".into(), false);
     }
     let abi = match f.abi {
         Ok(a) if a >= MIN_ABI => a,
@@ -328,7 +328,7 @@ pub fn unused_notice(f: &Facts, why: &str) -> Notice {
         _ => f.release.and_then(|r| missing_cause(r, f.abi)),
     };
     match cause {
-        Some(c) => Notice::Warn(format!("not using Landlock ({}): {}; {}", why, c, MISSING_SUFFIX)),
+        Some(c) => Notice::Warn(format!("not using Landlock ({}): {}, {}", why, c, MISSING_SUFFIX)),
         None => Notice::Debug(format!("landlock: not used ({})", why)),
     }
 }

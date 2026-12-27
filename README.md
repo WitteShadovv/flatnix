@@ -1,7 +1,10 @@
-# flatnix
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg"><img alt="flatnix" src="docs/media/logo-light.svg" width="270"></picture></p>
+
+# flatnix: Flatpak's sandbox for nixpkgs apps
 
 [![CI](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml?query=branch%3Amain)
 [![Flathub database update](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml/badge.svg)](https://github.com/WitteShadovv/flatnix/actions/workflows/db-update.yml)
+[![nixpkgs: unstable | 26.11](https://img.shields.io/badge/nixpkgs-unstable%20%7C%2026.11-5277C3.svg?logo=nixos&logoColor=white)](https://github.com/WitteShadovv/flatnix/actions/workflows/ci.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Binary cache: flatnix.cachix.org](https://img.shields.io/badge/cachix-flatnix-blue.svg)](https://flatnix.cachix.org)
 
@@ -21,7 +24,36 @@ An app that isn't on Flathub gets a strict profile. On Wayland that is a
 window and the GPU. It has no network and only sees the files you pick in
 the file chooser.
 
+![A terminal reads the test file ~/.ssh/id_ed25519. The same read fails
+inside GNOME Calculator's sandbox. It works inside GNOME Text Editor's,
+because Flathub grants that app the whole host, and the report flags it.
+Then GNOME Calculator opens in its sandbox next to its list of
+permissions](docs/media/demo.gif)
+
+<sub>Recorded in a NixOS VM test with a fake key
+([how](docs/media/README.md), [still image](docs/media/demo.png),
+[text](docs/media/demo.txt)). The `flatpak` command in it is a stand-in
+that comes with flatnix.</sub>
+
 ## Quick start
+
+### Try it in a VM
+
+You need x86_64 Linux with KVM, a graphical session and Nix with flakes
+enabled.
+
+```sh
+nix run github:WitteShadovv/flatnix#demo-vm
+```
+
+This opens a VM with sway, two sandboxed apps and a terminal that lists
+[commands to try](examples/README.md#the-demo-vm). It uses 4 GB of RAM and
+downloads up to 4.5 GB the first time. Its disk is deleted when it stops.
+
+To make your own system from a template, see
+[the FAQ](docs/faq.md#how-do-i-start-a-new-system-with-flatnix).
+
+### Install
 
 You need:
 
@@ -90,9 +122,6 @@ sudo nixos-rebuild switch --flake .#myhost \
 Standalone Home Manager has
 [its own module](docs/configuration.md#standalone-home-manager).
 
-To make a new system instead, run
-`nix flake init -t github:WitteShadovv/flatnix`. It builds as a VM.
-
 ## Usage
 
 Start your apps as usual. flatnix sandboxes the graphical apps in
@@ -121,12 +150,18 @@ the most common fixes.
 
 ## Which apps work?
 
-[Compatibility](docs/compatibility.md) lists apps that were checked and known
-issues. Steam needs [two settings](docs/apps.md#steam).
+A weekly CI job tests Flathub's 100 most installed apps in a VM. As of
+December 2026, 75 of them open a window in their sandbox, 56 of those with
+warnings. The test only checks that they start. Look yours up in
+[Tested apps](docs/tested-apps.md). Steam needs
+[two settings](docs/apps.md#steam).
+
+With a warm cache an app starts about 50 to 75 ms later than without flatnix
+([measurements](docs/performance.md)).
 
 ## Status and limits
 
-flatnix is at version 0.3. Options and defaults may change in minor releases
+flatnix is at version 0.4. Options and defaults may change in minor releases
 until 1.0. CI tests it on x86_64 with nixos-unstable and nixos-26.11, in a
 sway session in a VM. For [aarch64](docs/compatibility.md#platforms-and-nixos-releases)
 CI builds it but starts no apps. [The FAQ](docs/faq.md#will-it-work-for-me) lists what CI
@@ -206,7 +241,7 @@ later (`LICENSE`), with no warranty. Parts are ported from Flatpak
 (LGPL-2.1-or-later) and distributed under GPL-3.0-or-later, as section 3 of
 the LGPL-2.1 permits
 ([Code derived from Flatpak](CONTRIBUTING.md#code-derived-from-flatpak)). The
-NixOS template in `templates/default/` is under MIT-0.
+flake templates in `templates/` are under MIT-0.
 
 Not affiliated with or endorsed by Flathub, the Flatpak project or the NixOS
 Foundation.

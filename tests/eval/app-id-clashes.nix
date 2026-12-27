@@ -1,25 +1,27 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # One installed package per app ID, as in Flatpak (docs/architecture.md
-# 6.15, docs/troubleshooting.md "Two packages with one app ID"): warnings
-# in 0.3.x, errors from 0.4 on. Imported by tests/flake-checks.nix.
+# 6.15, docs/troubleshooting.md "Two packages with one app ID"). Imported
+# by tests/flake-checks.nix.
 #
 #   eval-app-id-clashes   two packages with one explicit app ID
-#                         (`apps.<name>.appId`) get one warning in NixOS
+#                         (`apps.<name>.appId`) fail the evaluation in NixOS
 #                         (system and per-user lists) and Home Manager, with
-#                         the app ID, both packages, the `appId` line that
-#                         separates them and the 0.4 note, and still
-#                         evaluate; distinct IDs, an ID whose
+#                         the app ID, both packages and the `appId` line that
+#                         separates them; distinct IDs, an ID whose
 #                         `apps.<appId>.enable` is false, a package left
 #                         unsandboxed and a launcher-only package that takes
-#                         the app's identity get none. The activation
-#                         scripts print the app index's warnings.
+#                         the app's identity do not. Two builds of one name
+#                         are told apart by store path; without an app ID
+#                         they fail the evaluation when the name is
+#                         probably an app's. system-path and home-path
+#                         depend on the app index.
 #   app-id-clashes        the same for IDs resolved at build time: the app
 #                         index of two packages that resolve to one app ID
-#                         builds, records the ID as null and has that
-#                         warning in its `warnings` output (NixOS system and
-#                         user sections, Home Manager); none with the
-#                         suggested `appId` line; app-index.py's own cases.
+#                         fails to build with that message (NixOS system and
+#                         user sections, Home Manager), and builds with the
+#                         suggested `appId` line; two builds of one name
+#                         with their store paths; app-index.py's own cases.
 {
   pkgs,
   mkSystem,
@@ -30,7 +32,8 @@ let
   inherit (pkgs) lib;
 
   failedMessages = cfg: map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
-  clashMessages = cfg: lib.filter (lib.hasInfix "more than one installed package") cfg.warnings;
+  clashMessages =
+    cfg: lib.filter (lib.hasInfix "more than one installed package") (failedMessages cfg);
   showList = l: lib.concatStringsSep " | " l;
 
   # Two GUI apps that ship one desktop ID, so both resolve to the app ID
@@ -122,7 +125,6 @@ let
     "fakefox-1.0 (security.flatnix.apps.fakefox)"
     "fakefox-esr-1.0 (security.flatnix.apps.fakefox-esr)"
     fixLine
-    "flatnix 0.4 refuses this: the configuration will not build."
   ];
   hasAll =
     where: ms:
@@ -176,11 +178,32 @@ let
     };
   };
   # one app listed twice: two store paths of one name
+  fakefoxAgain = fake "fakefox-1.0" "fakefox-again";
   sameName = sys {
     apps.fakefox.appId = "io.example.fakefox";
     packages = [
       fakefox
-      (fake "fakefox-1.0" "fakefox-again")
+      fakefoxAgain
+    ];
+  };
+  path = p: builtins.unsafeDiscardStringContext (toString p);
+  # the same without an app ID: a name that is probably an app (it has an
+  # `apps` entry) fails the evaluation (wrap.nix sameNameClashes); one that
+  # is not is left to the app index, whose lines show the store paths
+  sameNameGui = sys {
+    apps.fakefox.permissions = [ "--share=network" ];
+    packages = [
+      fakefox
+      fakefoxAgain
+    ];
+  };
+  sameNameGuiMsgs = lib.filter (lib.hasInfix "more than one build of") (
+    failedMessages sameNameGui.config
+  );
+  sameNameResolved = sys {
+    packages = [
+      fakefox
+      fakefoxAgain
     ];
   };
   # an ID with a hyphen in its last component: no valid ID to suggest
@@ -220,6 +243,7 @@ let
     c:
     builtins.head
       (lib.findFirst (x: lib.getName x == "flatnix-migrate") null c.config.home.packages).indexes;
+  fails = drv: pkgs.testers.testBuildFailure drv;
   # the Home Manager module's own index (the shim's and flatnix-migrate's),
   # rebuilt from its arguments: its packages before flatnix's own
   hmResolvedIndex = (import ../../modules/app-index.nix { inherit lib pkgs; }).index {
@@ -252,6 +276,31 @@ in
       in
       builtins.length ms == 1 && lib.hasInfix "usually one app listed twice" (builtins.head ms)
     ) "eval-app-id-clashes: one name: ${showList (clashMessages sameName.config)}";
+    # ... whose lines differ: each with its store path
+    assert lib.assertMsg
+      (
+        let
+          m = builtins.head (clashMessages sameName.config);
+        in
+        lib.hasInfix "  fakefox-1.0 (security.flatnix.apps.fakefox), ${path fakefox}\n" m
+        && lib.hasInfix "  fakefox-1.0 (security.flatnix.apps.fakefox), ${path fakefoxAgain}\n" m
+      )
+      "eval-app-id-clashes: one name, lines without store paths: ${showList (clashMessages sameName.config)}";
+    assert lib.assertMsg
+      (
+        builtins.length sameNameGuiMsgs == 1
+        && lib.all (x: lib.hasInfix x (builtins.head sameNameGuiMsgs)) [
+          "environment.systemPackages has more than one build of fakefox"
+          "  fakefox-1.0 (security.flatnix.apps.fakefox), ${path fakefox}\n"
+          "  fakefox-1.0 (security.flatnix.apps.fakefox), ${path fakefoxAgain}\n"
+          "Keep one of them."
+          "Two packages with one app ID"
+        ]
+        && clashMessages sameNameGui.config == [ ]
+      )
+      "eval-app-id-clashes: two builds of one app name: ${showList (failedMessages sameNameGui.config)}";
+    assert lib.assertMsg (failedMessages sameNameResolved.config == [ ])
+      "eval-app-id-clashes: two builds of a name that is not an app's: ${showList (failedMessages sameNameResolved.config)}";
     assert lib.assertMsg (
       let
         ms = clashMessages hyphen.config;
@@ -260,25 +309,23 @@ in
       && lib.hasInfix "Keep one of them." (builtins.head ms)
       && !(lib.hasInfix ".appId = " (builtins.head ms))
     ) "eval-app-id-clashes: hyphen: ${showList (clashMessages hyphen.config)}";
-    # a warning, not an error, in 0.3.x
     assert lib.assertMsg (
-      failedMessages sysClash.config == [ ]
-      && (builtins.tryEval sysClash.config.system.build.toplevel.drvPath).success
-    ) "eval-app-id-clashes: the system with a clash does not evaluate";
+      !(builtins.tryEval sysClash.config.system.build.toplevel.drvPath).success
+    ) "eval-app-id-clashes: the system with a clash evaluates";
     assert lib.assertMsg (lib.all (s: clashMessages s.config == [ ]) (builtins.attrValues notClashes))
-      "eval-app-id-clashes: not a clash, but warned: ${
+      "eval-app-id-clashes: not a clash, but asserted: ${
         showList (lib.attrNames (lib.filterAttrs (_: s: clashMessages s.config != [ ]) notClashes))
       }";
     assert lib.assertMsg (
       clashMessages hmNotClash.config == [ ]
-    ) "eval-app-id-clashes: Home Manager warns with distinct app IDs";
-    # activation prints the index's warnings
+    ) "eval-app-id-clashes: Home Manager asserts with distinct app IDs";
+    # the profiles depend on the index, so its message comes first
     assert lib.assertMsg
-      (lib.hasInfix (builtins.unsafeDiscardStringContext "${(indexOf sysResolved).warnings}") sysResolved.config.system.activationScripts.flatnixAppIds.text)
-      "eval-app-id-clashes: the activation script does not print the app index's warnings";
+      (lib.hasInfix (builtins.unsafeDiscardStringContext "${indexOf sysResolved}") sysResolved.config.environment.extraSetup)
+      "eval-app-id-clashes: environment.extraSetup does not refer to the app index";
     assert lib.assertMsg
-      (lib.hasInfix (builtins.unsafeDiscardStringContext "${hmResolvedIndex.warnings}") hmResolved.config.home.activation.flatnixAppIds.data)
-      "eval-app-id-clashes: Home Manager's activation does not print the shim's app index's warnings";
+      (lib.hasInfix (builtins.unsafeDiscardStringContext (hmIndex hmResolved)) hmResolved.config.home.extraProfileCommands)
+      "eval-app-id-clashes: home.extraProfileCommands does not refer to the shim's app index";
     assert lib.assertMsg (
       "${hmResolvedIndex}" == hmIndex hmResolved
     ) "eval-app-id-clashes: the test's Home Manager index is not the module's";
@@ -287,36 +334,33 @@ in
   app-id-clashes =
     pkgs.runCommand "flatnix-app-id-clashes"
       {
-        sysIndex = indexOf sysResolved;
-        sysWarnings = (indexOf sysResolved).warnings;
-        userIndex = indexOf userResolved;
-        userWarnings = (indexOf userResolved).warnings;
-        hmIndex = hmResolvedIndex;
-        hmWarnings = hmResolvedIndex.warnings;
+        sysFail = fails (indexOf sysResolved);
+        userFail = fails (indexOf userResolved);
+        hmFail = fails hmResolvedIndex;
+        sameNameFail = fails (indexOf sameNameResolved);
+        fakefoxPath = fakefox;
+        fakefoxAgainPath = fakefoxAgain;
         sysFixedIndex = indexOf sysFixed;
-        sysFixedWarnings = (indexOf sysFixed).warnings;
         nativeBuildInputs = [ pkgs.python3 ];
       }
       ''
-        for f in "$sysWarnings" "$userWarnings" "$hmWarnings"; do
-          cat "$f"
-          grep -qF 'warning: flatnix: the app ID io.example.fakefox belongs to more than one installed package' "$f"
-          grep -qF 'fakefox-1.0 (security.flatnix.apps.fakefox)' "$f"
-          grep -qF 'fakefox-esr-1.0 (security.flatnix.apps.fakefox-esr)' "$f"
-          grep -qF ${lib.escapeShellArg fixLine} "$f"
-          grep -qF 'flatnix 0.4 refuses this: the configuration will not build.' "$f"
+        for f in "$sysFail" "$userFail"; do
+          cat "$f/testBuildFailure.log"
+          grep -qF 'error: flatnix: the app ID io.example.fakefox belongs to more than one installed package' "$f/testBuildFailure.log"
+          grep -qF 'fakefox-1.0 (security.flatnix.apps.fakefox)' "$f/testBuildFailure.log"
+          grep -qF 'fakefox-esr-1.0 (security.flatnix.apps.fakefox-esr)' "$f/testBuildFailure.log"
+          grep -qF ${lib.escapeShellArg fixLine} "$f/testBuildFailure.log"
         done
-        grep -qF 'in environment.systemPackages:' "$sysWarnings"
-        grep -qF 'in the packages of user alice:' "$userWarnings"
-        grep -qF 'in home.packages:' "$hmWarnings"
-        test ! -s "$sysFixedWarnings"
-        python3 -I - "$sysIndex" "$userIndex" "$hmIndex" <<'PY'
-        import json, sys
-        s, u, h = (json.load(open(f)) for f in sys.argv[1:])
-        assert "io.example.fakefox" in s["apps"] and s["apps"]["io.example.fakefox"] is None, s
-        assert u["users"]["alice"]["io.example.fakefox"] is None, u
-        assert h["apps"]["io.example.fakefox"] is None, h
-        PY
+        grep -qF 'in environment.systemPackages:' "$sysFail/testBuildFailure.log"
+        grep -qF 'in the packages of user alice:' "$userFail/testBuildFailure.log"
+        cat "$hmFail/testBuildFailure.log"
+        grep -qF 'in home.packages:' "$hmFail/testBuildFailure.log"
+        grep -qF ${lib.escapeShellArg fixLine} "$hmFail/testBuildFailure.log"
+        # two builds of one name: each line with the package's store path
+        cat "$sameNameFail/testBuildFailure.log"
+        grep -qF "  fakefox-1.0 (security.flatnix.apps.fakefox), $fakefoxPath" "$sameNameFail/testBuildFailure.log"
+        grep -qF "  fakefox-1.0 (security.flatnix.apps.fakefox), $fakefoxAgainPath" "$sameNameFail/testBuildFailure.log"
+        grep -qF 'set programs.<name>.package to it instead of listing it' "$sameNameFail/testBuildFailure.log"
         python3 -I - "$sysFixedIndex" <<'PY'
         import json, sys
         apps = json.load(open(sys.argv[1]))["apps"]
@@ -361,7 +405,7 @@ in
         def run(outs, packages=None):
             attrs = {"flatnix": {"storeDir": store, "apps": outs, "appsLabel": "the list", "packages": packages or {}}}
             json.dump(attrs, open("attrs.json", "w"))
-            return subprocess.run([sys.executable, "-I", sys.argv[1], "attrs.json", "idx.json", "w.txt"], capture_output=True, text=True)
+            return subprocess.run([sys.executable, "-I", sys.argv[1], "attrs.json", "idx.json"], capture_output=True, text=True)
         # not a conflict: the app with a launcher entry for it, the same file
         # through an aggregate
         r = run([c, launcher, os.path.join(store, "hash6-env")])
@@ -369,31 +413,35 @@ in
         assert json.load(open("idx.json"))["apps"]["org.c.C"] == os.path.join(c, "share/flatnix/org.c.C.profile.json")
         # one package name twice: keep one, no appId line
         r = run([a, b], {a: {"name": "app-1.0", "pname": "app"}, b: {"name": "app-2.0", "pname": "app"}})
-        # a warning in 0.3.x: the index builds, the app ID is null, the
-        # warnings file holds what stderr says
-        assert r.returncode == 0, r
-        assert json.load(open("idx.json"))["apps"] == {"org.a.App": None}, open("idx.json").read()
-        assert open("w.txt").read() == r.stderr and r.stderr.startswith("warning: flatnix: "), r.stderr
+        assert r.returncode == 1, r
         assert "the app ID org.a.App belongs to more than one installed package in the list:" in r.stderr, r.stderr
         assert "  app-1.0 (security.flatnix.apps.app)\n  app-2.0 (security.flatnix.apps.app)" in r.stderr, r.stderr
         assert "Keep one of them.\nPackages with one package name (app) share security.flatnix.apps.app." in r.stderr, r.stderr
         assert '(<package> // { pname = "app-<variant>"; }), and set security.flatnix.apps."app-<variant>".appId = "org.a.App.<variant>";' in r.stderr, r.stderr
         # one name twice (one app listed twice), a keyword as a name
         r = run([a, b], {a: {"name": "app-1.0", "pname": "app"}, b: {"name": "app-1.0", "pname": "app"}})
-        assert r.returncode == 0 and r.stderr.count("  app-1.0 (security.flatnix.apps.app)") == 2, r.stderr
+        assert r.returncode == 1 and r.stderr.count("  app-1.0 (security.flatnix.apps.app)") == 2, r.stderr
         assert "usually one app listed twice" in r.stderr, r.stderr
+        # ... told apart by store path: the original's when the list has
+        # it, else the output's
+        assert f"  app-1.0 (security.flatnix.apps.app), {a}\n" in r.stderr, r.stderr
+        assert f"  app-1.0 (security.flatnix.apps.app), {b}\n" in r.stderr, r.stderr
+        r = run([a, b], {a: {"name": "app-1.0", "pname": "app", "path": "/orig/a"}, b: {"name": "app-1.0", "pname": "app"}})
+        assert "  app-1.0 (security.flatnix.apps.app), /orig/a\n" in r.stderr, r.stderr
+        # distinct names: no paths
+        assert "  app-1.0 (security.flatnix.apps.app)\n  app-2.0" in run([a, b], {a: {"name": "app-1.0", "pname": "app"}, b: {"name": "app-2.0", "pname": "app"}}).stderr
         r = run([c, d], {c: {"name": "with-1.0", "pname": "with"}, d: {"name": "other-1.0", "pname": "other"}})
         assert '  with-1.0 (security.flatnix.apps."with")' in r.stderr, r.stderr
         # every section's conflicts at once, each named by the package
         # that brought it (not an aggregate that links it too)
         json.dump({"flatnix": {"storeDir": store, "apps": [a, b], "users": {"u": [os.path.join(store, "hash6-env"), c, d]}, "packages": {}}}, open("attrs.json", "w"))
         r = subprocess.run([sys.executable, "-I", sys.argv[1], "attrs.json", "idx.json"], capture_output=True, text=True)
-        assert r.returncode == 0 and "org.a.App belongs" in r.stderr and "org.c.C belongs" in r.stderr, r.stderr
+        assert r.returncode == 1 and "org.a.App belongs" in r.stderr and "org.c.C belongs" in r.stderr, r.stderr
         assert "  c.d-1.0\n" in r.stderr and "env" not in r.stderr, r.stderr
         # a name that needs quotes, one from the store path only (no appId
         # line without a package name)
         r = run([c, d], {c: {"name": "c.d-1.0", "pname": "c.d"}})
-        assert r.returncode == 0, r
+        assert r.returncode == 1, r
         assert '  c.d-1.0 (security.flatnix.apps."c.d")' in r.stderr and "  other-1.0\n" in r.stderr, r.stderr
         assert "Keep one of them, or give the others an app ID of their own (security.flatnix.apps.<name>.appId)." in r.stderr, r.stderr
         r = run([c, d], {c: {"name": "c.d-1.0", "pname": "c.d"}, d: {"name": "other-1.0", "pname": "other"}})

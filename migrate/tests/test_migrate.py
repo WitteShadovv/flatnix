@@ -7,10 +7,12 @@
 # store holding the app index and the profiles.
 
 import contextlib
+import errno
 import io
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -186,6 +188,298 @@ class Resolve(Env):
         self.assertIn("shared-tool viewer viewer-1.0", out)
 
 
+# A stand-in for nix-instantiate: a recipe's "launch.nix" is JSON here, the
+# answer for it. Every call is noted, with its environment.
+FAKE_NIX = """#!{python} -IB
+import json, os, re, sys
+with open({log!r}, "a") as f:
+    f.write(json.dumps([sys.argv[1:], dict(os.environ)]) + "\\n")
+answers = []
+for recipe in re.findall('"([^" ]+)"', sys.argv[-1].partition("[ ")[2]):
+    try:
+        with open(recipe + "/launch.nix") as f:
+            answers.append(json.load(f))
+    except OSError:
+        sys.exit("error:\\n  at x\\n\\n  error: path '" + recipe + "/launch.nix' does not exist")
+print(json.dumps(answers))
+"""
+
+
+class DeferredApps(Env):
+    """Apps that a launcher fetches and sandboxes at their first start: the
+    list of the modules, a recipe in the store and what Nix says about it."""
+
+    def setUp(self):
+        super().setUp()
+        self.n = 0
+        self.log = os.path.join(self.tmp.name, "nix.log")
+        self.nix = os.path.join(self.tmp.name, "nix-instantiate")
+        with open(self.nix, "w") as f:
+            f.write(FAKE_NIX.format(python=sys.executable, log=self.log))
+        os.chmod(self.nix, 0o755)
+        self.mk(".config/reader/settings")
+
+    def store_path(self, name):
+        self.n += 1
+        return os.path.join(self.store, f"{self.n:032d}-{name}")
+
+    def deferred(self, pname, program=None, app_id=None, started=None, **more):
+        """An entry of the list. `started`: the profile of the wrapper that
+        its first start made."""
+        recipe, launch, out, doc = (
+            self.store_path(f"{pname}{x}") for x in ("-recipe", "-launch", "", "-doc")
+        )
+        os.mkdir(recipe)
+        with open(f"{recipe}/launch.nix", "w") as f:
+            json.dump({"launch": launch, "wrapper": [doc, out]}, f)
+        if started is not None:
+            os.makedirs(f"{out}/share/flatnix")
+            os.mkdir(launch)
+            with open(f"{launch}/app-id", "w") as f:
+                f.write(started["appId"])
+            with open(f"{out}/share/flatnix/{started['appId']}.profile.json", "w") as f:
+                json.dump(started, f)
+        return {
+            "name": pname,
+            "package": {"name": f"{pname}-2.0", "pname": pname},
+            "program": program,
+            "appId": app_id,
+            "recipe": recipe,
+            **more,
+        }
+
+    def write_deferred(self, apps, users=None, path=None):
+        path = path or os.path.join(self.store, "deferred-apps.json")
+        with open(path, "w") as f:
+            json.dump({"schemaVersion": 1, "apps": apps, "users": users or {}}, f)
+        self.config.update(deferred=[path], nixInstantiate=self.nix)
+        with open(self.config_file, "w") as f:
+            json.dump(self.config, f)
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(line) for line in f]
+
+    def reader(self, **more):
+        return profile("org.example.Reader", "reader", ["reader", "reader-tool"], **more)
+
+    def test_started_app_by_every_name(self):
+        self.write_deferred(
+            [self.deferred("reader", "reader", started=self.reader(), name="my-reader")]
+        )
+        for name in ("org.example.Reader", "reader", "reader-2.0", "reader-tool", "my-reader"):
+            with self.subTest(name):
+                rc, _out, err = self.run_main("--yes", "--force", name, self.h(".config/reader"))
+                self.assertEqual((rc, err), (0, ""))
+                self.assertEqual(
+                    self.read(".var/app/org.example.Reader/config/reader/settings"), "x"
+                )
+
+    def test_started_app_has_the_checks_of_its_profile(self):
+        self.mk(".reader/x")
+        self.mk(".kept/x")
+        started = self.reader(filesystems=["xdg-config/reader"], persistent=[".kept"])
+        self.write_deferred([self.deferred("reader", started=started)])
+        for name in ("org.example.Reader", "reader"):
+            rc, _, err = self.run_main("-n", name, self.h(".config/reader"))
+            self.assertEqual(rc, 1)
+            self.assertIn("is granted xdg-config/reader", err)
+            rc, _, err = self.run_main("-n", name, self.h(".reader"))
+            self.assertEqual(rc, 1)
+            self.assertIn("does not see ~/.reader", err)
+            rc, out, _ = self.run_main("-n", name, self.h(".kept"))
+            self.assertEqual(rc, 0)
+            self.assertIn("-> ~/.var/app/org.example.Reader/.kept", out)
+
+    def test_not_started_yet(self):
+        """Every name that evaluation knows, also with a directory of that ID."""
+        self.write_deferred([self.deferred("reader", "read", "org.example.Reader")])
+        os.makedirs(self.app_dir("org.example.Reader"))
+        for name in ("org.example.Reader", "reader", "reader-2.0", "read"):
+            with self.subTest(name):
+                rc, out, err = self.run_main("--yes", name, self.h(".config/reader"))
+                self.assertEqual((rc, out), (1, ""))
+                self.assertIn("reader has no flatnix sandbox on this machine yet", err)
+                self.assertIn("Start the app once, close it and run this command again", err)
+                self.assertNotIn("installed", err)
+        self.assertEqual(os.listdir(self.app_dir("org.example.Reader")), [])
+
+    def test_unknown_name_next_to_apps_that_have_not_started(self):
+        self.write_deferred([self.deferred("reader"), self.deferred("player")])
+        rc, _, err = self.run_main("-n", "org.example.Reader", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("not all their names are known: player, reader.", err)
+        self.assertIn("start it once", err)
+        self.assertNotIn("no installed", err)
+        # without its profile, as for every app ID that no index has
+        os.makedirs(self.app_dir("org.example.Reader"))
+        rc, _out, err = self.run_main("-n", "org.example.Reader", self.h(".config/reader"))
+        self.assertEqual(rc, 0)
+        self.assertIn("without its profile", err)
+        self.assertIn("start it once first to have its profile: player, reader", err)
+
+    def test_nothing_unstarted_keeps_the_old_message(self):
+        self.write_deferred([self.deferred("reader", started=self.reader())])
+        rc, _, err = self.run_main("-n", "nothing", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("no installed flatnix app is called nothing", err)
+
+    def test_list(self):
+        self.write_deferred(
+            [
+                self.deferred("reader", started=self.reader()),
+                self.deferred("player", "play", "org.example.Player"),
+                self.deferred("painter"),
+            ]
+        )
+        rc, out, err = self.run_main("--list")
+        self.assertEqual((rc, err), (0, ""))
+        lines = [" ".join(x.split()) for x in out.splitlines()]
+        self.assertIn("org.example.Editor editor editor-1.0", lines)
+        self.assertIn("org.example.Reader reader reader-1.0 reader-2.0 reader-tool", lines)
+        self.assertEqual(
+            lines[-2:],
+            [
+                "org.example.Player play player player-2.0 (not started yet)",
+                "- painter painter-2.0 (not started yet)",
+            ],
+        )
+
+    def test_list_with_deferred_apps_only(self):
+        self.write_index({})
+        self.write_deferred([self.deferred("painter")])
+        rc, out, _ = self.run_main("--list")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.split(), "- painter painter-2.0 (not started yet)".split())
+
+    def test_nix_only_evaluates_and_only_when_needed(self):
+        self.write_deferred([self.deferred("reader"), self.deferred("player")])
+        # an installed app by its ID needs no answer
+        self.assertEqual(self.run_main("-n", "org.example.Editor", self.mk("x"))[0], 1)
+        self.assertEqual(self.calls(), [])
+        more = {
+            "NIX_CONFIG": "plugin-files = /x",
+            "NIX_PATH": "/x",
+            "NIX_USER_CONF_FILES": "/x",
+        }
+        with mock.patch.dict(os.environ, more):
+            self.run_main("--list")
+        ((args, env),) = self.calls()  # one call for all
+        self.assertEqual(args[:3], ["--eval", "--strict", "--json"])
+        for option in ("substitute", "allow-import-from-derivation"):
+            i = args.index(option)
+            self.assertEqual((args[i - 1], args[i + 1]), ("--option", "false"))
+        self.assertNotIn("--read-write-mode", args)
+        self.assertNotIn("NIX_CONFIG", env)
+        self.assertNotIn("NIX_PATH", env)
+        self.assertEqual(env["NIX_USER_CONF_FILES"], "/dev/null")
+
+    def test_a_recipe_nix_cannot_evaluate_hides_no_other(self):
+        broken = self.deferred("broken")
+        os.unlink(broken["recipe"] + "/launch.nix")
+        self.write_deferred([broken, self.deferred("reader", started=self.reader())])
+        rc, out, err = self.run_main("--list")
+        self.assertEqual(rc, 0)
+        self.assertIn("org.example.Reader", out)
+        self.assertRegex(out, r"broken broken-2.0 \(not found\)")
+        self.assertIn("the flatnix sandbox of broken cannot be found: error: path", err)
+        # it is not told to start the app: that would not help
+        rc, _, err = self.run_main("-n", "broken", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot be found", err)
+        self.assertNotIn("Start the app", err)
+
+    def test_without_nix(self):
+        self.write_deferred([self.deferred("reader", started=self.reader())])
+        self.config["nixInstantiate"] = os.path.join(self.tmp.name, "missing")
+        with open(self.config_file, "w") as f:
+            json.dump(self.config, f)
+        rc, _, err = self.run_main("-n", "reader", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("No such file or directory", err)
+        # installed apps do not need it
+        self.mk(".config/editor/x")
+        self.assertEqual(self.run_main("-n", "editor", self.h(".config/editor"))[0], 0)
+
+    def test_answers_and_files_outside_the_store_do_not_count(self):
+        planted = os.path.join(self.home, "planted")
+        os.makedirs(planted)
+        entry = self.deferred("reader", started=self.reader())
+        with open(entry["recipe"] + "/launch.nix") as f:
+            real = json.load(f)
+        for answer in (
+            {**real, "launch": planted},
+            {**real, "wrapper": [planted]},
+            {**real, "wrapper": "x"},
+            {"launch": real["launch"]},
+        ):
+            with self.subTest(answer), open(entry["recipe"] + "/launch.nix", "w") as f:
+                json.dump(answer, f)
+                f.flush()
+                self.write_deferred([entry])
+                rc, _, err = self.run_main("-n", "reader", self.h(".config/reader"))
+                self.assertEqual(rc, 1)
+                self.assertIn("cannot be found", err)
+        # a recipe, and the list itself
+        os.unlink(self.log)
+        self.write_deferred([{**entry, "recipe": f'{planted}" ]; x = [ "'}])
+        self.assertNotIn("reader", self.run_main("--list")[1])
+        self.write_deferred([entry], path=os.path.join(planted, "deferred-apps.json"))
+        rc, out, err = self.run_main("--list")
+        self.assertNotIn("reader", out)
+        self.assertIn("is not a file in", err)
+        self.assertEqual(self.calls(), [])
+
+    def test_profile_of_another_app_is_refused(self):
+        entry = self.deferred("reader", started=self.reader())
+        with open(entry["recipe"] + "/launch.nix") as f:
+            launch = json.load(f)["launch"]
+        with open(f"{launch}/app-id", "w") as f:
+            f.write("org.example.Liar")
+        self.write_deferred([entry])
+        rc, _, err = self.run_main("-n", "reader", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("no profile of org.example.Liar", err)
+
+    def test_names_of_several_apps(self):
+        # an installed app with a program of that name, and one not started
+        self.write_deferred([self.deferred("shared-tool"), self.deferred("viewer")])
+        rc, _, err = self.run_main("-n", "shared-tool", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("shared-tool (not started yet)", err)
+        # the launcher of an app that is also installed
+        rc, _, err = self.run_main("-n", "viewer", self.h(".config/reader"))
+        self.assertEqual((rc, err), (0, ""))
+        # two that have not started
+        self.write_deferred([self.deferred("a", "same"), self.deferred("b", "same")])
+        rc, _, err = self.run_main("-n", "same", self.h(".config/reader"))
+        self.assertEqual(rc, 1)
+        self.assertIn("same names more than one app: a, b. Give the package name", err)
+
+    def test_sections(self):
+        """The user's apps before the system's, nobody else's, one app ID per
+        list, and an installed app before a deferred one."""
+        mine = self.reader(persistent=[".mine"])
+        self.write_deferred(
+            [
+                self.deferred("reader", started=self.reader()),
+                self.deferred("editor", started=profile("org.example.Editor", "other-editor")),
+                self.deferred("twin", started=profile("org.example.Twin", "twin")),
+                self.deferred("twin", started=profile("org.example.Twin", "twin")),
+            ],
+            {USER: [self.deferred("reader", started=mine)], "nobody-else": [self.deferred("x")]},
+        )
+        app = M.resolve_app("org.example.Reader", self.config, self.home)
+        self.assertEqual(app.persistent(), [".mine"])
+        app = M.resolve_app("org.example.Editor", self.config, self.home)
+        self.assertEqual(app.profile["match"]["package"]["pname"], "editor")
+        with self.assertRaisesRegex(M.MigrateError, "more than one package"):
+            M.resolve_app("org.example.Twin", self.config, self.home)
+        self.assertNotIn("x-2.0", self.run_main("--list")[1])
+
+
 class Mapping(Env):
     def dest(self, path, app="editor", to=None):
         a = M.resolve_app(app, self.config, self.home)
@@ -238,6 +532,46 @@ class Mapping(Env):
         with self.assertRaisesRegex(M.MigrateError, "access to your home"):
             self.dest(self.h(".h"), app="homeapp")
 
+    def test_persist_spellings(self):
+        """What the launcher binds for --persist=., ./x and x/."""
+        for persist, src, want in (
+            (".", ".steam-like/a", ".steam-like/a"),
+            ("./", "Games/x", "Games/x"),
+            ("./.kept", ".kept/a", ".kept/a"),
+            (".kept/", ".kept", ".kept"),
+            (".kept//sub", ".kept/sub/a", ".kept/sub/a"),
+        ):
+            with self.subTest(persist):
+                app = M.App("org.example.A", profile("org.example.A", "a", persistent=[persist]))
+                got = M.destination(self.h(src), app, self.home, os.environ, None)
+                self.assertEqual(got, want)
+        for persist in (".kept/..", "..", ".kept"):
+            with self.subTest(persist), self.assertRaisesRegex(M.MigrateError, "persist"):
+                app = M.App("org.example.A", profile("org.example.A", "a", persistent=[persist]))
+                M.destination(self.h("other"), app, self.home, os.environ, None)
+
+    def test_persisted_home_with_a_granted_directory(self):
+        """A home directory that is granted is the host's, also below a
+        persisted one."""
+        app = M.App(
+            "org.example.A",
+            profile(
+                "org.example.A",
+                "a",
+                filesystems=["~/Games/a:create", "!~/other"],
+                persistent=["."],
+            ),
+        )
+
+        def dest(rel):
+            return M.destination(self.h(rel), app, self.home, os.environ, None)
+
+        for rel in ("Games/a", "Games/a/b"):
+            with self.assertRaisesRegex(M.MigrateError, "nothing to copy"):
+                dest(rel)
+        self.assertEqual(dest("Games/ab"), "Games/ab")
+        self.assertEqual(dest("other"), "other")
+
     def test_to(self):
         self.assertEqual(self.dest("/etc/editor", to="config/editor"), "config/editor")
         for bad in ("/abs", "../x", "a/../b", "a//b", ""):
@@ -289,12 +623,43 @@ class Copy(Env):
         # the host copy is untouched (copied, not moved)
         self.assertEqual(self.read(".config/editor/settings.ini"), "[a]\nb=1\n")
 
+    def test_names_a_terminal_or_the_locale_cannot_show(self):
+        """The plan and the messages escape control characters and bytes
+        that are not text."""
+        src = self.h(".config/editor")
+        os.makedirs(src, exist_ok=True)
+        old = self.app_dir() + "/config/editor"
+        os.makedirs(old, exist_ok=True)
+        for name in (b"caf\xe9", b"a\x1b[2Kb", b"c\rd\ne"):
+            for d in (src, old):
+                with open(os.path.join(os.fsencode(d), name), "w"):
+                    pass
+        os.symlink("/x\x1b]0;t\x07", src + "/link")
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8:strict"}
+        for args in (["-n"], ["-y"]):
+            r = subprocess.run(
+                [sys.executable, "-B", SCRIPT, "--config", self.config_file, *args, "editor", src],
+                env=env,
+                capture_output=True,
+            )
+            out = r.stdout.decode()
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertNotIn(b"Traceback", r.stderr)
+            for want in (r"caf\xe9 (--force", r"a\x1b[2Kb (--force", r"c\rd\ne (--force"):
+                self.assertIn(want, out)
+            self.assertIn(r"-> /x\x1b]0;t\x07 points outside", out)
+            self.assertNotRegex(out, r"[\x00-\x09\x0b-\x1f\x7f]")
+        self.assertEqual(M.shown("a b/\u00e9\u4e2d"), "a b/\u00e9\u4e2d")
+        rc, _out, err = self.run_main("-n", "editor", self.h("no\x1bne"))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("\x1b", err)
+
     def test_existing_files_need_force(self):
         self.mk(".var/app/org.example.Editor/config/editor/settings.ini", "app's own")
         rc, out, err = self.run_main("-y", "editor", self.h(".config/editor"))
         self.assertEqual(rc, 1)
         self.assertIn("EXISTS: ~/.var/app/org.example.Editor/config/editor/settings.ini", out)
-        self.assertIn("nothing copied", err)
+        self.assertIn("Nothing copied", err)
         d = self.app_dir() + "/config/editor"
         self.assertEqual(self.read(d + "/settings.ini"), "app's own")
         self.assertFalse(os.path.exists(d + "/run.sh"), "copied in part")
@@ -397,16 +762,190 @@ class Copy(Env):
         os.symlink(self.home, self.home + "/link")
         with self.assertRaises(M.MigrateError):
             M.open_resolved_dir(self.home + "/link")
+        # a directory on the way that can be entered, but not listed
+        up = self.home + "/up"
+        os.makedirs(up + "/in")
+        os.chmod(up, 0o311)
+        try:
+            fd = M.open_resolved_dir(up + "/in")
+            self.assertEqual(os.listdir(fd), [])
+            os.close(fd)
+        finally:
+            os.chmod(up, 0o755)
+        os.close(M.open_resolved_dir("/"))
 
     def test_source_containing_the_app_dir(self):
         rc, _, err = self.run_main("-n", "--to", "config/x", "editor", self.home)
         self.assertEqual(rc, 1)
         self.assertIn("contains or is inside", err)
 
+    def test_full_disk_leaves_no_unfinished_file(self):
+        """The unfinished file is removed, and the message names it."""
+        dst = "~/.var/app/org.example.Editor/config/editor/run.sh"
+        real_write, n = os.write, []
+
+        def write(fd, data):
+            if n:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            n.append(1)
+            return real_write(fd, data[:3])
+
+        d = self.app_dir() + "/config/editor"
+        src = self.h(".config/editor")
+        for args in ((), ("--force",)):
+            n.clear()
+            with mock.patch.object(os, "write", write):
+                rc, _, err = self.run_main("-y", *args, "editor", src)
+            self.assertEqual(rc, 1)
+            self.assertIn(f"{dst}: No space left on device", err)
+            self.assertIn("What was copied until then stays", err)
+            # what was copied before it stays
+            self.assertEqual(sorted(os.listdir(d))[:2], ["abs-link", "current.css"])
+            left = [f for f in os.listdir(d) if f.startswith(".flatnix-migrate-")]
+            self.assertEqual(left, [])
+            if not args:
+                self.assertNotIn("run.sh", os.listdir(d))
+                self.mk(d + "/run.sh", "app's own")
+        self.assertEqual(self.read(d + "/run.sh"), "app's own")
+
+    @unittest.skipIf(os.getuid() == 0, "root can read everything")
+    def test_unreadable_sources_are_in_the_plan(self):
+        secret = self.h(".config/editor/themes/dark.css")
+        closed = self.h(".config/editor/closed")
+        os.mkdir(closed)
+        os.chmod(secret, 0)
+        os.chmod(closed, 0)
+        self.addCleanup(os.chmod, closed, 0o700)
+        for args in (("-n",), ("-y",)):
+            rc, out, err = self.run_main(*args, "editor", self.h(".config/editor"))
+            self.assertEqual(rc, 1)
+            for p in ("themes/dark.css", "closed"):
+                self.assertIn(f"UNREADABLE: ~/.config/editor/{p} (Permission denied)", out)
+            self.assertIn("othing copied", out + err)
+            self.assertFalse(os.path.exists(self.h(".var")))
+        os.chmod(secret, 0o600)
+        os.chmod(closed, 0o700)
+        rc, out, err = self.run_main("-y", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 0, out + err)
+
+    @unittest.skipIf(os.getuid() == 0, "root can write everywhere")
+    def test_errors_name_the_whole_path(self):
+        os.mkdir(self.h(".var"), 0o500)
+        rc, _, err = self.run_main("-y", "editor", self.h(".config/editor"))
+        self.assertEqual(rc, 1)
+        self.assertIn("flatnix-migrate: ~/.var/app: Permission denied", err)
+
+    def test_the_data_directory_may_be_behind_a_link(self):
+        """~/.var or ~/.var/app as a link to another disk, as flatnix-run
+        follows it. Below it no link is followed."""
+        src = self.h(".config/editor")
+        for link, made in ((".var", ""), (".var", "app"), (".var/app", "")):
+            with self.subTest(link=link, made=made):
+                disk = os.path.join(self.tmp.name, "disk", link, made or "-")
+                os.makedirs(os.path.join(disk, made))
+                if "/" in link:
+                    os.mkdir(self.h(".var"))
+                os.symlink(disk, self.h(link))
+                app = os.path.join(disk, "" if link == ".var/app" else "app", "org.example.Editor")
+                rc, out, err = self.run_main("-y", "editor", src)
+                self.assertEqual(rc, 0, out + err)
+                self.assertEqual(self.read(app + "/config/editor/run.sh"), "#!/bin/sh\n")
+                self.assertIn("-> ~/.var/app/org.example.Editor/config/editor", out)
+                # the app's directory is found through the link
+                rc, _, err = self.run_main("-n", "--to", "config/x", "editor", disk)
+                self.assertEqual(rc, 1)
+                self.assertIn("contains or is inside", err)
+                rc, out, err = self.run_main("-y", "--from-app-id", "org.example.Editor", "viewer")
+                self.assertEqual(rc, 0, out + err)
+                # a link of the app's own directory is still refused
+                shutil.rmtree(app)
+                os.symlink(self.h("dir"), app)
+                os.makedirs(self.h("dir"), exist_ok=True)
+                rc, _, err = self.run_main("-y", "editor", src)
+                self.assertEqual(rc, 1)
+                self.assertIn("not a directory", err)
+                self.assertEqual(os.listdir(self.h("dir")), [])
+                os.unlink(self.h(link))
+        # a link to nothing
+        os.symlink(self.h("gone"), self.h(".var/app"))
+        rc, _, err = self.run_main("-y", "editor", src)
+        self.assertEqual(rc, 1)
+        self.assertIn("~/.var/app exists and is not a directory", err)
+
     def test_missing_source(self):
         rc, _, err = self.run_main("-n", "editor", self.h(".config/nothing"))
         self.assertEqual(rc, 1)
         self.assertIn("does not exist", err)
+
+
+class FromAppId(Env):
+    """--from-app-id OLD: the app's directory under an earlier app ID (an ID
+    that changed between flatnix versions, docs/updates.md) is copied into
+    its directory under the current one, entry by entry."""
+
+    def setUp(self):
+        super().setUp()
+        self.mk(".var/app/org.old.Editor/config/editor/settings.ini", "old", 0o600)
+        self.mk(".var/app/org.old.Editor/data/editor/db", "db")
+        self.mk(".var/app/org.old.Editor/.mozilla/x", "persisted")
+        os.symlink("/etc/passwd", self.h(".var/app/org.old.Editor/config/link"))
+
+    def test_plan_then_copy(self):
+        rc, out, err = self.run_main("-n", "--from-app-id", "org.old.Editor", "editor")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("copy ~/.var/app/org.old.Editor/config", out)
+        self.assertIn("-> ~/.var/app/org.example.Editor/config", out)
+        self.assertIn("-> ~/.var/app/org.example.Editor/.mozilla", out)
+        self.assertFalse(os.path.exists(self.app_dir()))
+        rc, out, err = self.run_main("-y", "--from-app-id", "org.old.Editor", "editor")
+        self.assertEqual(rc, 0, out + err)
+        d = self.app_dir()
+        self.assertEqual(self.read(d + "/config/editor/settings.ini"), "old")
+        self.assertEqual(stat.S_IMODE(os.stat(d + "/config/editor/settings.ini").st_mode), 0o600)
+        self.assertEqual(self.read(d + "/data/editor/db"), "db")
+        self.assertEqual(self.read(d + "/.mozilla/x"), "persisted")
+        self.assertEqual(os.readlink(d + "/config/link"), "/etc/passwd")
+        # copied, not moved
+        self.assertEqual(self.read(".var/app/org.old.Editor/config/editor/settings.ini"), "old")
+
+    def test_files_the_new_id_already_has_need_force(self):
+        self.mk(".var/app/org.example.Editor/config/editor/settings.ini", "new")
+        rc, out, err = self.run_main("-y", "--from-app-id", "org.old.Editor", "editor")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("EXISTS: ~/.var/app/org.example.Editor/config/editor/settings.ini", out)
+        self.assertEqual(self.read(".var/app/org.example.Editor/config/editor/settings.ini"), "new")
+        self.assertFalse(os.path.exists(self.app_dir() + "/data"), "copied in part")
+        rc, out, err = self.run_main("-y", "-f", "--from-app-id", "org.old.Editor", "editor")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.read(".var/app/org.example.Editor/config/editor/settings.ini"), "old")
+
+    def test_refusals(self):
+        for old, want in (
+            ("org.example.Editor", "is the app's current ID"),
+            ("org.missing.App", "~/.var/app/org.missing.App does not exist"),
+        ):
+            rc, _out, err = self.run_main("-n", "--from-app-id", old, "editor")
+            self.assertEqual(rc, 1, old)
+            self.assertIn(want, err, old)
+        os.makedirs(self.h(".var/app/org.empty.App"))
+        rc, _, err = self.run_main("-n", "--from-app-id", "org.empty.App", "editor")
+        self.assertEqual(rc, 1)
+        self.assertIn("is empty", err)
+        # a link in place of the old directory is not followed
+        os.makedirs(self.h("elsewhere/config"))
+        os.symlink(self.h("elsewhere"), self.h(".var/app/org.linked.App"))
+        rc, _, err = self.run_main("-n", "--from-app-id", "org.linked.App", "editor")
+        self.assertEqual(rc, 1)
+        self.assertIn("is not a directory", err)
+        # not an app ID, PATHs or --to: a bad command line
+        for args in (
+            ("--from-app-id", "../x", "editor"),
+            ("--from-app-id", "org.old.Editor", "editor", self.h("x")),
+            ("--from-app-id", "org.old.Editor", "--to", "config", "editor"),
+        ):
+            with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
+                self.run_main(*args)
+            self.assertEqual(cm.exception.code, M.EXIT_USAGE, args)
 
 
 class Races(Env):
@@ -433,10 +972,10 @@ class Races(Env):
         its lstat check."""
 
         class Hooked(M.Copier):
-            def copy_file(self, src_fd, name, dst_fd, dst_name, st):
+            def copy_file(self, src_fd, name, dst_fd, dst_name, *rest):
                 if before_copy_file:
                     before_copy_file(src_fd, name, dst_fd, dst_name)
-                return super().copy_file(src_fd, name, dst_fd, dst_name, st)
+                return super().copy_file(src_fd, name, dst_fd, dst_name, *rest)
 
             def open_dir(self, parent_fd, name, mode, disp, infra=False):
                 if before_open is None or name != target or self.dry:
@@ -499,8 +1038,9 @@ class Races(Env):
         def plant(_src_fd, _name, dst_fd, dst_name):
             os.symlink(self.h("victim/file"), dst_name, dir_fd=dst_fd)
 
-        with self.assertRaises(FileExistsError):
+        with self.assertRaisesRegex(M.MigrateError, "/editor/a: File exists"):
             self.run_hooked(self.job(), before_copy_file=plant)
+        self.assertTrue(os.path.islink(self.app_dir() + "/config/editor/a"))
         self.assertEqual(self.read("victim/file"), "victim data")
 
     def test_destination_dir_turned_into_a_link(self):
@@ -546,6 +1086,57 @@ class Cli(Env):
         r = self.cli("--yes", "org.example.Editor", self.h(".config/editor"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.read(".var/app/org.example.Editor/config/editor/a"), "a")
+
+    def test_interrupted_at_the_prompt(self):
+        self.mk(".config/editor/a", "a")
+        ours, theirs = os.openpty()
+        self.addCleanup(os.close, ours)
+        p = subprocess.Popen(
+            [sys.executable, "-I", "-B", SCRIPT, "--config", self.config_file]
+            + ["editor", self.h(".config/editor")],
+            stdin=theirs,
+            stdout=theirs,
+            stderr=subprocess.PIPE,
+            env={"HOME": self.home},
+        )
+        os.close(theirs)
+        out = b""
+        while b"[y/N]" not in out:
+            out += os.read(ours, 4096)
+        # A signal between the prompt and the read is only seen after the read,
+        # so a slow machine can need a second one, as a person would press it.
+        for _ in range(12):
+            p.send_signal(signal.SIGINT)
+            try:
+                _, err = p.communicate(timeout=5)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        else:
+            p.kill()
+            self.fail("still waits at the prompt")
+        self.assertEqual((p.returncode, err), (130, b""))
+        self.assertIn(b"nothing copied", os.read(ours, 4096))
+        self.assertFalse(os.path.exists(self.h(".var")))
+
+    def test_closed_or_full_stdout(self):
+        self.mk(".config/editor/a", "a")
+        cmd = [sys.executable, "-I", "-B", SCRIPT, "--config", self.config_file]
+        for args in (["--list"], ["--version"], ["-y", "editor", self.h(".config/editor")]):
+            r, w = os.pipe()
+            os.close(r)
+            p = subprocess.run(cmd + args, stdout=w, stderr=subprocess.PIPE, env=os.environ)
+            os.close(w)
+            # quietly, as the flatnix command
+            self.assertEqual((p.returncode, p.stderr), (141, b""), args)
+            with open("/dev/full", "w") as full:
+                p = subprocess.run(cmd + args, stdout=full, stderr=subprocess.PIPE, env=os.environ)
+            self.assertEqual(p.returncode, 1, args)
+            self.assertEqual(
+                p.stderr, b"flatnix-migrate: cannot write the output: No space left on device\n"
+            )
+        # the plan could not be shown, so nothing was copied
+        self.assertFalse(os.path.exists(self.h(".var")))
 
     def test_usage_errors(self):
         # a bad command line exits 125 (as flatnix-run and flatnix-shell)

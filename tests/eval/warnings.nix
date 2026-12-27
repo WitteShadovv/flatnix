@@ -37,8 +37,16 @@ let
   # a GUI app by the curated data (lib/data/aliases.json), installed by no
   # case
   notInstalled = pkgs.vlc;
-  # the settings of an `apps` entry
+
+  # a script around an app: no app itself, so never what an entry meant
+  deferred = app: pkgs.writeShellScriptBin "deferred-vlc" "sleep 5; exec ${app}/bin/vlc";
+  # the same, not a text file
+  deferredBuilt = app: pkgs.runCommand "deferred-vlc" { } "mkdir $out; ln -s ${app}/bin $out/";
+  # the same, with the path as plain text (an app fetched when it starts)
+  deferredPlain =
+    app: pkgs.runCommand "deferred-vlc" { app = builtins.unsafeDiscardStringContext app; } "mkdir $out";
   entry.permissions = [ "--share=network" ];
+  plain = pkgs.runCommand "flatnix-eval-plain-1.0" { } "mkdir $out";
 
   # A module that re-declares environment.systemPackages (no `apply`, so it
   # merges); `_file` is what the warning names.
@@ -384,6 +392,88 @@ let
       { security.flatnix.apps.gnome-calculator.permissions = [ "--share=network" ]; }
       ''apps."gnome-calculatr" (did you mean "gnome-calculator"?)''
     ]
+    # An entry whose package is only wrapped through wrapPackage applies:
+    # no warning where evaluation can see the wrapper; a script that starts
+    # the plain package is no use of the entry
+    [
+      "apps key of a package wrapped inside a script"
+      {
+        environment.systemPackages = [ (deferred "${notInstalled}") ];
+        security.flatnix.apps.vlc = entry;
+      }
+      (
+        { config, ... }:
+        {
+          environment.systemPackages = [
+            (deferred "${config.security.flatnix.wrapPackage notInstalled}")
+          ];
+          security.flatnix.apps.vlc = entry;
+        }
+      )
+      ''apps."vlc"''
+    ]
+    [
+      "apps key of a package wrapped inside a package that names it without context"
+      {
+        environment.systemPackages = [ (deferredPlain "${notInstalled}") ];
+        security.flatnix.apps.vlc = entry;
+      }
+      (
+        { config, ... }:
+        {
+          environment.systemPackages = [
+            (deferredPlain "${config.security.flatnix.wrapPackage notInstalled}")
+          ];
+          security.flatnix.apps.vlc = entry;
+        }
+      )
+      ''apps."vlc"''
+    ]
+    [
+      "apps key of a package wrapped in a user unit"
+      {
+        systemd.user.services.x.serviceConfig.ExecStart = "${notInstalled}/bin/vlc";
+        security.flatnix.apps.vlc = entry;
+      }
+      (
+        { config, ... }:
+        {
+          systemd.user.services.x.serviceConfig.ExecStart =
+            "${config.security.flatnix.wrapPackage notInstalled}/bin/vlc";
+          security.flatnix.apps.vlc = entry;
+        }
+      )
+      ''apps."vlc"''
+    ]
+    # the hooks wrap these lists with the same settings
+    [
+      "apps key of a D-Bus service package"
+      { security.flatnix.apps.flatnix-eval-plain = entry; }
+      {
+        services.dbus.packages = [ plain ];
+        security.flatnix.apps.flatnix-eval-plain = entry;
+      }
+      ''apps."flatnix-eval-plain"''
+    ]
+    [
+      "exclude of a D-Bus service package"
+      { security.flatnix.exclude = [ "flatnix-eval-optout" ]; }
+      {
+        services.dbus.packages = [ optOut ];
+        security.flatnix.exclude = [ "flatnix-eval-optout" ];
+      }
+      "`exclude` entries match no"
+    ]
+    # `exclude` acknowledges a raw store path of an app that is not installed
+    [
+      "exclude of a program started by store path"
+      { security.flatnix.exclude = [ "vlc" ]; }
+      {
+        security.flatnix.exclude = [ "vlc" ];
+        environment.etc."sway/config".text = "bindsym Mod4+v exec ${notInstalled}/bin/vlc";
+      }
+      "`exclude` entries match no"
+    ]
     [
       "built-in exclude"
       { environment.systemPackages = [ pkgs.gnome-boxes ]; }
@@ -592,182 +682,74 @@ let
     && count "set-environment" ws == 0
     && count "pam/environment" ws == 0;
 
-  # useBuiltinExcludes = false also wraps the excluded app; the default
-  # leaves it unwrapped
-  boxesSys = extra: on ({ environment.systemPackages = [ pkgs.gnome-boxes ]; } // extra);
-  boxes = extra: byName (boxesSys extra) "gnome-boxes";
-  # the permissions manifest's installed list (flatnix-permissions-diff
-  # --installed): an excluded package by name alone, a wrapper with its
-  # outputs, so that a sandbox that disappears is a widening
-  installedLines = sys: lib.splitString "\n" sys.config.system.build.flatnixPermissions.installed;
-  unsandboxed = on { security.flatnix.defaultPolicy = "unsandboxed"; };
-
-  # ------------------------------------------------------------- hmStub
-  hm = m: (hmStub.extendModules { modules = [ m ]; }).config.warnings;
-  hmCases = [
-    [
-      "raw store path in a user unit"
+  # The warnings about unmatched `apps` and `exclude` entries. An override
+  # wrapped inside a script is a wrapper evaluation cannot tell from the
+  # plain package: the warning may appear, but must hold for it (it names
+  # wrapPackage and claims no missing effect) and not suggest the script.
+  unmatchedWarnings = lib.filter (w: lib.hasInfix "entries match no" w);
+  unmatchedOk =
+    ws:
+    let
+      u = unmatchedWarnings ws;
+      # as one line: the text is wrapped
+      text = lib.replaceStrings [ "\n" ] [ " " ] (lib.concatStrings u);
+    in
+    builtins.length u == 2
+    && lib.all (lib.hasInfix "security.flatnix.wrapPackage") u
+    && builtins.match ".*no +effect.*" text == null
+    && !(lib.hasInfix "deferred-vlc" text);
+  overridden = notInstalled.overrideAttrs { flatnixEval = true; };
+  unmatchedModule = script: wrapPackage: {
+    security.flatnix = {
+      apps.vlc = entry;
+      exclude = [ "flatnix-eval-nowhere" ];
+    };
+    packages = [ (script "${wrapPackage overridden}") ];
+  };
+  unmatchedNixos =
+    script:
+    (on (
+      { config, ... }:
+      let
+        m = unmatchedModule script config.security.flatnix.wrapPackage;
+      in
       {
-        home.packages = [ calc ];
-        systemd.user.services.calc.Service.ExecStart = calcExec;
+        inherit (m) security;
+        environment.systemPackages = m.packages;
       }
-      "systemd.user.services.calc.Service.ExecStart -> flameshot"
-    ]
-    [
-      "raw store path in ExecStartPre"
+    )).config.warnings;
+  unmatchedHm =
+    script:
+    hm (
+      { config, ... }:
+      let
+        m = unmatchedModule script config.security.flatnix.wrapPackage;
+      in
       {
-        home.packages = [ calc ];
-        systemd.user.services.calc.Service.ExecStartPre = "${calcExec} --version";
+        inherit (m) security;
+        home.packages = m.packages;
       }
-      "systemd.user.services.calc.Service.ExecStartPre -> flameshot"
-    ]
-    [
-      "raw store path in a unit's Environment"
-      {
-        home.packages = [ calc ];
-        systemd.user.services.calc.Service.Environment = "BROWSER=${calcExec}";
-      }
-      "systemd.user.services.calc.Service.Environment -> flameshot"
-    ]
-    [
-      "raw store path in a configuration file"
-      {
-        home.packages = [ calc ];
-        home.file."sway-config" = {
-          target = ".config/sway/config";
-          text = "bindsym Mod4+p exec ${calcExec}";
-        };
-      }
-      ''home.file."sway-config" -> flameshot''
-    ]
-    [
-      "raw store path in a writeTextFile source"
-      {
-        home.packages = [ calc ];
-        home.file."niri-config" = {
-          target = ".config/niri/config.kdl";
-          source = pkgs.writeText "niri-config" "binds { Mod+P { spawn \"${calcExec}\"; } }";
-        };
-      }
-      ''home.file."niri-config" -> flameshot''
-    ]
-    [
-      "raw store path in an autostart directory (xdg.autostart.entries)"
-      {
-        home.packages = [ calc ];
-        home.file."autostart" = {
-          target = ".config/autostart";
-          source = pkgs.runCommandLocal "autostart" { } ''
-            mkdir $out
-            ln -s ${calc}/share/applications/org.flameshot.Flameshot.desktop $out/
-          '';
-        };
-      }
-      ''home.file."autostart" -> flameshot''
-    ]
-    [
-      "raw store path in a session variable"
-      {
-        home.packages = [ calc ];
-        home.sessionVariables.BROWSER = calcExec;
-      }
-      "home.sessionVariables.BROWSER -> flameshot"
-    ]
-    [
-      "raw store path of a GUI app that is not installed"
-      {
-        home.file."sway-config" = {
-          target = ".config/sway/config";
-          text = "bindsym Mod4+v exec ${notInstalled}/bin/vlc";
-        };
-      }
-      ''home.file."sway-config" -> vlc''
-    ]
-    [
-      "apps key with a typo"
-      { security.flatnix.apps.gnome-calculatr.permissions = [ "--share=network" ]; }
-      ''apps."gnome-calculatr" (did you mean "gnome-calculator"?)''
-    ]
-    [
-      "built-in exclude"
-      { home.packages = [ pkgs.gnome-boxes ]; }
-      "built-in exclude list"
-    ]
-    [
-      "defaultPolicy unsandboxed"
-      { security.flatnix.defaultPolicy = "unsandboxed"; }
-      ''`defaultPolicy = "unsandboxed"`''
-    ]
-    [
-      "desktopComponents unsandboxed"
-      { security.flatnix.desktopComponents = "unsandboxed"; }
-      ''`desktopComponents = "unsandboxed"`''
-    ]
-    [
-      "desktopComponents report-only (deprecated name)"
-      { security.flatnix.desktopComponents = "report-only"; }
-      ''`desktopComponents = "report-only"` is deprecated''
-    ]
-    [
-      "package opts itself out (flatnixSkip)"
-      { home.packages = [ optOut ]; }
-      optOutInfix
-    ]
-    [
-      "opt-out with forged wrapper attributes is named itself"
-      { home.packages = [ skipClaim ]; }
-      "flatnix-eval-skipclaim"
-    ]
-    [
-      "package claims to be a wrapper"
-      { home.packages = [ claimed ]; }
-      claimedInfix
-    ]
-  ]
-  ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 [
-    "multi-arch FHS with Spawn access none by default"
-    { home.packages = [ fhs32 ]; }
-    fhsSpawnInfix
-  ];
-  # an explicit apps.<name>.spawn acknowledges it in Home Manager too
-  hmFhsSpawnAcked = count fhsSpawnInfix (hm {
-    home.packages = [ fhs32 ];
-    security.flatnix.apps.flatnix-eval-fhs32.spawn = "none";
-  });
-  hmResults = map (c: {
-    name = builtins.head c;
-    with' = count (builtins.elemAt c 2) (hm (builtins.elemAt c 1));
-    without = count (builtins.elemAt c 2) hmStub.config.warnings;
-  }) hmCases;
-  hmWrong = lib.filter (r: r.with' != 1 || r.without != 0) hmResults;
-  # a data file of the app and the wrapper of a package that is not
-  # installed are not raw launches
-  hmQuiet = lib.filter (lib.hasInfix "started by store path") (
+    );
+  # Home Manager: a wrapper inside a script or a configuration file
+  hmWrapped = unmatchedWarnings (
     hm (
       { config, ... }:
       {
-        home.packages = [ calc ];
+        home.packages = [ (deferred "${config.security.flatnix.wrapPackage notInstalled}") ];
+        security.flatnix.apps.vlc = entry;
+      }
+    )
+    ++ hm (
+      { config, ... }:
+      {
         home.file."sway-config" = {
           target = ".config/sway/config";
-          text = ''
-            output * bg ${calc}/share/icons/hicolor/scalable/apps/flameshot.svg fill
-            bindsym Mod4+v exec ${config.security.flatnix.wrapPackage notInstalled}/bin/vlc
-          '';
+          text = "exec ${config.security.flatnix.wrapPackage notInstalled}/bin/vlc";
         };
+        security.flatnix.apps.vlc = entry;
       }
     )
   );
-  hmOptOutExcluded = count optOutInfix (hm {
-    home.packages = [ optOut ];
-    security.flatnix.exclude = [ "flatnix-eval-optout" ];
-  });
-  # the report flags the opt-out, not flatnix's own packages
-  optOutSys = on { environment.systemPackages = [ optOut ]; };
-  optOutReport = optOutSys.config.system.build.flatnixReport.flatnix.report;
-  ownOptOuts = lib.filter (
-    e: e.evalReason == "flatnixSkip" && e.pname != "flatnix-eval-optout"
-  ) optOutReport;
-  json = builtins.toJSON;
 
   # ---------------------------------------- launchers that fetch their app
   # `apps` and `exclude` entries next to a launcher that downloads its app
@@ -1126,20 +1108,229 @@ let
   ) launcherCases;
   launcherWrong = lib.filter (r: r.got != r.want) launcherResults;
   # The warning about an entry of an app that a launcher starts without
-  # flatnix must not lead to a renamed entry, which would drop its settings
+  # flatnix must not lead to a renamed entry, which would drop its settings.
+  # If the launcher knows only a name, that name can be wrong, and the app
+  # has to be given as a package.
   launcherAdvice =
     let
-      inherit
-        (launcherNixos (_: {
-          packages = [ (mkLauncher { }) ];
-          apps = [ "vlc" ];
-        }))
-        warnings
-        ;
-      about = lib.filter (lib.hasInfix (launcherLine "vlc" "deferred-vlc")) warnings;
-      text = lib.replaceStrings [ "\n" ] [ " " ] (lib.concatStrings about);
+      textOf =
+        packages: apps:
+        lib.replaceStrings [ "\n" ] [ " " ] (
+          lib.concatStrings (
+            lib.filter (lib.hasInfix "only a launcher")
+              (launcherNixos (_: {
+                inherit packages apps;
+              })).warnings
+          )
+        );
+      byPackage = mkLauncher { };
+      byName = mkLauncher {
+        name = "player";
+        deferred = {
+          name = "player";
+          package = null;
+        };
+      };
+      package = textOf [ byPackage ] [ "vlc" ];
+      name = textOf [ byName ] [ "player" ];
+      both = textOf [ byPackage byName ] [ "vlc" "player" ];
+      keep = "Keep the name of the entry";
+      give = "Give the launcher the app as a package";
     in
-    lib.hasInfix "Keep the name of the entry" text && !(lib.hasInfix "use the package name" text);
+    lib.hasInfix "${keep}." package
+    && !(lib.hasInfix give package)
+    && !(lib.hasInfix "use the package name" package)
+    && lib.hasInfix give name
+    && !(lib.hasInfix keep name)
+    && lib.hasInfix "${keep} for \"vlc\"." both
+    && lib.hasInfix "The launcher of \"player\" knows only a name" both
+    && lib.hasInfix give both;
+  # flatnix-permissions-diff: an app that a launcher starts without flatnix
+  # is installed unsandboxed, not gone
+  launcherInstalled =
+    packages:
+    installedLines (
+      on (cfg: {
+        environment.systemPackages = packages cfg;
+      })
+    );
+
+  # useBuiltinExcludes = false also wraps the excluded app; the default
+  # leaves it unwrapped
+  boxesSys = extra: on ({ environment.systemPackages = [ pkgs.gnome-boxes ]; } // extra);
+  boxes = extra: byName (boxesSys extra) "gnome-boxes";
+  # the permissions manifest's installed list (flatnix-permissions-diff
+  # --installed): an excluded package by name alone, a wrapper with its
+  # outputs, so that a sandbox that disappears is a widening
+  installedLines = sys: lib.splitString "\n" sys.config.system.build.flatnixPermissions.installed;
+  unsandboxed = on { security.flatnix.defaultPolicy = "unsandboxed"; };
+
+  # ------------------------------------------------------------- hmStub
+  hm = m: (hmStub.extendModules { modules = [ m ]; }).config.warnings;
+  hmCases = [
+    [
+      "raw store path in a user unit"
+      {
+        home.packages = [ calc ];
+        systemd.user.services.calc.Service.ExecStart = calcExec;
+      }
+      "systemd.user.services.calc.Service.ExecStart -> flameshot"
+    ]
+    [
+      "raw store path in ExecStartPre"
+      {
+        home.packages = [ calc ];
+        systemd.user.services.calc.Service.ExecStartPre = "${calcExec} --version";
+      }
+      "systemd.user.services.calc.Service.ExecStartPre -> flameshot"
+    ]
+    [
+      "raw store path in a unit's Environment"
+      {
+        home.packages = [ calc ];
+        systemd.user.services.calc.Service.Environment = "BROWSER=${calcExec}";
+      }
+      "systemd.user.services.calc.Service.Environment -> flameshot"
+    ]
+    [
+      "raw store path in a configuration file"
+      {
+        home.packages = [ calc ];
+        home.file."sway-config" = {
+          target = ".config/sway/config";
+          text = "bindsym Mod4+p exec ${calcExec}";
+        };
+      }
+      ''home.file."sway-config" -> flameshot''
+    ]
+    [
+      "raw store path in a writeTextFile source"
+      {
+        home.packages = [ calc ];
+        home.file."niri-config" = {
+          target = ".config/niri/config.kdl";
+          source = pkgs.writeText "niri-config" "binds { Mod+P { spawn \"${calcExec}\"; } }";
+        };
+      }
+      ''home.file."niri-config" -> flameshot''
+    ]
+    [
+      "raw store path in an autostart directory (xdg.autostart.entries)"
+      {
+        home.packages = [ calc ];
+        # no `target`: Home Manager's default, the attribute name
+        home.file.".config/autostart" = {
+          source = pkgs.runCommandLocal "autostart" { } ''
+            mkdir $out
+            ln -s ${calc}/share/applications/org.flameshot.Flameshot.desktop $out/
+          '';
+        };
+      }
+      ''home.file.".config/autostart" -> flameshot''
+    ]
+    [
+      "raw store path in a session variable"
+      {
+        home.packages = [ calc ];
+        home.sessionVariables.BROWSER = calcExec;
+      }
+      "home.sessionVariables.BROWSER -> flameshot"
+    ]
+    [
+      "raw store path of a GUI app that is not installed"
+      {
+        home.file."sway-config" = {
+          target = ".config/sway/config";
+          text = "bindsym Mod4+v exec ${notInstalled}/bin/vlc";
+        };
+      }
+      ''home.file."sway-config" -> vlc''
+    ]
+    [
+      "apps key with a typo"
+      { security.flatnix.apps.gnome-calculatr.permissions = [ "--share=network" ]; }
+      ''apps."gnome-calculatr" (did you mean "gnome-calculator"?)''
+    ]
+    [
+      "built-in exclude"
+      { home.packages = [ pkgs.gnome-boxes ]; }
+      "built-in exclude list"
+    ]
+    [
+      "defaultPolicy unsandboxed"
+      { security.flatnix.defaultPolicy = "unsandboxed"; }
+      ''`defaultPolicy = "unsandboxed"`''
+    ]
+    [
+      "desktopComponents unsandboxed"
+      { security.flatnix.desktopComponents = "unsandboxed"; }
+      ''`desktopComponents = "unsandboxed"`''
+    ]
+    [
+      "desktopComponents report-only (deprecated name)"
+      { security.flatnix.desktopComponents = "report-only"; }
+      ''`desktopComponents = "report-only"` is deprecated''
+    ]
+    [
+      "package opts itself out (flatnixSkip)"
+      { home.packages = [ optOut ]; }
+      optOutInfix
+    ]
+    [
+      "opt-out with forged wrapper attributes is named itself"
+      { home.packages = [ skipClaim ]; }
+      "flatnix-eval-skipclaim"
+    ]
+    [
+      "package claims to be a wrapper"
+      { home.packages = [ claimed ]; }
+      claimedInfix
+    ]
+  ]
+  ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 [
+    "multi-arch FHS with Spawn access none by default"
+    { home.packages = [ fhs32 ]; }
+    fhsSpawnInfix
+  ];
+  # an explicit apps.<name>.spawn acknowledges it in Home Manager too
+  hmFhsSpawnAcked = count fhsSpawnInfix (hm {
+    home.packages = [ fhs32 ];
+    security.flatnix.apps.flatnix-eval-fhs32.spawn = "none";
+  });
+  hmResults = map (c: {
+    name = builtins.head c;
+    with' = count (builtins.elemAt c 2) (hm (builtins.elemAt c 1));
+    without = count (builtins.elemAt c 2) hmStub.config.warnings;
+  }) hmCases;
+  hmWrong = lib.filter (r: r.with' != 1 || r.without != 0) hmResults;
+  # a data file of the app and the wrapper of a package that is not
+  # installed are not raw launches
+  hmQuiet = lib.filter (lib.hasInfix "started by store path") (
+    hm (
+      { config, ... }:
+      {
+        home.packages = [ calc ];
+        home.file."sway-config" = {
+          target = ".config/sway/config";
+          text = ''
+            output * bg ${calc}/share/icons/hicolor/scalable/apps/flameshot.svg fill
+            bindsym Mod4+v exec ${config.security.flatnix.wrapPackage notInstalled}/bin/vlc
+          '';
+        };
+      }
+    )
+  );
+  hmOptOutExcluded = count optOutInfix (hm {
+    home.packages = [ optOut ];
+    security.flatnix.exclude = [ "flatnix-eval-optout" ];
+  });
+  # the report flags the opt-out, not flatnix's own packages
+  optOutSys = on { environment.systemPackages = [ optOut ]; };
+  optOutReport = optOutSys.config.system.build.flatnixReport.flatnix.report;
+  ownOptOuts = lib.filter (
+    e: e.evalReason == "flatnixSkip" && e.pname != "flatnix-eval-optout"
+  ) optOutReport;
+  json = builtins.toJSON;
 
   # ------------------------------------------------------- FHS mode off
   # `fhs.enable = false` passes every buildFHSEnv package through
@@ -1245,10 +1436,40 @@ in
       "eval-warnings: NixOS: a variable reported under the files made from it";
     assert lib.assertMsg (hmWrong == [ ]) "eval-warnings: Home Manager stub: ${json hmWrong}";
     assert lib.assertMsg (
+      hmWrapped == [ ]
+    ) "eval-warnings: Home Manager stub: an apps entry used through wrapPackage: ${toString hmWrapped}";
+    assert lib.assertMsg
+      (lib.all unmatchedOk [
+        (unmatchedNixos deferred)
+        (unmatchedNixos deferredBuilt)
+        (unmatchedNixos deferredPlain)
+        (unmatchedHm deferred)
+        (unmatchedHm deferredBuilt)
+      ])
+      "eval-warnings: unmatched entries: ${
+        toString (unmatchedWarnings (unmatchedNixos deferred ++ unmatchedHm deferred))
+      }";
+    assert lib.assertMsg (
       launcherWrong == [ ]
     ) "eval-warnings: launchers that fetch their app: ${json launcherWrong}";
     assert lib.assertMsg launcherAdvice
       "eval-warnings: the advice about an app that only has a launcher";
+    assert lib.assertMsg (
+      # the launcher's line and the app's have the same outputs
+      let
+        lines = launcherInstalled (_: [ (mkLauncher { }) ]);
+        outs = n: map (lib.removePrefix "${n}\t") (lib.filter (lib.hasPrefix "${n}\t") lines);
+      in
+      outs "vlc" != [ ] && outs "vlc" == outs "deferred-vlc"
+    ) "eval-warnings: the permissions manifest does not list an app that a launcher starts unsandboxed";
+    assert lib.assertMsg (
+      !lib.any (l: l == "vlc" || lib.hasPrefix "vlc\t" l) (
+        launcherInstalled (
+          { config, ... }:
+          [ (mkLauncher { wrapper = config.security.flatnix.wrapPackage notInstalled; }) ]
+        )
+      )
+    ) "eval-warnings: the permissions manifest lists an app that its launcher sandboxes as unsandboxed";
     assert lib.assertMsg (hmQuiet == [ ]) "eval-warnings: Home Manager stub: ${toString hmQuiet}";
     assert lib.assertMsg (!pkgs.stdenv.hostPlatform.isx86_64 || hmFhsSpawnAcked == 0)
       "eval-warnings: Home Manager stub: apps.<name>.spawn does not silence the multi-arch FHS Spawn warning";

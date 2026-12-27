@@ -19,6 +19,14 @@
 # every process with CHUNKS. The output names any part that failed; the
 # exit status is 1 if one did.
 #
+# FLAKE_CHECK_NIX (default `nix`) is the command that runs these
+# evaluations, split into words: a wrapper that runs Nix on a remote
+# machine, for example (CONTRIBUTING.md, "Evaluating on another machine").
+# Such a wrapper copies the working tree, not a commit, so with it set the
+# tree must be clean (nothing changed, nothing untracked) and, in the
+# pre-push hook, HEAD must be the commit being pushed: what is evaluated
+# is then that commit.
+#
 # Every process evaluates one output of the flake `.#` with a function
 # applied to it (`nix eval --apply`): a pure evaluation, as in `nix flake
 # check` and `nix build`, so that what fails there (builtins.getEnv,
@@ -44,12 +52,30 @@ jobs=${FLATNIX_EVAL_JOBS:-2}
 [[ $chunks =~ ^[1-9][0-9]*$ && $jobs =~ ^[1-9][0-9]*$ ]] ||
     { echo "$0: FLATNIX_EVAL_CHUNKS and FLATNIX_EVAL_JOBS must be positive integers" >&2; exit 2; }
 
+nix_cmd=(nix)
+if [ -n "${FLAKE_CHECK_NIX:-}" ]; then
+    read -r -a nix_cmd <<< "$FLAKE_CHECK_NIX"
+    if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+        echo "$0: FLAKE_CHECK_NIX is set, but the working tree has changes or untracked files:" >&2
+        echo "$0: commit or stash them, or unset FLAKE_CHECK_NIX to evaluate here" >&2
+        exit 2
+    fi
+    # PRE_COMMIT_TO_REF: the commit pre-commit's pre-push hook is pushing
+    if [ -n "${PRE_COMMIT_TO_REF:-}" ] &&
+        [ "$(git rev-parse HEAD)" != "$(git rev-parse --verify "$PRE_COMMIT_TO_REF^{commit}")" ]; then
+        echo "$0: FLAKE_CHECK_NIX is set, but the push is of $PRE_COMMIT_TO_REF, not of HEAD:" >&2
+        echo "$0: check it out first, or unset FLAKE_CHECK_NIX" >&2
+        exit 2
+    fi
+    echo "flake-eval: evaluating with FLAKE_CHECK_NIX ($FLAKE_CHECK_NIX) at $(git rev-parse HEAD)"
+fi
+
 system=$(nix eval --impure --raw --expr builtins.currentSystem)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 apply() { # ATTR FUNCTION: one pure evaluation of .#ATTR
-    nix eval --json ".#$1" --apply "$2"
+    "${nix_cmd[@]}" eval --json ".#$1" --apply "$2"
 }
 drvs='builtins.mapAttrs (_: d: d.drvPath)'
 # a NixOS or Home Manager module: a path, a function or an attribute set

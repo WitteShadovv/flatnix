@@ -274,14 +274,14 @@ pub fn mode_conflict(app_id: &str, ephemeral: bool, running: &[(String, bool)]) 
     }
     Some(if ephemeral {
         format!(
-            "{} is running with its persistent data (instance {}); an ephemeral run would share \
+            "{} is running with its persistent data (instance {}). An ephemeral run would share \
              its runtime directory and D-Bus names. Quit it first",
             app_id,
             other.join(", ")
         )
     } else {
         format!(
-            "{} is running as an ephemeral instance (instance {}); a normal run would share its \
+            "{} is running as an ephemeral instance (instance {}). A normal run would share its \
              runtime directory and D-Bus names and could open in it, where nothing is kept. Quit it first",
             app_id,
             other.join(", ")

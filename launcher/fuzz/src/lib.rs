@@ -10,7 +10,7 @@ use flatnix::dbus::{self, Value};
 use flatnix::keyfile::{self, KeyFile};
 use flatnix::profile::Profile;
 use flatnix::shim::{self, Invocation};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
@@ -1062,12 +1062,13 @@ pub fn gvariant_glib(data: &[u8]) {
     let Some(ty) = ty else { return };
     assert_eq!(ty.type_string(), t);
     let mine = gvariant::from_data(&ty, body, cfg!(target_endian = "big"));
-    let (normal, canonical, printed) = glib_ffi::variant_normal_print(t, body);
+    let glib = glib_ffi::variant_normal_print(t, body);
     // GLib's check also passes a few byte strings its serialiser never
     // writes (an empty tuple whose framing offset is missing): this reader
     // refuses those
-    assert_eq!(mine.is_some(), normal && canonical, "normal form of {} {:?}", t, body);
-    if let Some(v) = mine {
+    let printed = glib.and_then(|(canonical, printed)| canonical.then_some(printed));
+    assert_eq!(mine.is_some(), printed.is_some(), "normal form of {} {:?}", t, body);
+    if let (Some(v), Some(printed)) = (mine, printed) {
         assert_eq!(gvariant::print(&ty, &v, true), printed, "print of {} {:?}", t, body);
         // the other byte order's encoding of the same value reads back to it
         let other = !cfg!(target_endian = "big");
@@ -1358,8 +1359,31 @@ pub fn permdiff(data: &[u8]) {
             x.widened() == y.narrowed() && x.narrowed() == y.widened()
         }
     };
-    let by_key =
-        |d: &[pd::AppDiff]| -> BTreeMap<String, pd::AppDiff> { d.iter().map(|x| (x.key.clone(), x.clone())).collect() };
+    // An app ID change of one package (`id_changed`) pairs the two keys in
+    // one record under the new key; the other way round it is the reverse
+    // change, when the pairing holds that way too (the `unsandboxed` list
+    // is the new manifest's). Both directions agree on its widening, and
+    // the keys it involves are left out of the comparison below.
+    let mut paired: BTreeSet<String> = BTreeSet::new();
+    for (d, other) in [(&fwd, &back), (&back, &fwd)] {
+        for x in d.iter().filter(|x| x.id_changed) {
+            let from = x.renamed_from.clone().expect("an ID change names the old key");
+            if let Some(y) = other
+                .iter()
+                .find(|y| y.id_changed && y.key == from && y.renamed_from.as_deref() == Some(x.key.as_str()))
+            {
+                assert!(mirrored(x, y), "{}: {:?} / {:?}", x.key, x.changes, y.changes);
+            }
+            paired.insert(from);
+            paired.insert(x.key.clone());
+        }
+    }
+    let by_key = |d: &[pd::AppDiff]| -> BTreeMap<String, pd::AppDiff> {
+        d.iter()
+            .filter(|x| !paired.contains(&x.key))
+            .map(|x| (x.key.clone(), x.clone()))
+            .collect()
+    };
     let (f, r) = (by_key(&fwd), by_key(&back));
     assert_eq!(f.keys().collect::<Vec<_>>(), r.keys().collect::<Vec<_>>());
     for (k, x) in &f {

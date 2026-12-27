@@ -308,6 +308,21 @@ def dialog_program(view: dict[str, Any], programs: frozenset[str]) -> str | None
     return None
 
 
+def unpaired_windows(props: str) -> list[str]:
+    """The X window IDs that `xprop -root _NET_CLIENT_LIST
+    _NET_CLIENT_LIST_STACKING` lists in the second property but not in the
+    first: windows the app mapped that wlroots never paired with their
+    Wayland surface, so that sway has no view of them (tests/vm/README.md,
+    `vm-electron`)."""
+    ids: dict[str, list[str]] = {}
+    for line in props.splitlines():
+        name, sep, value = line.partition("(WINDOW): window id # ")
+        if sep:
+            ids[name.strip()] = [w.strip() for w in value.split(",") if w.strip()]
+    paired = ids.get("_NET_CLIENT_LIST", [])
+    return [w for w in ids.get("_NET_CLIENT_LIST_STACKING", []) if w not in paired]
+
+
 def cgroup_in_launch(cgroup: str, unit: str) -> bool:
     """Whether a process with this /proc/<pid>/cgroup belongs to the launch
     in the user unit `unit`: the unit itself, or a scope flatnix-run moved

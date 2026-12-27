@@ -4,7 +4,7 @@
 #   wrap                               builder of the wrapper derivation ($NIX_ATTRS_JSON_FILE)
 #   wrap-cli                           builder of a cli sandbox wrapper (docs/cli-sandbox.md 6.4)
 #   classify --attrs <attrs.json>      classification JSON on stdout, nothing written
-#   parse-finish-args [--] <arg>...    one context layer as JSON; exit 2 on invalid args
+#   parse-finish-args [--] <arg>...    one context layer as JSON, exit 2 on invalid args
 #   check-profile [--schema S] <profile.json>...   semantic (+ JSON Schema if available) validation
 #   report                             builder of the report derivation ($NIX_ATTRS_JSON_FILE)
 #   cli-report                         builder of the cli report section (docs/cli-sandbox.md 6.1)
@@ -16,6 +16,7 @@
 
 import json
 import os
+import re
 import sys
 import textwrap
 
@@ -82,7 +83,8 @@ def _no_args(cmd, argv):
 
 
 def cmd_wrap(argv):
-    if (bad := _no_args("wrap", argv)) is not None:
+    manifest_path = argv[1] if len(argv) == 2 and argv[0] == "--manifest" else None
+    if (bad := _no_args("wrap", [] if manifest_path else argv)) is not None:
         return bad
     attrs = _attrs()
     spec = attrs["flatnix"]
@@ -103,8 +105,16 @@ def cmd_wrap(argv):
     else:
         if plan.decision == "wrapped":
             plan.build()
-        write_outputs(plan)
+        try:
+            write_outputs(plan)
+        except OSError as e:  # a path that is too long, for example
+            raise BuildError(f"{spec['package']['name']}: cannot write the wrapper: {e}") from e
     m = plan.manifest()
+    if manifest_path:
+        # for flatnix-build-check: a package that passes through has none in
+        # its outputs
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump(m, f)
     log(
         "{}: {}{}".format(
             spec["package"]["name"],
@@ -337,7 +347,7 @@ def x11_flags(g):
     out = []
     if action == "kept-x11-only":
         out.append(
-            "NOTE: X11 app: can read input of other X11 apps (as under Flatpak); consider a"
+            "NOTE: X11 app: can read input of other X11 apps (as under Flatpak). Consider a"
             ' Wayland-capable alternative or x11 = "deny"'
         )
     elif action == "no-display" and mode == "deny":
@@ -356,7 +366,7 @@ def x11_flags(g):
                 "NOTE: X11 kept: {} sets {}{}, which selects X11 whatever Wayland"
                 " code the app has: the app declared X11 next to Wayland and keeps"
                 ' X11 (its profile gets x11 = "flatpak" instead of {}), which can'
-                " read input of other X11 apps; if it works on Wayland without that"
+                " read input of other X11 apps. If it works on Wayland without that"
                 ' setting, set apps.<name>.x11 = "wayland-preferred"'.format(
                     x11.get("program") or "the app's environment",
                     x11["setting"],
@@ -369,7 +379,7 @@ def x11_flags(g):
                 "NOTE: X11 kept: {} uses X11 (imports {}) and has no Wayland client"
                 " code: the app declared X11 next to Wayland and keeps X11"
                 ' (its profile gets x11 = "flatpak" instead of {}),'
-                " which can read input of other X11 apps; if it has a Wayland"
+                " which can read input of other X11 apps. If it has a Wayland"
                 ' backend, set apps.<name>.x11 = "wayland-preferred"'.format(
                     x11.get("program") or "a program", x11.get("symbol") or "?", mode
                 )
@@ -379,7 +389,7 @@ def x11_flags(g):
         out.append(
             "NOTE: X11 kept (fhs.x11 = declared): an FHS-mode app that declared"
             ' X11 next to Wayland keeps X11 (its profile gets x11 = "flatpak"'
-            f" instead of {mode}), which can read input of other X11 apps; if it"
+            f" instead of {mode}), which can read input of other X11 apps. If it"
             ' works on Wayland, set apps.<name>.x11 = "wayland-preferred"'
         )
     elif action == "fallback":
@@ -389,15 +399,15 @@ def x11_flags(g):
         # With the detection (2.6), the line says why X11 was not kept.
         w = x.get("detection")
         user = (
-            "; this includes the x11 granted in apps.<name>.permissions"
+            ". This includes the x11 granted in apps.<name>.permissions"
             if x.get("userGranted")
             else ""
         )
         if w and not w.get("found"):
             out.append(
                 StartCheck(
-                    "CHECK: X11 removed ({}): no Wayland window code found, but {};"
-                    ' if the app shows no window, set apps.<name>.x11 = "flatpak"{}'.format(
+                    "CHECK: X11 removed ({}): no Wayland window code found, but {}."
+                    ' If the app shows no window, set apps.<name>.x11 = "flatpak"{}'.format(
                         mode,
                         "no X11-only evidence either"
                         if w.get("complete", True)
@@ -412,7 +422,7 @@ def x11_flags(g):
             # the user granted (wayland-only.md 8.5), a CHECK
             out.append(
                 "{}: x11 -> fallback-x11 ({}): the app declared X11 next to"
-                " Wayland and gets no X11 while Wayland is available{}; if it"
+                " Wayland and gets no X11 while Wayland is available{}. If it"
                 ' shows no window, set apps.<name>.x11 = "flatpak"{}'.format(
                     "NOTE" if w and w.get("evidence") and not x.get("userGranted") else "CHECK",
                     mode,
@@ -426,7 +436,7 @@ def x11_flags(g):
         out.append("NOTE: X11 denied (x11 = deny)")
     if x.get("withNetwork") and g.get("landlock") != "off":
         out.append(
-            "NOTE: X11 + network: abstract-socket scoping off (Landlock scopes signals only;"
+            "NOTE: X11 + network: abstract-socket scoping off (Landlock scopes signals only,"
             " Flatpak scopes neither)"
         )
     if x.get("withheldWithNetwork") and g.get("landlock") == "off":
@@ -438,7 +448,7 @@ def x11_flags(g):
         # every app with the network and no Landlock; the X11-withheld
         # case has its own, more specific line above
         out.append(
-            "NOTE: landlock = off with the network: no IPC scopes; the host's"
+            "NOTE: landlock = off with the network: no IPC scopes. The host's"
             " abstract unix sockets (X server, other sandboxes, legacy D-Bus"
             " or IBus) stay reachable, as under Flatpak"
         )
@@ -446,7 +456,7 @@ def x11_flags(g):
         out.append(
             "NOTE: X11 withheld, but network + home access: an X server that"
             " listens on TCP (-listen tcp, ssh -X) stays reachable and the app"
-            " can read the X authority cookie, as under Flatpak; the launcher warns at start"
+            " can read the X authority cookie, as under Flatpak. The launcher warns at start"
             " when it finds a listener on TCP ports 6000-6063"
         )
     return out
@@ -468,15 +478,15 @@ def multiarch_check(g):
     if not src or g.get("passthrough"):
         return None
     head = (
-        "FHS multi-arch root; the multiarch seccomp filter is on"
+        "FHS multi-arch root. The multiarch seccomp filter is on"
         if FHS_MULTIARCH_LAYER in src
         else "the multiarch seccomp filter is on"
     )
     mark = "CHECK" if any(str(x).startswith("nix-") for x in src) else "NOTE"
     return (
-        f"{mark}: {head} (granted by: {', '.join(src)}; 32-bit syscalls allowed,"
+        f"{mark}: {head} (granted by: {', '.join(src)}, 32-bit syscalls allowed,"
         " socket families NOT filtered: AF_ALG, AF_VSOCK, AF_PACKET, ... reach the"
-        ' kernel); remove it with apps.<name>.permissions = [ "--disallow=multiarch" ]'
+        ' kernel). Remove it with apps.<name>.permissions = [ "--disallow=multiarch" ]'
         " if no 32-bit program runs"
     )
 
@@ -496,15 +506,15 @@ def compat_checks(g):
     conds = compat.get("onlyIf") or []
     why = (
         f"multiarch is granted only if {', '.join(conds)}, and where it is not,"
-        " seccomp kills it (Bad system call); add --allow=multiarch if it must"
+        " seccomp kills it (Bad system call). Add --allow=multiarch if it must"
         " always run"
         if conds
-        else "without multiarch seccomp kills it (Bad system call); add"
+        else "without multiarch seccomp kills it (Bad system call). Add"
         " --allow=multiarch if it must run"
     )
     lines = [
         StartCheck(
-            f"CHECK: {p} is a 32-bit program; {why}"
+            f"CHECK: {p} is a 32-bit program: {why}"
             ' (apps.<name>.permissions = [ "--allow=multiarch" ]), which also turns'
             " off socket-family filtering and allows modify_ldt"
             " (docs/security-tradeoffs.md 1.3)"
@@ -513,7 +523,7 @@ def compat_checks(g):
     ]
     if compat.get("cut"):
         lines.append(
-            "NOTE: the search for 32-bit programs stopped at a bound; there may be"
+            "NOTE: the search for 32-bit programs stopped at a bound. There may be"
             " more than the ones named"
         )
     return lines
@@ -618,6 +628,7 @@ def _report_row(e, graph=None):
         unwrappedBins=m["unwrappedBins"],
         unwrappedMembers=m.get("unwrappedMembers", []),
         systemUnits=m.get("systemUnits", []),
+        udevRules=m.get("udevRules", []),
         leftOut=m.get("leftOut", []),
         unsandboxedGui=m.get("unsandboxedGui", []),
         chromiumSandbox=m.get("chromiumSandbox", []),
@@ -668,7 +679,7 @@ def spawn_off_check(g, spawn):
         return None
     if g.get("passthrough") or not g.get("spawnPerApp") or g.get("spawn") not in ("sandbox", "all"):
         return None
-    return "CHECK: Spawn access {} but Spawn is {}; its Spawn calls fail".format(
+    return "CHECK: Spawn access {} but Spawn is {}. Its Spawn calls fail".format(
         g["spawn"], spawn.get("status") or "off"
     )
 
@@ -690,14 +701,14 @@ def spawn_access_checks(g, spawn):
     if access == "all" and g.get("spawnPerApp"):
         out.append(
             "NOTE: Spawn access all (apps.<name>.spawn): the app can relaunch"
-            " itself with a /usr and /app of its choosing; a sub-process that"
+            " itself with a /usr and /app of its choosing. A sub-process that"
             " confined itself can start an unconfined copy (as under Flatpak)"
         )
     if access in ("sandbox", "all") and g.get("userNamespaces"):
         out.append(
             "CHECK: Spawn with allowUserNamespaces: requests that join the app's"
             " pid namespace (EXPOSE_PIDS, SHARE_PIDS, e.g. pressure-vessel) are"
-            " refused; requests with a new pid namespace still work"
+            " refused. Requests with a new pid namespace still work"
         )
     return out
 
@@ -733,7 +744,7 @@ def runtime_override_lines(on, rows):
         " ~/.local/share/flatnix/overrides (in the home directory of the user database,"
         " whatever $HOME and $XDG_DATA_HOME are) can grant"
         " at launch, including grants flatnix never takes from Flathub"
-        " (security-tradeoffs.md 4.3); this report shows the build-time permissions:"
+        " (security-tradeoffs.md 4.3). This report shows the build-time permissions:"
         " check an app's effective ones with flatnix-run --show-permissions <appId>"
     ]
     planters = [
@@ -761,7 +772,7 @@ def cves_lines(cves):
     if not cves:
         return []
     return [
-        "CVEs: `{}` lists known vulnerabilities per app (vulnix, matched locally;"
+        "CVEs: `{}` lists known vulnerabilities per app (vulnix, matched locally, see"
         " docs/cves.md)".format(cves.get("command") or "flatnix cves")
     ]
 
@@ -799,7 +810,7 @@ def dynamic_launcher_check(g, shim):
     ).format("CHECK" if off else "NOTE")
     if off:
         msg += (
-            "; the flatpak shim is off: the launchers it installs do not start,"
+            ". The flatpak shim is off: the launchers it installs do not start,"
             " or start a Flatpak of the same ID (flatpakShim.enable)"
         )
     return msg
@@ -814,7 +825,7 @@ def eol_flags(g):
     out = []
     if e.get("rebasedFrom"):
         out.append(
-            "NOTE: Flathub renamed {} to {} (end-of-life rebase{}); data in"
+            "NOTE: Flathub renamed {} to {} (end-of-life rebase{}), data in"
             " ~/.var/app/{} moves to ~/.var/app/{} at the first launch".format(
                 e["rebasedFrom"],
                 g["appId"],
@@ -825,13 +836,13 @@ def eol_flags(g):
         )
     if e.get("rebasedTo"):
         out.append(
-            "NOTE: Flathub moved {0} to {1} (end-of-life rebase); this package"
+            "NOTE: Flathub moved {0} to {1} (end-of-life rebase). This package"
             " still uses {0}, so it keeps {0}, that entry's permissions and"
             " ~/.var/app/{0}".format(g["appId"], e["rebasedTo"])
         )
     if e.get("message"):
         out.append(
-            "NOTE: end-of-life on Flathub: {}; its Flathub permissions are no"
+            "NOTE: end-of-life on Flathub: {}. Its Flathub permissions are no"
             " longer updated".format(e["message"])
         )
     return out
@@ -856,7 +867,7 @@ def database_lines(db):
     age = db.get("age")
     out = [line]
     if age and age.get("days") is not None:
-        out[0] += "; {} days {} than {} ({})".format(
+        out[0] += ". {} days {} than {} ({})".format(
             abs(age["days"]),
             "older" if age["days"] >= 0 else "newer",
             age["reference"],
@@ -869,7 +880,7 @@ def database_lines(db):
                 " database, see db/README.md)".format(age["maxDays"])
             )
     elif age is not None:
-        out[0] += "; age unknown (no reference date: {})".format(
+        out[0] += ", age unknown (no reference date: {})".format(
             age.get("referenceSource") or "none"
         )
     return out
@@ -900,7 +911,7 @@ def user_home_check(grants):
     return (
         f"NOTE: writable home grant added by {added}: unsandboxed programs that use"
         " the same paths read what the sandboxed app writes there (configuration,"
-        " scripts, plugins: a way out of the sandbox); see docs/configuration.md,"
+        " scripts, plugins: a way out of the sandbox). See docs/configuration.md,"
         " Sharing data with unsandboxed programs"
     )
 
@@ -932,8 +943,8 @@ def compositor_ipc_check(grants):
         return None
     added = _by_option(grants)
     return (
-        f"NOTE: compositor IPC socket: runs programs outside any sandbox; added by {added};"
-        " see docs/configuration.md, Sharing data with unsandboxed programs"
+        f"NOTE: compositor IPC socket: runs programs outside any sandbox. Added by {added}."
+        " See docs/configuration.md, Sharing data with unsandboxed programs"
     )
 
 
@@ -950,10 +961,10 @@ def host_grants_check(grants):
     return (
         "CHECK: not meaningfully sandboxed: {} {} the raw session bus and the compositor,"
         " PipeWire and PulseAudio sockets in your runtime directory, even read-only"
-        " (as under Flatpak);"
-        " replace {} with the directories the app needs: remove {} from"
+        " (as under Flatpak)."
+        " Replace {} with the directories the app needs: remove {} from"
         " apps.<name>.permissions if you added {} there, else add {} there, and"
-        " --filesystem=<dir>; see docs/security-tradeoffs.md 6.2".format(
+        " --filesystem=<dir>. See docs/security-tradeoffs.md 6.2".format(
             " ".join(grants),
             "reaches" if one else "reach",
             "it" if one else "them",
@@ -999,12 +1010,12 @@ def broad_grant_notes(grants):
     if write:
         out.append(
             "NOTE: write access to your home ({}): can run code outside the sandbox"
-            " (as under Flatpak); narrow it with apps.<name>.permissions if not"
+            " (as under Flatpak). Narrow it with apps.<name>.permissions if not"
             " needed".format(" ".join(write))
         )
     if other:
         out.append(
-            "NOTE: broad Flathub filesystem grant: {}; narrow it with"
+            "NOTE: broad Flathub filesystem grant: {}. Narrow it with"
             " apps.<name>.permissions if not needed".format(" ".join(other))
         )
     return out
@@ -1023,8 +1034,8 @@ def secret_service_notes(grants):
     if talk:
         out.append(
             "NOTE: Secret Service access ({}): can read every password stored in your"
-            " unlocked keyrings, not only its own (as under Flatpak); if the app does not"
-            " need to store passwords, add {} to apps.<name>.permissions; see"
+            " unlocked keyrings, not only its own (as under Flatpak). If the app does not"
+            " need to store passwords, add {} to apps.<name>.permissions. See"
             " docs/security-tradeoffs.md 4.18".format(
                 " ".join(talk),
                 " ".join(
@@ -1035,8 +1046,8 @@ def secret_service_notes(grants):
     if own:
         out.append(
             "NOTE: provides the Secret Service ({}): while it runs, the passwords other"
-            " apps store go to it (as under Flatpak; a password manager does this on"
-            " purpose); see docs/security-tradeoffs.md 4.18".format(" ".join(own))
+            " apps store go to it (as under Flatpak, a password manager does this on"
+            " purpose). See docs/security-tradeoffs.md 4.18".format(" ".join(own))
         )
     return out
 
@@ -1046,8 +1057,8 @@ NARROWING_KEPT = {
     "acknowledged": "apps.<name>.acknowledgedBroadGrants lists it",
     "no-rule": "no rule in lib/data/narrowing.json",
     "no-portal-signal": "no FileChooser portal client code found in its programs",
-    "no-portal-signal-incomplete": "no FileChooser portal client code found in its programs;"
-    " the search was cut short",
+    "no-portal-signal-incomplete": "no FileChooser portal client code found in its programs."
+    " The search was cut short",
     "granted-again": "apps.<name>.permissions grants it again",
     "revoked": "apps.<name>.permissions revokes it",
 }
@@ -1060,7 +1071,7 @@ def narrowing_notes(n):
     out = []
     for x in (n or {}).get("narrowed") or []:
         out.append(
-            "NOTE: narrowed: {} -> {}, FileChooser portal (strictness = narrowed;"
+            "NOTE: narrowed: {} -> {}, FileChooser portal (strictness = narrowed,"
             " evidence: {})".format(
                 x["grant"],
                 " ".join(x["replacement"]) or "nothing new (already granted)",
@@ -1090,7 +1101,7 @@ def binary_broad_note(g, host_grants):
     src = g.get("sourceProvenance")
     kinds = list(dict.fromkeys(x for x in source_types(src) or [] if x in BINARY_SOURCE_TYPES))
     return (
-        "NOTE: binary app ({}) with broad grants: {}; code nixpkgs did not build from"
+        "NOTE: binary app ({}) with broad grants: {}. Code nixpkgs did not build from"
         " source runs with this access (meta.sourceProvenance, set by the package's"
         " maintainers and not verified)".format(" ".join(kinds) or "binary", " ".join(grants))
     )
@@ -1124,8 +1135,8 @@ def runtime_dir_check(grants):
     added = _by_option(grants)
     return (
         f"NOTE: runtime-directory grant added by {added}: the app can connect to the"
-        " host sockets there even read-only; a host service that starts programs"
-        " on request (a compositor's IPC socket) is a way out of the sandbox; see"
+        " host sockets there even read-only. A host service that starts programs"
+        " on request (a compositor's IPC socket) is a way out of the sandbox. See"
         " docs/configuration.md, Sharing data with unsandboxed programs"
     )
 
@@ -1157,13 +1168,13 @@ def identity_check(g):
     devices = (
         f" --device=all became --device={IDENTITY_DEVICE_REPLACEMENT} (the GPU only): game"
         " controllers and other input devices may stop working until the app ID is"
-        " confirmed;"
+        " confirmed."
         if "--device=all" in withheld
         else ""
     )
     return (
-        "CHECK: app ID {a} not confirmed ({m} match; signals: {s}; {n} needed): broad"
-        " grants withheld: {w};{d} if this package is {a}, confirm it with {c}"
+        "CHECK: app ID {a} not confirmed ({m} match, signals: {s}, but {n} needed): broad"
+        " grants withheld: {w}.{d} If this package is {a}, confirm it with {c}"
         " (docs/security-tradeoffs.md 4.11)".format(
             a=app_id,
             m=g.get("method") or "?",
@@ -1187,7 +1198,7 @@ def dependency_service_checks(g):
         by_pkg.setdefault(s["package"], []).append(s["name"])
     key = apps_key(g.get("pname"), g["appId"])
     return [
-        "CHECK: links {}, whose session D-Bus services its profile hides: {}; Flathub"
+        "CHECK: links {}, whose session D-Bus services its profile hides: {}. Flathub"
         " builds often bundle such a service under the app ID. If the app needs the"
         " host's service: apps.{}.permissions = [ {} ] (docs/troubleshooting.md)".format(
             pkg, " ".join(names), key, " ".join(f'"--talk-name={n}"' for n in names)
@@ -1274,21 +1285,21 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "").rstrip()]
     if r.get("selfOptOut"):
         out.append(
-            "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip);"
-            " list it in exclude to acknowledge)"
+            "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip)."
+            " List it in exclude to acknowledge)"
         )
     foreign = r.get("foreignWrappers") or []
     if r["package"] in foreign:
         out.append(
             "    (CHECK: passed through as a flatnix wrapper that this configuration did"
-            " not make; its own files decide its sandbox; extraPackagesToWrap wraps it,"
+            " not make. Its own files decide its sandbox. extraPackagesToWrap wraps it,"
             " exclude acknowledges it)"
         )
     members = [x for x in foreign if x != r["package"]]
     if members:
         out.append(
             "    (CHECK: leaves alone flatnix wrappers that this configuration did not"
-            " make: {}; their own files decide their sandbox;"
+            " make: {}. Their own files decide their sandbox."
             " extraPackagesToWrap wraps them)".format(",".join(members))
         )
     if r["reason"] == "home-manager-path":
@@ -1299,7 +1310,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         )
     if r.get("unsandboxedGui") and r["reason"] != "desktop-component":
         out.append(
-            "    (CHECK: system component; desktop entries {} stay UNSANDBOXED;"
+            "    (CHECK: system component. Its desktop entries {} stay UNSANDBOXED."
             " extraPackagesToWrap forces wrapping)".format(names(r["unsandboxedGui"], ","))
         )
     # security-tradeoffs.md 5.8
@@ -1307,6 +1318,11 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         out.append(
             "    (CHECK: system units {} run outside the sandbox if this package is in"
             " systemd.packages)".format(names(r["systemUnits"]))
+        )
+    if r.get("udevRules"):
+        out.append(
+            "    (CHECK: udev rules {} start programs outside the sandbox if this package is"
+            " in services.udev.packages)".format(names(r["udevRules"]))
         )
     left = [x["file"] for x in r.get("leftOut") or []]
     hosts = [f for f in left if "/native-messaging-hosts/" in f]
@@ -1321,6 +1337,16 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             f"    (NOTE: left out of the wrapper: native messaging hosts {names(hosts)}. A"
             " browser would start their programs outside the sandbox)"
         )
+    helpers = {}  # packages without an app of their own
+    for b in r.get("unwrappedBins") or []:
+        kind, _colon, owner = b["reason"].partition(":")
+        if kind == "foreign-owner":
+            helpers.setdefault(store_name(owner), []).append(b["bin"])
+    for name, bins in sorted(helpers.items()):
+        out.append(
+            f"    (NOTE: programs of {name}, which has no app, run outside the sandbox:"
+            f" {names(bins)})"
+        )
     for m in r.get("unwrappedMembers") or []:
         why, name, files = m["reason"], store_name(m["package"]), m["files"]
         if why == "already-wrapped":
@@ -1334,8 +1360,10 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             continue
         if not files and why in ("desktop-component", "chromium-own-sandbox"):
             continue  # these have a line of their own
-        own_choice = why in ("excluded", "disabled", "unmatched")
-        line = f"{'NOTE' if own_choice else 'CHECK'}: {name} stays UNSANDBOXED ({why})"
+        note = why in ("excluded", "builtin-exclude", "disabled", "unmatched")
+        line = f"{'NOTE' if note else 'CHECK'}: {name} stays UNSANDBOXED ({why})"
+        if why == "builtin-exclude":
+            line += ". It is on flatnix's own exclude list"
         if files:
             line += ". systemd or a browser can start these files of it: " + names(files)
         if why.startswith("system-component:"):
@@ -1344,7 +1372,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
     for c in r.get("desktopComponents") or []:
         if r["reason"] == "desktop-component" and c["owner"] == r["package"]:
             out.append(
-                "    (UNSANDBOXED desktop component{}: {}; desktopComponents ="
+                "    (UNSANDBOXED desktop component{}: {}, desktopComponents ="
                 ' "sandboxed" or extraPackagesToWrap sandboxes it)'.format(
                     " with desktop entries " + names(r["unsandboxedGui"], ",")
                     if r.get("unsandboxedGui")
@@ -1357,7 +1385,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
                 starts.append(row_key(r))
             forced = r.get("desktopComponentsMode") == "unsandboxed"
             out.append(
-                "    (CHECK: desktop component {} is SANDBOXED ({}): {}; it may not work{})".format(
+                "    (CHECK: desktop component {} is SANDBOXED ({}): {}. It may not work{})".format(
                     c["owner"],
                     "extraPackagesToWrap"
                     if forced
@@ -1367,7 +1395,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
                     "; ".join(c["evidence"]),
                     ""
                     if forced
-                    else "; if it is your panel or launcher and you trust it,"
+                    else ". If it is your panel or launcher and you trust it,"
                     ' exclude = [ "{}" ] runs it unsandboxed'.format(
                         c.get("pname") or exempt_name(c["owner"])
                     ),
@@ -1386,7 +1414,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         out.append(
             "    (CHECK: Chromium-family app NOT sandboxed by flatnix"
             " (chromium-own-sandbox): it keeps only its own sandbox and has full"
-            f" access to your files and session; {zypak_hint(spawn)}, wrapped)"
+            f" access to your files and session. {zypak_hint(spawn)}, wrapped)"
         )
     if r.get("chromiumSandbox") and not any(
         g.get("innerSandbox") or g.get("passthrough") for g in r["groups"]
@@ -1394,8 +1422,8 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         if starts is not None:
             starts.append(row_key(r))
         out.append(
-            "    (CHECK: Chromium/Electron app ({}); its own sandbox cannot start in"
-            " flatnix without zypak, it may need --no-sandbox)".format(
+            "    (CHECK: Chromium/Electron app ({}). Its own sandbox cannot start in"
+            " flatnix without zypak. It may need --no-sandbox)".format(
                 ",".join(r["chromiumSandbox"])
             )
         )
@@ -1431,7 +1459,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             key = nix_attr_name(pname) if pname else "<name>"
             flags.append(
                 StartCheck(
-                    "CHECK: starts another tool's bubblewrap sandbox ({}); sandboxed by flatnix,"
+                    "CHECK: starts another tool's bubblewrap sandbox ({}). Sandboxed by flatnix,"
                     " where that bubblewrap cannot start: install the plain package, or"
                     " apps.{k}.enable = false leaves only the other tool's sandbox (NOT"
                     " sandboxed by flatnix)".format("; ".join(g["otherBubblewrap"]), k=key)
@@ -1446,7 +1474,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             # through the OpenURI portal, which the strict profile allows
             flags.append(
                 "NOTE: unknown app on the strict profile, but it only hands links and files"
-                " to your other apps through the OpenURI portal ({}); if it fails, grant"
+                " to your other apps through the OpenURI portal ({}). If it fails, grant"
                 " permissions with apps.<name>.permissions".format("; ".join(g["urlOpener"]))
             )
         elif unknown_app(g):
@@ -1456,7 +1484,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
                 "CHECK: unknown app sandboxed with the strict profile (no network, no bus"
                 f" names, no host files): grant permissions with apps.{key}.permissions or"
                 " exclude it{}".format(
-                    "; if your configuration wrote this launcher, list its package in"
+                    ". If your configuration wrote this launcher, list its package in"
                     " security.flatnix.userLaunchers"
                     if g.get("launcherDefault")
                     else ""
@@ -1465,7 +1493,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         if g.get("source") == "strict" and g.get("heuristicCandidates"):
             # never adopted automatically (see appid.resolve step 5)
             flags.append(
-                "NOTE: possible Flathub match {}; add an alias or appId override".format(
+                "NOTE: possible Flathub match {}. Add an alias or appId override".format(
                     ",".join(g["heuristicCandidates"][:5])
                 )
             )
@@ -1482,8 +1510,8 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             for ref in g.get("refusedOwnIds") or []:
                 flags.append(
                     StartCheck(
-                        "CHECK: own ID {c} refused ({why}); the app runs as {a}, and an app that"
-                        " registers {c} on D-Bus (GApplication, KDBusService) cannot start; set"
+                        "CHECK: own ID {c} refused ({why}). The app runs as {a}, and an app that"
+                        " registers {c} on D-Bus (GApplication, KDBusService) cannot start. Set"
                         " apps.<name>.appId to an ID the app uses that is not refused, or"
                         " exclude it".format(c=ref["id"], why=ref["reason"], a=g["appId"])
                     )
@@ -1492,8 +1520,8 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
                 flags.append(
                     StartCheck(
                         "CHECK: the package declares the app ID {c} but runs as {a}: an app that"
-                        " registers {c} on D-Bus (GApplication, KDBusService) cannot start;"
-                        " grant --own-name={c} with apps.<name>.permissions if it does".format(
+                        " registers {c} on D-Bus (GApplication, KDBusService) cannot start."
+                        " Grant --own-name={c} with apps.<name>.permissions if it does".format(
                             c=c, a=g["appId"]
                         )
                     )
@@ -1503,18 +1531,18 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
                     "NOTE: its Chromium asks for the tray name"
                     " org.freedesktop.StatusNotifierItem-<pid>-<n>, which the profile does not"
                     " grant, so its tray icon falls back to XEmbed, which Wayland desktops do"
-                    " not show (the same under Flatpak); grant --own-name={} with"
+                    " not show (the same under Flatpak). Grant --own-name={} with"
                     " apps.<name>.permissions for it".format(g["trayNameNotGranted"])
                 )
         flags += dependency_service_checks(g)
         if g.get("escapeGrantsDropped"):
             flags.append(
-                "CHECK: host-escape grants not applied: {}; grant them with"
+                "CHECK: host-escape grants not applied: {}. Grant them with"
                 " apps.<name>.permissions if intended".format(" ".join(g["escapeGrantsDropped"]))
             )
         if g.get("escapeTrayNamesKept"):
             flags.append(
-                "NOTE: tray names kept from the dropped wildcards: {}; a tray item"
+                "NOTE: tray names kept from the dropped wildcards: {}. A tray item"
                 " under another name is refused: find it with FLATNIX_LOG_DBUS=session"
                 " and grant that exact name with apps.<name>.permissions"
                 ' ("--own-name=<name>")'.format(" ".join(g["escapeTrayNamesKept"]))
@@ -1545,8 +1573,8 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         if g.get("innerSandboxDisabled"):
             # architecture.md 8, item 3 / spawn.md 6.4: chromiumSandbox = "disabled"
             flags.append(
-                "CHECK: Chromium's own sandbox is DISABLED ({}); renderers are"
-                " isolated only by the flatnix sandbox; {}".format(
+                "CHECK: Chromium's own sandbox is DISABLED ({}). Renderers are"
+                " isolated only by the flatnix sandbox. {}".format(
                     " ".join(g["innerSandboxDisabled"]), zypak_hint(spawn)
                 )
             )
@@ -1563,7 +1591,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         elif g.get("gecko"):
             flags.append(
                 "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay"
-                " active inside flatnix; its chroot and user/network/IPC"
+                " active inside flatnix. Its chroot and user/network/IPC"
                 " namespaces are unavailable (as on Flathub) unless"
                 " apps.<name>.allowUserNamespaces is set (docs/apps.md: Firefox-based browsers)"
             )
@@ -1571,9 +1599,9 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             ident = g.get("userNamespacesIdentity") or []
             flags.append(
                 "CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack"
-                " surface; set only for apps that build their own sandbox, e.g. Gecko-based"
+                " surface. Set only for apps that build their own sandbox, e.g. Gecko-based"
                 " browsers{}".format(
-                    "; with chroot it can also hide or forge its /.flatpak-info towards"
+                    ". With chroot it can also hide or forge its /.flatpak-info towards"
                     " services that identify a directly connected client by it (PipeWire"
                     " and its PulseAudio server, Wayland compositors without the security"
                     " context), reached through: {} (docs/apps.md: Firefox-based browsers)".format(
@@ -1591,7 +1619,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             # the nix-userns:pipewire layer (docs/apps.md: Firefox-based browsers)
             flags.append(
                 "NOTE: direct PipeWire socket withheld because of allowUserNamespaces"
-                " ({}); re-grant in apps.<name>.permissions".format(
+                " ({}). Grant it again in apps.<name>.permissions".format(
                     " ".join(g["userNamespacesWithheld"])
                 )
             )
@@ -1608,14 +1636,14 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             # docs/security-tradeoffs.md 1.5
             flags.append(
                 "NOTE: io_uring denied (hardening.ioUring = deny): io_uring_setup"
-                ' returns ENOSYS; if the app fails because of it, set apps.<name>.ioUring = "allow"'
+                ' returns ENOSYS. If the app fails because of it, set apps.<name>.ioUring = "allow"'
             )
         flags += ephemeral_and_limits_notes(g)
         fhs = g.get("fhs") or {}
         if fhs.get("check"):
             # architecture.md 5.10: package bwrap options are never applied
             flags.append(
-                "CHECK: FHS mode; the package's own bubblewrap options are not applied: {}".format(
+                "CHECK: FHS mode. The package's own bubblewrap options are not applied: {}".format(
                     "; ".join(fhs.get("dropped", []))
                 )
             )
@@ -1625,8 +1653,8 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         flags += compat_checks(g)
         if g.get("removedServices"):
             flags.append(
-                "NOTE: D-Bus services removed: {}; their names are not under the app ID, so"
-                " Flatpak would not export them either; exclude the package if it is a"
+                "NOTE: D-Bus services removed: {}. Their names are not under the app ID, so"
+                " Flatpak would not export them either. Exclude the package if it is a"
                 " desktop service".format(",".join(g["removedServices"]))
             )
         if (
@@ -1757,8 +1785,12 @@ def cmd_report(argv):
     # One app ID used by sandboxed groups of different packages: they share
     # ~/.var/app/<id>, $XDG_RUNTIME_DIR/app/<id> and the portals' permissions.
     # Two unmatched packages with the same pname get the same synthesized ID;
-    # a package can also claim another's own ID. Two builds of one Flathub app
-    # (both corroborated) are expected.
+    # a package can also claim another's own ID. Within one package list
+    # the modules refuse any shared ID, Flathub ones included (one package
+    # per app ID, modules/app-index.py, docs/architecture.md 6.15); the
+    # report spans the lists (the system's and the users'), where one
+    # Flathub app in two of them is allowed, as a Flatpak installed
+    # system-wide and per user. So Flathub matches are left out here.
     by_id = {}
     for r in rows:
         if not wraps(r):
@@ -1830,17 +1862,17 @@ REPORT_WIDTH = 100
 
 REPORT_LEGEND = (
     "Legend:",
-    "    wrapped      sandboxed by flatnix; the indented lines are its apps (app ID, how it was",
+    "    wrapped      sandboxed by flatnix. The indented lines are its apps (app ID, how it was",
     "                 matched, where its permissions come from)",
-    "    passthrough  installed as it is, without a sandbox; the reason says why",
+    "    passthrough  installed as it is, without a sandbox. The reason says why",
     "    not-wrapped  left out before classification (excluded, built-in exclude, flatnixSkip,",
     "                 already wrapped, ...)",
-    "    error        the classification failed with the reason shown; the wrapper build fails",
+    "    error        the classification failed with the reason shown. The wrapper build fails",
     "    method=synthesized  no Flathub entry, alias or override matched: the app ID is made up",
     "                        from the package name (own-id: the package's own ID, not on Flathub)",
     "    source=strict       the strict profile: no network, no bus names, no host files",
     "    provenance=binary   meta.sourceProvenance: the package repackages binaries (source:",
-    "                        built from source; unknown: not set); not verified",
+    "                        built from source, unknown: not set). Not verified",
     "    CHECK        may stop the app working, or weaker than under Flatpak: worth a decision",
     "                 (grant, exclude or override)",
     "    NOTE         worth knowing: the same as under Flatpak, or only possible",
@@ -1849,20 +1881,24 @@ REPORT_LEGEND = (
 
 def wrap_line(line, width=REPORT_WIDTH):
     """A report line as one or more lines of at most `width` columns (a
-    word longer than that stays whole): continuation lines are indented
+    word or a quoted name longer than that stays whole): continuation lines are indented
     two columns more than the line."""
     if len(line) <= width:
         return [line]
     body = line.lstrip(" ")
     indent = " " * (len(line) - len(body))
-    return textwrap.wrap(
+    # a quoted file name stays in one piece: the rest of it would look like a
+    # line of the report
+    body = re.sub(r'"(?:[^"\\]|\\.)*"', lambda m: m[0].replace(" ", "\0"), body)
+    lines = textwrap.wrap(
         body,
         width=width,
         initial_indent=indent,
         subsequent_indent=indent + "  ",
         break_long_words=False,
         break_on_hyphens=False,
-    ) or [line]
+    )
+    return [x.replace("\0", " ") for x in lines] or [line]
 
 
 def _section(title, note=None):
@@ -1996,18 +2032,18 @@ def report_text(
     if shared:
         out += _section(
             "CHECK: one app ID for several packages",
-            "they share ~/.var/app/<id> and portal permissions; give one its own appId",
+            "they share ~/.var/app/<id> and portal permissions. Give one its own appId",
         )
         keys = {r["package"]: row_key(r) for r in rows}
         for i, pk in shared.items():
             out.append(
-                "    {!s:<40} {}; e.g. apps.{}.appId".format(
+                "    {!s:<40} {}, e.g. apps.{}.appId".format(
                     i, " ".join(pk), keys.get(pk[0], nix_attr_name(pk[0]))
                 )
             )
     if broad:
         out += _section(
-            "Broad filesystem grants kept from Flathub", "filesystems=home/host*; informational"
+            "Broad filesystem grants kept from Flathub", "filesystems=home/host*, informational"
         )
         for b in broad:
             out.append(
@@ -2018,13 +2054,13 @@ def report_text(
     for title, note, grants in (
         (
             "Writable home grants added by this configuration",
-            "NOTE: shared with unsandboxed programs that use the same paths, as under Flatpak;"
+            "NOTE: shared with unsandboxed programs that use the same paths, as under Flatpak, see"
             " docs/configuration.md, Sharing data with unsandboxed programs",
             user_home,
         ),
         (
             "Runtime-directory grants added by this configuration",
-            "NOTE: host sockets the app can connect to, as under Flatpak;"
+            "NOTE: host sockets the app can connect to, as under Flatpak, see"
             " docs/configuration.md, Sharing data with unsandboxed programs",
             runtime_dir,
         ),
@@ -2044,20 +2080,20 @@ def report_text(
         out += _section(
             "CHECK: Sandboxed: desktop components",
             "package-declared signals of a bar, launcher, notification daemon or other"
-            ' part of the session; sandboxed (desktopComponents = "sandboxed", the'
+            ' part of the session. Sandboxed (desktopComponents = "sandboxed", the'
             " default), they may not work. Exempt one you trust with `exclude`: it then"
             " runs unsandboxed",
         )
         for c in sandboxed_components:
             out.append(
-                '    {!s:<40} {}; exempt: exclude = [ "{}" ]'.format(
+                '    {!s:<40} {}, exempt: exclude = [ "{}" ]'.format(
                     c["owner"], "; ".join(c["evidence"]), c["pname"]
                 )
             )
     if components:
         out += _section(
             "CHECK: Unsandboxed: desktop components",
-            "package-declared signals; unsandboxed because desktopComponents ="
+            "package-declared signals. Unsandboxed because desktopComponents ="
             ' "unsandboxed" is set (the default "sandboxed" sandboxes them)',
         )
         for c in components:
@@ -2130,13 +2166,13 @@ COMMANDS = {
 
 # One line per subcommand (docs/interfaces.md 3).
 USAGE = {
-    "wrap": "flatnix-mkprofile wrap               builder of a wrapper derivation"
-    " ($NIX_ATTRS_JSON_FILE)",
+    "wrap": "flatnix-mkprofile wrap [--manifest FILE]   builder of a wrapper derivation"
+    " ($NIX_ATTRS_JSON_FILE). FILE gets a copy of the manifest",
     "wrap-cli": "flatnix-mkprofile wrap-cli           builder of a cli sandbox wrapper"
     " ($NIX_ATTRS_JSON_FILE)",
     "classify": "flatnix-mkprofile classify --attrs ATTRS.json   classification JSON on stdout",
     "parse-finish-args": "flatnix-mkprofile parse-finish-args [--] ARG...   one context layer"
-    " as JSON; exit 2 on invalid args",
+    " as JSON. Exit 2 on invalid args",
     "check-profile": "flatnix-mkprofile check-profile [--schema S] PROFILE.json...   exit 1"
     " if a profile is invalid",
     "report": "flatnix-mkprofile report             builder of the report derivation"

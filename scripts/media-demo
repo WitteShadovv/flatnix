@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The README's demo in docs/media (`just demo`; docs/media/README.md):
+# demo.gif, demo.png and demo.txt from the vm-demo NixOS VM test
+# (tests/vm/demo.nix), run under a fresh derivation name so that each call
+# records anew. Everything runs in the VM: nothing starts on the host's
+# graphical session, and the host's home directory is not read. Needs KVM.
+# FLATNIX_VM_LOCK=<file> runs the VM under flock (the build before it does
+# not hold the lock); MAX_JOBS (default 2) is nix's --max-jobs.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+system=$(nix eval --impure --raw --expr builtins.currentSystem)
+flake=path:$(nix flake archive --json "git+file://$PWD" | jq -r .path)
+stamp=$(date +%Y%m%d%H%M%S)
+expr="(builtins.getFlake \"$flake\").checks.$system.vm-demo.extend {
+  modules = [ ({ lib, ... }: { name = lib.mkForce \"flatnix-demo-$stamp\"; }) ]; }"
+jobs=${MAX_JOBS:-2}
+
+nix build --no-link --impure --max-jobs "$jobs" --expr "($expr).driver"
+run=()
+[ -z "${FLATNIX_VM_LOCK:-}" ] || run=(flock "$FLATNIX_VM_LOCK")
+out=$("${run[@]}" nix build -L --no-link --print-out-paths --impure --max-jobs "$jobs" --expr "$expr")
+for f in demo.gif demo.png; do
+    install -m 0644 "$out/$f" "docs/media/$f"
+done
+# the transcript without the terminal's colour and screen-clearing codes
+# and the blank lines at its end
+printf '%s\n' "$(sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/[[:blank:]]+$//' "$out/demo.txt")" > docs/media/demo.txt
+ls -l docs/media/demo.* >&2

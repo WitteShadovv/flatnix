@@ -67,7 +67,7 @@
 #     FLATNIX_INSTANCE_ID changes nothing; an allowUserNamespaces app's
 #     EXPOSE_PIDS/SHARE_PIDS requests are refused;
 #   * links on granted paths (docs/security-tradeoffs/06-host-exposure.md
-#     6.10) are checked for a relaunch that a running app asks for too;
+#     6.11) are checked for a relaunch that a running app asks for too;
 #   * process groups: kill(0) and kill(-1) in a sub-sandbox leave the
 #     caller, flatnix-spawn and the portal alive;
 #   * lifetime: SpawnStarted's relative pid, SpawnSignal (SIGTERM reaches

@@ -145,7 +145,7 @@ fn ip6(a: &[u8; 16]) -> String {
 /// resolve as they do on the host.
 pub fn resolv_conf(host: &str) -> String {
     let mut s = format!(
-        "# flatnix: private network namespace; pasta forwards these to the host's resolver\n\
+        "# flatnix: private network namespace. pasta forwards these to the host's resolver\n\
          nameserver {}\nnameserver {}\n",
         ip4(&DNS4),
         ip6(&DNS6)
@@ -1225,7 +1225,7 @@ fn add_filter(userns: &OwnedFd, netns: &OwnedFd, batches: &[Batch]) -> Result<()
     }
     .map_err(|e| {
         format!(
-            "adding the packet filter failed: {}; both modes need nf_tables in the kernel",
+            "adding the packet filter failed: {}. Both modes need nf_tables in the kernel",
             e
         )
     })

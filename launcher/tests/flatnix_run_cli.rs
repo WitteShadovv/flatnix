@@ -228,7 +228,7 @@ fn refuses_a_program_the_wrapper_does_not_sandbox() {
         let o = e.run(&cfg, &["nixpkgs#x"]);
         assert_eq!(o.status.code(), Some(1), "{}: {}", name, stderr(&o));
         assert!(
-            stderr(&o).contains("not running it unsandboxed"),
+            stderr(&o).contains("Not running it unsandboxed"),
             "{}: {}",
             name,
             stderr(&o)

@@ -17,9 +17,11 @@ pub mod bwrap;
 pub mod cli;
 pub mod env;
 pub mod ephemeral;
+pub mod etcfiles;
 pub mod exports;
 pub mod fallback_x11;
 pub mod fhs;
+pub mod fonts;
 pub mod host;
 pub mod info;
 pub mod instance;
@@ -27,6 +29,7 @@ pub mod landlock;
 pub mod linktrust;
 pub mod messages;
 pub mod monitor;
+pub mod mountpoints;
 pub mod netns;
 pub mod nixdaemon;
 pub mod notice;
@@ -132,7 +135,9 @@ struct Host {
     data_home: String,
 }
 
-fn getpw(uid: u32) -> (String, String, String) {
+/// The user name, real name and home directory of `uid` in the user
+/// database; the home is empty without an entry.
+pub(crate) fn getpw(uid: u32) -> (String, String, String) {
     let mut buf = vec![0u8; 16384];
     // SAFETY: zeroed passwd is a valid out-parameter.
     let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
@@ -325,7 +330,7 @@ fn add_dconf_args(bw: &mut Bwrap, ctx: &Context, app_id: &str, h: &Host, app_dir
         Ok(d) => d,
         Err(e) => {
             crate::warn(&format!(
-                "dconf: {}; the app gets no dconf defaults, locks or settings",
+                "dconf: {}. The app gets no dconf defaults, locks or settings",
                 e
             ));
             return;
@@ -476,7 +481,7 @@ pub(crate) fn open_seccomp_filter(path: &str) -> Result<OwnedFd> {
     let size = st.st_size;
     if !util::is_type(&st, libc::S_IFREG) || size <= 0 || size % 8 != 0 {
         return Err(Error::setup(format!(
-            "seccomp filter {}: not a BPF program (a regular file of a non-zero multiple of 8 bytes; {} bytes)",
+            "seccomp filter {}: not a BPF program (a regular file of a non-zero multiple of 8 bytes, {} bytes)",
             path, size
         )));
     }
@@ -1649,10 +1654,53 @@ fn open_mounts(dir: Option<&OwnedFd>, mounts: &[cli::Mount], what: &str) -> Resu
         .map(|m| match (m, dir) {
             (cli::Mount::At { rel, path, ro }, Some(d)) => open_beneath(d.as_raw_fd(), rel, !ro)
                 .map(FdSource::Owned)
-                .map_err(|e| Error::usage(format!("{}: read-only path {}: {}; refusing to start", what, path, e))),
+                .map_err(|e| Error::usage(format!("{}: read-only path {}: {}. Refusing to start", what, path, e))),
             _ => Ok(FdSource::Dry),
         })
         .collect()
+}
+
+/// [+] A cli `binds` entry below `/etc` (etcfiles.rs): its mounts, and the
+/// store paths to bind for it. `src` is the source `shown` of the profile,
+/// with `~/` expanded.
+fn add_etc_bind(
+    bw: &mut Bwrap,
+    shown: &str,
+    src: &str,
+    dest: &str,
+    trust: &storelinks::Trust,
+    store: &storelinks::Store,
+) -> Result<BTreeSet<String>> {
+    let found =
+        etcfiles::collect(src, dest, trust).map_err(|e| Error::usage(format!("binds: source {}: {}", shown, e)))?;
+    for op in &found.ops {
+        // no -try: a file that went away since is a rule that is missing
+        match op {
+            storelinks::Op::Bind(real, d) => bw.add(&["--ro-bind", real, d]),
+            op => bw.add(&op.args()),
+        }
+    }
+    for (p, why) in &found.left {
+        // the user reads it on the host, so the tool may expect it
+        if *why == etcfiles::Left::Private && util::may_read(p) {
+            crate::warn(&format!(
+                "binds: {} is left out of {} in the sandbox: not every user can read it",
+                p, dest
+            ));
+        } else {
+            crate::debug(&format!("binds: {} is left out of {} ({:?})", p, dest, why));
+        }
+    }
+    let (paths, refused) = storelinks::closures(&found.roots, trust, store);
+    if !refused.is_empty() {
+        crate::warn(&format!(
+            "binds: {} is bound without the store paths it names, because they hold a host profile or \
+             the system: {}",
+            shown,
+            refused.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(paths)
 }
 
 /// [+] Mounts `mounts` from their opened sources `fds`, one for each.
@@ -1864,6 +1912,11 @@ fn prepare_full(
     let relaunching = rl.is_some();
     let profile = Profile::load(&opts.profile).map_err(Error::usage)?;
     crate::set_app_id(&profile.app_id);
+    // [+] a launch from a menu, a portal or autostart: its downgrade
+    // warnings go to the journal too, where `journalctl` finds them
+    if !dry && crate::stderr_unread() {
+        crate::set_journal_warnings(true);
+    }
     if let Some(r) = &rl {
         sub::check_pid_mode(&profile, r.pid_mode)?;
     }
@@ -1882,7 +1935,7 @@ fn prepare_full(
     let cli_cfg = profile.cli.clone();
     if cli_cfg.is_some() && opts.ephemeral {
         return Err(Error::usage(
-            "--ephemeral is for apps; a cli sandbox keeps its own private home",
+            "--ephemeral is for apps. A cli sandbox keeps its own private home",
         ));
     }
     if cli_cfg.is_none() && opts.project.is_some() {
@@ -1905,7 +1958,7 @@ fn prepare_full(
     if profile.match_.source != "flathub" && profile.match_.method != "override" {
         if let Some(dir) = installed_flatpak(&app_id, &installs) {
             return Err(Error::setup(format!(
-                "app ID {} belongs to the Flatpak installed in {}; refusing to share its data \
+                "app ID {} belongs to the Flatpak installed in {}. Refusing to share its data \
                  (~/.var/app/{}) and permissions with package {} (match {}/{}). Set \
                  security.flatnix.apps.<name>.appId to use another ID",
                 app_id, dir, app_id, profile.match_.package.name, profile.match_.source, profile.match_.method
@@ -1979,6 +2032,34 @@ fn prepare_full(
             }
             _ => resolve_command(&profile, &opts.command, &closure)?,
         },
+    };
+    // [+] the advice after a failed start (advice.rs) is about the app's
+    // main program: a command line naming another program
+    // (`flatpak run --command=…`, a relaunch) keeps its own status
+    let chosen_command = {
+        let given: Option<String> = match &rl {
+            Some(r) => Some(String::from_utf8_lossy(&r.command).into_owned()),
+            None if opts.default_command_args.is_some() && opts.command.is_empty() => None,
+            None => opts.command.first().map(|c| c.to_string_lossy().into_owned()),
+        };
+        given.is_some_and(|g| {
+            let resolve = |c: &str| -> Option<String> {
+                let f = if c.starts_with('/') {
+                    util::canonicalize_filename(c)
+                } else if c.contains('/') {
+                    return None;
+                } else {
+                    profile
+                        .command
+                        .path
+                        .iter()
+                        .map(|d| format!("{}/{}", d, c))
+                        .find(|f| util::is_regular(f))?
+                };
+                Some(util::realpath(&f).unwrap_or(f))
+            };
+            !advice::names_main_program(&g, profile.command.default.first().map(String::as_str), resolve)
+        })
     };
     if rl.as_ref().map(|r| r.no_network).unwrap_or(false) {
         ctx.shares.set_not_allowed("network");
@@ -2122,16 +2203,7 @@ fn prepare_full(
         }
         bw.env = env::filter_host_env(&env::host_env(), &passthrough, probe.is_some());
     }
-    if let Some(la) = bw.env.get("LOCALE_ARCHIVE").cloned() {
-        match env::sandbox_locale_archive(&la, util::realpath) {
-            Some(r) => {
-                bw.env.insert("LOCALE_ARCHIVE".into(), r);
-            }
-            None => {
-                bw.env.remove("LOCALE_ARCHIVE");
-            }
-        }
-    }
+    env::sandbox_locale_archives(&mut bw.env, util::realpath);
     // 2. Flatpak defaults (adapted)
     let inherited_path = match (&cli_cfg, std::env::var("PATH")) {
         (Some(c), Ok(p)) if c.inherit_path => cli::inherited_path(&p),
@@ -2241,7 +2313,7 @@ fn prepare_full(
             }
             for id in &o.skipped_foreign {
                 crate::debug(&format!(
-                    "eol-rebase: {} is installed as a Flatpak; its ~/.var/app/{} is neither moved nor shared",
+                    "eol-rebase: {} is installed as a Flatpak. Its ~/.var/app/{} is neither moved nor shared",
                     id, id
                 ));
             }
@@ -2403,7 +2475,12 @@ fn prepare_full(
             binds.extend(hc.closure_of(&root));
         }
     }
-    if let Ok(la) = std::env::var("LOCALE_ARCHIVE") {
+    let host_fonts = if gui {
+        host_fonts(&h, &hc, &mut binds)
+    } else {
+        fonts::HostFonts::default()
+    };
+    for la in env::LOCALE_ARCHIVE_VARS.iter().filter_map(|k| std::env::var(k).ok()) {
         if let Some(root) = util::realpath(&la).and_then(|r| util::store_root(&r)) {
             binds.insert(root);
         }
@@ -2449,6 +2526,7 @@ fn prepare_full(
         for p in &binds {
             add_store_bind(&mut bw, p, &binds);
         }
+        add_font_links(&mut bw, &host_fonts.links, &binds);
     }
     crate::debug(&format!("store binds: {} paths", binds.len()));
     let fhs_mode = profile.fhs.rootfs.is_some();
@@ -2465,7 +2543,7 @@ fn prepare_full(
     if !usr_ld_dirs.is_empty() && !dry {
         if let Err(why) = relaunch::bwrap_mounts_in_root(&bwrap_path, !bwrap_unprivileged) {
             crate::warn(&format!(
-                "the relaunch shares its loader-cache directory with its caller ({}); \
+                "the relaunch shares its loader-cache directory with its caller ({}). \
                  bubblewrap 0.12 or later is needed to make it private",
                 why
             ));
@@ -3265,6 +3343,7 @@ fn prepare_full(
     );
 
     // sockets
+    let mut wayland_context_failure: Option<String> = None;
     let mut wayland_socket = wayland::add_wayland_args(
         &mut bw,
         &h.real_rt,
@@ -3274,6 +3353,7 @@ fn prepare_full(
         sockets & SOCKET_INHERIT_WAYLAND_SOCKET != 0,
         &opts_p.wayland_security_context,
         userns,
+        &mut wayland_context_failure,
     )
     .map_err(Error::setup)?;
     let hd = sockets::HostDirs {
@@ -3383,8 +3463,8 @@ fn prepare_full(
     let session_logged = px.args.iter().any(|a| a == "--log");
     if auditing && !session_logged {
         crate::warn(
-            "FLATNIX_AUDIT: the app has no filtered session bus (none, or the whole bus is granted); \
-             nothing to audit",
+            "FLATNIX_AUDIT: the app has no filtered session bus (none, or the whole bus is granted). \
+             Nothing to audit",
         );
     }
     let notify_dbus = notify_dbus && session_logged;
@@ -3502,7 +3582,7 @@ fn prepare_full(
 
     // ---- K: fonts, icons, GPU ----
     if gui {
-        add_font_args(&mut bw, &h);
+        add_font_args(&mut bw, &h, &host_fonts);
     }
     if let Some(r) = &sys_icons_real {
         bw.add(&["--ro-bind", r, "/run/host/share/icons"]);
@@ -3548,10 +3628,8 @@ fn prepare_full(
         closure: &closure_of,
         deny: &deny,
     };
-    let mut ro_bind = |bw: &mut Bwrap, opt: &str, src: &str, source: Source, dest: &str| {
-        let plan = storelinks::plan(src, dest, &storelinks::Trust::system(), &store);
-        let new: Vec<String> = plan
-            .store_paths
+    let mut add_paths = |bw: &mut Bwrap, paths: BTreeSet<String>| {
+        let new: Vec<String> = paths
             .into_iter()
             .filter(|p| !whole_store && !all_store.contains(p))
             .collect();
@@ -3559,6 +3637,9 @@ fn prepare_full(
         for p in &new {
             add_store_bind(bw, p, &all_store);
         }
+    };
+    let ro_bind = |bw: &mut Bwrap, opt: &str, src: &str, source: Source, dest: &str| -> BTreeSet<String> {
+        let plan = storelinks::plan(src, dest, &storelinks::Trust::system(), &store);
         match plan.ops {
             Some(ops) => {
                 crate::debug(&format!("bind {}: re-created with its links into the store", src));
@@ -3568,6 +3649,7 @@ fn prepare_full(
             }
             None => source.bind(bw, opt, dest),
         }
+        plan.store_paths
     };
     for b in &profile.permissions.extra_binds {
         let src = expand_bind_path(&b.src, &h, false);
@@ -3614,7 +3696,8 @@ fn prepare_full(
         };
         let real = source.path.clone();
         if b.mode == "ro" {
-            ro_bind(&mut bw, opt, &src, source, &dest);
+            let paths = ro_bind(&mut bw, opt, &src, source, &dest);
+            add_paths(&mut bw, paths);
         } else {
             source.bind(&mut bw, opt, &dest);
         }
@@ -3657,7 +3740,7 @@ fn prepare_full(
                 cli::Mount::At { rel, path, ro } => {
                     let fd = match &root_fd {
                         Some(r) => FdSource::Owned(open_beneath(r.as_raw_fd(), rel, !ro).map_err(|e| {
-                            Error::usage(format!("read-only project path {}: {}; refusing to start", path, e))
+                            Error::usage(format!("read-only project path {}: {}. Refusing to start", path, e))
                         })?),
                         None => FdSource::Dry,
                     };
@@ -3791,8 +3874,17 @@ fn prepare_full(
                         )))
                     }
                 };
+                if etcfiles::is_below(dest) {
+                    // file by file from where the links lead, as the Nix
+                    // configuration below (etcfiles.rs)
+                    let src = expand_bind_path(&b.src, &h, false);
+                    let paths = add_etc_bind(&mut bw, &b.src, &src, dest, &storelinks::Trust::system(), &store)?;
+                    add_paths(&mut bw, paths);
+                    continue;
+                }
                 if ro {
-                    ro_bind(&mut bw, opt, src, source, dest);
+                    let paths = ro_bind(&mut bw, opt, src, source, dest);
+                    add_paths(&mut bw, paths);
                 } else {
                     source.bind(&mut bw, opt, dest);
                 }
@@ -3849,7 +3941,7 @@ fn prepare_full(
                             return Ok(None);
                         }
                         util::mkdir_p(dir, 0o700).map_err(|e| format!("{}: {}", dir, e))?;
-                        let (conf, _) = cli::nix_config_files("/etc/nix");
+                        let conf = etcfiles::nix_config("/etc/nix", "/").files();
                         let argv = nixdaemon::proxy_argv(&bwrap_path, nix, dir, &conf);
                         crate::debug(&format!(
                             "allowNixDaemon: starting the untrusted daemon proxy: {}",
@@ -3874,15 +3966,40 @@ fn prepare_full(
             // the host's Nix configuration, file by file at its resolved
             // target: on NixOS /etc/nix/* are links into /etc/static, which
             // the sandbox does not have (docs/cli-sandbox.md 5.9)
-            let (files, skipped) = cli::nix_config_files("/etc/nix");
+            let conf = etcfiles::nix_config("/etc/nix", "/");
+            let files = conf.files();
             for (real, dest) in &files {
                 bw.add(&["--ro-bind", real, dest]);
             }
-            if !skipped.is_empty() {
+            for w in etcfiles::nix_config_warnings(&conf, "/", &util::may_read) {
+                crate::warn(&format!("allowNixDaemon: {}", w));
+            }
+            if !conf.left.is_empty() {
+                let left: Vec<&str> = conf.left.iter().map(|(p, _)| p.as_str()).collect();
                 crate::debug(&format!(
                     "allowNixDaemon: not bound (not a file every user can read): {}",
-                    skipped.join(" ")
+                    left.join(" ")
                 ));
+            }
+            // the search path of nix-shell and <nixpkgs>, unless the user
+            // set or unset it (env, envPassthrough)
+            if !bw.env.contains_key("NIX_PATH") && !ctx.env.contains_key("NIX_PATH") {
+                let host = match std::env::var("NIX_PATH") {
+                    Ok(v) => Some(v),
+                    Err(std::env::VarError::NotPresent) => None,
+                    // nothing of it is kept
+                    Err(std::env::VarError::NotUnicode(_)) => Some(":".into()),
+                };
+                let (value, dropped) = cli::nix_path(host.as_deref(), cli::nix_conf_sets_path(&files), &util::realpath);
+                if let Some(v) = value {
+                    bw.set_env("NIX_PATH", &v);
+                }
+                if !dropped.is_empty() {
+                    crate::debug(&format!(
+                        "allowNixDaemon: left out of NIX_PATH (not in the store or the flake registry): {}",
+                        cli::nix_path_names(&dropped)
+                    ));
+                }
             }
         }
         if !whole_store {
@@ -4043,6 +4160,7 @@ fn prepare_full(
         app_id: app_id.clone(),
         real_rt: h.real_rt.clone(),
         cli: is_cli,
+        chosen_command,
         fhs: fhs_mode,
         multiarch: features & FEATURE_MULTIARCH != 0,
         x11: bw.env.get("DISPLAY").is_some_and(|v| !v.is_empty()),
@@ -4055,7 +4173,23 @@ fn prepare_full(
             .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
         command: command0.clone(),
         first_start,
+        wayland_context_failure,
     };
+    // [+] the mount points on the host, once this instance is visible to
+    // the app's other launches (mountpoints.rs)
+    let state = state_home(&h);
+    let others_run = || {
+        instance::running_app_instances(&base, &app_id)
+            .iter()
+            .any(|(id, _)| *id != instance_id)
+    };
+    let own = mountpoints::Own {
+        dir: &app_id_dir,
+        state_home: &state,
+        app_id: &app_id,
+        others_run: &others_run,
+    };
+    mountpoints::prepare(&bw.mount_args(), (!ephemeral).then_some(&own), &h.real_rt);
     let fin = bw.finish(&bwrap_path, files)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
@@ -4328,7 +4462,7 @@ fn user_profile_share_dirs(h: &Host, themes: bool, keys: &BTreeSet<String>) -> V
     ] {
         let Some(r) = util::realpath(&p) else { continue };
         if util::store_root(&r).is_none() {
-            crate::debug(&format!("{} does not resolve into the store; ignored", p));
+            crate::debug(&format!("{} does not resolve into the store. Ignored", p));
             continue;
         }
         let used = util::is_dir(&format!("{}/icons", r))
@@ -4487,6 +4621,46 @@ struct HostThemingPlan {
     store_roots: BTreeSet<String>,
 }
 
+/// `$XDG_STATE_HOME`, or its default.
+fn state_home(h: &Host) -> String {
+    std::env::var("XDG_STATE_HOME")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| format!("{}/.local/state", h.home))
+}
+
+/// [+] Host fonts beyond the user's font directories (fonts.rs), for a
+/// graphical sandbox. The `share/fonts` directories of the packages that
+/// the font farms of the user's profiles link to go into `binds` (bound at
+/// their store paths); the farms themselves are mounted in step K.
+fn host_fonts(h: &Host, hc: &HostClosures, binds: &mut BTreeSet<String>) -> fonts::HostFonts {
+    let mut f = fonts::HostFonts::of_host(&h.user, &h.home, &state_home(h));
+    let mut links = BTreeSet::new();
+    for d in f.farms() {
+        let (dirs, l) = hc.font_farm(&d.src);
+        binds.extend(dirs);
+        links.extend(l);
+    }
+    f.links = links.into_iter().collect();
+    for d in &f.dirs {
+        crate::debug(&format!("host fonts: {} -> {} (as {})", d.src, d.dest, d.as_path));
+    }
+    f
+}
+
+/// [+] The links of wrapper packages that font farms lead through
+/// (`HostClosures::font_farm`), as `--symlink`, after the store binds: none
+/// that a bound store path already holds.
+fn add_font_links(bw: &mut Bwrap, links: &[(String, String)], binds: &BTreeSet<String>) {
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    for (link, target) in links {
+        if binds.iter().any(|b| util::has_path_prefix(link, b)) || !done.insert(link) {
+            continue;
+        }
+        bw.add(&["--symlink", target, link]);
+    }
+}
+
 /// [+] The host's Nix profiles (real paths in the store): system, per-user,
 /// `~/.nix-profile`. Qt plugins are only taken from these (and from store
 /// entries of the host's `QT_PLUGIN_PATH`).
@@ -4503,7 +4677,7 @@ fn host_profile_roots(h: &Host) -> Vec<String> {
                     v.push(r);
                 }
             }
-            Some(_) => crate::debug(&format!("{} does not resolve into the store; ignored", p)),
+            Some(_) => crate::debug(&format!("{} does not resolve into the store. Ignored", p)),
             None => {}
         }
     }
@@ -4517,10 +4691,7 @@ fn host_profile_roots(h: &Host) -> Vec<String> {
 /// a profile manifest). Their closures list the host's packages and
 /// configuration.
 fn nix_profile_store_roots(h: &Host) -> BTreeSet<String> {
-    let state_home = std::env::var("XDG_STATE_HOME")
-        .ok()
-        .filter(|s| s.starts_with('/'))
-        .unwrap_or_else(|| format!("{}/.local/state", h.home));
+    let state_home = state_home(h);
     let mut links = vec![
         "/run/current-system".to_string(),
         "/run/current-system/sw".to_string(),
@@ -4789,7 +4960,7 @@ fn plan_host_config(
                     None => {
                         crate::debug(&format!(
                             "host theming: {}/{} names {}, which is not a file in the store (outside the host's \
-                             profiles and system) or in {}; left as is",
+                             profiles and system) or in {}. Left as is",
                             host_dir, f, p, host_dir
                         ));
                         None
@@ -4882,7 +5053,7 @@ impl ThemeBinds {
         }
         if self.fds_left == 0 {
             crate::warn(&format!(
-                "host theming: more than {} mounts from outside the store; not mounting {}",
+                "host theming: more than {} mounts from outside the store. Not mounting {}",
                 MAX_THEME_FDS, src
             ));
             return false;
@@ -5050,10 +5221,21 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec
     // [+] Restrictions the user made with `flatpak override` (or Flatseal)
     // apply to the same app ID here too; their grants never do. A broken
     // override file aborts the launch, as in Flatpak.
-    let fo = apply_flatpak_overrides(ctx, &flatpak_override_files(app_id, &h.data_home)).map_err(|e| {
+    let files = flatpak_override_files(app_id, &h.data_home);
+    let fo = apply_flatpak_overrides(ctx, &files).map_err(|(i, e)| {
+        // the files are the system's global and app one, then the user's
+        let reset = format!(
+            "flatpak override {} --reset{}",
+            if i < 2 { "--system" } else { "--user" },
+            if i % 2 == 0 {
+                String::new()
+            } else {
+                format!(" {}", app_id)
+            }
+        );
         Error::usage(format!(
-            "Flatpak permission overrides: {}; fix or remove the file (flatpak override --reset) to start {}",
-            e, app_id
+            "Flatpak permission overrides: {}. Fix or remove the file ({}) to start {}",
+            e, reset, app_id
         ))
     })?;
     if !fo.restricted.is_empty() {
@@ -5069,7 +5251,7 @@ fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec
     // grant on purpose, not to copy them.
     if !fo.ignored.is_empty() {
         crate::warn(&format!(
-            "Flatpak overrides for {} grant {}; flatnix applies only restrictions from these files, \
+            "Flatpak overrides for {} grant {}. flatnix applies only restrictions from these files, \
              which an app that can write them may have changed: to grant on purpose, use \
              apps.<name>.permissions",
             app_id,
@@ -5125,11 +5307,15 @@ struct FlatpakOverrides {
 /// a valid keyfile or holds an invalid permission is an error, so that a
 /// restriction in it (`!network`) is never silently lost. Flatpak also
 /// aborts `flatpak run` on the last two; it treats an unreadable file as
-/// absent, flatnix does not (docs/architecture.md 6.11).
-fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> std::result::Result<FlatpakOverrides, String> {
+/// absent, flatnix does not (docs/architecture.md 6.11). The error has the
+/// index of its file.
+fn apply_flatpak_overrides(
+    ctx: &mut Context,
+    files: &[String],
+) -> std::result::Result<FlatpakOverrides, (usize, String)> {
     let mut f = ctx.clone();
     let mut any = false;
-    for file in files {
+    for (i, file) in files.iter().enumerate() {
         let data = match std::fs::read(file) {
             Ok(d) => d,
             Err(e)
@@ -5140,11 +5326,11 @@ fn apply_flatpak_overrides(ctx: &mut Context, files: &[String]) -> std::result::
             {
                 continue
             }
-            Err(e) => return Err(format!("cannot read {}: {}", file, e)),
+            Err(e) => return Err((i, format!("cannot read {}: {}", file, e))),
         };
-        let data = String::from_utf8(data).map_err(|_| format!("{}: not valid UTF-8", file))?;
+        let data = String::from_utf8(data).map_err(|_| (i, format!("{}: not valid UTF-8", file)))?;
         let mut dropped = Vec::new();
-        let o = crate::overrides::load_layer(file, &data, &mut dropped)?;
+        let o = crate::overrides::load_layer(file, &data, &mut dropped).map_err(|e| (i, e))?;
         for x in dropped {
             crate::warn(&format!("Flatpak override file {}: ignoring unknown entry {}", file, x));
         }
@@ -5185,7 +5371,7 @@ fn add_store_bind(bw: &mut Bwrap, p: &str, all: &BTreeSet<String>) {
         }
     }
     let Some(st) = util::lstat(p) else {
-        crate::debug(&format!("store path {} is missing; not bound", p));
+        crate::debug(&format!("store path {} is missing. Not bound", p));
         return;
     };
     if st.st_mode & libc::S_IFMT == libc::S_IFLNK {
@@ -5343,26 +5529,30 @@ fn bind_user_dir(bw: &mut Bwrap, binds: &mut ThemeBinds, src: &str, dest: &str) 
     binds.bind(bw, &real, dest)
 }
 
-/// `add_font_path_args`, adapted: NixOS fontconfig via /etc/fonts plus the
-/// user font dirs at Flatpak's paths, and a fonts.conf tying them together.
-fn add_font_args(bw: &mut Bwrap, h: &Host) {
+/// `add_font_path_args`, adapted: NixOS fontconfig via /etc/fonts, the
+/// host's system font directories and font cache at Flatpak's paths, the
+/// font directories of the user's Nix profiles (bound in step A), the user
+/// font dirs at Flatpak's paths, and a fonts.conf tying them together.
+fn add_font_args(bw: &mut Bwrap, h: &Host, host_fonts: &fonts::HostFonts) {
     let mut xml = String::from(
         "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n<fontconfig>\n",
     );
-    bw.add(&[
-        "--tmpfs",
-        "/run/host/fonts-cache",
-        "--remount-ro",
-        "/run/host/fonts-cache",
-    ]);
+    match &host_fonts.cache {
+        Some(c) => bw.add(&["--ro-bind", c, "/run/host/fonts-cache"]),
+        None => bw.add(&[
+            "--tmpfs",
+            "/run/host/fonts-cache",
+            "--remount-ro",
+            "/run/host/fonts-cache",
+        ]),
+    }
+    for d in &host_fonts.dirs {
+        bw.add(&["--ro-bind", &d.src, &d.dest]);
+    }
+    xml.push_str(&host_fonts.remap_dirs());
     let f1 = format!("{}/fonts", h.data_home);
     let f2 = format!("{}/.fonts", h.home);
-    let esc = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-    };
+    let esc = |s: &str| fonts::xml_escape(s);
     // [+] bound like host theming's sources (bind_user_dir): an app that
     // may write ~/.local/share or ~/.cache must not turn one of these into
     // a link to another host path for the next sandbox.
@@ -5953,6 +6143,86 @@ fn export_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn has_seq(args: &[String], seq: &[&str]) -> bool {
+        args.windows(seq.len()).any(|w| w.iter().zip(seq).all(|(a, b)| a == b))
+    }
+
+    /// [+] Host fonts: a non-NixOS host's system fonts at Flatpak's
+    /// /run/host/fonts and its font cache at /run/host/fonts-cache, a
+    /// profile's font directory at `/run/host/profile-fonts/<n>`, all
+    /// read-only.
+    #[test]
+    fn host_fonts_are_mounted_read_only() {
+        let d = std::env::temp_dir().join(format!("flatnix-hostfonts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for sub in ["usr-fonts", "fc-cache", "home", "rt"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        let d = d.canonicalize().unwrap().to_str().unwrap().to_string();
+        let h = Host {
+            uid: 1000,
+            gid: 100,
+            user: "u".into(),
+            real_name: "U".into(),
+            home: format!("{}/home", d),
+            pw_home: format!("{}/home", d),
+            runtime_dir: format!("{}/rt", d),
+            real_rt: format!("{}/rt", d),
+            config_home: format!("{}/home/.config", d),
+            cache_home: format!("{}/home/.cache", d),
+            data_home: format!("{}/home/.local/share", d),
+        };
+        let store = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-home-manager-path/share/fonts".to_string();
+        let usr = format!("{}/usr-fonts", d);
+        let cache = format!("{}/fc-cache", d);
+        let hf = fonts::HostFonts {
+            dirs: vec![
+                fonts::FontDir {
+                    src: usr.clone(),
+                    dest: "/run/host/fonts".into(),
+                    as_path: "/usr/share/fonts".into(),
+                    farm: false,
+                },
+                fonts::FontDir {
+                    src: store.clone(),
+                    dest: "/run/host/profile-fonts/0".into(),
+                    as_path: "/home/u/.nix-profile/share/fonts".into(),
+                    farm: true,
+                },
+            ],
+            cache: Some(cache.clone()),
+            links: Vec::new(),
+        };
+        let mut bw = Bwrap::new(true);
+        add_font_args(&mut bw, &h, &hf);
+        let a = bw.render_dry();
+        assert!(has_seq(&a, &["--ro-bind", &usr, "/run/host/fonts"]), "{:?}", a);
+        assert!(has_seq(&a, &["--ro-bind", &cache, "/run/host/fonts-cache"]), "{:?}", a);
+        assert!(!has_seq(&a, &["--tmpfs", "/run/host/fonts-cache"]), "{:?}", a);
+        // a profile's font farm: at /run/host, never at its store path
+        assert!(
+            has_seq(&a, &["--ro-bind", &store, "/run/host/profile-fonts/0"]),
+            "{:?}",
+            a
+        );
+        assert_eq!(a.iter().filter(|x| **x == store).count(), 1, "{:?}", a);
+        // without a host cache: Flatpak's empty, read-only one
+        let mut bw = Bwrap::new(true);
+        add_font_args(&mut bw, &h, &fonts::HostFonts::default());
+        let a = bw.render_dry();
+        assert!(has_seq(
+            &a,
+            &[
+                "--tmpfs",
+                "/run/host/fonts-cache",
+                "--remount-ro",
+                "/run/host/fonts-cache"
+            ]
+        ));
+        assert!(!a.iter().any(|x| x == "/run/host/fonts"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// The migrated keyfile (dconf.rs): written once, below the app's data
     /// directory, never through a symlink the app could have planted, and

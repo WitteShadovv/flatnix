@@ -37,7 +37,7 @@
 #     at start: "an X server listens on TCP" for denynet and denyhome
 #     (/tmp/.X11-unix/X6 exists), nothing for x11net (X11 granted) or x11
 #     (no network); bare python listeners on 127.0.0.1:6040 and [::1]:6041
-#     (only in /proc/net/tcp6) get the softer "if it is an X server"
+#     (only in /proc/net/tcp6) get the softer "If it is an X server"
 #     wording, 6040 the strong one when DISPLAY names it over TCP (as ssh -X
 #     does); no warning while nothing listens on 6000-6063 (Xwayland :5
 #     runs with -nolisten tcp).
@@ -308,7 +308,7 @@ in
           WITHHELD = "withholds X11, but the sandbox shares the host network and Landlock is not used"
           # the launcher's TCP X display warning (docs/security-tradeoffs.md 2.2)
           TCPWARN = "listens on TCP"
-          TCPWEAK = "if it is an X server"
+          TCPWEAK = "If it is an X server"
 
           with subtest("report: X11 withheld with the network and landlock = off"):
               rep = sh(f"cat {CFG['report']}/report.txt")

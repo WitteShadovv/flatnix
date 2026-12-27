@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 //! Whom a symbolic link on a granted path can be trusted to come from
-//! (docs/security-tradeoffs/06-host-exposure.md 6.10).
+//! (docs/security-tradeoffs/06-host-exposure.md 6.11).
 //!
 //! A link on a granted path is shared with its target. The user decides what
 //! an app sees, so the link must be the user's; but it carries no record of

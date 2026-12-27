@@ -288,7 +288,7 @@ def probe_force_untrusted(nix, timeout=120):
         except OSError as e:
             raise BuildError(
                 f"{nix} cannot run on the build machine ({e}), so it cannot be probed"
-                " for an untrusted daemon proxy; build with a Nix that runs here"
+                " for an untrusted daemon proxy. Build with a Nix that runs here"
                 " (docs/cli-sandbox.md 5.9)"
             ) from None
         try:
@@ -333,11 +333,11 @@ def probe_force_untrusted(nix, timeout=120):
         if hung:
             raise BuildError(
                 f"{nix} daemon --force-untrusted did not answer within {timeout} s"
-                " (a busy builder?); build again"
+                " (a busy builder?). Build again"
             ) from None
         if code is not None and code < 0:
             raise BuildError(
-                f"{nix} daemon --force-untrusted died of signal {-code}; build again"
+                f"{nix} daemon --force-untrusted died of signal {-code}. Build again"
             ) from None
         lines = err.strip().splitlines()
         return False, f"{e} (exit {code}: {' '.join(lines[-3:])})"
@@ -360,7 +360,7 @@ def nix_daemon_fields(name, c, nix_probe):
     if not nix:
         print(
             f"cli.{name}: no Nix package to run an untrusted daemon proxy with"
-            " (nixPackage); the sandbox uses the daemon socket directly",
+            " (nixPackage). The sandbox uses the daemon socket directly",
             flush=True,
         )
         return out
@@ -369,8 +369,8 @@ def nix_daemon_fields(name, c, nix_probe):
         out["nixDaemonProxy"] = nix
     else:
         print(
-            f"cli.{name}: {nix} cannot run an untrusted daemon proxy ({why});"
-            " the sandbox uses the daemon socket directly",
+            f"cli.{name}: {nix} cannot run an untrusted daemon proxy ({why})."
+            " The sandbox uses the daemon socket directly",
             flush=True,
         )
     return out
@@ -706,7 +706,7 @@ def report_checks(spec):
     if home:
         out.append(
             "CHECK: writable home path: {} (a host program that later runs or loads"
-            " files from it runs code the tool wrote; bind read-only or use"
+            " files from it runs code the tool wrote. Bind it read-only or use"
             " readOnly)".format(" ".join(home))
         )
     if spec.get("allowUserNamespaces"):

@@ -86,7 +86,8 @@ pub struct Store<'a> {
 }
 
 /// Who may change a path that a link is followed through: its owner must be
-/// `uid` and a directory must not be writable by group or others. Paths
+/// `uid` and neither group nor others may write it (a link has no mode of its
+/// own; an ACL that lets somebody write shows as the group's bit). Paths
 /// outside `below` are not checked (tests use their own directory and uid;
 /// the launcher uses `Trust::system()`).
 pub struct Trust {
@@ -106,7 +107,7 @@ impl Trust {
         if path == STORE_DIR || util::store_root(path).is_some() || !util::has_path_prefix(path, &self.below) {
             return true;
         }
-        st.st_uid == self.uid && (!util::is_type(st, libc::S_IFDIR) || st.st_mode & 0o022 == 0)
+        st.st_uid == self.uid && (util::is_type(st, libc::S_IFLNK) || st.st_mode & 0o022 == 0)
     }
 }
 
@@ -116,11 +117,36 @@ fn push_components(todo: &mut Vec<String>, path: &str) {
     }
 }
 
+/// Why `resolve_checked` has no path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unresolved {
+    /// Somebody else can change this file, directory or link on the way.
+    Untrusted(String),
+    /// It leads nowhere.
+    Missing,
+}
+
 /// `realpath(path)` if every directory and symlink on the way is trusted
 /// (`Trust::ok`); `None` if one is not, or if the path does not exist.
 pub fn resolve(path: &str, trust: &Trust) -> Option<String> {
-    if !path.starts_with('/') || !trust.ok("/", &util::lstat("/")?) {
-        return None;
+    match resolve_checked(path, trust) {
+        Ok(real) => Some(real),
+        Err(Unresolved::Missing) => None,
+        Err(Unresolved::Untrusted(at)) => {
+            crate::debug(&format!("bind {}: not following links through {}", path, at));
+            None
+        }
+    }
+}
+
+/// `resolve`, with the reason when there is no path.
+pub fn resolve_checked(path: &str, trust: &Trust) -> Result<String, Unresolved> {
+    let lstat = |p: &str| util::lstat(p).ok_or(Unresolved::Missing);
+    if !path.starts_with('/') {
+        return Err(Unresolved::Missing);
+    }
+    if !trust.ok("/", &lstat("/")?) {
+        return Err(Unresolved::Untrusted("/".into()));
     }
     let mut todo = Vec::new();
     push_components(&mut todo, path);
@@ -137,17 +163,16 @@ pub fn resolve(path: &str, trust: &Trust) -> Option<String> {
             continue;
         }
         let next = format!("{}/{}", cur, c);
-        let st = util::lstat(&next)?;
+        let st = lstat(&next)?;
         if !trust.ok(&next, &st) {
-            crate::debug(&format!("bind {}: not following links through {}", path, next));
-            return None;
+            return Err(Unresolved::Untrusted(next));
         }
         if util::is_type(&st, libc::S_IFLNK) {
             links += 1;
             if links > MAX_LINKS {
-                return None;
+                return Err(Unresolved::Missing);
             }
-            let target = util::readlink(&next)?;
+            let target = util::readlink(&next).ok_or(Unresolved::Missing)?;
             if target.starts_with('/') {
                 cur.clear();
             }
@@ -155,11 +180,11 @@ pub fn resolve(path: &str, trust: &Trust) -> Option<String> {
             continue;
         }
         if !todo.is_empty() && !util::is_type(&st, libc::S_IFDIR) {
-            return None;
+            return Err(Unresolved::Missing);
         }
         cur = next;
     }
-    Some(if cur.is_empty() { "/".into() } else { cur })
+    Ok(if cur.is_empty() { "/".into() } else { cur })
 }
 
 /// The mounts for a read-only bind of the host path `src` at `dest`.
@@ -168,15 +193,7 @@ pub fn plan(src: &str, dest: &str, trust: &Trust, store: &Store) -> Plan {
     let Some(real) = resolve(src, trust) else {
         return plan;
     };
-    let mut w = Walk {
-        trust,
-        store,
-        allowed: BTreeSet::new(),
-        refused: BTreeSet::new(),
-        paths: BTreeSet::new(),
-        scanned: 0,
-        incomplete: None,
-    };
+    let mut w = Walk::new(trust, store);
     if let Some(root) = util::store_root(&real) {
         // bwrap binds the realpath; its closure holds what it links to.
         // Into a refused root (a path in a profile or the system's package
@@ -186,7 +203,7 @@ pub fn plan(src: &str, dest: &str, trust: &Trust, store: &Store) -> Plan {
         } else {
             crate::warn(&format!(
                 "bind {}: resolves into {}, a host profile or system store path or one whose \
-                 closure holds one; bound without its closure, its links into the store may not \
+                 closure holds one. Bound without its closure, its links into the store may not \
                  resolve in the sandbox",
                 src, root
             ));
@@ -215,7 +232,7 @@ pub fn plan(src: &str, dest: &str, trust: &Trust, store: &Store) -> Plan {
     }
     if let Some(why) = &w.incomplete {
         crate::warn(&format!(
-            "bind {}: not re-created ({}); its links into the store may not resolve in the sandbox",
+            "bind {}: not re-created ({}). Its links into the store may not resolve in the sandbox",
             src, why
         ));
         return plan;
@@ -226,6 +243,16 @@ pub fn plan(src: &str, dest: &str, trust: &Trust, store: &Store) -> Plan {
     plan.store_paths = w.paths;
     plan.ops = Some(all);
     plan
+}
+
+/// The store paths to bind for the store roots `roots`, each with its
+/// closure, and the roots that may not be (`Store::deny`).
+pub fn closures(roots: &BTreeSet<String>, trust: &Trust, store: &Store) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut w = Walk::new(trust, store);
+    for r in roots {
+        w.admit(r);
+    }
+    (w.paths, w.refused)
 }
 
 struct Walk<'a> {
@@ -241,7 +268,19 @@ struct Walk<'a> {
     incomplete: Option<String>,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
+    fn new(trust: &'a Trust, store: &'a Store<'a>) -> Self {
+        Walk {
+            trust,
+            store,
+            allowed: BTreeSet::new(),
+            refused: BTreeSet::new(),
+            paths: BTreeSet::new(),
+            scanned: 0,
+            incomplete: None,
+        }
+    }
+
     /// Whether the store root `root` and its closure may be bound (the
     /// closure is then in `paths`).
     fn admit(&mut self, root: &str) -> bool {
@@ -330,7 +369,7 @@ impl Walk<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
 
@@ -366,7 +405,7 @@ mod tests {
     /// Two existing store roots that are directories with a regular file
     /// inside (cargo test in the Nix sandbox sees its inputs; a dev shell
     /// sees the whole store): `(root, file)`.
-    fn store_files() -> Vec<(String, String)> {
+    pub(crate) fn store_files() -> Vec<(String, String)> {
         let mut roots: Vec<String> = std::fs::read_dir(STORE_DIR)
             .map(|rd| {
                 rd.flatten()

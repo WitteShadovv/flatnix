@@ -34,6 +34,9 @@ PROXY_RULES = flatpakbus.load_rules()
 # planted before every launch; visible only through a filesystem grant
 CANARIES = (".ssh/id_canary", "Documents/canary.txt", "canary-top")
 SEP = "@@APP-MATRIX@@"
+# the reason of a run that met wlroots' pairing bug (unpaired_x11): the
+# compositor's failure, in about 1 of 100 starts of an X11 app
+UNPAIRED = "X window viewable but never paired by the compositor"
 # a fresh boot after this many apps, whatever their teardown looked like
 REBOOT_EVERY = 20
 # alice's home as the session left it at boot (disk.home_snapshot_cmd)
@@ -126,6 +129,24 @@ def exit_text(st: dict[str, str]) -> str:
     return f"{st.get('Result')}, {st.get('ExecMainCode')} status {st.get('ExecMainStatus')}"
 
 
+def unpaired_x11() -> list[str]:
+    """The viewable X windows that wlroots never paired with their Wayland
+    surface (diag.unpaired_windows). Xwayland is lazy and is not started
+    for this: without it there is no X window."""
+    if gx(f"pgrep -u {UID} -x Xwayland", 30)[0] != 0:
+        return []
+    x = "DISPLAY=:0 timeout 10"
+    _st, props = ax(f"{x} {CFG['xprop']} -root _NET_CLIENT_LIST _NET_CLIENT_LIST_STACKING", 30)
+    found = [
+        w
+        for w in diag.unpaired_windows(props)
+        if "Map State: IsViewable" in ax(f"{x} {CFG['xwininfo']} -id {shlex.quote(w)}", 30)[1]
+    ]
+    if found:
+        machine.log(f"app matrix: X windows {found} are viewable, sway has no view:\n{props}")
+    return found
+
+
 class Run:
     """One launch of a command in the guest: its unit, logs and window."""
 
@@ -155,6 +176,9 @@ class Run:
         # ...; signatures.json): an error dialog is not the app's window
         self.dialogs: dict[int, dict[str, Any]] = {}
         self.own: set[int] = set()
+        # set when the wait for a window ran out: the X windows the app did
+        # map, of which sway has no view (unpaired_x11)
+        self.unpaired: list[str] = []
 
     def new_views(self, vs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         return [v for v in vs or [] if v["id"] not in self.before]
@@ -195,6 +219,7 @@ class Run:
                 self.exit_status = st.get("ExecMainStatus")
                 return
             time.sleep(0.5)
+        self.unpaired = unpaired_x11()
 
     def alive(self) -> tuple[bool, str]:
         """Step A: the unit still runs and one of its views is mapped."""
@@ -437,6 +462,10 @@ def control_run(app: dict[str, Any], n: int, rel: str, out: str, res: dict[str, 
     if full:
         # a run on a full disk says nothing about the app without flatnix
         return "unknown"
+    if run.unpaired:
+        # it did map a window: this says nothing about the app either
+        res["reasons"].append(f"control run without flatnix: {UNPAIRED}: {', '.join(run.unpaired)}")
+        return "unknown"
     cause = R.control_cause(passed, run.exit_status if run.window is None else None)
     if cause == "unknown":
         res["reasons"].append(
@@ -469,6 +498,8 @@ def run_app(app: dict[str, Any], n: int, out: str, rel: str) -> dict[str, Any]:
                 R.fail(res, "launch", f"exited before a window: {run.exit}{only}")
             else:
                 R.fail(res, "window", f"no window within {app['windowTimeout']} s{only}")
+                if run.unpaired:
+                    res["reasons"].append(f"{UNPAIRED}: {', '.join(run.unpaired)}")
             if run.dialogs and ax(f"{GRIM} -t png {run.logdir}/shot.png", 60)[0] == 0:
                 if fetch(f"{run.logdir}/shot.png", rel):
                     res["screenshot"] = f"{pre}shot.png"
@@ -678,6 +709,15 @@ def selftest(fixtures: list[dict[str, Any]]) -> None:
     # a real run retries every FAIL; here only the fixtures marked `retry`
     retried = {f"fixture-{fx['name']}" for fx in fixtures if fx.get("retry")}
     first = run_job(apps, 1)
+    # and, once, a fixture whose run or control run met wlroots' pairing
+    # bug: that attempt says nothing about flatnix, so the second one alone
+    # has to give the verdict
+    hit = [a for a in apps if any(UNPAIRED in r for r in first[a["key"]]["reasons"])]
+    if hit:
+        for a in hit:
+            reasons = first[a["key"]]["reasons"]
+            machine.log(f"WARNING (not a failure): {a['key']}: {reasons}; running it again")
+        first.update(run_job(hit, 1))
     again = [a for a in apps if a["key"] in retried and R.wants_retry(first[a["key"]])]
     second = run_job(again, 2) if again else {}
     for a in apps:

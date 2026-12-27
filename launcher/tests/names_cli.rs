@@ -115,7 +115,11 @@ fn package_and_program_names_resolve_to_the_app_id() {
         assert_eq!(stdout(&o), stdout(&by_id), "{}", name);
         let o = run(&d.0, Some(&cfg), &["info", name]);
         assert!(o.status.success(), "{}: {}", name, stderr(&o));
-        assert!(stdout(&o).contains(APP), "{}", stdout(&o));
+        assert_eq!(stdout(&o), stdout(&run(&d.0, Some(&cfg), &["info", APP])), "{}", name);
+        let o = run(&d.0, Some(&cfg), &["info", "-r", name]);
+        assert_eq!(stdout(&o), format!("app/{}/x86_64/stable\n", APP), "{}", stderr(&o));
+        let o = run(&d.0, Some(&cfg), &["info", "--arch=riscv64", name]);
+        assert!(stderr(&o).contains(&format!("{} is built for", APP)), "{}", stderr(&o));
     }
     let o = run(&d.0, Some(&cfg), &["info", "--show-permissions", "other"]);
     assert!(o.status.success(), "{}", stderr(&o));
@@ -159,7 +163,7 @@ fn a_name_of_two_apps_is_refused_with_both_ids() {
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     let err = stderr(&o);
     assert!(err.contains(APP) && err.contains(OTHER), "{}", err);
-    assert!(err.contains("give the app ID"), "{}", err);
+    assert!(err.contains("Give the app ID"), "{}", err);
 }
 
 #[test]

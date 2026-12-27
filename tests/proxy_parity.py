@@ -10,7 +10,8 @@
 # reverse) fails the check with the app, the bus and the rule.
 #
 # Tiers:
-#   argv  Flatpak's argv is computed here from Flatpak's source (REFERENCE);
+#   argv  Flatpak's argv is computed here from Flatpak's source (REFERENCE;
+#         checked against the real flatpak by proxy-flatpak-oracle);
 #         flatnix's is printed by the real launcher (`flatnix-run
 #         --print-bwrap-args=json --with-proxy`) for a profile whose
 #         permissions come from mkprofile's Flathub base layer
@@ -213,7 +214,9 @@ TRAY_NAMES = {"org.kde.StatusNotifierWatcher": "talk"} | {
 
 # --------------------------------------------------------------- reference
 # Flatpak 1.19.5 (flatpak/flatpak 7f83d9e), written from its source and not
-# from flatnix's code.
+# from flatnix's code. The `proxy-flatpak-oracle` check (tests/proxy_oracle.py)
+# holds flatpak_args to the argv that nixpkgs' real `flatpak run` gives for
+# the same metadata, so a Flatpak update that changes it fails there.
 
 
 def ref_entry_for_arch(entry, arch):

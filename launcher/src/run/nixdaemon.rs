@@ -176,7 +176,7 @@ pub const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// no place to suggest it (docs/cli-sandbox.md 5.9 has it with its warning).
 pub fn refusal(name: &str, why: &str) -> String {
     format!(
-        "allowNixDaemon: {}; refusing to start cli.{} without its untrusted Nix daemon proxy: \
+        "allowNixDaemon: {}. Refusing to start cli.{} without its untrusted Nix daemon proxy: \
          check that the host's nix-daemon is running (systemctl status nix-daemon.socket), that \
          bubblewrap can create user and network namespaces here, and see FLATNIX_DEBUG=1 for the \
          proxy's command line and errors (docs/cli-sandbox.md 5.9)",
@@ -187,7 +187,7 @@ pub fn refusal(name: &str, why: &str) -> String {
 /// The message printed at each launch when the sandbox reaches the daemon
 /// as a trusted client.
 pub const TRUSTED_WARNING: &str =
-    "allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent access through the daemon";
+    "allowNixDaemon: you are a trusted Nix user. This tool has root-equivalent access through the daemon";
 
 /// What the sandbox gets at /nix/var/nix/daemon-socket.
 #[derive(Debug, PartialEq, Eq)]
@@ -739,7 +739,7 @@ pub(crate) mod tests {
     fn the_refusal_suggests_no_root_equivalent_setting() {
         let m = refusal("dev", "the proxy did not start within 20 s");
         assert!(m.contains("the proxy did not start within 20 s"), "{}", m);
-        assert!(m.contains("refusing to start cli.dev"), "{}", m);
+        assert!(m.contains("Refusing to start cli.dev"), "{}", m);
         assert!(m.contains("nix-daemon") && m.contains("FLATNIX_DEBUG=1"), "{}", m);
         assert!(!m.contains("inherit") && !m.contains("nixDaemonTrust"), "{}", m);
     }

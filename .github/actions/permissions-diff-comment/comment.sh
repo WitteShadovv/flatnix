@@ -39,9 +39,12 @@ render markdown "$REPORT" >"$body"
 
 # One comment per pull request, updated in place: the newest one of ours
 # that carries the marker. Comments by others that copy the marker do not count.
-me=$("$gh" api user --jq .login 2>/dev/null || echo "github-actions[bot]")
-id=$("$gh" api --paginate "repos/$REPO/issues/$pr/comments" \
-  --jq ".[] | select(.user.login == \"$me\" and (.body | startswith(\"<!-- flatnix-permissions-diff -->\"))) | .id" |
+# GITHUB_TOKEN may not read /user, and gh prints the error to stdout.
+if ! me=$("$gh" api user --jq .login 2>/dev/null); then
+  me="github-actions[bot]"
+fi
+id=$(ME=$me "$gh" api --paginate "repos/$REPO/issues/$pr/comments" \
+  --jq '.[] | select(.user.login == env.ME and (.body | startswith("<!-- flatnix-permissions-diff -->"))) | .id' |
   tail -n 1)
 if [ -n "$id" ]; then
   "$gh" api --method PATCH "repos/$REPO/issues/comments/$id" -F "body=@$body" >/dev/null

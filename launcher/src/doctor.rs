@@ -4,12 +4,12 @@
 //! PASS, WARN, FAIL or SKIP line per item, each WARN and FAIL with its fix
 //! (docs/troubleshooting.md, "Run flatnix doctor first").
 //!
-//! It only reads: sysctls and /proc, the session bus's name lists, the
-//! compositor's list of globals, the portal configuration files, the
-//! installed report and permission manifests. The one thing it does is the
-//! user-namespace probe: a forked child unshares a user and mount
-//! namespace and makes its mounts private, exactly what bwrap needs, and
-//! exits. Nothing on the host changes and no app is started.
+//! It only reads: sysctls and /proc, the LSMs' files in /sys, the session
+//! bus's name lists, the compositor's list of globals, the portal
+//! configuration files, the installed report and permission manifests.
+//! The one thing it does is the user-namespace probe: a forked child
+//! unshares a user and mount namespace and makes its mounts private,
+//! exactly what bwrap needs, and exits. Nothing on the host changes and no app is started.
 //!
 //! Every probe reads the host through [`Host`], so the unit tests run each
 //! one against a faked environment.
@@ -94,10 +94,14 @@ pub trait Host {
     fn reports(&self) -> Vec<(String, String)>;
     /// `(path, text)` of the installed permission manifests (store files only).
     fn manifests(&self) -> Vec<(String, String)>;
-    /// The lines of `flatnix check`: unsandboxed copies that come first.
-    fn shadows(&self) -> Vec<String>;
+    /// What `flatnix check` finds: unsandboxed copies that come first.
+    fn shadows(&self) -> Vec<crate::inspect::Shadow>;
     /// A file's modification time, seconds since the epoch.
     fn mtime(&self, path: &str) -> Option<u64>;
+    /// The calling user's home directory in the user database (passwd).
+    fn passwd_home(&self) -> Option<String>;
+    /// The resolved path, when it exists.
+    fn realpath(&self, path: &str) -> Option<String>;
 }
 
 /// The database age above which `flatnix doctor` warns, in days, when no
@@ -110,6 +114,7 @@ pub fn run(h: &dyn Host) -> Vec<Item> {
     let mut v = vec![
         userns(h),
         landlock_item(h),
+        lsm_item(h),
         portal(h),
         portal_backend(h),
         wayland_item(h),
@@ -120,6 +125,7 @@ pub fn run(h: &dyn Host) -> Vec<Item> {
     v.push(spawn(h));
     v.push(desktop_components(h));
     v.push(shadows(h));
+    v.push(old_overrides(h));
     v
 }
 
@@ -191,7 +197,7 @@ pub fn failed_starts(h: &dyn Host) -> Vec<FailedStart> {
             };
             let advice = match (line("try: "), line("end: ")) {
                 (Some(t), _) => format!("try {}", t),
-                (None, Some(e)) => format!("{}; no likely cause known", e),
+                (None, Some(e)) => format!("{}. No likely cause known", e),
                 (None, None) => "no likely cause known".to_string(),
             };
             Some(FailedStart {
@@ -222,7 +228,7 @@ pub fn format_failed_starts(v: &[FailedStart]) -> String {
         return String::new();
     }
     let mut out = String::from(
-        "\nRecent failed starts (the launcher's log of each app's last failed start; \
+        "\nRecent failed starts (the launcher's log of each app's last failed start. \
          `journalctl -t flatnix-run` has the rest):\n",
     );
     for f in v {
@@ -268,7 +274,7 @@ pub fn userns(h: &dyn Host) -> Item {
                 err
             ),
             Some(
-                "NixOS: security.allowUserNamespaces = true; elsewhere raise the sysctl \
+                "NixOS: security.allowUserNamespaces = true. Elsewhere raise the sysctl \
                  user.max_user_namespaces above 0 (in /etc/sysctl.d/)"
                     .into(),
             ),
@@ -293,7 +299,7 @@ pub fn userns(h: &dyn Host) -> Item {
             USERNS,
             format!(
                 "AppArmor restricts unprivileged user namespaces \
-                 (kernel.apparmor_restrict_unprivileged_userns = 1; {}): bwrap works only with an \
+                 (kernel.apparmor_restrict_unprivileged_userns = 1, {}): bwrap works only with an \
                  AppArmor profile that allows userns",
                 err
             ),
@@ -337,7 +343,7 @@ pub fn landlock_item(h: &dyn Host) -> Item {
         }
     }
     let lsm_note = match (&lsm, in_lsm) {
-        (Some(l), Some(false)) => format!("; landlock is not in the LSM list ({})", l),
+        (Some(l), Some(false)) => format!(". Landlock is not in the LSM list ({})", l),
         _ => String::new(),
     };
     if let Some(cause) = landlock::missing_cause(&release, abi) {
@@ -380,12 +386,161 @@ pub fn landlock_item(h: &dyn Host) -> Item {
 }
 
 // ---------------------------------------------------------------------------
+// SELinux and AppArmor (docs/troubleshooting.md, "SELinux and AppArmor")
+//
+// Only kernel interfaces are read: the active LSMs, selinuxfs's `enforce`,
+// AppArmor's module parameter and the calling process's own context in
+// /proc/self/attr. Each may be missing (no securityfs, no selinuxfs, an
+// older kernel without /proc/self/attr/<lsm>/): the item says what it could
+// not read and never fails.
+
+const LSM: &str = "Linux security modules";
+
+/// The documentation of a confined SELinux login, where the policy decides
+/// what bwrap may do.
+pub const SELINUX_DOCS: &str = "https://github.com/WitteShadovv/nixos-selinux#confining-your-own-login";
+
+/// SELinux's mode, from the text of `/sys/fs/selinux/enforce`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelinuxMode {
+    Enforcing,
+    Permissive,
+}
+
+pub fn selinux_mode(enforce: Option<&str>) -> Option<SelinuxMode> {
+    match enforce.map(str::trim) {
+        Some("1") => Some(SelinuxMode::Enforcing),
+        Some("0") => Some(SelinuxMode::Permissive),
+        _ => None,
+    }
+}
+
+/// The type of an SELinux context (`user:role:type[:level]`, as
+/// `/proc/self/attr/current` holds it, maybe with a trailing NUL); `None`
+/// for anything else, such as an AppArmor label in the same file.
+pub fn selinux_type(context: &str) -> Option<&str> {
+    let c = context.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    let mut f = c.split(':');
+    let (user, role, ty) = (f.next()?, f.next()?, f.next()?);
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
+    };
+    (ok(user) && ok(role) && ok(ty)).then_some(ty)
+}
+
+/// Whether a process of that type is confined: every type but the
+/// policy's unconfined ones (`unconfined_t`, and others named so). The
+/// confined logins of the reference policy run in `user_t`, `staff_t`,
+/// `guest_t` or `xguest_t`; an administrator's `sysadm_t` is confined too,
+/// though far less.
+pub fn is_confined_type(ty: &str) -> bool {
+    !ty.split('_').any(|w| w == "unconfined")
+}
+
+/// The calling process's SELinux context: `/proc/self/attr/selinux/current`
+/// where the kernel has it (several LSMs with contexts), else
+/// `/proc/self/attr/current`, if it reads as an SELinux context.
+pub fn own_selinux_context(read: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    ["/proc/self/attr/selinux/current", "/proc/self/attr/current"]
+        .iter()
+        .find_map(|p| read(p).filter(|c| selinux_type(c).is_some()))
+        .map(|c| c.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string())
+}
+
+pub fn lsm_item(h: &dyn Host) -> Item {
+    let list = h
+        .read("/sys/kernel/security/lsm")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let active = |m: &str| list.as_deref().map(|l| l.split(',').any(|x| x == m));
+    let mode = selinux_mode(h.read("/sys/fs/selinux/enforce").as_deref());
+    let context = own_selinux_context(&|p| h.read(p));
+    let aa_param = h
+        .read("/sys/module/apparmor/parameters/enabled")
+        .map(|s| s.trim().to_string());
+    let apparmor = match (active("apparmor"), aa_param.as_deref()) {
+        (Some(a), _) => Some(a),
+        (None, Some("Y")) => Some(true),
+        (None, Some(_)) => Some(false),
+        (None, None) => None,
+    };
+    if list.is_none() && mode.is_none() && context.is_none() && apparmor.is_none() {
+        return item(
+            Status::Skip,
+            LSM,
+            "cannot read the active LSMs (/sys/kernel/security/lsm), SELinux's mode (/sys/fs/selinux/enforce) \
+             or AppArmor's state",
+            None,
+        );
+    }
+
+    let mut parts = vec![];
+    let ty = context.as_deref().and_then(selinux_type);
+    let confined = ty.filter(|t| is_confined_type(t));
+    match (mode, active("selinux")) {
+        (Some(m), _) => parts.push(format!(
+            "SELinux {}{}",
+            if m == SelinuxMode::Enforcing {
+                "enforcing"
+            } else {
+                "permissive"
+            },
+            match &context {
+                Some(c) => format!(", this login runs in {}", c),
+                None => String::new(),
+            }
+        )),
+        (None, Some(true)) => {
+            parts.push("SELinux is active, but its mode cannot be read (/sys/fs/selinux/enforce)".into())
+        }
+        (None, Some(false)) => parts.push("SELinux not active".into()),
+        (None, None) => parts.push("SELinux not found".into()),
+    }
+    let aa_profile = h
+        .read("/proc/self/attr/apparmor/current")
+        .map(|s| s.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string())
+        .filter(|s| !s.is_empty());
+    // AppArmor only when it is active: nothing to say otherwise
+    if apparmor == Some(true) {
+        parts.push(match aa_profile.as_deref() {
+            Some(p) if p != "unconfined" => format!("AppArmor active, this login is confined by {}", p),
+            _ => "AppArmor active".into(),
+        });
+    }
+    let mut detail = parts.join(". ");
+    if let Some(l) = &list {
+        detail.push_str(&format!(" (LSMs: {})", l));
+    }
+
+    match (mode, confined) {
+        (Some(SelinuxMode::Enforcing), Some(t)) => item(
+            Status::Warn,
+            LSM,
+            format!(
+                "{}. {} is a confined domain: the policy may refuse steps of bwrap's sandbox (its user \
+                 namespace, the mounts in it: tmpfs, /proc, bind mounts, and --disable-userns's write to \
+                 /proc/sys/user), and then apps fail at start",
+                detail, t
+            ),
+            Some(format!(
+                "nothing to do while apps start. If one fails, `sudo ausearch -m avc -c bwrap` or \
+                 `sudo selinux-why` shows what was refused (see {})",
+                SELINUX_DOCS
+            )),
+        ),
+        _ => item(Status::Pass, LSM, detail, None),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // portals
 
 const PORTAL: &str = "xdg-desktop-portal";
 const PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_FIX: &str = "NixOS: xdg.portal.enable = true with a backend in xdg.portal.extraPortals; \
-     elsewhere install xdg-desktop-portal and the backend for your desktop";
+const PORTAL_FIX: &str = "NixOS: xdg.portal.enable = true with a backend in xdg.portal.extraPortals. \
+     Elsewhere install xdg-desktop-portal and the backend for your desktop";
 
 pub fn portal(h: &dyn Host) -> Item {
     match h.bus_name(PORTAL_NAME) {
@@ -455,11 +610,24 @@ fn config_dirs(h: &dyn Host) -> Vec<String> {
     v
 }
 
-/// The installed backends: name (the `.portal` file's stem) and its
-/// `UseIn=` desktops. xdg-desktop-portal reads them from the directory in
+const FILE_CHOOSER: &str = "org.freedesktop.impl.portal.FileChooser";
+
+/// An installed backend (a `.portal` file).
+struct Backend {
+    /// The desktops in `UseIn=`, in lower case.
+    use_in: Vec<String>,
+    /// `Interfaces=` lists the file chooser. A backend for secrets or screen
+    /// casts alone cannot be the default.
+    file_chooser: bool,
+    /// The gtk backend, which xdg-desktop-portal takes as a last resort.
+    gtk: bool,
+}
+
+/// The installed backends by name, the `.portal` file's stem.
+/// xdg-desktop-portal reads them from the directory in
 /// `NIX_XDG_DESKTOP_PORTAL_DIR` (nixpkgs) or `XDG_DESKTOP_PORTAL_DIR`, else
 /// from `<data dir>/xdg-desktop-portal/portals`.
-fn backends(h: &dyn Host) -> BTreeMap<String, Vec<String>> {
+fn backends(h: &dyn Host) -> BTreeMap<String, Backend> {
     let dirs: Vec<String> = match ["NIX_XDG_DESKTOP_PORTAL_DIR", "XDG_DESKTOP_PORTAL_DIR"]
         .iter()
         .find_map(|k| h.env(k).filter(|s| !s.is_empty()))
@@ -479,24 +647,36 @@ fn backends(h: &dyn Host) -> BTreeMap<String, Vec<String>> {
             if out.contains_key(stem) {
                 continue;
             }
-            let use_in = h
-                .read(&format!("{}/{}", d, n))
-                .and_then(|t| {
-                    t.lines()
-                        .find_map(|l| l.trim().strip_prefix("UseIn=").map(|v| split_list(v, ';')))
-                })
-                .unwrap_or_default();
-            out.insert(stem.to_string(), use_in.iter().map(|d| d.to_lowercase()).collect());
+            let text = h.read(&format!("{}/{}", d, n)).unwrap_or_default();
+            let list = |key: &str| {
+                text.lines()
+                    .find_map(|l| {
+                        Some(split_list(
+                            l.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?,
+                            ';',
+                        ))
+                    })
+                    .unwrap_or_default()
+            };
+            let b = Backend {
+                use_in: list("UseIn").iter().map(|d| d.to_lowercase()).collect(),
+                file_chooser: list("Interfaces").iter().any(|i| i == FILE_CHOOSER),
+                gtk: list("DBusName") == ["org.freedesktop.impl.portal.desktop.gtk"],
+            };
+            out.insert(stem.to_string(), b);
         }
     }
     out
 }
 
-/// The `default=` of the first `<desktop>-portals.conf` or `portals.conf`
-/// xdg-desktop-portal would read, as `(path, backends)`: the user's
+/// The `[preferred]` backends of a portals.conf, by interface or `default`.
+type Preferred = BTreeMap<String, Vec<String>>;
+
+/// The first `<desktop>-portals.conf` or `portals.conf`
+/// xdg-desktop-portal would read, as `(path, preferred)`: the user's
 /// configuration directory first, then XDG_CONFIG_DIRS, /etc and the data
 /// directories, and in each the desktop files before `portals.conf`.
-fn portal_config(h: &dyn Host, desktops: &[String]) -> Option<(String, Vec<String>)> {
+fn portal_config(h: &dyn Host, desktops: &[String]) -> Option<(String, Preferred)> {
     let mut dirs: Vec<String> = config_dirs(h);
     dirs.extend(data_dirs(h));
     let mut names: Vec<String> = desktops.iter().map(|d| format!("{}-portals.conf", d)).collect();
@@ -508,21 +688,17 @@ fn portal_config(h: &dyn Host, desktops: &[String]) -> Option<(String, Vec<Strin
             let p = format!("{}/xdg-desktop-portal/{}", d.trim_end_matches('/'), n);
             let Some(t) = h.read(&p) else { continue };
             let mut in_pref = false;
-            let mut default = vec![];
+            let mut preferred = Preferred::new();
             for l in t.lines().map(str::trim) {
                 if l.starts_with('[') {
                     in_pref = l == "[preferred]";
                 } else if in_pref {
-                    if let Some(v) = l
-                        .strip_prefix("default")
-                        .map(str::trim_start)
-                        .and_then(|r| r.strip_prefix('='))
-                    {
-                        default = split_list(v, ';');
+                    if let Some((k, v)) = l.split_once('=').filter(|_| !l.starts_with('#')) {
+                        preferred.insert(k.trim_end().to_string(), split_list(v, ';'));
                     }
                 }
             }
-            return Some((p, default));
+            return Some((p, preferred));
         }
     }
     None
@@ -550,18 +726,72 @@ pub fn portal_backend(h: &dyn Host) -> Item {
             Some(PORTAL_FIX.into()),
         );
     }
-    let config_fix = |what: &str| {
-        format!(
-            "{}: NixOS: xdg.portal.config.common.default = [ \"{}\" ] (or xdg.portal.config.<desktop>); \
-             elsewhere a portals.conf with [preferred] default={}",
-            what, names[0], names[0]
-        )
+    let for_desktop = |b: &Backend| b.use_in.iter().any(|u| desktops.contains(u));
+    let choosers = || installed.iter().filter(|(_, b)| b.file_chooser);
+    let config_fix = |what: &str| match choosers().find(|(_, b)| for_desktop(b)).or_else(|| choosers().next()) {
+        Some((name, _)) => format!(
+            "{}: NixOS: xdg.portal.config.common.default = [ \"{}\" ] (or xdg.portal.config.<desktop>). \
+             Elsewhere a portals.conf with [preferred] default={}",
+            what, name, name
+        ),
+        None => format!("no installed backend offers a file chooser. {}", PORTAL_FIX),
     };
-    if let Some((path, default)) = portal_config(h, &desktops) {
+    if let Some((path, preferred)) = portal_config(h, &desktops) {
+        let default = preferred.get("default").cloned().unwrap_or_default();
+        // the line for the file chooser wins over the default
+        let (key, chooser) = match preferred.get(FILE_CHOOSER) {
+            Some(l) => (FILE_CHOOSER, l),
+            None => ("default", &default),
+        };
+        // portals.conf(5): `none` provides no portal for the interface
+        let none = |l: &[String]| l.iter().any(|b| b == "none");
+        let one_of = |l: &[String]| {
+            l.iter().any(|b| {
+                installed
+                    .get(b)
+                    .map_or(b == "*" && choosers().next().is_some(), |b| b.file_chooser)
+            })
+        };
+        // xdg-desktop-portal's find_portal_implementation: the line for the
+        // interface, the default, UseIn=, the gtk backend. `none` ends it.
+        let offered = !none(chooser)
+            && (one_of(chooser)
+                || !none(&default) && (one_of(&default) || choosers().any(|(_, b)| b.gtk || for_desktop(b))));
+        if none(&default) && preferred.values().all(|l| l.is_empty() || none(l)) {
+            return item(
+                Status::Warn,
+                BACKEND,
+                format!(
+                    "{} sets default=none and no backend for an interface, which turns the portals off (installed: {})",
+                    path,
+                    names.join(", ")
+                ),
+                Some(config_fix("name a backend")),
+            );
+        }
         let usable: Vec<&String> = default
             .iter()
-            .filter(|b| b.as_str() == "*" || installed.contains_key(b.as_str()))
+            .filter(|b| matches!(b.as_str(), "*" | "none") || installed.contains_key(b.as_str()))
             .collect();
+        if !offered && !chooser.is_empty() && (key == FILE_CHOOSER || !usable.is_empty()) {
+            return item(
+                Status::Warn,
+                BACKEND,
+                format!(
+                    "{} sets {}={}, which offers no file chooser, so apps may not be able to open files \
+                     (installed: {})",
+                    path,
+                    key,
+                    chooser.join(";"),
+                    names.join(", ")
+                ),
+                Some(config_fix(if key == FILE_CHOOSER {
+                    "remove that line and name a backend with a file chooser"
+                } else {
+                    "name a backend with a file chooser"
+                })),
+            );
+        }
         if !usable.is_empty() {
             return item(
                 Status::Pass,
@@ -583,7 +813,7 @@ pub fn portal_backend(h: &dyn Host) -> Item {
                 Status::Pass,
                 BACKEND,
                 format!(
-                    "{} for {} sets no default; per-interface backends apply (installed: {})",
+                    "{} for {} sets no default, so per-interface backends apply (installed: {})",
                     path,
                     desk,
                     names.join(", ")
@@ -605,14 +835,18 @@ pub fn portal_backend(h: &dyn Host) -> Item {
     }
     let matching: Vec<&str> = installed
         .iter()
-        .filter(|(_, use_in)| use_in.iter().any(|u| desktops.contains(u)))
+        .filter(|(_, b)| for_desktop(b))
         .map(|(n, _)| n.as_str())
         .collect();
-    if !matching.is_empty() {
+    if !matching.is_empty() && choosers().any(|(_, b)| b.gtk || for_desktop(b)) {
         return item(
             Status::Pass,
             BACKEND,
-            format!("{} for {} (its UseIn=; no portals.conf)", matching.join(", "), desk),
+            format!(
+                "{} for {} (its UseIn=, without a portals.conf)",
+                matching.join(", "),
+                desk
+            ),
             None,
         );
     }
@@ -620,7 +854,7 @@ pub fn portal_backend(h: &dyn Host) -> Item {
         Status::Warn,
         BACKEND,
         format!(
-            "backends installed ({}), but no portals.conf and none declares {} in UseIn=: \
+            "backends installed ({}), but no portals.conf, and none with a file chooser declares {} in UseIn=: \
              xdg-desktop-portal may pick none",
             names.join(", "),
             desk
@@ -675,7 +909,7 @@ pub fn wayland_item(h: &dyn Host) -> Item {
     }
     let privileged = wayland::privileged_globals(globals.iter().map(String::as_str));
     let fix = Some(
-        "use a compositor that implements wp_security_context_v1; security.flatnix.wayland.securityContext \
+        "use a compositor that implements wp_security_context_v1. security.flatnix.wayland.securityContext \
          = \"require\" makes apps refuse to start without it (docs/security-tradeoffs/02-display.md 2.3)"
             .to_string(),
     );
@@ -684,7 +918,7 @@ pub fn wayland_item(h: &dyn Host) -> Item {
             Status::Warn,
             WAYLAND,
             format!(
-                "the compositor has no {}; apps get the raw socket, which here offers no privileged \
+                "the compositor has no {}. Apps get the raw socket, which here offers no privileged \
                  global",
                 wayland::SECURITY_CONTEXT_GLOBAL
             ),
@@ -695,7 +929,7 @@ pub fn wayland_item(h: &dyn Host) -> Item {
         Status::Warn,
         WAYLAND,
         format!(
-            "the compositor has no {}; apps get the raw socket, with {}",
+            "the compositor has no {}. Apps get the raw socket, with {}",
             wayland::SECURITY_CONTEXT_GLOBAL,
             privileged.join(", ")
         ),
@@ -739,7 +973,7 @@ pub fn sockets(h: &dyn Host) -> Vec<Item> {
                 "no socket at {}: screen casting and cameras through the portals do not work",
                 pw
             ),
-            Some("NixOS: services.pipewire.enable = true; elsewhere start the PipeWire user service".into()),
+            Some("NixOS: services.pipewire.enable = true. Elsewhere start the PipeWire user service".into()),
         )
     };
     let pulse = match h.env("PULSE_SERVER").filter(|s| !s.is_empty()) {
@@ -756,7 +990,7 @@ pub fn sockets(h: &dyn Host) -> Vec<Item> {
             PULSE,
             format!("no socket at {}: apps get no sound", p),
             Some(
-                "NixOS: services.pipewire.pulse.enable = true (or PulseAudio); elsewhere start \
+                "NixOS: services.pipewire.pulse.enable = true (or PulseAudio). Elsewhere start \
                  pipewire-pulse or PulseAudio"
                     .into(),
             ),
@@ -823,7 +1057,7 @@ pub fn x11_tcp(h: &dyn Host) -> Item {
             Status::Warn,
             X11TCP,
             format!(
-                "something listens on the X11 port {}; if it is an X server, every app with the network \
+                "something listens on the X11 port {}. If it is an X server, every app with the network \
                  can reach it",
                 list(&e.weak)
             ),
@@ -936,7 +1170,7 @@ pub fn database(h: &dyn Host) -> Item {
             Status::Pass,
             DATABASE,
             format!(
-                "generated {} ({} days ago, {}); no age limit (databaseMaxAgeDays = null)",
+                "generated {} ({} days ago, {}), no age limit (databaseMaxAgeDays = null)",
                 date, age, path
             ),
             None,
@@ -1067,7 +1301,7 @@ pub fn desktop_components(h: &dyn Host) -> Item {
             ),
             Some(
                 "remove desktopComponents = \"unsandboxed\" and list only the components you trust in \
-                 security.flatnix.exclude; `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)"
+                 security.flatnix.exclude. `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)"
                     .into(),
             ),
         );
@@ -1085,7 +1319,7 @@ pub fn desktop_components(h: &dyn Host) -> Item {
             Some(format!(
                 "if one is your panel, launcher or notification daemon and you trust it, list it in \
                  security.flatnix.exclude (exclude = [ {} ] for all of them) and rebuild: it then runs \
-                 unsandboxed; `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)",
+                 unsandboxed. `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)",
                 names
             )),
         );
@@ -1109,21 +1343,112 @@ pub fn shadows(h: &dyn Host) -> Item {
             None,
         );
     }
-    let first = found[0].trim_end();
+    let line = crate::inspect::format_check(&found[..1]);
+    let first = line.trim_end();
     let more = if found.len() > 1 {
         format!(" (and {} more)", found.len() - 1)
     } else {
         String::new()
     };
+    // a file in the user's data directory was written there, not installed
+    let data = format!("{}/", data_dirs(h)[0].trim_end_matches('/'));
+    let (own, installed): (Vec<_>, Vec<_>) = found.iter().partition(|s| s.first.starts_with(&data));
+    let mut fix = vec![];
+    if !installed.is_empty() {
+        fix.push(
+            "remove the imperative install (nix profile remove, nix-env -e) or the per-user package. \
+             `flatnix check` lists every copy"
+                .to_string(),
+        );
+    }
+    if !own.is_empty() {
+        let files: Vec<&str> = own.iter().map(|s| s.first.as_str()).collect();
+        fix.push(format!(
+            "remove {} from your data directory, or start the sandboxed program in its Exec=",
+            files.join(", ")
+        ));
+    }
     item(
         Status::Fail,
         SHADOWS,
         format!("{}{}", first, more),
-        Some(
-            "remove the imperative install (nix profile remove, nix-env -e) or the per-user package; \
-             `flatnix check` lists every copy"
-                .into(),
+        Some(fix.join(". Also ")),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// runtime override files where flatnix no longer reads them (run/mod.rs,
+// user_overrides_dir and ignored_overrides_notice)
+
+const OVERRIDES: &str = "runtime override files";
+
+/// Override files in `$XDG_DATA_HOME/flatnix/overrides` when that is not
+/// `<passwd home>/.local/share/flatnix/overrides`, the one directory the
+/// launcher reads (flatnix up to 0.3.1 followed `$XDG_DATA_HOME`). A
+/// launch says so only on stderr, which a desktop or portal launch does
+/// not show; a restricting override left there no longer applies.
+pub fn old_overrides(h: &dyn Host) -> Item {
+    let abs = |v: Option<String>| v.filter(|s| s.starts_with('/'));
+    let pw = abs(h.passwd_home());
+    let Some(home) = abs(h.env("HOME")).or_else(|| pw.clone()) else {
+        return item(Status::Skip, OVERRIDES, "no home directory", None);
+    };
+    let data = abs(h.env("XDG_DATA_HOME")).unwrap_or_else(|| format!("{}/.local/share", home.trim_end_matches('/')));
+    let old = format!("{}/flatnix/overrides", data.trim_end_matches('/'));
+    let new = pw.map(|p| format!("{}/.local/share/flatnix/overrides", p.trim_end_matches('/')));
+    let same = |a: &str, b: &str| match (h.realpath(a), h.realpath(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => crate::util::canonicalize_filename(a) == crate::util::canonicalize_filename(b),
+    };
+    if new.as_deref().is_some_and(|n| same(n, &old)) {
+        return item(
+            Status::Pass,
+            OVERRIDES,
+            format!("{} is the user override directory flatnix reads", old),
+            None,
+        );
+    }
+    let found: Vec<String> = h
+        .list_dir(&old)
+        .into_iter()
+        .filter(|n| n == "global" || crate::context::is_valid_app_id(n))
+        .map(|n| format!("{}/{}", old, n))
+        .collect();
+    let reads = match &new {
+        Some(n) => format!("only from {}", n),
+        None => "only from /etc/flatnix/overrides here (the user database has no home directory)".into(),
+    };
+    if found.is_empty() {
+        return item(
+            Status::Pass,
+            OVERRIDES,
+            format!(
+                "none in {}, which flatnix does not read. It reads the user's {}",
+                old, reads
+            ),
+            None,
+        );
+    }
+    item(
+        Status::Warn,
+        OVERRIDES,
+        format!(
+            "ignored: {}. flatnix reads the user's override files {}, whatever $XDG_DATA_HOME is, \
+             so an override that restricts an app no longer applies",
+            found.join(", "),
+            reads
         ),
+        Some(match &new {
+            Some(n) => format!(
+                "check that you wrote each file (an app that could write {} may have), then move it to {}. \
+                 They are read only with security.flatnix.runtimeOverrides = true \
+                 (docs/security-tradeoffs/04-identity-permissions-and-data.md 4.7)",
+                old, n
+            ),
+            None => "give the user a home directory in the user database. Until then only \
+                     /etc/flatnix/overrides is read"
+                .into(),
+        }),
     )
 }
 
@@ -1326,20 +1651,24 @@ impl Host for System<'_> {
             .ok()
             .and_then(|m| u64::try_from(m.mtime()).ok())
     }
-    fn shadows(&self) -> Vec<String> {
+    fn passwd_home(&self) -> Option<String> {
+        // SAFETY: getuid has no preconditions.
+        let (_, _, home) = crate::run::getpw(unsafe { libc::getuid() });
+        Some(home).filter(|h| !h.is_empty())
+    }
+    fn realpath(&self, path: &str) -> Option<String> {
+        crate::util::realpath(path)
+    }
+    fn shadows(&self) -> Vec<crate::inspect::Shadow> {
         let search = crate::inspect::SearchPath::from_env(&|k| std::env::var(k).ok());
         let user = crate::shim::user_name();
-        let found = crate::inspect::check(
+        crate::inspect::check(
             &search,
             &self.cfg.indexes,
             &self.cfg.store_dir,
             user.as_deref(),
             &mut |m| crate::warn(&m),
-        );
-        if found.is_empty() {
-            return vec![];
-        }
-        crate::inspect::format_check(&found).lines().map(String::from).collect()
+        )
     }
 }
 

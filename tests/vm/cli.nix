@@ -37,7 +37,8 @@
 #     nixDaemonTrust = "inherit" it is trusted and the launcher says so),
 #     allowUserNamespaces (with a nested
 #     bubblewrap), homePerProject, inheritPath, projectReadOnly, the
-#     readOnly paths of a read-write bind, a read-write bind above the
+#     readOnly paths of a read-write bind, a bind of an administrator's
+#     rules below /etc, a read-write bind above the
 #     directories every sandbox hides, and read-write binds and grants that
 #     hold the project.
 {
@@ -120,6 +121,13 @@ in
           # mode 0600) stays out of the sandbox
           "nix/netrc" = {
             text = "machine flatnix-vmtest-cache.invalid login vmtest-netrc-user\n";
+            mode = "0600";
+          };
+          # an administrator's rules for a tool, beside a key that only root
+          # can read (neutral names)
+          "vmtool/rules.json".text = "vmtool-rules";
+          "vmtool/key" = {
+            text = "vmtool-key";
             mode = "0600";
           };
         };
@@ -235,6 +243,7 @@ in
                   "plugins"
                 ];
               }
+              { src = "/etc/vmtool"; }
             ];
           };
           # a read-write bind above the directories every sandbox hides
@@ -519,11 +528,12 @@ in
               (c,) = ops("agent", P5, [["write", f"{P5}/.envrc", "created"]])
               soft(c == "OK", f"a missing .envrc: {c}")
               # a link planted at a default path refuses the next launch;
-              # the tool may have planted it, so the message does not
-              # suggest dropping the protection
+              # the message names it, says that the tool may have planted
+              # it, and which entry to drop if the user made it
               alice(f"ln -s /tmp {P5}/.direnv")
               status, out = rc_of(f"cd {P5} && agent ops '[[\"id\"]]'")
-              soft(status == 125 and "planted" in out and "protectHostExecuted" in out and "the entry" not in out,
+              soft(status == 125 and f"{P5}/.direnv is a symbolic link" in out and "planted" in out
+                   and "drop .direnv from protectHostExecuted" in out,
                    f"planted link at a default path: {status} {out!r}")
               alice(f"rm {P5}/.direnv {P5}/.envrc")
               # a directory of checkouts as the project: the directories
@@ -583,7 +593,7 @@ in
                    and f"sub/.git appeared in {P6}" in out,
                    f"created paths not reported: {status} {out!r}")
               # also when the session ends with a signal to the launcher
-              late = json.dumps([["run", "sh", "-c", "mkdir -p late/.git; sleep 60"]])
+              late = json.dumps([["run", "sh", "-c", "git init -q late; sleep 60"]])
               status, out = rc_of(f"cd {P6} && timeout -s TERM 10 agent ops {shlex.quote(late)}")
               soft(status == 124 and f"late/.git appeared in {P6}" in out, f"session ended by SIGTERM: {status} {out!r}")
               # the next session: they exist, so they are protected and not
@@ -591,6 +601,54 @@ in
               status, out = agent_ops(P6, [["write", f"{P6}/.envrc", "x"], ["write", f"{P6}/.git/config", "x"]])
               soft(status == 0 and out.count("ERR:EROFS") == 2 and "appeared" not in out, f"next session: {status} {out!r}")
               alice(f"rm -rf {P6}")
+              # a new directory that has none of the paths is no news
+              alice(f"mkdir -p {P6}")
+              status, out = agent_ops(P6, [
+                  ["mkdir", f"{P6}/.github/workflows"],
+                  ["write", f"{P6}/.github/workflows/ci.yml", "x"],
+              ])
+              soft(status == 0 and "appeared" not in out, f"a .github with a workflow only: {status} {out!r}")
+              status, out = agent_ops(P6, [["mkdir", f"{P6}/.claude"], ["write", f"{P6}/.claude/settings.local.json", "x"]])
+              soft(status == 0 and f".claude appeared in {P6}" in out and "it has .claude/settings.local.json" in out,
+                   f"new agent settings not reported: {status} {out!r}")
+              alice(f"rm -rf {P6}")
+
+          with subtest("protectHostExecuted: project settings of coding agents"):
+              # hooks and MCP servers that an agent on the host would run
+              P7 = f"{HOME}/proj7"
+              alice(f"mkdir -p {P7}/.claude/hooks {P7}/.claude/skills/mine {P7}/.codex && cd {P7} && echo '{{}}' > .claude/settings.json && "
+                    "echo 'exit 0' > .claude/hooks/check.sh && echo '{}' > .mcp.json")
+              agent_files = f"{P7}/.claude/settings.json {P7}/.claude/hooks/check.sh {P7}/.mcp.json"
+              files_before = sh(f"md5sum {agent_files}")
+              r = ops("agent", P7, [
+                  ["write", f"{P7}/.claude/settings.json", "evil"],
+                  ["write", f"{P7}/.claude/hooks/check.sh", "evil"],
+                  ["write", f"{P7}/.claude/hooks/new.sh", "evil"],
+                  ["write", f"{P7}/.codex/config.toml", "evil"],
+                  ["write", f"{P7}/.mcp.json", "evil"],
+                  # as many programs save a file
+                  ["replace", f"{P7}/.claude/settings.json", "evil"],
+                  ["replace", f"{P7}/.mcp.json", "evil"],
+                  ["run", "mv", f"{P7}/.claude", f"{P7}/.claude-moved"],
+                  ["write", f"{P7}/.claude/notes.txt", "ok"],
+                  ["mkdir", f"{P7}/.claude/skills/new"],
+                  ["write", f"{P7}/.claude/skills/mine/run.sh", "evil"],
+              ])
+              soft(r[:5] == ["ERR:EROFS"] * 5, f"agent settings writable: {r[:5]}")
+              soft(r[5:7] == ["ERR:EBUSY"] * 2 and r[7][0] != 0, f"agent settings replaced: {r[5:8]}")
+              soft(r[8] == "OK", f"other files in .claude: {r[8]}")
+              soft(r[9:] == ["ERR:EROFS"] * 2, f"skills writable: {r[9:]}")
+              soft(sh(f"md5sum {agent_files}") == files_before, "agent settings changed on the host")
+              # a first skill is possible, and reported at exit
+              alice(f"rm -rf {P7}/.claude/skills")
+              status, out = agent_ops(P7, [["mkdir", f"{P7}/.claude/skills"]])
+              soft(status == 0 and f".claude/skills appeared in {P7}" in out, f"new skills not reported: {status} {out!r}")
+              # a linked skills directory, and the way out
+              alice(f"rmdir {P7}/.claude/skills && ln -s ../skills {P7}/.claude/skills")
+              status, out = agent_ops(P7, [["id"]])
+              soft(status == 125 and f"{P7}/.claude/skills is a symbolic link" in out
+                   and "drop .claude/skills from protectHostExecuted" in out, f"linked skills: {status} {out!r}")
+              alice(f"rm -rf {P7}")
 
           with subtest("project root refusals"):
               status, out = rc_of(f"cd {HOME}/plain && agent ops '[[\"id\"]]'")
@@ -830,6 +888,8 @@ in
           with subtest("allowNixDaemon"):
               host_trust = json.loads(alice("nix --extra-experimental-features nix-command store info --json 2>/dev/null"))
               soft(host_trust.get("trusted") is True, f"alice is not a trusted user on the host: {host_trust}")
+              # a channel is a link in the home directory
+              alice(f"ln -sfn {CFG['hello']} {HOME}/channel")
               r = ops("agent-nix", P, [
                   ["write", f"{PH}/nixd/f", "nixdata"],
                   ["run", "nix-store", "--add", f"{PH}/nixd/f"],
@@ -844,7 +904,8 @@ in
                   ["exists", "/etc/static"],
                   ["run", "nix", "store", "info", "--json"],
                   ["run", "nix", "path-info", CFG["hello"]],
-              ], err="/tmp/vmcli-nixd.err")
+                  ["run", "nix-instantiate", "--find-file", "nixpkgs"],
+              ], env=f"NIX_PATH=nixpkgs={HOME}/channel:x={HOME}/secret.txt", err="/tmp/vmcli-nixd.err")
               # docs/cli-sandbox.md 5.9: a trusted user's tool is an
               # untrusted client of the daemon (the per-instance proxy)
               info = store_info(r[11])
@@ -875,6 +936,9 @@ in
                   added = r[1][1].strip().splitlines()[-1]
                   soft(sh(f"cat {added}") == "nixdata", "the added path is not in the host store")
               soft(r[2].get("NIX_REMOTE") == "daemon", f"NIX_REMOTE {r[2].get('NIX_REMOTE')}")
+              # the search path: the store path the link leads to, no private path
+              soft(r[2].get("NIX_PATH") == f"nixpkgs={CFG['hello']}", f"NIX_PATH {r[2].get('NIX_PATH')}")
+              soft(r[13][0] == 0 and CFG["hello"] in r[13][1], f"<nixpkgs> inside: {r[13]}")
               soft(CFG["hello"].split("/")[-1] in r[3], "the whole store is not visible")
               soft(r[4].startswith("ERR"), f"allowNixDaemon without network reached the network: {r[4]}")
 
@@ -887,7 +951,7 @@ in
               soft(r[0][0] == 0 and info.get("trusted") is True, f"nix store info inside (inherit): {r[0]}")
               soft(r[1][0] == 0, f"nix path-info (inherit): {r[1]}")
               err = sh("cat /tmp/vmcli-nixdi.err")
-              soft("allowNixDaemon: you are a trusted Nix user; this tool has root-equivalent access through the daemon" in err,
+              soft("allowNixDaemon: you are a trusted Nix user. This tool has root-equivalent access through the daemon" in err,
                    f"no trusted-user warning with nixDaemonTrust = inherit: {err!r}")
 
           with subtest("allowUserNamespaces"):
@@ -1006,6 +1070,19 @@ in
                   soft(status == 125 and "also writable" in out and "project root" in out,
                        f"readOnly path writable through the project {cwd}: {status} {out!r}")
               soft(sh(f"md5sum {T}/hooks/pre.sh {T}/settings.json") == before, "readOnly files changed through the project")
+
+          with subtest("binds: an administrator's rules below /etc"):
+              soft(sh("readlink /etc/vmtool/rules.json").startswith("/etc/static/"), "the rules are not a link into /etc/static on the host")
+              r = ops("agent-ro", f"{HOME}/proj3", [
+                  ["read", "/etc/vmtool/rules.json"],
+                  ["listdir", "/etc/vmtool"],
+                  ["write", "/etc/vmtool/rules.json", "evil"],
+                  ["write", "/etc/vmtool/more.json", "evil"],
+                  ["run", "mv", "/etc/vmtool", "/etc/vmtool2"],
+              ])
+              soft(r[0] == "vmtool-rules", f"rules below /etc: {r[0]!r}")
+              soft(r[1] == ["rules.json"], f"/etc/vmtool holds {r[1]}")
+              soft(r[2].startswith("ERR") and r[3].startswith("ERR") and r[4][0] != 0, f"/etc/vmtool can be changed: {r[2:]}")
 
           with subtest("binds: a read-write bind above the hidden directories"):
               L = f"{HOME}/.local/share"

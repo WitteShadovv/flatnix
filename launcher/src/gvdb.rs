@@ -16,7 +16,9 @@
 //! [`Gvdb::work`]): a file
 //! that puts all its items in one bucket or nests them thousands deep
 //! makes every lookup slow, and past [`WORK_MAX`] a file's lookups find
-//! nothing, so its reader can stop.
+//! nothing, so its reader can stop. A value counts by its bytes and by the
+//! values inside it, of which it may hold far more than it has bytes; one
+//! that holds more than `VALUE_MAX_NODES` reads as missing.
 
 use std::cell::Cell;
 
@@ -35,6 +37,9 @@ const BYTES_PER_WORK: u64 = 64;
 /// Bytes of a value parsed that count as one unit of work (parsing costs
 /// more than comparing; an ordinary value is a few dozen bytes).
 const VALUE_BYTES_PER_WORK: u64 = 8;
+/// Most values inside one value (`gvariant::from_data_within`), each of
+/// which is one unit of work. An ordinary value has a few.
+const VALUE_MAX_NODES: u64 = 1 << 20;
 
 /// An open GVDB file.
 pub struct Gvdb {
@@ -290,7 +295,11 @@ impl Gvdb {
         if !self.spend(d.len() as u64 / VALUE_BYTES_PER_WORK) {
             return None;
         }
-        match gvariant::from_data(&Type::Variant, d, self.values_be)? {
+        let most = WORK_MAX.saturating_sub(self.work.get()).min(VALUE_MAX_NODES);
+        let mut left = most;
+        let value = gvariant::from_data_within(&Type::Variant, d, self.values_be, &mut left);
+        self.spend(most - left);
+        match value? {
             Value::Variant(ty, v) => Some((ty, *v)),
             _ => None,
         }
@@ -619,6 +628,40 @@ mod tests {
                 let _ = db.get_value(&db.root(), b"/a/k");
             }
         }
+    }
+
+    /// Tuples take no bytes of their own: each element of this array is 124
+    /// of them around an empty array and takes 2 bytes, its offset. The
+    /// values inside count as work, and a value with too many is missing.
+    #[test]
+    fn values_inside_a_value_count_as_work() {
+        let ty = Type::parse(&format!("a{}ay{}", "(".repeat(124), ")".repeat(124))).unwrap();
+        let element = (0..124).fold(Value::Array(vec![]), |v, _| Value::Tuple(vec![v]));
+        let read = |n: usize| {
+            let v = Value::Array(vec![element.clone(); n]);
+            let db = Gvdb::new(writer::dconf_db(&[("/a/k", ty.clone(), v)], &[])).unwrap();
+            let found = db.get_value(&db.root(), b"/a/k").is_some();
+            (found, db.work(), db.data.len())
+        };
+        let (found, work, file) = read(1000);
+        assert!(found);
+        assert!(file < 4000, "{} bytes", file);
+        assert!(work > 125_000, "{} units of work", work);
+        let (found, work, file) = read(9000);
+        assert!(!found, "{} bytes", file);
+        assert!((VALUE_MAX_NODES..VALUE_MAX_NODES + 10_000).contains(&work), "{}", work);
+    }
+
+    /// An array's element type can be as long as the array: its alignment
+    /// and size are worked out once, not for every element.
+    #[test]
+    fn long_element_types_are_walked_once() {
+        let ty = Type::parse(&format!("aa({})", "y".repeat(1 << 16))).unwrap();
+        let v = Value::Array(vec![Value::Array(vec![]); 1 << 15]);
+        let t = std::time::Instant::now();
+        let db = Gvdb::new(writer::dconf_db(&[("/a/k", ty.clone(), v.clone())], &[])).unwrap();
+        assert!(db.get_value(&db.root(), b"/a/k") == Some((ty, v)));
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
     }
 
     #[test]

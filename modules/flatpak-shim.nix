@@ -92,13 +92,13 @@ rec {
     ''
       security.flatnix: the `flatpak` shim for flatnix apps is OFF: ${why}
       Portals write `flatpak run --command=<cmd> <app id> <args>` command lines
-      for apps; without the shim they reach the real Flatpak, which does not
+      for apps. Without the shim they reach the real Flatpak, which does not
       have flatnix apps:
         - Background portal: flatnix apps that ask to be started at login
-          (RequestBackground with autostart) are not started;
+          (RequestBackground with autostart) are not started
         - DynamicLauncher portal: launchers that flatnix apps install (web
-          apps, shortcuts) do not start;
-        - `flatpak run <flatnix app id>` in scripts;
+          apps, shortcuts) do not start
+        - `flatpak run <flatnix app id>` in scripts does not reach them
         - an installed Flatpak app of the same ID runs instead, and the
           real Flatpak runs these lines without the shim's checks (a line
           runs only for the app of its entry, never with
@@ -159,7 +159,14 @@ rec {
   # the systemd user manager's PATH finds (systemd-xdg-autostart-generator
   # and xdg-desktop-portal resolve the portal-written lines with it) must
   # be a shim; with a real flatpak there, the lines reach it without the
-  # shim's checks.
+  # shim's checks. Every command here is a builtin, a Home Manager function
+  # or a store path: Home Manager's activation PATH has no systemd
+  # (`home.emptyActivationPath`, stateVersion 22.11 and later), and a bare
+  # `systemctl` behind `command -v` skipped this check silently
+  # (tests/activation-commands.py checks every flatnix snippet). systemctl
+  # talks to the user manager over D-Bus, so nixpkgs' works with a
+  # distribution's systemd; without a user manager it fails and the check is
+  # skipped.
   hmActivationCheck =
     {
       yieldWarning ? null,
@@ -191,8 +198,8 @@ rec {
       fi
     ''
     + ''
-      if [ -z "$flatnixHostFlatpak" ] && command -v systemctl >/dev/null \
-        && flatnixMgrPath=$(systemctl --user show-environment 2>/dev/null | ${pkgs.gnused}/bin/sed -n 's/^PATH=//p') \
+      if [ -z "$flatnixHostFlatpak" ] \
+        && flatnixMgrPath=$(${pkgs.systemd}/bin/systemctl --user show-environment 2>/dev/null | ${pkgs.gnused}/bin/sed -n 's/^PATH=//p') \
         && [ -n "$flatnixMgrPath" ]; then
         flatnixMgrFlatpak=
         IFS=: read -r -a flatnixDirs <<< "$flatnixMgrPath"

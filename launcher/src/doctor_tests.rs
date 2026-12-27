@@ -7,6 +7,7 @@
 #![allow(clippy::field_reassign_with_default)]
 
 use super::*;
+use crate::inspect::Kind;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -22,8 +23,11 @@ struct Fake {
     bus: Option<Result<NameState, String>>,
     reports: Vec<(String, String)>,
     manifests: Vec<(String, String)>,
-    shadows: Vec<String>,
+    shadows: Vec<crate::inspect::Shadow>,
     mtimes: BTreeMap<String, u64>,
+    pw_home: Option<String>,
+    /// path -> resolved path; others do not resolve
+    links: BTreeMap<String, String>,
 }
 
 impl Fake {
@@ -90,11 +94,17 @@ impl Host for Fake {
     fn manifests(&self) -> Vec<(String, String)> {
         self.manifests.clone()
     }
-    fn shadows(&self) -> Vec<String> {
+    fn shadows(&self) -> Vec<crate::inspect::Shadow> {
         self.shadows.clone()
     }
     fn mtime(&self, path: &str) -> Option<u64> {
         self.mtimes.get(path).copied()
+    }
+    fn passwd_home(&self) -> Option<String> {
+        self.pw_home.clone()
+    }
+    fn realpath(&self, path: &str) -> Option<String> {
+        self.links.get(path).cloned()
     }
 }
 
@@ -222,6 +232,16 @@ fn portal_states() {
 }
 
 const PORTALS: &str = "/run/sw/share/xdg-desktop-portal/portals";
+const NO_CHOOSER: &str = "[portal]\nDBusName=x\nInterfaces=org.freedesktop.impl.portal.Secret\nUseIn=gnome\n";
+
+/// A `.portal` file of a backend with a file chooser, for `use_in`.
+fn chooser(use_in: &str) -> String {
+    format!(
+        "[portal]\nDBusName=x\nInterfaces=org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.FileChooser;\n\
+         UseIn={}\n",
+        use_in
+    )
+}
 
 fn portal_host() -> Fake {
     Fake::default()
@@ -240,8 +260,8 @@ fn backend_none_installed_fails() {
 #[test]
 fn backend_from_desktop_config_passes() {
     let f = portal_host()
-        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\nDBusName=x\n")
-        .file(&format!("{}/wlr.portal", PORTALS), "[portal]\nDBusName=y\n")
+        .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
+        .file(&format!("{}/wlr.portal", PORTALS), NO_CHOOSER)
         .file(
             "/etc/xdg/xdg-desktop-portal/sway-portals.conf",
             "[preferred]\ndefault=wlr;gtk\n",
@@ -256,7 +276,7 @@ fn backend_from_desktop_config_passes() {
 fn backend_dir_from_nix_variable() {
     let f = portal_host()
         .env("NIX_XDG_DESKTOP_PORTAL_DIR", "/run/current/portals")
-        .file("/run/current/portals/gtk.portal", "[portal]\nUseIn=sway\n");
+        .file("/run/current/portals/gtk.portal", &chooser("sway"));
     let i = portal_backend(&f);
     assert_eq!(i.status, Status::Pass, "{:?}", i);
     assert!(i.detail.contains("UseIn"));
@@ -265,7 +285,7 @@ fn backend_dir_from_nix_variable() {
 #[test]
 fn backend_default_not_installed_warns() {
     let f = portal_host()
-        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
         .file(
             "/home/u/.config/xdg-desktop-portal/portals.conf",
             "[preferred]\ndefault=kde\n",
@@ -277,7 +297,7 @@ fn backend_default_not_installed_warns() {
 
 #[test]
 fn backend_without_config_or_usein_warns() {
-    let f = portal_host().file(&format!("{}/gtk.portal", PORTALS), "[portal]\nUseIn=gnome\n");
+    let f = portal_host().file(&format!("{}/gtk.portal", PORTALS), &chooser("gnome"));
     let i = portal_backend(&f);
     assert_eq!(i.status, Status::Warn, "{:?}", i);
     assert!(i.detail.contains("sway"));
@@ -286,7 +306,7 @@ fn backend_without_config_or_usein_warns() {
 #[test]
 fn backend_config_without_default_passes() {
     let f = portal_host()
-        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
         .file(
             "/etc/xdg/xdg-desktop-portal/portals.conf",
             "[preferred]\norg.freedesktop.impl.portal.Background=gtk\n",
@@ -300,7 +320,7 @@ fn backend_config_directory_order_first() {
     // and tries <desktop>-portals.conf, then portals.conf, in it: the
     // user's portals.conf wins over sway-portals.conf in /etc/xdg
     let f = portal_host()
-        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
         .file(
             "/home/u/.config/xdg-desktop-portal/portals.conf",
             "[preferred]\ndefault=kde\n",
@@ -319,13 +339,126 @@ fn backend_config_directory_order_first() {
 
     // within one directory the desktop file comes first
     let f = portal_host()
-        .file(&format!("{}/gtk.portal", PORTALS), "[portal]\n")
+        .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
         .file("/etc/xdg/xdg-desktop-portal/portals.conf", "[preferred]\ndefault=kde\n")
         .file(
             "/etc/xdg/xdg-desktop-portal/sway-portals.conf",
             "[preferred]\ndefault=gtk\n",
         );
     assert_eq!(portal_backend(&f).status, Status::Pass);
+}
+
+/// The advice names a backend with a file chooser, and a default without
+/// one does not pass.
+#[test]
+fn backend_without_a_file_chooser_is_no_default() {
+    let conf = "/home/u/.config/xdg-desktop-portal/portals.conf";
+    let f = || {
+        portal_host()
+            .file(&format!("{}/a-secrets.portal", PORTALS), NO_CHOOSER)
+            .file(&format!("{}/gtk.portal", PORTALS), &chooser("gnome"))
+    };
+    let hosts = [
+        f(),
+        f().file(conf, "[preferred]\ndefault=wlr\n"),
+        f().file(conf, "[preferred]\ndefault=a-secrets\n"),
+        f().file(
+            conf,
+            "[preferred]\ndefault=wlr\norg.freedesktop.impl.portal.FileChooser=a-secrets\n",
+        ),
+    ];
+    for h in hosts {
+        let i = portal_backend(&h);
+        assert_eq!(i.status, Status::Warn, "{:?}", i);
+        assert!(has_fix(&i, "xdg.portal.config.common.default = [ \"gtk\" ]"), "{:?}", i);
+        assert!(has_fix(&i, "default=gtk"), "{:?}", i);
+    }
+    for ok in [
+        "[preferred]\ndefault=gtk\n",
+        "[preferred]\ndefault=a-secrets;gtk\n",
+        "[preferred]\ndefault=*\n",
+        "[preferred]\ndefault=a-secrets\norg.freedesktop.impl.portal.FileChooser=gtk\n",
+    ] {
+        let i = portal_backend(&f().file(conf, ok));
+        assert_eq!(i.status, Status::Pass, "{}: {:?}", ok, i);
+    }
+    // UseIn= of a backend without one, and no backend that has one
+    let f = portal_host()
+        .env("XDG_CURRENT_DESKTOP", "GNOME")
+        .file(&format!("{}/a-secrets.portal", PORTALS), NO_CHOOSER);
+    let i = portal_backend(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(has_fix(&i, "xdg.portal.extraPortals"), "{:?}", i);
+}
+
+/// Where neither the line for the interface nor the default has a file
+/// chooser, xdg-desktop-portal goes on with UseIn=, then the gtk backend. Only
+/// `none` stops it.
+#[test]
+fn backend_the_portal_falls_back_to_is_no_warning() {
+    let conf = "/home/u/.config/xdg-desktop-portal/portals.conf";
+    let last = chooser("").replace("DBusName=x", "DBusName=org.freedesktop.impl.portal.desktop.gtk");
+    let in_use = NO_CHOOSER.replace("gnome", "sway");
+    let host = |gtk: &str| {
+        portal_host()
+            .file(&format!("{}/wlr.portal", PORTALS), &in_use)
+            .file(&format!("{}/gtk.portal", PORTALS), gtk)
+    };
+    for gtk in [last.as_str(), &chooser("sway")] {
+        for c in [
+            None,
+            Some("[preferred]\ndefault=wlr\n"),
+            Some("[preferred]\ndefault=wlr\norg.freedesktop.impl.portal.FileChooser=gone\n"),
+        ] {
+            let h = host(gtk);
+            let i = portal_backend(&match c {
+                Some(c) => h.file(conf, c),
+                None => h,
+            });
+            assert_eq!(i.status, Status::Pass, "{:?}: {:?}", c, i);
+        }
+        for c in [
+            "[preferred]\ndefault=none\norg.freedesktop.impl.portal.FileChooser=gone\n",
+            "[preferred]\ndefault=wlr\norg.freedesktop.impl.portal.FileChooser=none\n",
+        ] {
+            let i = portal_backend(&host(gtk).file(conf, c));
+            assert_eq!(i.status, Status::Warn, "{}: {:?}", c, i);
+        }
+    }
+    // the default has one, whatever the line for the interface names
+    let i = portal_backend(&host(&chooser("")).file(
+        conf,
+        "[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser=gone\n",
+    ));
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+}
+
+/// `none` is a value of portals.conf(5): the interface is off.
+#[test]
+fn backend_none_turns_interfaces_off() {
+    let conf = "/home/u/.config/xdg-desktop-portal/portals.conf";
+    let f = |c: &str| {
+        portal_backend(
+            &portal_host()
+                .file(&format!("{}/gtk.portal", PORTALS), &chooser(""))
+                .file(conf, c),
+        )
+    };
+    let i = f("[preferred]\ndefault=none\norg.freedesktop.impl.portal.FileChooser=gtk\n");
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(i.detail.contains("default=none"), "{:?}", i);
+    let i = f("[preferred]\ndefault=none\n");
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(i.detail.contains("turns the portals off"), "{:?}", i);
+    for c in [
+        "[preferred]\ndefault=none\norg.freedesktop.impl.portal.Access=gtk\n",
+        "[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser=none\n",
+    ] {
+        let i = f(c);
+        assert_eq!(i.status, Status::Warn, "{}: {:?}", c, i);
+        assert!(i.detail.contains("no file chooser"), "{}: {:?}", c, i);
+        assert!(!i.detail.contains("not installed"), "{}: {:?}", c, i);
+    }
 }
 
 // --- Wayland
@@ -453,7 +586,7 @@ fn x11_tcp_port_only_is_softer() {
     );
     let i = x11_tcp(&f);
     assert_eq!(i.status, Status::Warn);
-    assert!(i.detail.contains("if it is an X server"), "{:?}", i);
+    assert!(i.detail.contains("If it is an X server"), "{:?}", i);
 }
 
 // --- database
@@ -674,14 +807,34 @@ fn desktop_components_states() {
 fn shadows_fail() {
     let mut f = Fake::default();
     assert_eq!(shadows(&f).status, Status::Pass);
-    f.shadows = vec![
-        "program app: /home/u/.nix-profile/bin/app comes first on PATH ...".into(),
-        "desktop entry a.desktop: ...".into(),
-    ];
+    let shadow = |kind, first: &str| crate::inspect::Shadow {
+        kind,
+        name: "a".into(),
+        first: first.into(),
+        sandboxed: "/s/a".into(),
+    };
+    let installed = shadow(Kind::Program, "/home/u/.nix-profile/bin/app");
+    let own = shadow(Kind::DesktopEntry, "/home/u/.local/share/applications/a.desktop");
+    f = f.env("HOME", "/home/u");
+    f.shadows = vec![installed.clone(), shadow(Kind::DesktopEntry, "/x/a.desktop")];
     let i = shadows(&f);
     assert_eq!(i.status, Status::Fail);
+    assert!(
+        i.detail.starts_with("program a: /home/u/.nix-profile/bin/app "),
+        "{:?}",
+        i
+    );
     assert!(i.detail.ends_with("(and 1 more)"), "{:?}", i);
-    assert!(has_fix(&i, "flatnix check"));
+    assert!(has_fix(&i, "flatnix check") && has_fix(&i, "nix profile remove"));
+    // a file in the user's own data directory comes from no install
+    f.shadows = vec![own.clone()];
+    let i = shadows(&f);
+    assert_eq!(i.status, Status::Fail);
+    assert!(has_fix(&i, &own.first), "{:?}", i);
+    assert!(!has_fix(&i, "nix profile remove"), "{:?}", i);
+    f.shadows = vec![installed, own.clone()];
+    let i = shadows(&f);
+    assert!(has_fix(&i, &own.first) && has_fix(&i, "nix profile remove"), "{:?}", i);
 }
 
 // --- the whole run
@@ -693,7 +846,7 @@ fn run_and_format() {
         .socket("/run/user/1000/pulse/native")
         .env("XDG_CURRENT_DESKTOP", "sway")
         .env("XDG_DATA_DIRS", "/run/sw/share")
-        .file(&format!("{}/wlr.portal", PORTALS), "[portal]\nUseIn=sway\n")
+        .file(&format!("{}/wlr.portal", PORTALS), &chooser("sway"))
         .file("/proc/net/tcp", TCP_HEADER);
     f.release = "6.12.1".into();
     f.globals = Some(Ok(vec!["wp_security_context_manager_v1".into()]));
@@ -705,6 +858,7 @@ fn run_and_format() {
         [
             "user namespaces",
             "Landlock",
+            "Linux security modules",
             "xdg-desktop-portal",
             "portal backend",
             "Wayland security context",
@@ -714,12 +868,13 @@ fn run_and_format() {
             "Flathub database",
             "Spawn portal",
             "desktop components",
-            "unsandboxed copies"
+            "unsandboxed copies",
+            "runtime override files"
         ]
     );
     let out = format(&items);
     assert!(out.starts_with("PASS  user namespaces: "), "{}", out);
-    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 3 skipped\n"), "{}", out);
+    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 5 skipped\n"), "{}", out);
 
     f.userns = Some("unshare(CLONE_NEWUSER) failed".into());
     let items = run(&f);
@@ -727,6 +882,216 @@ fn run_and_format() {
     let out = format(&items);
     assert!(out.contains("FAIL  user namespaces: "), "{}", out);
     assert!(out.contains("\n      fix: "), "{}", out);
+}
+
+// --- SELinux and AppArmor
+
+const ENFORCE: &str = "/sys/fs/selinux/enforce";
+const LSMS: &str = "/sys/kernel/security/lsm";
+const ATTR: &str = "/proc/self/attr/current";
+const STAFF: &str = "staff_u:staff_r:staff_t:s0-s0:c0.c1023\0";
+const UNCONFINED: &str = "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023\0";
+
+fn selinux_host(enforce: &str, context: &str) -> Fake {
+    Fake::default()
+        .file(LSMS, "lockdown,capability,landlock,yama,selinux,bpf")
+        .file(ENFORCE, enforce)
+        .file(ATTR, context)
+}
+
+#[test]
+fn lsm_enforcing_unconfined_passes() {
+    let i = lsm_item(&selinux_host("1", UNCONFINED));
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert_eq!(
+        i.detail,
+        "SELinux enforcing, this login runs in unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023 \
+         (LSMs: lockdown,capability,landlock,yama,selinux,bpf)"
+    );
+    assert_eq!(i.fix, None);
+}
+
+#[test]
+fn lsm_enforcing_confined_warns() {
+    for (ctx, ty) in [(STAFF, "staff_t"), ("user_u:user_r:user_t:s0\n", "user_t")] {
+        let i = lsm_item(&selinux_host("1\n", ctx));
+        assert_eq!(i.status, Status::Warn, "{:?}", i);
+        assert!(
+            i.detail.starts_with("SELinux enforcing, this login runs in "),
+            "{:?}",
+            i
+        );
+        assert!(i.detail.contains(&format!("{} is a confined domain", ty)), "{:?}", i);
+        assert!(
+            i.detail.contains("user namespace") && i.detail.contains("/proc/sys/user"),
+            "{:?}",
+            i
+        );
+        assert!(has_fix(&i, "sudo ausearch -m avc -c bwrap"), "{:?}", i);
+        assert!(has_fix(&i, "selinux-why"));
+        assert!(has_fix(&i, SELINUX_DOCS));
+        // the context without its NUL
+        assert!(!i.detail.contains('\0'), "{:?}", i);
+    }
+}
+
+#[test]
+fn lsm_permissive_confined_passes() {
+    let i = lsm_item(&selinux_host("0", STAFF));
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(
+        i.detail.starts_with("SELinux permissive, this login runs in staff_u:"),
+        "{:?}",
+        i
+    );
+}
+
+#[test]
+fn lsm_selinux_split_attr_is_preferred() {
+    // several LSMs with contexts: attr/current is another LSM's
+    let f = selinux_host("1", "unconfined\n").file("/proc/self/attr/selinux/current", STAFF);
+    assert_eq!(lsm_item(&f).status, Status::Warn);
+    // only the other LSM's label: no SELinux context known, no warning
+    let f = selinux_host("1", "unconfined\n");
+    let i = lsm_item(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(i.detail.starts_with("SELinux enforcing ("), "{:?}", i);
+}
+
+#[test]
+fn lsm_selinux_disabled_or_absent() {
+    // disabled: not in the LSM list, no selinuxfs
+    let f = Fake::default().file(LSMS, "lockdown,capability,landlock,yama,bpf\n");
+    let i = lsm_item(&f);
+    assert_eq!(i.status, Status::Pass);
+    assert_eq!(
+        i.detail,
+        "SELinux not active (LSMs: lockdown,capability,landlock,yama,bpf)"
+    );
+    // in the list, selinuxfs not mounted
+    let f = Fake::default().file(LSMS, "capability,selinux");
+    let i = lsm_item(&f);
+    assert_eq!(i.status, Status::Pass);
+    assert!(i.detail.contains("its mode cannot be read"), "{:?}", i);
+    // nothing readable at all (no securityfs, a container): skipped
+    let i = lsm_item(&Fake::default());
+    assert_eq!(i.status, Status::Skip, "{:?}", i);
+    // selinuxfs without securityfs
+    let f = Fake::default().file(ENFORCE, "1").file(ATTR, STAFF);
+    assert_eq!(lsm_item(&f).status, Status::Warn);
+}
+
+#[test]
+fn lsm_apparmor() {
+    let f = Fake::default()
+        .file(LSMS, "lockdown,capability,landlock,yama,apparmor")
+        .file(ATTR, "unconfined\n")
+        .file("/proc/self/attr/apparmor/current", "unconfined\n");
+    let i = lsm_item(&f);
+    assert_eq!(i.status, Status::Pass);
+    assert_eq!(
+        i.detail,
+        "SELinux not active. AppArmor active (LSMs: lockdown,capability,landlock,yama,apparmor)"
+    );
+    let f = f.file("/proc/self/attr/apparmor/current", "/usr/bin/foo (enforce)\n");
+    assert!(lsm_item(&f)
+        .detail
+        .contains("AppArmor active, this login is confined by /usr/bin/foo (enforce)"));
+    // no securityfs: the module parameter
+    let f = Fake::default().file("/sys/module/apparmor/parameters/enabled", "N\n");
+    let i = lsm_item(&f);
+    assert_eq!((i.status, i.detail.as_str()), (Status::Pass, "SELinux not found"));
+    let f = Fake::default().file("/sys/module/apparmor/parameters/enabled", "Y\n");
+    assert_eq!(lsm_item(&f).detail, "SELinux not found. AppArmor active");
+}
+
+#[test]
+fn selinux_contexts_and_types() {
+    assert_eq!(selinux_type(STAFF), Some("staff_t"));
+    assert_eq!(selinux_type("system_u:system_r:kernel_t"), Some("kernel_t"));
+    assert_eq!(selinux_type("unconfined"), None);
+    assert_eq!(selinux_type("/usr/bin/foo (enforce)"), None);
+    assert_eq!(selinux_type("kernel"), None);
+    assert_eq!(selinux_type("a::b"), None);
+    assert!(is_confined_type("staff_t") && is_confined_type("user_t") && is_confined_type("sysadm_t"));
+    assert!(!is_confined_type("unconfined_t") && !is_confined_type("unconfined_service_t"));
+    assert_eq!(selinux_mode(Some("1\n")), Some(SelinuxMode::Enforcing));
+    assert_eq!(selinux_mode(Some("0")), Some(SelinuxMode::Permissive));
+    assert_eq!(selinux_mode(Some("")), None);
+    assert_eq!(selinux_mode(None), None);
+}
+
+// --- runtime override files in the old place
+
+const NEW_OV: &str = "/home/u/.local/share/flatnix/overrides";
+
+fn ov_host() -> Fake {
+    let mut f = Fake::default().env("HOME", "/home/u");
+    f.pw_home = Some("/home/u".into());
+    f
+}
+
+#[test]
+fn old_overrides_default_location_passes() {
+    // no $XDG_DATA_HOME: the directory read, whatever is in it
+    let f = ov_host().file(&format!("{}/global", NEW_OV), "[Context]\n");
+    let i = old_overrides(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(
+        i.detail.contains("is the user override directory flatnix reads"),
+        "{:?}",
+        i
+    );
+    // $XDG_DATA_HOME naming it through a link
+    let mut f = ov_host().env("XDG_DATA_HOME", "/data/u");
+    f.links.insert("/data/u/flatnix/overrides".into(), NEW_OV.into());
+    f.links.insert(NEW_OV.into(), NEW_OV.into());
+    assert_eq!(old_overrides(&f).status, Status::Pass);
+}
+
+#[test]
+fn old_overrides_custom_data_home_lists_ignored_files() {
+    let f = ov_host()
+        .env("XDG_DATA_HOME", "/data/u")
+        .file("/data/u/flatnix/overrides/global", "[Context]\nfilesystems=!home\n")
+        .file("/data/u/flatnix/overrides/org.example.App", "[Context]\n")
+        // neither global nor an app ID: not an override file
+        .file("/data/u/flatnix/overrides/notes.txt", "x");
+    let i = old_overrides(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(
+        i.detail
+            .starts_with("ignored: /data/u/flatnix/overrides/global, /data/u/flatnix/overrides/org.example.App. "),
+        "{:?}",
+        i
+    );
+    assert!(!i.detail.contains("notes.txt"), "{:?}", i);
+    assert!(i.detail.contains(&format!("only from {}", NEW_OV)), "{:?}", i);
+    assert!(has_fix(&i, &format!("then move it to {}", NEW_OV)), "{:?}", i);
+    assert!(has_fix(&i, "security.flatnix.runtimeOverrides = true"));
+    // the same directory empty: nothing ignored
+    let f = ov_host().env("XDG_DATA_HOME", "/data/u");
+    let i = old_overrides(&f);
+    assert_eq!(i.status, Status::Pass, "{:?}", i);
+    assert!(i.detail.starts_with("none in /data/u/flatnix/overrides"), "{:?}", i);
+}
+
+#[test]
+fn old_overrides_home_differs_from_passwd() {
+    // $HOME elsewhere, no $XDG_DATA_HOME: $HOME/.local/share is not read
+    let mut f = Fake::default()
+        .env("HOME", "/tmp/h")
+        .file("/tmp/h/.local/share/flatnix/overrides/org.example.App", "x");
+    f.pw_home = Some("/home/u".into());
+    assert_eq!(old_overrides(&f).status, Status::Warn);
+    // no passwd entry: only /etc is read
+    f.pw_home = None;
+    let i = old_overrides(&f);
+    assert_eq!(i.status, Status::Warn, "{:?}", i);
+    assert!(i.detail.contains("only from /etc/flatnix/overrides here"), "{:?}", i);
+    assert!(has_fix(&i, "home directory in the user database"), "{:?}", i);
+    // no home at all
+    assert_eq!(old_overrides(&Fake::default()).status, Status::Skip);
 }
 
 // --- recent failed starts (advice.rs logs)
@@ -778,7 +1143,7 @@ fn failed_starts_are_listed_newest_first_with_their_advice() {
     );
     assert!(
         out.contains(
-            "  org.example.Old, 3 h ago: the app exited with status 127 0.2 s after the start; no likely cause known\n"
+            "  org.example.Old, 3 h ago: the app exited with status 127 0.2 s after the start. No likely cause known\n"
         ),
         "{}",
         out

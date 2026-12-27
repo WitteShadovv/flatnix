@@ -212,8 +212,8 @@ in
           ).split())
 
 
-      MULTI_CHECK = "CHECK: FHS multi-arch root; the multiarch seccomp filter is on"
-      DROP_CHECK = "CHECK: FHS mode; the package's own bubblewrap options are not applied"
+      MULTI_CHECK = "CHECK: FHS multi-arch root. The multiarch seccomp filter is on"
+      DROP_CHECK = "CHECK: FHS mode. The package's own bubblewrap options are not applied"
 
 
       def manifest(prof_path: str) -> dict:

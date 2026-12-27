@@ -19,8 +19,9 @@
 #     `flatnix list` has both apps and `flatnix report` prints the
 #     configuration's report (/etc/flatnix/report.txt);
 #   * doctor: `flatnix doctor` in the session passes user namespaces, the
-#     portal and its backend, sway's security context, no X server on
-#     TCP, Spawn and no unsandboxed copies, fails nothing and exits 0;
+#     security modules, the portal and its backend, sway's security
+#     context, no X server on TCP, Spawn, no unsandboxed copies and no
+#     override files in the old place, fails nothing and exits 0;
 #   * Background: a sandboxed app calls RequestBackground with autostart;
 #     the portal writes ~/.config/autostart/<appId>.desktop with
 #     `Exec=flatpak run --command=<cmd> <appId> <args>`; the generator's
@@ -305,6 +306,8 @@ in
                       got[rest.split(": ", 1)[0]] = label
               must_pass = [
                   "user namespaces",
+                  # no SELinux in the VM: PASS, "SELinux not active"
+                  "Linux security modules",
                   "xdg-desktop-portal",
                   "portal backend",
                   "Wayland security context",
@@ -312,6 +315,7 @@ in
                   "Spawn portal",
                   "desktop components",
                   "unsandboxed copies",
+                  "runtime override files",
               ]
               for name in must_pass:
                   check(got.get(name) == "PASS", f"flatnix doctor: {name} is {got.get(name)}:\n{out}")
@@ -321,7 +325,7 @@ in
                   check(got.get(name) in ("PASS", "WARN"), f"flatnix doctor: {name} is {got.get(name)}:\n{out}")
               # SKIP: a test database without a generation date
               check(got.get("Flathub database") in ("PASS", "WARN", "SKIP"), f"flatnix doctor: database:\n{out}")
-              check(len(got) == 12, f"flatnix doctor: {sorted(got)}")
+              check(len(got) == 14, f"flatnix doctor: {sorted(got)}")
               check(st == 0, f"flatnix doctor exited {st}:\n{out}")
               if CFG["withFlatpak"]:
                   check("(as configured)" in out, f"flatnix doctor: Spawn line:\n{out}")

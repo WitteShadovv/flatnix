@@ -14,29 +14,41 @@
 # NIXPKGS_BRANCH (default: unstable) selects nixpkgs: `unstable` is the lock
 # file; any other value is nixos-<branch>, with Home Manager (a checks-only
 # input) from its release-<branch>. CI resolves those two branches once per
-# run (job `changes`) and passes the commits in PIN_BRANCH, PIN_NIXPKGS and
-# PIN_HOME_MANAGER, so that every job of the run builds the same revisions
-# even if a branch moves meanwhile (and the VM tests substitute what
-# build-x86_64 built instead of building it again).
+# run (job `changes`) and passes the commits in PINS, a JSON object like
+# {"26.11": {"nixpkgs": COMMIT, "home_manager": COMMIT}}, so that every job of
+# the run builds the same revisions even if a branch moves meanwhile (and the
+# VM tests substitute what build-x86_64 built instead of building it again).
+# The daily run pins `unstable` too, to today's nixos-unstable.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 groups=tests/vm/ci-groups.json
 branch=${NIXPKGS_BRANCH:-unstable}
 
-override=()
-if [ "$branch" != unstable ]; then
+override=() nixpkgs='' home_manager=''
+pin=$(jq -r --arg b "$branch" '.[$b] // empty | "\(.nixpkgs) \(.home_manager)"' <<< "${PINS:-{\}}")
+if [ -n "$pin" ]; then
+    [[ $pin =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ ]] || { echo "$0: PINS has no commits for $branch: $pin" >&2; exit 2; }
+    read -r nixpkgs home_manager <<< "$pin"
+elif [ "$branch" != unstable ]; then
     nixpkgs=nixos-$branch home_manager=release-$branch
-    if [ "${PIN_BRANCH:-}" = "$branch" ]; then
-        for rev in "${PIN_NIXPKGS:-}" "${PIN_HOME_MANAGER:-}"; do
-            [[ $rev =~ ^[0-9a-f]{40}$ ]] || { echo "$0: PIN_BRANCH=$branch, but '$rev' is not a commit" >&2; exit 2; }
-        done
-        nixpkgs=$PIN_NIXPKGS home_manager=$PIN_HOME_MANAGER
-    fi
+fi
+if [ -n "$nixpkgs" ]; then
     override=(
         --override-input nixpkgs "github:NixOS/nixpkgs/$nixpkgs"
         --override-input home-manager "github:nix-community/home-manager/$home_manager"
     )
+fi
+# In CI, download the inputs first and retry: each `nix` below would fetch what
+# is missing itself, and one GitHub timeout there fails the job. The builds are
+# not retried, a failure of theirs counts.
+if [ -n "${CI:-}" ]; then
+    for try in 1 2 3; do
+        nix flake archive "${override[@]}" > /dev/null && break
+        [ "$try" -lt 3 ] || { echo "$0: could not download the flake's inputs" >&2; exit 1; }
+        echo "$0: downloading the flake's inputs failed, trying again" >&2
+        sleep "${CI_RETRY_DELAY:-20}"
+    done
 fi
 system=$(nix eval --impure --raw --expr builtins.currentSystem)
 

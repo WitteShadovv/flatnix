@@ -101,6 +101,8 @@ def validate_diff(diff, what):
                 "newPackage": _opt_str(d.get("newPackage"), f"{w}.newPackage"),
                 "renamedFrom": _opt_str(d.get("renamedFrom"), f"{w}.renamedFrom"),
                 "changes": cs,
+                # an app ID change of one package, not a Flathub rename
+                **({"idChanged": True} if d.get("idChanged") is True else {}),
             }
         )
     return out
@@ -185,7 +187,8 @@ def text_lines(diff):
     for d in diff:
         old, new = d["oldPackage"], d["newPackage"]
         pkg = f"{old} -> {new}" if old and new and old != new else (new or old or "?")
-        renamed = f", renamed from {d['renamedFrom']}" if d["renamedFrom"] else ""
+        how = "app ID changed from" if d.get("idChanged") else "renamed from"
+        renamed = f", {how} {d['renamedFrom']}" if d["renamedFrom"] else ""
         lines.append(clean(f"{d['app']} ({pkg}{renamed}): {LABELS[d['status']]}"))
         lines.extend("    " + clean(c["change"]) for c in d["changes"])
     return lines
@@ -234,7 +237,7 @@ def markdown(report, limit=MAX_MARKDOWN):
         text = "\n".join(section)
         if i > 1 and len("\n".join(body)) + 1 + len(text) > budget:
             body += [
-                f"The report is too long; configurations {i} to {len(confs)} are left out. "
+                f"The report is too long. Configurations {i} to {len(confs)} are left out. "
                 "The job's artifact has all of it.",
                 "",
             ]
@@ -336,8 +339,8 @@ def collect(argv):
         size, i = max(sizes)
         confs[i] = {
             "name": confs[i]["name"],
-            "error": f"the diff is too large for the report ({size} bytes); "
-            "run flatnix-permissions-diff on it locally",
+            "error": f"the diff is too large for the report ({size} bytes). "
+            "Run flatnix-permissions-diff on it locally",
         }
         text = serialize(report)
     with open(out, "w", encoding="utf-8") as f:

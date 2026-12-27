@@ -457,7 +457,7 @@ pub fn copy_caller_runtime_subdir(
         }
         if attempt == LD_CACHE_COPY_TRIES {
             crate::warn(&format!(
-                "/{}: still changing or lacking {} after {} copies for the relaunch; using the last copy",
+                "/{}: still changing or lacking {} after {} copies for the relaunch. Using the last copy",
                 src_path,
                 d.names.join(", "),
                 LD_CACHE_COPY_TRIES

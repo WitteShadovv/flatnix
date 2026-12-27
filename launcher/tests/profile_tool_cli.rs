@@ -71,9 +71,20 @@ fn help_and_version_go_to_stdout() {
 
 #[test]
 fn usage_errors() {
-    let o = run(cmd(TOOL, &[]));
-    assert_eq!(o.status.code(), Some(2));
-    assert!(err(&o).starts_with("flatnix-profile-tool: usage:"), "{}", err(&o));
+    // the usage text as `--help` prints it, after the message
+    for bin in [TOOL, DIFF] {
+        let help = out(&run(cmd(bin, &["--help"])));
+        let o = run(cmd(bin, &[]));
+        assert_eq!((o.status.code(), err(&o)), (Some(2), help.clone()));
+        let o = run(cmd(bin, &["--bogus\nusage: x"]));
+        assert_eq!(o.status.code(), Some(2));
+        let e = err(&o);
+        let (msg, usage) = e.split_once('\n').unwrap();
+        assert!(msg.contains("--bogus\\nusage: x"), "{}", e);
+        assert_eq!(usage, help);
+    }
+    let o = run(cmd(DIFF, &["a", "b", "c"]));
+    assert_eq!(err(&o), out(&run(cmd(DIFF, &["--help"]))));
     let o = run(cmd(TOOL, &["check-profile"]));
     assert_eq!(o.status.code(), Some(2));
     assert!(

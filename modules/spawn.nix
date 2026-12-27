@@ -87,7 +87,7 @@ in
         affects
         ++ [
           ''
-            Apps that do not use Spawn are unaffected; real Flatpak apps are
+            Apps that do not use Spawn are unaffected. Real Flatpak apps are
             untouched.''
         ]
       );
@@ -204,12 +204,12 @@ in
 
       security.flatnix.spawn.interceptFlatpakPortal = true;
         The system's flatpak-portal starts flatnix-spawn (a drop-in on
-        flatpak-portal.service). flatnix apps get Spawn; Spawn calls of real
+        flatpak-portal.service). flatnix apps get Spawn. Spawn calls of real
         Flatpak apps are passed to the real flatpak with argv, environment
         and fds unchanged.
 
       security.flatnix.spawn.enable = false; (or remove the setting)
-        Flatpak stays untouched; flatnix apps get no Spawn (no zypak, no
+        Flatpak stays untouched. flatnix apps get no Spawn (no zypak, no
         flatpak-spawn --sandbox). Without the setting a warning says so.
 
     See "Mode A next to a system Flatpak" in docs/spawn.md.
@@ -261,7 +261,7 @@ in
             echo "      (flatnix's portal then also serves real Flatpak apps, passing their calls" >&2
             echo "      to that flatpak unchanged)" >&2
             echo "    security.flatnix.spawn.enable = false; or remove the setting (no Spawn for" >&2
-            echo "      flatnix apps; without the setting a warning says so)" >&2
+            echo "      flatnix apps. Without the setting a warning says so)" >&2
             echo "  See \"Mode A next to a system Flatpak\" in docs/spawn.md." >&2
             exit 1
           fi
@@ -291,7 +291,7 @@ in
     if [ -n "''${flatnixSpawnOff:-}" ] \
       && ${pkgs.systemd}/bin/systemctl --user is-active --quiet ${unitName}.service 2>/dev/null; then
       if ! run ${pkgs.systemd}/bin/systemctl --user stop ${unitName}.service; then
-        warnEcho "security.flatnix: could not stop ${unitName}.service; run 'systemctl --user stop ${unitName}' once."
+        warnEcho "security.flatnix: could not stop ${unitName}.service. Run 'systemctl --user stop ${unitName}' once."
       fi
     fi
   '';
@@ -322,11 +322,11 @@ in
             echo "same bus name, and which of the two the session bus would start is not" >&2
             echo "defined. Choose one:" >&2
             echo "  - remove that package (or its D-Bus service) from the system or user" >&2
-            echo "    packages;" >&2
-            echo "  - set services.flatpak.enable = true; plus" >&2
+            echo "    packages" >&2
+            echo "  - set services.flatpak.enable = true; and" >&2
             echo "    security.flatnix.spawn.interceptFlatpakPortal = true; (the system's" >&2
-            echo "    flatpak-portal then serves flatnix apps through flatnix-spawn);" >&2
-            echo "  - set security.flatnix.spawn.enable = false; (no Spawn for flatnix apps)." >&2
+            echo "    flatpak-portal then serves flatnix apps through flatnix-spawn)" >&2
+            echo "  - set security.flatnix.spawn.enable = false; (no Spawn for flatnix apps)" >&2
             echo "See \"Wiring (modules)\" in docs/spawn.md." >&2
             exit 1
           fi

@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, OwnedFd};
 
+use super::etcfiles;
 use crate::profile::{Cli, CliBind};
 use crate::util;
 
@@ -124,8 +125,8 @@ pub fn resolve_project(
         };
         if let Some((link, target)) = escaping_link(&abs) {
             return Err(format!(
-                "project directory {}: {} is a symbolic link to {}, outside the directory that holds it; \
-                 name the real path if that is the project you mean",
+                "project directory {}: {} is a symbolic link to {}, outside the directory that holds it. \
+                 Name the real path if that is the project you mean",
                 d, link, target
             ));
         }
@@ -147,7 +148,7 @@ pub fn resolve_project(
             if let Some((link, target)) = escaping_link(pwd) {
                 return Err(format!(
                     "the working directory {} was reached through the symbolic link {} to {}, which leads out \
-                     of the directory that holds it; a sandboxed tool can plant such a link in a project. \
+                     of the directory that holds it. A sandboxed tool can plant such a link in a project. \
                      cd to {} or name the project explicitly (flatnix-shell DIR)",
                     pwd, link, target, cwd_real
                 ));
@@ -162,7 +163,7 @@ pub fn resolve_project(
                 None => (
                     cwd_real.clone(),
                     Some(format!(
-                        "no {} at or above {}; the project is that directory",
+                        "no {} at or above {}. The project is that directory",
                         markers.join(", "),
                         cwd_real
                     )),
@@ -410,7 +411,7 @@ pub fn project_read_only(
                         .unwrap_or_else(|| "?".into());
                     // the names below the root are the tool's choice
                     return Err(format!(
-                        "{} {}: cannot check {} ({}; {} has mode {}); refusing to start (the \
+                        "{} {}: cannot check {} ({}, {} has mode {}). Refusing to start (the \
                          path could not be protected). Restore the permissions, e.g. chmod u+rwx {}",
                         if optional { "protectHostExecuted" } else { what },
                         shown(e.as_ref()),
@@ -423,24 +424,30 @@ pub fn project_read_only(
                 }
                 Ok(st) if util::is_type(&st, libc::S_IFLNK) => {
                     // protectHostExecuted: the link may be one a sandboxed
-                    // tool planted, so the way out is never to drop the
-                    // protection
-                    let (opt, what) = if optional {
+                    // tool planted, so the message asks to look first, and
+                    // only then says how to drop the protection
+                    let (opt, advice) = if optional {
+                        let through = through_link(if_present, &key);
                         (
                             "protectHostExecuted",
-                            "a tool run in this project (possibly a sandboxed one) may have \
-                             planted it: check where it points, and remove it",
+                            format!(
+                                "A tool run in this project (possibly a sandboxed one) may have planted \
+                                 it: check where it points, and remove it. If you made the link, drop {} \
+                                 from protectHostExecuted (docs/cli-sandbox.md, \"Files your host runs by \
+                                 itself\", shows how)",
+                                through.iter().map(|o| shown(o.as_ref())).collect::<Vec<_>>().join(", ")
+                            ),
                         )
                     } else {
-                        (what, "remove the link, or the entry")
+                        (what, "Remove the link, or the entry".to_string())
                     };
                     return Err(format!(
-                        "{} {}: {} is a symbolic link; refusing to start (the path could not be \
+                        "{} {}: {} is a symbolic link. Refusing to start (the path could not be \
                          protected). {}",
                         opt,
                         shown(e.as_ref()),
                         shown(p.as_ref()),
-                        what
+                        advice
                     ));
                 }
                 Ok(st) if util::is_type(&st, libc::S_IFDIR) && i + 1 < comps.len() => 0,
@@ -493,6 +500,27 @@ pub fn project_read_only(
         .map(|m| m.join("/"))
         .collect();
     Ok(ReadOnly { mounts: out, missing })
+}
+
+/// The entries of `if_present` that lead through the link at `link` (its
+/// components), by their names in the option: an entry of a directory below
+/// the root (`below_root`) without that directory.
+fn through_link(if_present: &[String], link: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in if_present {
+        let mut comps = e.split('/').filter(|c| !c.is_empty());
+        if !link.iter().all(|l| comps.next() == Some(l)) {
+            continue;
+        }
+        let own = match e.split_once('/') {
+            Some((_, o)) if if_present.iter().any(|i| i == o) => o,
+            _ => e,
+        };
+        if !out.iter().any(|o| o == own) {
+            out.push(own.to_string());
+        }
+    }
+    out
 }
 
 /// What `project_read_only` binds, and what of its `if_present` list it
@@ -618,7 +646,7 @@ fn cannot_list(root: &str, errno: i32) -> String {
         .map(|st| format!("{:o}", st.st_mode & 0o7777))
         .unwrap_or_else(|| "?".into());
     format!(
-        "protectHostExecuted: cannot list the project root {} ({}; it has mode {}); refusing to \
+        "protectHostExecuted: cannot list the project root {} ({}, it has mode {}). Refusing to \
          start (the directories directly below it could not be checked, and a repository there \
          could not be protected). Restore the permissions, e.g. chmod u+rwx {}",
         shown(root.as_ref()),
@@ -628,12 +656,33 @@ fn cannot_list(root: &str, errno: i32) -> String {
     )
 }
 
-/// `<dir>/<first component>` of each of `children`, as relative paths.
-fn present(children: &[Child]) -> BTreeSet<std::path::PathBuf> {
-    children
-        .iter()
-        .flat_map(|c| c.has.iter().map(move |f| std::path::Path::new(&c.name).join(f)))
-        .collect()
+/// The paths of `entries` (relative to `dir`) at or below `at` that exist.
+/// A file or a link on the way counts as the path: the launch would bind or
+/// refuse it. No link is followed. `Err` for one that cannot be checked.
+fn existing(dir: &std::path::Path, at: &str, entries: &[String]) -> Result<Vec<String>, i32> {
+    fn comps(p: &str) -> Vec<&str> {
+        p.split('/').filter(|c| !c.is_empty()).collect()
+    }
+    let at = comps(at);
+    let mut out = Vec::new();
+    'entries: for e in entries {
+        let c = comps(e);
+        if !c.starts_with(&at) {
+            continue;
+        }
+        let mut p = dir.to_path_buf();
+        for part in c {
+            p.push(part);
+            match std::fs::symlink_metadata(&p) {
+                Ok(md) if md.is_dir() => {}
+                Ok(_) => break,
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => continue 'entries,
+                Err(e) => return Err(e.raw_os_error().unwrap_or(libc::EIO)),
+            }
+        }
+        out.push(e.clone());
+    }
+    Ok(out)
 }
 
 /// What `below_root` found.
@@ -644,7 +693,7 @@ pub struct BelowRoot {
     /// For stderr: the directories it left unprotected, if any.
     pub notice: Option<String>,
     /// `<dir>/<first component>` directly below the root, from the same
-    /// scan (`SessionWatch::new`).
+    /// scan (`SessionWatch::new`): what the check at exit does not report.
     pub present: BTreeSet<std::path::PathBuf>,
 }
 
@@ -656,7 +705,10 @@ pub struct BelowRoot {
 /// created on the host. One `readdir` of the root and one `lstat` per
 /// directory in it and first component; no names known here. At most
 /// `BELOW_ROOT_MAX` directories: above that, none, and a notice that names
-/// them. A directory whose name is not UTF-8 is never protected and is
+/// them. Only a directory where one of the paths exists counts: another one
+/// (a `.meta` directory without any of them) costs no mount, and its entries
+/// are only checked at exit. A directory whose name is not UTF-8 is never
+/// protected and is
 /// named in the same notice. A root that cannot be listed (the tool may
 /// have made it so) refuses the launch: what is below it is unknown.
 pub fn below_root(root: &str, if_present: &[String]) -> Result<BelowRoot, String> {
@@ -665,13 +717,20 @@ pub fn below_root(root: &str, if_present: &[String]) -> Result<BelowRoot, String
         return Ok(BelowRoot::default());
     }
     let found = dirs_below_with(root, &firsts).map_err(|errno| cannot_list(root, errno))?;
-    let mut dirs: Vec<String> = found
-        .iter()
-        .filter_map(|c| c.name.to_str().map(str::to_string))
-        .collect();
+    let path = std::path::Path::new(root);
+    // has something to protect, or may have
+    let holds = |c: &Child, f: &str| {
+        c.errno.is_some() || existing(&path.join(&c.name), f, if_present).map_or(true, |e| !e.is_empty())
+    };
+    let (full, bare): (Vec<Child>, Vec<Child>) = found.into_iter().partition(|c| c.has.iter().any(|f| holds(c, f)));
+    let names = |v: &[Child]| -> Vec<String> { v.iter().filter_map(|c| c.name.to_str().map(str::to_string)).collect() };
+    let mut dirs = names(&full);
     if dirs.len() > BELOW_ROOT_MAX {
         dirs.clear();
     }
+    let notice = notice_below(root, &full, &dirs);
+    dirs.extend(names(&bare));
+    dirs.sort();
     let entries = dirs
         .iter()
         .flat_map(|d| {
@@ -680,10 +739,20 @@ pub fn below_root(root: &str, if_present: &[String]) -> Result<BelowRoot, String
                 .map(move |e| format!("{}/{}", d, e.trim_start_matches('/')))
         })
         .collect();
+    // a directory without `entries` is only watched by its first components,
+    // so one that holds nothing yet is not "present"
+    let covered = |c: &Child| c.name.to_str().is_some_and(|n| dirs.iter().any(|d| d == n));
+    let present = full
+        .iter()
+        .chain(&bare)
+        .flat_map(|c| c.has.iter().map(move |f| (c, f)))
+        .filter(|(c, f)| covered(c) || holds(c, f))
+        .map(|(c, f)| std::path::Path::new(&c.name).join(f))
+        .collect();
     Ok(BelowRoot {
         entries,
-        notice: notice_below(root, &found, &dirs),
-        present: present(&found),
+        notice,
+        present,
     })
 }
 
@@ -703,7 +772,7 @@ fn notice_below(root: &str, found: &[Child], protected: &[String]) -> Option<Str
     let one = n == 1;
     Some(format!(
         "protectHostExecuted: {}{} below the project root {} {} not protected (it covers the \
-         root and up to {} directories directly below it, with names in UTF-8; start the tool \
+         root and up to {} directories directly below it, with names in UTF-8. Start the tool \
          inside {} to protect {})",
         hits.join(", "),
         if n > 3 {
@@ -733,6 +802,8 @@ pub struct SessionWatch {
     root: String,
     /// `ReadOnly::missing` (relative to the root).
     missing: Vec<String>,
+    /// The entries, relative to the root or a directory directly below it.
+    entries: Vec<String>,
     /// The first components of the entries.
     firsts: Vec<String>,
     /// `<dir>/<first component>` directly below the root at launch
@@ -752,6 +823,7 @@ impl SessionWatch {
         SessionWatch {
             root: root.to_string(),
             missing,
+            entries: if_present.to_vec(),
             firsts: first_components(if_present),
             below,
         }
@@ -763,13 +835,24 @@ impl SessionWatch {
     /// the root could be listed (`Err` with the error if not). Fails
     /// closed: a path whose directory the tool made unsearchable may be one
     /// it created, so any error but "does not exist" reports it, and so
-    /// does a root the tool made unreadable.
+    /// does a root the tool made unreadable. A new directory that has none
+    /// of the entries (`.meta` for `.meta/config`) is not reported.
     fn check(&self) -> (BTreeMap<String, Found>, Result<(), i32>) {
         let mut out = BTreeMap::new();
         for m in &self.missing {
             match util::lstat_errno(&util::build_filename(&self.root, m)) {
                 Ok(_) => {
-                    out.insert(shown(m.as_ref()), Found::Appeared);
+                    // relative to the root, or to a directory below it
+                    let first = m.split('/').next().unwrap_or(m);
+                    let (dir, at) = match m.split_once('/') {
+                        Some((d, rest)) if !self.firsts.iter().any(|f| f == first) => {
+                            (std::path::Path::new(&self.root).join(d), rest)
+                        }
+                        _ => (std::path::PathBuf::from(&self.root), m.as_str()),
+                    };
+                    if let Some(f) = self.appeared_at(&dir, at) {
+                        out.insert(shown(m.as_ref()), f);
+                    }
                 }
                 Err(libc::ENOENT) => {}
                 // every directory on the way was one at launch (`missing`
@@ -797,11 +880,15 @@ impl SessionWatch {
                     for c in children {
                         for f in &c.has {
                             let p = std::path::Path::new(&c.name).join(f);
-                            if !self.below.contains(&p) {
-                                out.entry(shown(p.as_os_str())).or_insert(match c.errno {
-                                    Some(e) => Found::Unchecked(e),
-                                    None => Found::Appeared,
-                                });
+                            if self.below.contains(&p) {
+                                continue;
+                            }
+                            let state = match c.errno {
+                                Some(e) => Some(Found::Unchecked(e)),
+                                None => self.appeared_at(&std::path::Path::new(&self.root).join(&c.name), f),
+                            };
+                            if let Some(s) = state {
+                                out.entry(shown(p.as_os_str())).or_insert(s);
                             }
                         }
                     }
@@ -810,6 +897,20 @@ impl SessionWatch {
             }
         }
         (out, listed)
+    }
+
+    /// What to say about `at`, which exists now in `dir` and did not at
+    /// launch: the entries there, nothing if it has none.
+    fn appeared_at(&self, dir: &std::path::Path, at: &str) -> Option<Found> {
+        match existing(dir, at, &self.entries) {
+            Ok(e) if e.is_empty() => None,
+            Ok(e) => {
+                let is_dir = std::fs::symlink_metadata(dir.join(at)).is_ok_and(|md| md.is_dir());
+                let itself = !is_dir || e.iter().any(|x| x.trim_matches('/') == at);
+                Some(Found::Appeared(if itself { vec![] } else { e }))
+            }
+            Err(errno) => Some(Found::Unchecked(errno)),
+        }
     }
 
     /// The paths of `check`, sorted; `.` first when the root could not be
@@ -834,7 +935,7 @@ impl SessionWatch {
             out.push(format!(
                 "the directories directly below the project root {} could not be listed when the \
                  tool exited ({}): a tool can hide a repository or .envrc it created there by \
-                 making the root unreadable; restore the permissions (chmod u+rwx {}) and inspect \
+                 making the root unreadable. Restore the permissions (chmod u+rwx {}) and inspect \
                  them before you run host programs there",
                 root,
                 std::io::Error::from_raw_os_error(e),
@@ -842,23 +943,30 @@ impl SessionWatch {
             ));
         }
         out.extend(all.iter().take(NOTICE_MAX).map(|(p, found)| match found {
-            Found::Appeared => format!(
-                "{} appeared in {} while the tool ran: it is a path of protectHostExecuted, \
+            Found::Appeared(has) => format!(
+                "{} appeared in {} while the tool ran: it {} of protectHostExecuted, \
                  which only protects paths that exist at launch, and host programs may run \
-                 code from it; inspect it, or run those programs there inside flatnix-shell, \
+                 code from it. Inspect it, or run those programs there inside flatnix-shell, \
                  before you run them on the host",
-                p, root
+                p,
+                root,
+                if has.is_empty() {
+                    "is a path".to_string()
+                } else {
+                    let has: Vec<String> = has.iter().map(|e| shown(e.as_ref())).collect();
+                    format!("has {}, on the list", has.join(", "))
+                }
             ),
             Found::Replaced => format!(
                 "{} in {} was a directory at launch and is not one now: it was replaced while \
                  the tool ran, and host programs may run code from what is there now (it is on \
-                 the way to a path of protectHostExecuted); inspect it before you run them there",
+                 the way to a path of protectHostExecuted). Inspect it before you run them there",
                 p, root
             ),
             Found::Unchecked(e) => format!(
                 "{} in {} could not be checked when the tool exited ({}): it is a path of \
                  protectHostExecuted that was missing at launch, and a tool can hide one it \
-                 created by making a directory on the way unsearchable; restore the \
+                 created by making a directory on the way unsearchable. Restore the \
                  permissions and inspect it before you run host programs there",
                 p,
                 root,
@@ -878,10 +986,11 @@ impl SessionWatch {
 }
 
 /// What `SessionWatch::check` found at a path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Found {
-    /// It exists now and did not at launch.
-    Appeared,
+    /// It exists now and did not at launch. The entries in it, if it is a
+    /// directory above them.
+    Appeared(Vec<String>),
     /// A directory on the way to a path that was missing at launch is not
     /// a directory now.
     Replaced,
@@ -924,6 +1033,9 @@ pub fn user_bind(
         return Err(format!("binds: source {} does not exist", b.src));
     };
     refuse(&real)?;
+    if let Some(why) = etcfiles::refused_dest(&dest, &b.mode) {
+        return Err(format!("binds: destination {} is {}", dest, why));
+    }
     for f in [
         "/",
         "/.flatpak-info",
@@ -932,7 +1044,6 @@ pub fn user_bind(
         "/run/host",
         "/nix",
         "/dev",
-        "/etc",
         "/usr",
     ] {
         if dest == f || (f != "/" && util::has_path_prefix(&dest, f)) {
@@ -1085,7 +1196,7 @@ pub fn bind_read_only_overlap(bind: &str, protected: &[String], writable: &[(Str
             .find(|(w, _)| util::has_path_prefix(p, w) || util::has_path_prefix(w, p))
         {
             return Err(format!(
-                "binds {}: read-only path {} is also writable in the sandbox through {} ({}); \
+                "binds {}: read-only path {} is also writable in the sandbox through {} ({}), \
                  refusing to start (the path could not be protected)",
                 bind, p, w, what
             ));
@@ -1094,31 +1205,134 @@ pub fn bind_read_only_overlap(bind: &str, protected: &[String], writable: &[(Str
     Ok(())
 }
 
-/// The host's Nix configuration for `nixDaemon` (docs/cli-sandbox.md 5.9):
-/// each entry directly in `dir` (`/etc/nix`) whose target is a regular file
-/// that every user can read, as (target, `dir/<name>`). Binding the
-/// resolved target makes a link into a tree that the sandbox does not have
-/// (NixOS's `/etc/static`) work. A file only some users can read (a
-/// `netrc` with credentials, a key) is left out, as are directories; the
-/// second list names what was left out.
-pub fn nix_config_files(dir: &str) -> (Vec<(String, String)>, Vec<String>) {
-    let mut names: Vec<String> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .flatten()
-            .filter_map(|e| e.file_name().to_str().map(str::to_string))
-            .collect(),
-        Err(_) => return (vec![], vec![]),
+/// The entry that `nix_path` falls back to: the flake registry's nixpkgs.
+const NIX_PATH_DEFAULT: &str = "nixpkgs=flake:nixpkgs";
+
+/// Where a Nix without `NIX_PATH` and `nix-path` looks for root's channels.
+const ROOT_CHANNELS: &str = "/nix/var/nix/profiles/per-user/root/channels";
+
+/// The entries of a `NIX_PATH`, split where Nix splits them: a `:` in a URL,
+/// or in `flake:` and `channel:`, does not end one.
+fn split_nix_path(v: &str) -> Vec<&str> {
+    const URLS: [&str; 7] = ["http", "https", "file", "channel", "git", "s3", "ssh"];
+    let mut out = Vec::new();
+    let mut rest = v;
+    while !rest.is_empty() {
+        let mut end = rest.find(':').unwrap_or(rest.len());
+        let value = rest[..end].rfind('=').map_or(0, |i| i + 1);
+        let scheme = &rest[value..end];
+        let after = &rest[end..];
+        if after.len() > 1
+            && (["flake", "channel"].contains(&scheme) || URLS.contains(&scheme) && after.starts_with("://"))
+        {
+            end += 1 + after[1..].find(':').unwrap_or(after.len() - 1);
+        }
+        if end > 0 {
+            out.push(&rest[..end]);
+        }
+        rest = rest.get(end + 1..).unwrap_or("");
+    }
+    out
+}
+
+/// Whether `s` is a name, and not a path (`.`, `..`) or a part of a URL.
+fn is_plain_name(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// `NIX_PATH` for a sandbox with `nixDaemon` (docs/cli-sandbox.md 5.9), from
+/// the host's value `host`, and the entries of it that were left out. Kept
+/// are the entries that work inside and tell the tool nothing new:
+///
+/// * a path that `realpath` leads into the store, as that store path. The
+///   sandbox has the whole store, but neither the home directory nor the
+///   profiles that hold channels.
+/// * a name in the flake registry (`flake:nixpkgs`) or a channel's name.
+///
+/// Another path or URL is left out: it can name a private directory or hold
+/// a token. If nothing names `nixpkgs` then, the registry's comes last. An
+/// empty value stays empty, as on the host. Without a value Nix looks in
+/// `nix.conf`, which the sandbox has: `conf_sets_it` keeps that, else root's
+/// channels are looked up as Nix does. The value is only a search path of
+/// the evaluator in the sandbox, so it binds and grants nothing.
+pub fn nix_path(
+    host: Option<&str>,
+    conf_sets_it: bool,
+    realpath: &dyn Fn(&str) -> Option<String>,
+) -> (Option<String>, Vec<String>) {
+    let default;
+    let host = match host {
+        Some(v) => v,
+        None if conf_sets_it => return (None, vec![]),
+        None => {
+            default = format!("nixpkgs={0}/nixpkgs:{0}", ROOT_CHANNELS);
+            &default
+        }
     };
-    names.sort();
-    let (mut binds, mut skipped) = (Vec::new(), Vec::new());
-    for n in names {
-        let p = util::build_filename(dir, &n);
-        match util::realpath(&p).and_then(|r| util::stat(&r).map(|st| (r, st))) {
-            Some((r, st)) if util::is_type(&st, libc::S_IFREG) && st.st_mode & libc::S_IROTH != 0 => binds.push((r, p)),
-            _ => skipped.push(p),
+    if host.is_empty() {
+        return (Some(String::new()), vec![]);
+    }
+    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+    for e in split_nix_path(host) {
+        let (name, value) = e.split_once('=').map_or(("", e), |(n, v)| (n, v));
+        let inside = if value.starts_with('/') {
+            realpath(value).filter(|r| util::store_root(r).is_some() && !r.contains([':', '=']))
+        } else if let Some(id) = value.strip_prefix("flake:") {
+            let mut parts = id.splitn(2, '/');
+            (parts.next().is_some_and(is_plain_name) && parts.next().map_or(true, is_plain_name))
+                .then(|| value.to_string())
+        } else {
+            value
+                .strip_prefix("channel:")
+                .is_some_and(is_plain_name)
+                .then(|| value.to_string())
+        };
+        match inside {
+            Some(v) if name.is_empty() => kept.push(v),
+            Some(v) => kept.push(format!("{}={}", name, v)),
+            None => dropped.push(e.to_string()),
         }
     }
-    (binds, skipped)
+    if !kept.iter().any(|e| e.starts_with("nixpkgs=")) {
+        kept.push(NIX_PATH_DEFAULT.into());
+    }
+    (Some(kept.join(":")), dropped)
+}
+
+/// The entries that `nix_path` left out, as a message may name them: a plain
+/// name, or only their number. Nix splits a URL at its colons, so what
+/// follows one can be the rest of it, and `TOKEN=` looks like a name.
+pub fn nix_path_names(dropped: &[String]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    let (mut unnamed, mut after_url) = (0, false);
+    for e in dropped {
+        let (name, value) = e.split_once('=').unwrap_or(("", e));
+        if is_plain_name(name) && !after_url {
+            names.push(name.to_string());
+        } else {
+            unnamed += 1;
+        }
+        after_url |= !value.starts_with(['/', '.']);
+    }
+    if unnamed > 0 {
+        names.push(format!("{} without a name", unnamed));
+    }
+    names.join(", ")
+}
+
+/// Whether one of the host's Nix configuration files `files` sets
+/// `nix-path`.
+pub fn nix_conf_sets_path(files: &[(String, String)]) -> bool {
+    files
+        .iter()
+        .filter_map(|(real, _)| std::fs::read_to_string(real).ok())
+        .any(|t| {
+            t.lines()
+                .filter_map(|l| l.split_once('='))
+                .any(|(k, _)| matches!(k.trim(), "nix-path" | "extra-nix-path"))
+        })
 }
 
 /// The terminal database (docs/cli-sandbox.md 5.6): the `share/terminfo`
@@ -1658,19 +1872,40 @@ mod tests {
                 r
             );
             // also when only protected if present: a link exists. The
-            // tool may have planted it, so the message never suggests
-            // dropping the protection
-            let r = project_read_only(&d, &[], &e(&[bad]), "projectReadOnly");
+            // tool may have planted it, so that comes first, then how to
+            // drop the entry
+            let m = project_read_only(&d, &[], &e(&[bad]), "projectReadOnly").unwrap_err();
+            let link = format!("{}/{} is a symbolic link", d, bad.split('/').next().unwrap());
+            for want in [link.as_str(), "protectHostExecuted", "planted", "remove it"] {
+                assert!(m.contains(want), "{}: {} {}", bad, want, m);
+            }
             assert!(
-                r.as_ref().is_err_and(|e| e.contains("symbolic link")
-                    && e.contains("protectHostExecuted")
-                    && e.contains("planted")
-                    && !e.contains("the entry")),
-                "{} {:?}",
-                bad,
-                r
+                m.contains(&format!("If you made the link, drop {} from protectHostExecuted", bad)),
+                "{}",
+                m
             );
         }
+        // every entry that the link is on the way to, by its name in the
+        // option: at the root, and in a directory below it
+        let own = e(&["inner/config", "inner/hooks", "other"]);
+        let m = project_read_only(&d, &[], &own, "projectReadOnly").unwrap_err();
+        assert!(m.contains(&format!("{}/inner is a symbolic link", d)), "{}", m);
+        assert!(
+            m.contains("drop inner/config, inner/hooks from protectHostExecuted"),
+            "{}",
+            m
+        );
+        std::fs::remove_file(format!("{}/inner", d)).unwrap();
+        std::fs::create_dir(format!("{}/sub", d)).unwrap();
+        std::os::unix::fs::symlink("elsewhere", format!("{}/sub/inner", d)).unwrap();
+        let both = [own.clone(), own.iter().map(|o| format!("sub/{}", o)).collect()].concat();
+        let m = project_read_only(&d, &[], &both, "projectReadOnly").unwrap_err();
+        assert!(m.contains(&format!("{}/sub/inner is a symbolic link", d)), "{}", m);
+        assert!(
+            m.contains("drop inner/config, inner/hooks from protectHostExecuted"),
+            "{}",
+            m
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1814,7 +2049,7 @@ mod tests {
         {
             use std::os::unix::ffi::OsStrExt;
             let odd = std::path::Path::new(d.as_str()).join(std::ffi::OsStr::from_bytes(b"x\xff"));
-            std::fs::create_dir_all(odd.join(".git")).unwrap();
+            std::fs::create_dir_all(odd.join(".git/hooks")).unwrap();
             let (below, notice) = below_of(&d, &list);
             assert!(below
                 .iter()
@@ -1846,12 +2081,14 @@ mod tests {
         let list = e(&[".git/config", ".envrc"]);
         for i in 0..BELOW_ROOT_MAX {
             std::fs::create_dir_all(format!("{}/r{:02}/.git", d, i)).unwrap();
+            std::fs::write(format!("{}/r{:02}/.git/config", d, i), "x").unwrap();
         }
         let (below, notice) = below_of(&d, &list);
         assert_eq!(below.len(), BELOW_ROOT_MAX * list.len());
         assert!(below.contains(&"r00/.git/config".to_string()));
         assert_eq!(notice, None);
         std::fs::create_dir_all(format!("{}/r{:02}/.git", d, BELOW_ROOT_MAX)).unwrap();
+        std::fs::write(format!("{}/r{:02}/.git/config", d, BELOW_ROOT_MAX), "x").unwrap();
         let (below, notice) = below_of(&d, &list);
         assert_eq!(below, Vec::<String>::new());
         let n = notice.unwrap();
@@ -1859,6 +2096,79 @@ mod tests {
             n.contains("r00, r01, r02 and 30 more") && n.contains("are not protected") && n.contains("32"),
             "{}",
             n
+        );
+    }
+
+    /// A directory that has the first component of an entry but none of the
+    /// entries has nothing to protect: it does not count towards the cap,
+    /// also above it. An entry that appears in it is reported at exit.
+    #[test]
+    fn below_root_cap_counts_what_exists() {
+        let d = tmp("belowcapbare");
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let list = e(&[".git/config", ".meta/run", ".meta/hooks"]);
+        for i in 0..BELOW_ROOT_MAX {
+            std::fs::create_dir_all(format!("{}/r{:02}/.git", d, i)).unwrap();
+            std::fs::write(format!("{}/r{:02}/.git/config", d, i), "x").unwrap();
+            std::fs::create_dir_all(format!("{}/s{:02}/.meta/notes", d, i)).unwrap();
+        }
+        for capped in [false, true] {
+            if capped {
+                std::fs::create_dir_all(format!("{}/t/.git", d)).unwrap();
+                std::fs::write(format!("{}/t/.git/config", d), "x").unwrap();
+            }
+            let b = below_root(&d, &list).unwrap();
+            assert_eq!(b.notice.is_some(), capped, "{:?}", b.notice);
+            assert_eq!(b.entries.contains(&"r00/.git/config".to_string()), !capped);
+            let mut all = list.clone();
+            all.extend(b.entries);
+            let r = project_read_only(&d, &[], &all, "projectReadOnly").unwrap();
+            // no mount for what is not there
+            assert!(r.mounts.iter().all(|m| !m.path().contains("/s0")), "{:?}", r.mounts);
+            let w = SessionWatch::new(&d, &list, r.missing, b.present);
+            assert_eq!(w.appeared(), Vec::<String>::new(), "capped {}", capped);
+            std::fs::write(format!("{}/s01/.meta/run", d), "x").unwrap();
+            assert_eq!(w.appeared(), e(&["s01/.meta/run"]), "capped {}", capped);
+            std::fs::remove_file(format!("{}/s01/.meta/run", d)).unwrap();
+        }
+    }
+
+    /// Entries in a directory that also holds ordinary files: a new
+    /// directory is reported only when it has an entry, with its name.
+    #[test]
+    fn session_watch_ordinary_directory() {
+        let d = tmp("watchplain");
+        std::fs::create_dir_all(format!("{}/sub", d)).unwrap();
+        let e = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let list = e(&[".meta/hooks", ".meta/run", ".rc"]);
+        let b = below_root(&d, &list).unwrap();
+        let r = project_read_only(&d, &[], &list, "projectReadOnly").unwrap();
+        let w = SessionWatch::new(&d, &list, r.missing, b.present);
+        for at in [".meta", "sub/.meta"] {
+            std::fs::create_dir_all(format!("{}/{}/notes", d, at)).unwrap();
+        }
+        assert_eq!(w.notices(), Vec::<String>::new());
+        for at in [".meta", "sub/.meta"] {
+            std::fs::write(format!("{}/{}/run", d, at), "x").unwrap();
+        }
+        assert_eq!(w.appeared(), e(&[".meta", "sub/.meta"]));
+        let n = w.notices();
+        assert!(
+            n.iter()
+                .all(|l| l.contains("it has .meta/run, on the list of protectHostExecuted")),
+            "{:?}",
+            n
+        );
+        // a link in place of the directory is not followed, and reported
+        for at in [".meta", "sub/.meta"] {
+            std::fs::remove_dir_all(format!("{}/{}", d, at)).unwrap();
+            std::os::unix::fs::symlink("elsewhere", format!("{}/{}", d, at)).unwrap();
+        }
+        assert_eq!(w.appeared(), e(&[".meta", "sub/.meta"]));
+        assert!(
+            w.notices().iter().all(|l| l.contains("it is a path of")),
+            "{:?}",
+            w.notices()
         );
     }
 
@@ -1918,6 +2228,7 @@ mod tests {
         // ESC, a newline, and U+202E (right-to-left override)
         let odd = std::path::Path::new(d.as_str()).join(std::ffi::OsStr::from_bytes(b"x\x1b[8m\nforged\xe2\x80\xaey"));
         std::fs::create_dir_all(odd.join(".git")).unwrap();
+        std::fs::write(odd.join(".git/config"), "x").unwrap();
         let n = w.notices();
         assert_eq!(n.len(), 1, "{:?}", n);
         assert!(
@@ -1982,6 +2293,22 @@ mod tests {
         }
     }
 
+    /// A listed directory that the tool makes in one that was there.
+    #[test]
+    fn session_watch_new_directory() {
+        let d = tmp("watchdir");
+        std::fs::create_dir_all(format!("{}/tool/hooks", d)).unwrap();
+        let list: Vec<String> = ["tool/hooks", "tool/skills"].map(String::from).to_vec();
+        let r = project_read_only(&d, &[], &list, "projectReadOnly").unwrap();
+        let w = watch(&d, &list, r.missing);
+        assert_eq!(w.notices(), Vec::<String>::new());
+        std::fs::create_dir_all(format!("{}/tool/skills/new", d)).unwrap();
+        let n = w.notices();
+        assert_eq!(n.len(), 1, "{:?}", n);
+        assert!(n[0].contains("tool/skills appeared in"), "{:?}", n);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Paths of protectHostExecuted that were missing at launch and appear
     /// while the tool runs are reported when it exits.
     #[test]
@@ -2010,8 +2337,10 @@ mod tests {
         // repository that was protected
         std::fs::write(format!("{}/.git/commondir", d), "../elsewhere").unwrap();
         std::fs::write(format!("{}/.envrc", d), "x").unwrap();
-        std::fs::create_dir_all(format!("{}/plain/.git", d)).unwrap();
-        std::fs::create_dir_all(format!("{}/new/.git", d)).unwrap();
+        for r in ["plain", "new"] {
+            std::fs::create_dir_all(format!("{}/{}/.git", d, r)).unwrap();
+            std::fs::write(format!("{}/{}/.git/config", d, r), "x").unwrap();
+        }
         std::fs::write(format!("{}/a/.envrc", d), "x").unwrap();
         // a link below the root is not followed
         std::os::unix::fs::symlink(format!("{}/new", d), format!("{}/link", d)).unwrap();
@@ -2022,7 +2351,7 @@ mod tests {
         let n = w.notices();
         assert_eq!(n.len(), 5);
         assert!(
-            n[0].contains(".envrc appeared in") && n[0].contains(d.as_str()) && n[0].contains("inspect"),
+            n[0].contains(".envrc appeared in") && n[0].contains(d.as_str()) && n[0].contains("Inspect"),
             "{:?}",
             n
         );
@@ -2035,7 +2364,7 @@ mod tests {
         assert_eq!(w.appeared(), e(&[".git"]));
         // many: the first ones, then a count
         for i in 0..12 {
-            std::fs::create_dir_all(format!("{}/r{:02}/.git", d2, i)).unwrap();
+            std::fs::create_dir_all(format!("{}/r{:02}/.git/hooks", d2, i)).unwrap();
         }
         let n = w.notices();
         assert_eq!(n.len(), NOTICE_MAX + 1, "{:?}", n);
@@ -2068,7 +2397,7 @@ mod tests {
             assert!(
                 m.contains("cannot list the project root")
                     && m.contains(&format!("mode {:o}", mode))
-                    && m.contains("refusing to start"),
+                    && m.contains("Refusing to start"),
                 "{:o}: {}",
                 mode,
                 m
@@ -2257,7 +2586,14 @@ mod tests {
                 bad
             );
         }
-        assert!(user_bind(&b("~/.ssh", Some("/etc/ssh"), "ro", false), &home, &sh, "/run/user/1").is_err());
+        // below /etc read-only, and not where flatnix has files of its own
+        // (etcfiles.rs, which also checks who can change the source)
+        let etc = |dest: &str, mode: &str| user_bind(&b("~/.ssh", Some(dest), mode, false), &home, &sh, "/run/user/1");
+        assert!(etc("/etc/tool", "ro").is_ok());
+        assert!(etc("/etc/tool", "rw").unwrap_err().contains("read-only"));
+        for d in ["/etc", "/etc/passwd", "/etc/../etc/passwd", "/etc/shadow"] {
+            assert!(etc(d, "ro").unwrap_err().contains("reserved"), "{}", d);
+        }
         // the runtime directory, a directory above it (every host socket
         // in it, flatpak's and flatnix's state) and one above Nix's state
         // are refused like the directories in them
@@ -2568,9 +2904,9 @@ mod tests {
         }
         std::os::unix::fs::symlink("/nonexistent", format!("{}/etc-nix/dangling", d)).unwrap();
         let dir = format!("{}/etc-nix", d);
-        let (files, skipped) = nix_config_files(&dir);
+        let found = etcfiles::nix_config(&dir, &d);
         assert_eq!(
-            files,
+            found.files(),
             vec![
                 (machines.clone(), machines.clone()),
                 (format!("{}/static/nix/nix.conf", d), format!("{}/nix.conf", dir)),
@@ -2581,10 +2917,130 @@ mod tests {
             ]
         );
         for f in ["dangling", "key", "netrc", "subdir"] {
-            assert!(skipped.contains(&format!("{}/{}", dir, f)), "{} {:?}", f, skipped);
+            let p = format!("{}/{}", dir, f);
+            assert!(found.left.iter().any(|(l, _)| *l == p), "{} {:?}", f, found.left);
         }
-        assert_eq!(nix_config_files(&format!("{}/missing", d)), (vec![], vec![]));
+        assert_eq!(etcfiles::nix_config(&format!("{}/missing", d), &d), Default::default());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// NIX_PATH inside: what works there and tells the tool nothing new.
+    #[test]
+    fn nix_path_entries() {
+        const SRC: &str = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos/nixos"; // pragma: allowlist secret
+        const ENV: &str = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-user-environment"; // pragma: allowlist secret
+        let real = |p: &str| -> Option<String> {
+            match p {
+                "/nix/var/nix/profiles/per-user/root/channels/nixos" => Some(SRC.into()),
+                "/nix/var/nix/profiles/per-user/root/channels" | "/home/u/.nix-defexpr/channels" => Some(ENV.into()),
+                "/home/u/nixpkgs" | "/etc/nixos/configuration.nix" => Some(p.into()),
+                _ => p.starts_with("/nix/store/").then(|| p.to_string()),
+            }
+        };
+        let of = |v: Option<&str>| nix_path(v, false, &real);
+        let is = |v: &str, want: &str, left_out: &[&str]| {
+            let (got, dropped) = of(Some(v));
+            assert_eq!(got.as_deref(), Some(want), "{}", v);
+            assert_eq!(dropped, left_out, "{}", v);
+        };
+        // a flake system, and a store path
+        is("nixpkgs=flake:nixpkgs", "nixpkgs=flake:nixpkgs", &[]);
+        is(
+            "nixpkgs=flake:nixpkgs/nixos-25.11",
+            "nixpkgs=flake:nixpkgs/nixos-25.11",
+            &[],
+        );
+        is("nixpkgs=channel:nixos-unstable", "nixpkgs=channel:nixos-unstable", &[]);
+        is(&format!("nixpkgs={}", SRC), &format!("nixpkgs={}", SRC), &[]);
+        // NixOS with channels: the profiles are not in the sandbox, what
+        // they lead to is
+        is(
+            "/home/u/.nix-defexpr/channels:nixpkgs=/nix/var/nix/profiles/per-user/root/channels/nixos:\
+             nixos-config=/etc/nixos/configuration.nix:/nix/var/nix/profiles/per-user/root/channels",
+            &format!("{}:nixpkgs={}:{}", ENV, SRC, ENV),
+            &["nixos-config=/etc/nixos/configuration.nix"],
+        );
+        // a private path, a URL with a token, a flake elsewhere: left out,
+        // and nixpkgs is still found
+        for private in [
+            "nixpkgs=/home/u/nixpkgs",
+            "nixpkgs=/nonexistent",
+            "nixpkgs=./here",
+            "nixpkgs=https://user:token@example.org/x.tar.gz?key=1",
+            "nixpkgs=flake:git+ssh://git@example.org/private",
+            "nixpkgs=flake:/home/u/nixpkgs",
+            "nixpkgs=flake:nixpkgs?dir=x",
+            "nixpkgs=flake:..",
+        ] {
+            let (got, dropped) = of(Some(private));
+            let got = got.unwrap();
+            assert_eq!(got.split(':').next_back(), Some("nixpkgs"), "{}: {}", private, got);
+            for secret in ["/home", "token", "example.org", "nonexistent", "here", "?"] {
+                assert!(!got.contains(secret), "{}: {}", private, got);
+            }
+            assert!(!dropped.is_empty(), "{}", private);
+        }
+        is(
+            "a=https://example.org/a.tar.gz:nixpkgs=flake:nixpkgs",
+            "nixpkgs=flake:nixpkgs",
+            &["a=https://example.org/a.tar.gz"],
+        );
+        // no search path on the host: none inside
+        assert_eq!(of(Some("")), (Some(String::new()), vec![]));
+        // unset: nix.conf decides, else root's channels as Nix finds them
+        assert_eq!(nix_path(None, true, &real), (None, vec![]));
+        assert_eq!(of(None).0.unwrap(), format!("{}:nixpkgs=flake:nixpkgs", ENV));
+        assert_eq!(
+            nix_path(None, false, &|_| None).0.as_deref(),
+            Some("nixpkgs=flake:nixpkgs")
+        );
+    }
+
+    /// What was left out of NIX_PATH, as the debug line names it: a URL can
+    /// hold a token, and Nix splits it at its colons.
+    #[test]
+    fn nix_path_names_hold_no_part_of_a_url() {
+        for (v, want) in [
+            // pragma: allowlist nextline secret
+            (
+                "nixpkgs=https://user:SECRETTOKEN@example.org/x.tar.gz?key=1",
+                "nixpkgs, 1 without a name",
+            ),
+            // pragma: allowlist nextline secret
+            ("https://user:SECRETTOKEN=@example.org/x", "2 without a name"),
+            // pragma: allowlist nextline secret
+            (
+                "a=/x:b=https://user:SECRETTOKEN=@example.org/x:c=/y",
+                "a, b, 2 without a name",
+            ),
+            // pragma: allowlist nextline secret
+            ("a=git+https://user:SECRETTOKEN=@example.org/x", "a, 2 without a name"),
+            (
+                "/home/u/private:my-nixpkgs_2.x=/home/u/x",
+                "my-nixpkgs_2.x, 1 without a name",
+            ),
+            ("/home/u/a=b:..=/x", "2 without a name"),
+        ] {
+            let (_, dropped) = nix_path(Some(v), false, &|_| None);
+            let got = nix_path_names(&dropped);
+            assert_eq!(got, want, "{}", v);
+            assert!(!got.contains("SECRET"), "{}", got);
+        }
+    }
+
+    #[test]
+    fn nix_conf_with_a_search_path() {
+        let d = tmp("nixconfpath");
+        let f = |body: &str| {
+            let p = format!("{}/nix.conf", d);
+            std::fs::write(&p, body).unwrap();
+            nix_conf_sets_path(&[(p.clone(), p)])
+        };
+        assert!(f("cores = 0\nnix-path = nixpkgs=/x\n"));
+        assert!(f("extra-nix-path = a=/x\n"));
+        assert!(f("nix-path =\n"));
+        assert!(!f("# nix-path = nixpkgs=/x\ncores = 0\n"));
+        assert!(!nix_conf_sets_path(&[("/nonexistent".into(), "x".into())]));
     }
 
     #[test]

@@ -287,7 +287,22 @@ fn watch_reads_lines_across_chunks_and_notifies_once() {
     assert_eq!(lw.sink().sent.len(), 1);
     assert!(lw.sink().sent[0].1.contains("--own-name=org.example.Item"));
     drop(w);
+    wait_for_hangup(lw.raw_fd());
     assert!(!lw.on_readable(), "EOF ends the watch");
+}
+
+/// Waits until no copy of the pipe's write end is left. The tests run in
+/// threads of one process: a child that another test forks has a copy until
+/// it runs its program or exits.
+fn wait_for_hangup(fd: std::os::fd::RawFd) {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    let n = unsafe { libc::poll(&mut pfd, 1, 30_000) };
+    assert!(n == 1 && pfd.revents & libc::POLLHUP != 0, "the pipe is still open");
 }
 
 #[test]

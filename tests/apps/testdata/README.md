@@ -12,7 +12,7 @@ test rather than as wrong verdicts in a run.
 | `proxy-log-synthetic.txt` | a hand-written log with the line forms the parser must also handle: a denied call, a hidden call twice, a denied broadcast signal. |
 | `flathub-db.json` | A made-up Flathub database with one entry, in the format of `db/flathub-permissions.json`. |
 | `permissions-diff.json` | `flatnix-permissions-diff --json` between gnome-calculator's Flathub entry and its profile wrapped with `--socket=pulseaudio` and `--unshare=network` (check P4). |
-| `examples/*.json` | one valid document per schema of `tests/apps/` (`just json-lint` checks them with check-jsonschema, the unit tests with `tests/apps/minischema.py`). |
+| `examples/*.json` | one valid document per schema of `tests/apps/` except `expected.schema.json` (`just json-lint` checks them with check-jsonschema, the unit tests with `tests/apps/minischema.py`). |
 
 To record a dry run again:
 

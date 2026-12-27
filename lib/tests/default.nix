@@ -104,9 +104,32 @@ let
           forbiddenInClosure = [ "${flatnix-run}" ];
         }
       );
+      # flatnix-build-check again, as an error: only what
+      # `expect.buildFindings` lists, in the order it is found
+      attrs = pkgs.writeText "flatnix-attrs-${name}.json" (
+        builtins.toJSON {
+          outputs = lib.genAttrs wrapper.drvAttrs.outputs (o: "${wrapper.${o}}");
+          flatnix = wrapper.flatnixSpec;
+        }
+      );
+      findings = expect.buildFindings or [ ];
     in
     pkgs.runCommand "flatnix-lib-check-${name}" { nativeBuildInputs = [ py ]; } ''
       python3 -I -B ${./check_wrapper.py} ${mkprofileLib} ${schema} ${case}
+      ${lib.optionalString ((expect.decision or "wrapped") == "wrapped") ''
+        manifest=$(ls ${
+          lib.concatMapStringsSep " " (
+            o: "${wrapper.${o}}/nix-support/flatnix-manifest.json"
+          ) wrapper.drvAttrs.outputs
+        } 2>/dev/null || true)
+        status=0
+        ${fl.build-check}/bin/flatnix-build-check ${attrs} "$manifest" --findings error \
+          2> log || status=$?
+        cat log
+        [ "$status" = ${if findings == [ ] then "0" else "1"} ]
+        sed -n 's/^flatnix-build-check: warning: [^:]*: //p' log > found
+        diff ${pkgs.writeText "findings" (lib.concatMapStrings (f: f + "\n") findings)} found
+      ''}
       touch $out
     '';
 
@@ -1904,6 +1927,69 @@ let
           r = wrapFn x;
         in
         r.flatnixWrapped or false && lib.isDerivation (r.unwrapped or null) && same r.unwrapped x;
+      wrappedAgain' =
+        cfg: x:
+        let
+          r = fl.mkWrapFn cfg x;
+        in
+        r.flatnixWrapped or false && lib.isDerivation (r.unwrapped or null) && same r.unwrapped x;
+      foreignOverridable = fl.wrapPackage {
+        package = te;
+        permissions = [ "--share=network" ];
+      };
+      # a package with passthru functions, one of which makes a variant
+      withVariant = pkgs.hello.overrideAttrs (prev: {
+        passthru = (prev.passthru or { }) // {
+          withGreeting = g: pkgs.writeShellScriptBin "hello-greeting" "echo ${g}";
+          greetingOf = g: g + "!";
+          withTwo = x: y: pkgs.writeShellScriptBin "hello" "echo ${x}${y}";
+          withFunctor = lib.setFunctionArgs (g: pkgs.writeShellScriptBin "hello" "echo ${g}") { };
+          # variants with another name
+          withTwoNamed = x: y: pkgs.writeShellScriptBin "hello-two" "echo ${x}${y}";
+          withFunctorNamed = lib.setFunctionArgs (
+            g: pkgs.writeShellScriptBin "hello-functor" "echo ${g}"
+          ) { };
+          # a variant that has a variant function of its own
+          withChain =
+            g:
+            (pkgs.writeShellScriptBin "hello-chain" "echo ${g}").overrideAttrs (prev: {
+              passthru = (prev.passthru or { }) // {
+                withMore = m: pkgs.writeShellScriptBin "hello-more" "echo ${g}${m}";
+              };
+            });
+        };
+      });
+      # settings with an entry for withVariant's name, and its variants
+      variantCfg = {
+        overrides.hello.permissions = [ "--unshare=network" ];
+      };
+      wv = fl.mkWrapFn variantCfg withVariant;
+      variantsOf = w: [
+        (w.withGreeting "hi")
+        (w.withTwoNamed "a" "b")
+        (w.withFunctorNamed "a")
+      ];
+      # a variant is known only as the wrapper these settings make of it
+      knownVariant =
+        cfg: v:
+        fl.genuineWrapper cfg v
+        && !(claims cfg v)
+        && same (fl.mkWrapFn cfg v) v
+        && (builtins.head (entries cfg [ v ])).evalReason == "already-wrapped";
+      withThrowing = pkgs.hello.overrideAttrs (prev: {
+        passthru = (prev.passthru or { }) // {
+          deprecated = throw "deprecated";
+        };
+      });
+      # a cli sandbox wrapper (lib/wrapCli.nix) of `p` with one entry's settings
+      cliOf =
+        p:
+        fl.wrapCli {
+          name = "eval-cli";
+          package = p;
+          network = true;
+        };
+      cliW = cliOf pkgs.hello;
       # report entries (evalReason, selfOptOut) of `ps` under `cfg`
       entries = cfg: ps: (fl.report cfg ps).flatnix.report;
       optOut = cfg: (builtins.head (entries cfg [ skip ])).selfOptOut or false;
@@ -2002,6 +2088,211 @@ let
             ? "org.gnome.TextEditor";
         "overrides of other pnames are not passed" =
           !((fl.mkWrapFn { overrides.other.permissions = [ ]; } te).flatnixSpec.overrides ? other);
+        # override, overrideAttrs and passthru variants of a wrapper
+        # (docs/configuration.md, "Packages from other options") wrap the
+        # overridden original again, with the same settings
+        "override of a wrapper is a wrapper of the overridden package" =
+          let
+            o = wte.override { };
+          in
+          o.flatnixWrapped && same o.unwrapped (te.override { }) && same o (wrapFn (te.override { }));
+        "override keeps the argument names" =
+          lib.functionArgs wte.override == lib.functionArgs te.override
+          && lib.functionArgs wte.override != { };
+        "overrideAttrs of a wrapper is a wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+            r = foreignOverridable.overrideAttrs f;
+          in
+          r.flatnixWrapped
+          && same r.unwrapped (te.overrideAttrs f)
+          # the direct arguments stay
+          && !(same r.unwrapped te)
+          && r.flatnixSpec.overrides.${te.pname}.permissions == [ "--share=network" ];
+        "an override that says flatnixSkip is still wrapped" =
+          (wte.overrideAttrs { passthru.flatnixSkip = true; }).flatnixWrapped or false;
+        "a passthru variant of a wrapper is a wrapper" =
+          let
+            r = (wrapFn withVariant).withGreeting "hi";
+          in
+          r.flatnixWrapped && same r.unwrapped (withVariant.withGreeting "hi");
+        "a passthru function's other results are left alone" =
+          (wrapFn withVariant).greetingOf "hi" == "hi!";
+        "a curried passthru variant of a wrapper is a wrapper" =
+          ((wrapFn withVariant).withTwo "a" "b").flatnixWrapped or false;
+        "a functor passthru variant of a wrapper is a wrapper" =
+          ((wrapFn withVariant).withFunctor "a").flatnixWrapped or false;
+        "a passthru attribute that throws does not break the wrapper" =
+          (builtins.tryEval (wrapFn withThrowing).drvPath).success;
+        "a passthru variant with another name keeps the original's entry" =
+          let
+            r =
+              (fl.mkWrapFn { overrides.hello.permissions = [ "--unshare=network" ]; } withVariant).withGreeting
+                "hi";
+          in
+          builtins.elem "--unshare=network" (
+            r.flatnixSpec.overrides.${lib.getName r.unwrapped}.permissions or [ ]
+          );
+        # (overnight review M2) the variant is this configuration's own
+        # wrapper: not a claimed one, not wrapped again
+        "a passthru variant with another name is a known wrapper" = lib.all (
+          v: v.flatnixVariant.of == [ "hello" ] && knownVariant variantCfg v
+        ) (variantsOf wv);
+        "an override of a variant is a known variant" =
+          let
+            o = (wv.withGreeting "hi").overrideAttrs { FLATNIX_TEST = "1"; };
+          in
+          o.flatnixVariant.of == [ "hello" ] && knownVariant variantCfg o;
+        "a variant of a variant keeps both entries and is known" =
+          let
+            cfg = variantCfg // {
+              overrides = variantCfg.overrides // {
+                hello-chain.permissions = [ "--nosocket=x11" ];
+              };
+            };
+            chain = (fl.mkWrapFn cfg withVariant).withChain "a";
+            more = chain.withMore "b";
+            perms = more.flatnixSpec.overrides.hello-more.permissions or [ ];
+          in
+          chain.flatnixVariant.of == [ "hello" ]
+          &&
+            more.flatnixVariant.of == [
+              "hello"
+              "hello-chain"
+            ]
+          && builtins.elem "--unshare=network" perms
+          && builtins.elem "--nosocket=x11" perms
+          && knownVariant cfg chain
+          && knownVariant cfg more;
+        "a variant is not known to settings without its entry" =
+          let
+            v = wv.withGreeting "hi";
+          in
+          !(fl.genuineWrapper { } v)
+          && !(fl.genuineWrapper { overrides.hello.permissions = [ "--nosocket=x11" ]; } v)
+          && claims { } v;
+        "a plain wrapper's variant claim is null" = wte.flatnixVariant == null && wv.flatnixVariant == null;
+        "a package that claims to be a variant is not known" =
+          let
+            v = wv.withGreeting "hi";
+            claim = of: force: {
+              flatnixVariant = {
+                inherit of force;
+              };
+            };
+            # other settings' wrapper of the same package, claiming the entry
+            foreignVariant =
+              fl.wrapPackage {
+                package = v.unwrapped;
+                permissions = [ "--share=network" ];
+              }
+              // claim [ "hello" ] false;
+            # the real variant with its claim changed
+            otherForce = v // claim [ "hello" ] true;
+            unknownName = v // claim [ "nonexistent" ] false;
+            tooDeep = v // claim (lib.genList (_: "hello") 9) false;
+            notAList = v // claim "hello" false;
+            # a package (not a wrapper) with the variant's unwrapped
+            bare =
+              v.unwrapped
+              // {
+                flatnixWrapped = true;
+                inherit (v) unwrapped;
+              }
+              // claim [ "hello" ] false;
+          in
+          lib.all (p: !(fl.genuineWrapper variantCfg p) && claims variantCfg p) [
+            foreignVariant
+            otherForce
+            unknownName
+            tooDeep
+            notAList
+            bare
+          ]
+          && wrappedAgain' variantCfg foreignVariant;
+        "a package naming a skipped package as its unwrapped is not known" =
+          let
+            inner = pkgs.hello.overrideAttrs { passthru.flatnixSkip = true; };
+            forgedSkip = pkgs.hello // {
+              flatnixWrapped = true;
+              unwrapped = inner;
+            };
+          in
+          !(fl.genuineWrapper { } forgedSkip)
+          && !(fl.genuineWrapper { knownWrapFns = [ (fl.mkWrapFn { }) ]; } forgedSkip)
+          && claims { } forgedSkip;
+        "an output-specified wrapper's override keeps the output" =
+          let
+            r = evOut.overrideAttrs { FLATNIX_TEST = "1"; };
+          in
+          r.flatnixWrapped && r.outputSpecified && r.outputName == "out";
+        # Home Manager inside NixOS: wrappers the NixOS module made
+        "a wrapper of knownWrapFns is identity" =
+          let
+            sys = fl.mkWrapFn { overrides."org.flatnix.eval.Sys".permissions = [ "--share=network" ]; };
+            w = sys te;
+          in
+          same (fl.mkWrapFn { knownWrapFns = [ sys ]; } w) w
+          && !(claims { knownWrapFns = [ sys ]; } w)
+          && claims { } w
+          && (builtins.head (entries { knownWrapFns = [ sys ]; } [ w ])).evalReason == "already-wrapped";
+        "a forged wrapper is not made known by knownWrapFns" = wrappedAgain' {
+          knownWrapFns = [ wrapFn ];
+        } forgedWrapped;
+        # override, overrideAttrs and overrideDerivation of a cli sandbox
+        # wrapper (docs/cli-sandbox.md, Outputs) wrap the overridden
+        # original again, with the same entry
+        "a cli wrapper's override is a cli wrapper of the overridden package" =
+          let
+            o = cliW.override { };
+          in
+          o.flatnixCli.name == "eval-cli" && same o (cliOf (pkgs.hello.override { }));
+        "a cli wrapper's override keeps the argument names" =
+          lib.functionArgs cliW.override == lib.functionArgs pkgs.hello.override
+          && lib.functionArgs cliW.override != { };
+        "a cli wrapper's overrideAttrs is a cli wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+            r = cliW.overrideAttrs f;
+          in
+          same r (cliOf (pkgs.hello.overrideAttrs f))
+          && !(same r cliW)
+          && r.flatnixCli.appId == "org.flatnix.cli.eval-cli"
+          # the entry's settings and hiPrio stay
+          && r.drvAttrs.flatnix.network
+          && r.meta.priority == cliW.meta.priority;
+        "a cli wrapper's overrideDerivation is a cli wrapper" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+          in
+          same (cliW.overrideDerivation f) (cliOf (pkgs.hello.overrideDerivation f));
+        "an override that says flatnixSkip is still a cli wrapper" =
+          (cliW.overrideAttrs { passthru.flatnixSkip = true; }) ? flatnixCli;
+        "an output-specified cli wrapper's override keeps the output" =
+          let
+            f = _: { FLATNIX_TEST = "1"; };
+          in
+          same ((cliOf pkgs.curl.dev).overrideAttrs f) (cliOf (pkgs.curl.overrideAttrs f).dev);
+        "lowPrio of a cli wrapper is a cli wrapper with that priority" =
+          let
+            r = lib.lowPrio cliW;
+          in
+          r ? flatnixCli && r.meta.priority == 10 && same r cliW;
+        "a cli wrapper's priority stays through later overrides" =
+          let
+            r = lib.lowPrio cliW;
+          in
+          (lib.lowPrio r).meta.priority == 10
+          && (r.overrideAttrs { FLATNIX_TEST = "1"; }).meta.priority == 10
+          && (r.override { }).meta.priority == 10
+          && (lib.hiPrio r).meta.priority == -10
+          && (lib.setPrio 3 r).meta.priority == 3;
+        "lowPrio of a wrapper is a wrapper with that priority" =
+          let
+            r = lib.lowPrio wte;
+          in
+          r.flatnixWrapped && r.meta.priority == 10 && same r wte;
+        "a shell-only cli wrapper has no override" = !(fl.wrapCli { name = "eval-shell"; } ? override);
       };
       failed = lib.attrNames (lib.filterAttrs (_: v: !v) results);
     in
@@ -2023,6 +2314,9 @@ let
           python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
             ${../../db}/flathub-permissions.json ${../data/aliases.json} ${schema} \
             ${../data/nix-overrides.json} ${../../tests/fixtures/size-format.json} 2>&1 | tee $out
+          # the check of a finished wrapper
+          python3 -I -B ${./test_build_check.py} ${../buildcheck} ${mkprofileLib} ${../data} \
+            ${./fixtures/db} 2>&1 | tee -a $out
           # every code point against libglib's g_unichar_isgraph (PyGObject)
           python3 -I -B ${./test_pathchars.py} ${mkprofileLib} --require-glib 2>&1 | tee -a $out
         '';
@@ -2182,8 +2476,8 @@ let
           inherit (fakeFhsSpec) rootfs init;
           multiArch = fhsMulti;
           dropped = [
-            "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
-            "extraBwrapArgs --ro-bind /srv /srv: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
+            "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: not applied: a package does not pick its own sandbox grants. Use apps.<name>.extraBinds or permissions"
+            "extraBwrapArgs --ro-bind /srv /srv: not applied: a package does not pick its own sandbox grants. Use apps.<name>.extraBinds or permissions"
             "extraPreBwrapCmds: not run (host commands outside the sandbox)"
           ];
         };
@@ -2225,7 +2519,7 @@ let
         jq -e '.packages[0].groups[0].otherBubblewrap[0] | test("^io.example.OtherApp.desktop: fake-other-app/bin/fake-other-app is a script that runs bubblewrap-[^/]*/bin/bwrap$")' ${r}/report.json
         jq -e '.packages[1].groups[0].otherBubblewrap[0] | test("^io.example.OtherApp.desktop: fake-nixpak-launcher-script/bin/fake-other-app is a script that names fake-nixpak-config.json, which names bubblewrap-[^/]*/bin/bwrap$")' ${r}/report.json
         jq -e '[.packages[2,3].groups[0].otherBubblewrap] == [[], []]' ${r}/report.json
-        grep -q "io.example.OtherApp .* CHECK: starts another tool's bubblewrap sandbox (io.example.OtherApp.desktop: .*); sandboxed by flatnix, where that bubblewrap cannot start: install the plain package, or apps.fake-nixpak.enable = false leaves only the other tool's sandbox (NOT sandboxed by flatnix)" ${entries r}
+        grep -q "io.example.OtherApp .* CHECK: starts another tool's bubblewrap sandbox (io.example.OtherApp.desktop: .*). Sandboxed by flatnix, where that bubblewrap cannot start: install the plain package, or apps.fake-nixpak.enable = false leaves only the other tool's sandbox (NOT sandboxed by flatnix)" ${entries r}
         (! grep -q allowUserNamespaces ${r}/report.txt)
         jq -e '.packages[3].groups[0].fhs.check == true' ${r}/report.json
         cat ${off}/report.txt
@@ -2253,8 +2547,8 @@ let
         layers = [ "strict" ];
         context = strictCtx;
         fhs.dropped = [
-          "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
-          "extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: not applied: a package does not pick its own sandbox grants; use apps.<name>.extraBinds or permissions"
+          "extraBwrapArgs --bind /etc/zoneinfo /usr/share/zoneinfo: not applied: a package does not pick its own sandbox grants. Use apps.<name>.extraBinds or permissions"
+          "extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: not applied: a package does not pick its own sandbox grants. Use apps.<name>.extraBinds or permissions"
         ];
         fhsCheck = true;
         fhsMultiarchFilter = false;
@@ -2386,7 +2680,7 @@ let
         w = fl.wrapPackage { package = app; };
       in
       pkgs.runCommand "flatnix-lib-dependency-services-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
-        grep -F 'CHECK: links fake-dataserver-1.0, whose session D-Bus services its profile hides: io.example.data.Sources5;' ${entries r}
+        grep -F 'CHECK: links fake-dataserver-1.0, whose session D-Bus services its profile hides: io.example.data.Sources5.' ${entries r}
         grep -F 'apps.fake-linker.permissions = [ "--talk-name=io.example.data.Sources5" ]' ${entries r}
         (! grep -e io.example.Indirect -e org.freedesktop.portal.Fake ${entries r})
         (! grep -F 'D-Bus services its profile hides' ${entries granted})
@@ -2491,21 +2785,21 @@ let
           fakeFhsAmbiguous
         ];
         rOff = fl.report { overrides.fake-fhs.permissions = [ "--disallow=multiarch" ]; } [ fakeFhs ];
-        multi = "CHECK: FHS multi-arch root; the multiarch seccomp filter is on";
+        multi = "CHECK: FHS multi-arch root. The multiarch seccomp filter is on";
       in
       pkgs.runCommand "flatnix-lib-fhs-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt ${rOff}/report.txt
         jq -e '[.packages[] | .decision] == ["wrapped","wrapped","error"]' ${r}/report.json
         jq -e '.packages[2].reason | contains("cannot tell which program these launchers")' ${r}/report.json
         jq -e '.packages[1].groups[0].fhs.check == true and .packages[1].groups[0].fhs.multiarchFilter == false' ${r}/report.json
-        grep "io.example.FakeFhsPlain" ${entries r} | grep -q "CHECK: FHS mode; the package's own bubblewrap options are not applied: extraBwrapArgs --bind /etc/zoneinfo"
+        grep "io.example.FakeFhsPlain" ${entries r} | grep -q "CHECK: FHS mode. The package's own bubblewrap options are not applied: extraBwrapArgs --bind /etc/zoneinfo"
         if grep "io.example.FakeFhsPlain" ${entries r} | grep -qF "${multi}"; then
           echo "multiarch CHECK on a single-arch root" >&2; exit 1
         fi
         ${lib.optionalString fhsMulti ''
           jq -e '.packages[0].groups[0].fhs.multiarchFilter == true' ${r}/report.json
           jq -e '.packages[0].groups[0].multiarch.from == ["nix-fhs:multiarch"]' ${r}/report.json
-          grep "io.example.FakeFhs " ${entries r} | grep -qF "${multi} (granted by: nix-fhs:multiarch;"
+          grep "io.example.FakeFhs " ${entries r} | grep -qF "${multi} (granted by: nix-fhs:multiarch,"
           # one multiarch CHECK per group
           [ "$(grep "io.example.FakeFhs " ${entries r} | grep -oF "multiarch seccomp filter is on" | wc -l)" = 1 ]
           grep -qF "socket families NOT filtered" ${entries r}
@@ -2542,7 +2836,7 @@ let
           overrides.fake-retroarch.permissions = [ "--disallow=multiarch" ];
         } [ fakeRetro ];
         # granted by Flathub: as under Flatpak, a NOTE
-        multi = "NOTE: the multiarch seccomp filter is on (granted by: flathub:org.libretro.RetroArch;";
+        multi = "NOTE: the multiarch seccomp filter is on (granted by: flathub:org.libretro.RetroArch,";
       in
       pkgs.runCommand "flatnix-lib-multiarch-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt ${rOff}/report.txt
@@ -2588,7 +2882,7 @@ let
         # without a 32-bit program (as launchers that download theirs)
         rFlathub = fl.report { overrides.fake-static32.appId = flathubMultiarch; } [ fakeStatic32 ];
         flathubMultiarch = "com.adamcake.Bolt";
-        check32 = "CHECK: lib/fake-dyn32/helper32 is a 32-bit program; without multiarch seccomp kills it (Bad system call); add --allow=multiarch if it must run (apps.fake-dyn32.permissions = [ \"--allow=multiarch\" ]), which also turns off socket-family filtering and allows modify_ldt (docs/security-tradeoffs.md 1.3)";
+        check32 = "CHECK: lib/fake-dyn32/helper32 is a 32-bit program: without multiarch seccomp kills it (Bad system call). Add --allow=multiarch if it must run (apps.fake-dyn32.permissions = [ \"--allow=multiarch\" ]), which also turns off socket-family filtering and allows modify_ldt (docs/security-tradeoffs.md 1.3)";
       in
       pkgs.runCommand "flatnix-lib-compat32-report" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt ${rAllow}/report.txt ${rCond}/report.txt ${rFlathub}/report.txt
@@ -2603,7 +2897,7 @@ let
         fi
         jq -e '.packages[0].groups[0].compatPrograms == null' ${rAllow}/report.json
         jq -e '.packages[0].groups[0].compatPrograms == {"programs": ["lib/fake-dyn32/helper32"], "cut": false, "onlyIf": ["has-wayland"]}' ${rCond}/report.json
-        grep -qF 'CHECK: lib/fake-dyn32/helper32 is a 32-bit program; multiarch is granted only if has-wayland, and where it is not, seccomp kills it' ${entries rCond}
+        grep -qF 'CHECK: lib/fake-dyn32/helper32 is a 32-bit program: multiarch is granted only if has-wayland, and where it is not, seccomp kills it' ${entries rCond}
         # the wrapper (wrap mode) records the same, and its profile gets no
         # multiarch from it
         m=${w fakeDyn32}/nix-support/flatnix-manifest.json
@@ -3801,7 +4095,7 @@ let
         cat ${r}/report.txt
         grep "io.example.X11Client" ${entries r} | grep -qF 'NOTE: X11 kept: bin/fake-x11client uses X11 (imports XOpenDisplay) and has no Wayland client code'
         grep "io.example.X11Forced" ${entries r} | grep -qF 'NOTE: X11 kept: bin/fake-x11forced sets SDL_VIDEODRIVER=x11, which selects X11 whatever Wayland code the app has'
-        grep "io.example.X11Linked" ${entries r} | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either; if the app shows no window, set apps.fake-x11linked.x11 = "flatpak"'
+        grep "io.example.X11Linked" ${entries r} | grep -qF 'CHECK: X11 removed (wayland-preferred): no Wayland window code found, but no X11-only evidence either. If the app shows no window, set apps.fake-x11linked.x11 = "flatpak"'
         grep "org.flatnix.fake-xdgwin" ${entries r} | grep -qF 'CHECK: x11 -> fallback-x11 (wayland-preferred): the app declared X11 next to Wayland and gets no X11 while Wayland is available (Wayland client support: fake-xdgwin-1.0/lib/libfake-xdgwin.so)'
         if grep "org.flatnix.fake-xdgwin" ${entries r} | grep -qF "X11 kept"; then exit 1; fi
         if grep "io.example.X11Linked" ${entries r} | grep -qF "X11 kept"; then exit 1; fi
@@ -3999,7 +4293,7 @@ let
         cat ${rWithheld}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesWithheld == ["xdg-run/pipewire-0"]' ${rWithheld}/report.json
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["pulseaudio", "wayland"]' ${rWithheld}/report.json
-        grep -qF "NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0); re-grant in apps.fake-gecko.permissions" ${entries rWithheld}
+        grep -qF "NOTE: direct PipeWire socket withheld because of allowUserNamespaces (xdg-run/pipewire-0). Grant it again in apps.fake-gecko.permissions" ${entries rWithheld}
         grep -qF "reached through: pulseaudio wayland (only without the security context) (docs/apps.md" ${entries rWithheld}
         cat ${rRegrant}/report.txt
         jq -e '.packages[0].groups[0].userNamespacesWithheld == null' ${rRegrant}/report.json
@@ -4410,6 +4704,9 @@ let
             "share/file-manager/actions/fma.desktop"
             "bin/linky-helper"
             "share/kglobalaccel"
+          ];
+          buildFindings = [
+            "s: is a link that leads nowhere (/run/user/1000/app/io.example.Links/a/b)"
           ];
           mustExist = [
             "etc/xdg"
@@ -5012,7 +5309,7 @@ let
         cat ${rBin}/report.txt
         jq -e '.packages[0].groups[0].provenance == "binary"' ${rBin}/report.json
         grep -q "org.gnome.TextEditor .*source=flathub provenance=binary" ${entries rBin}
-        grep -qF "NOTE: binary app (binaryNativeCode) with broad grants: host;" ${entries rBin}
+        grep -qF "NOTE: binary app (binaryNativeCode) with broad grants: host." ${entries rBin}
         jq -e '.packages[0].groups[0].provenance == "source"' ${rSrc}/report.json
         grep -q "org.gnome.TextEditor .*source=flathub provenance=source" ${entries rSrc}
         (! grep -q "NOTE: binary app" ${entries rSrc})
@@ -5764,7 +6061,7 @@ let
           jq -e '.packages[0].decision == "wrapped" and .packages[0].groups[0].method == "synthesized" and .packages[0].groups[0].launcherDefault and .unsandboxedLaunchers == []' $f/report.json
           awk -f ${./report-entries.awk} $f/report.txt > entries.txt
           grep -q "notes.desktop named like xdg.desktopEntries.notes, but its commands are not the configured ones: not the configuration's entry" entries.txt
-          grep -q "CHECK: unknown app .*; if your configuration wrote this launcher, list its package in security.flatnix.userLaunchers" entries.txt
+          grep -q "CHECK: unknown app .*\. If your configuration wrote this launcher, list its package in security.flatnix.userLaunchers" entries.txt
         done
         # a component started by a third-party launcher: CHECK, and listed
         grep -q "^    CHECK: launcher entries bar-launcher.desktop stay UNSANDBOXED (launcher:desktop-component)" ${entries bars}
@@ -5851,9 +6148,9 @@ let
       pkgs.runCommand "flatnix-lib-report-components-sandboxed" { nativeBuildInputs = [ pkgs.jq ]; } ''
         cat ${r}/report.txt ${ex}/report.txt
         grep -q "^=== CHECK: Sandboxed: desktop components ===$" ${entries r}
-        grep -q '^    fake-panel-1.0  *Wayland layer-shell+window-management .*; exempt: exclude = \[ "fake-panel" \]$' ${entries r}
-        grep -q '^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications; exempt: exclude = \[ "fake-notifier" \]$' ${entries r}
-        grep -q 'CHECK: desktop component fake-panel-1.0 is SANDBOXED (desktopComponents = sandboxed): .*; if it is your panel or launcher and you trust it, exclude = \[ "fake-panel" \] runs it unsandboxed' ${entries r}
+        grep -q '^    fake-panel-1.0  *Wayland layer-shell+window-management .*, exempt: exclude = \[ "fake-panel" \]$' ${entries r}
+        grep -q '^    fake-notifier-1.0  *D-Bus session service org.freedesktop.Notifications, exempt: exclude = \[ "fake-notifier" \]$' ${entries r}
+        grep -q 'CHECK: desktop component fake-panel-1.0 is SANDBOXED (desktopComponents = sandboxed): .*\. If it is your panel or launcher and you trust it, exclude = \[ "fake-panel" \] runs it unsandboxed' ${entries r}
         (! grep -q "Unsandboxed: desktop components" ${entries r})
         jq -e '.unsandboxedComponents == [] and [.sandboxedComponents[] | [.owner, .pname]] == [["fake-panel-1.0","fake-panel"],["fake-notifier-1.0","fake-notifier"]]' ${r}/report.json
         jq -e '[.packages[] | .decision] == ["wrapped","wrapped"]' ${r}/report.json
@@ -5916,7 +6213,7 @@ let
         grep -q "CHECK: Chromium's own sandbox is DISABLED (ELECTRON_DISABLE_SANDBOX=1)" ${entries r}
         # a file named chrome-sandbox is no engine (docs/spawn.md 6.5)
         jq -e '.packages[5].chromiumSandbox == ["lib/hostcode/chrome-sandbox"] and .packages[5].groups[0].innerSandbox == null and .packages[5].groups[0].chromiumKind == null' ${r}/report.json
-        jq -e '.packages[9].groups[0].innerSandbox == "disabled" and .packages[9].groups[0].chromiumKind == "electron" and (.packages[9].groups[0].engine | test("^Chromium setuid-sandbox host with ELECTRON_DISABLE_SANDBOX in bin/elapp -> .*fake-runtime-99.0.0/libexec/rt/rt [(]another package[)]; setuid helper .*fake-runtime-99.0.0/libexec/rt/chrome-sandbox"))' ${r}/report.json
+        jq -e '.packages[9].groups[0].innerSandbox == "disabled" and .packages[9].groups[0].chromiumKind == "electron" and (.packages[9].groups[0].engine | test("^Chromium setuid-sandbox host with ELECTRON_DISABLE_SANDBOX in bin/elapp -> .*fake-runtime-99.0.0/libexec/rt/rt [(]another package[)]. Setuid helper .*fake-runtime-99.0.0/libexec/rt/chrome-sandbox"))' ${r}/report.json
         jq -e '.packages[10].groups[0].gecko == true and .packages[10].groups[0].chromiumKind == null' ${r}/report.json
         grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix" ${entries r}
         # no user namespaces without the opt-in, and no CHECK for them
@@ -5925,7 +6222,7 @@ let
         jq -e '[.packages[].groups[] | select(.userNamespaces != null)] == []' ${r}/report.json
         cat ${rUserns}/report.txt
         jq -e '.packages[0].groups[0].gecko == true and .packages[0].groups[0].userNamespaces == true' ${rUserns}/report.json
-        grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface; set only for apps that build their own sandbox, e.g. Gecko-based browsers" ${entries rUserns}
+        grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces): more kernel attack surface. Set only for apps that build their own sandbox, e.g. Gecko-based browsers" ${entries rUserns}
         grep -q "NOTE: Gecko app: its own seccomp-bpf sandbox and file broker stay active inside flatnix, and with allowUserNamespaces also its chroot" ${entries rUserns}
         jq -e '.packages[0].groups[0].userNamespacesIdentity == ["wayland"]' ${rUserns}/report.json
         grep -q "io.example.Gecko .*CHECK: user namespaces allowed .*hide or forge its /.flatpak-info .*Wayland compositors without the security context), reached through: wayland (only without the security context) (docs/apps.md: Firefox-based browsers)" ${entries rUserns}
@@ -5939,13 +6236,13 @@ let
         cat ${rUsernsRequire}/report.txt
         jq -e '.packages[0].groups[0].userNamespaces == true and (.packages[0].groups[0].userNamespacesIdentity // []) == []' ${rUsernsRequire}/report.json
         grep -q "io.example.Gecko .*CHECK: user namespaces allowed (allowUserNamespaces)" ${entries rUsernsRequire}
-        (! grep -q "with chroot" ${entries rUsernsRequire})
+        (! grep -q "With chroot" ${entries rUsernsRequire})
         jq -e '[.packages[].groups[] | select(.userNamespacesIdentity != null)] == []' ${r}/report.json
         # Chromium-family browsers are not wrapped by default (docs/spawn.md 6.4)
         jq -e '.packages[8].decision == "passthrough" and .packages[8].reason == "chromium-own-sandbox"' ${r}/report.json
         grep -q "CHECK: Chromium-family app NOT sandboxed by flatnix (chromium-own-sandbox)" ${entries r}
         grep -q "CHECK: host-escape grants not applied: org.freedesktop.Flatpak=talk" ${entries r}
-        grep -q "CHECK: system component; desktop entries io.example.WmSettings.desktop" ${entries r}
+        grep -q "CHECK: system component. Its desktop entries io.example.WmSettings.desktop" ${entries r}
         jq -e '[.packages[] | .decision] == ["wrapped","passthrough","not-wrapped","not-wrapped","wrapped","wrapped","wrapped","passthrough","passthrough","wrapped","wrapped"]' ${r}/report.json
         jq -e '.packages[2].reason == "builtin-exclude" and .packages[3].reason == "excluded"' ${r}/report.json
         jq -e '.packages[4].groups[0].appId == "org.flatnix.swayimg"' ${r}/report.json

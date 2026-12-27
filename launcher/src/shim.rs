@@ -280,7 +280,7 @@ pub fn parse_run_options(req: &RunRequest, profile: &Profile) -> Result<RunOptio
             "--" => {}
             "--file-forwarding" => {
                 return Err(format!(
-                    "--file-forwarding is refused for flatnix app {} (no portal writes it; use the app's own \
+                    "--file-forwarding is refused for flatnix app {} (no portal writes it, use the app's own \
                      desktop entry to open files)",
                     req.app_id
                 ));
@@ -364,12 +364,12 @@ pub enum Lookup {
 fn load_index(store_dir: &str, path: &str, warn: &mut dyn FnMut(String)) -> Option<Index> {
     util::lstat(path)?;
     let Some(real) = util::realpath(path) else {
-        warn(format!("app index {} does not resolve; ignored", path));
+        warn(format!("app index {} does not resolve. Ignored", path));
         return None;
     };
     if !in_store_dir(store_dir, &real) {
         warn(format!(
-            "app index {} is not in {} ({}); ignored",
+            "app index {} is not in {} ({}). Ignored",
             path, store_dir, real
         ));
         return None;
@@ -377,7 +377,7 @@ fn load_index(store_dir: &str, path: &str, warn: &mut dyn FnMut(String)) -> Opti
     let size_ok = std::fs::metadata(&real).map(|m| m.is_file() && m.len() <= MAX_INDEX_SIZE);
     if !matches!(size_ok, Ok(true)) {
         warn(format!(
-            "app index {} is not a regular file of at most 16 MiB; ignored",
+            "app index {} is not a regular file of at most 16 MiB. Ignored",
             path
         ));
         return None;
@@ -385,7 +385,7 @@ fn load_index(store_dir: &str, path: &str, warn: &mut dyn FnMut(String)) -> Opti
     let data = match std::fs::read_to_string(&real) {
         Ok(d) => d,
         Err(e) => {
-            warn(format!("cannot read app index {}: {}; ignored", path, e));
+            warn(format!("cannot read app index {}: {}. Ignored", path, e));
             return None;
         }
     };
@@ -393,13 +393,13 @@ fn load_index(store_dir: &str, path: &str, warn: &mut dyn FnMut(String)) -> Opti
         Ok(i) if i.schema_version == 1 => Some(i),
         Ok(i) => {
             warn(format!(
-                "app index {}: unsupported schemaVersion {}; ignored",
+                "app index {}: unsupported schemaVersion {}. Ignored",
                 path, i.schema_version
             ));
             None
         }
         Err(e) => {
-            warn(format!("app index {} is invalid: {}; ignored", path, e));
+            warn(format!("app index {} is invalid: {}. Ignored", path, e));
             None
         }
     }
@@ -436,7 +436,7 @@ pub fn lookup_in(
         };
         let Some(p) = entry else {
             return Lookup::Refused(format!(
-                "{} is provided by more than one installed package ({}); refusing to choose",
+                "{} has more than one sandbox in the app index {} (launcher entries whose sandboxes differ). Refusing to choose",
                 app_id, path
             ));
         };
@@ -617,7 +617,7 @@ pub fn launch_origins(dirs: &EntryDirs) -> Vec<String> {
     let cgroup = read_small("/proc/self/cgroup", MAX_INFO_SIZE).unwrap_or_default();
     if let Some(id) = autostart_unit_id(&cgroup) {
         // a unit whose entry cannot be found: the entry is checked as
-        // missing (refused), not skipped
+        // missing (check_launch), not skipped
         v.push(
             autostart_entry(&id, dirs.config_home.as_deref(), &dirs.config_dirs).unwrap_or_else(|| {
                 format!(
@@ -683,7 +683,12 @@ fn entry_app(kf: &KeyFile) -> Result<Option<(String, &'static str)>, String> {
 pub fn origin_app(entry: &str) -> Result<Option<(String, &'static str)>, String> {
     read_entry(entry)
         .and_then(|kf| entry_app(&kf))
-        .map_err(|e| format!("started from the desktop entry {}, which {}; refused", entry, e))
+        .map_err(|e| format!("started from the desktop entry {}, which {}. Refused", entry, e))
+}
+
+/// Whether nothing is at `entry` (a link to nothing counts as nothing).
+fn entry_missing(entry: &str) -> bool {
+    std::fs::metadata(entry).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// An invocation started from desktop entries (`launch_origins`): each
@@ -691,16 +696,23 @@ pub fn origin_app(entry: &str) -> Result<Option<(String, &'static str)>, String>
 /// shim would do with it next (a flatnix app, the real flatpak, another
 /// subcommand, `hostFlatpak = "yield"`). Returns whether an entry named
 /// the app; if none did, `check_portal_line` decides.
-pub fn check_launch(origins: &[String], inv: &Invocation) -> Result<bool, String> {
+///
+/// A terminal's children keep the origin after its entry was removed, so a
+/// missing entry refuses only a line of the portals' form (`argv`,
+/// `portal_shaped`): no portal writes the others.
+pub fn check_launch(origins: &[String], argv: &[OsString], inv: &Invocation) -> Result<bool, String> {
     let mut bound = false;
     for entry in origins {
+        if !portal_shaped(argv) && entry_missing(entry) {
+            continue;
+        }
         let app = origin_app(entry)?;
         match (inv, app) {
             (_, None) => {}
             (Invocation::Run(req), Some((a, key))) => {
                 if a != req.app_id {
                     return Err(format!(
-                        "started from the desktop entry {} of {} ({}), not of {}: its command line names another app; refused",
+                        "started from the desktop entry {} of {} ({}), not of {}: its command line names another app. Refused",
                         entry, a, key, req.app_id
                     ));
                 }
@@ -708,7 +720,7 @@ pub fn check_launch(origins: &[String], inv: &Invocation) -> Result<bool, String
             }
             (_, Some((a, key))) => {
                 return Err(format!(
-                    "started from the desktop entry {} of {} ({}), but its command line is not `flatpak run {}`; refused",
+                    "started from the desktop entry {} of {} ({}), but its command line is not `flatpak run {}`. Refused",
                     entry, a, key, a
                 ));
             }
@@ -873,7 +885,7 @@ pub fn check_portal_line(argv: &[OsString], inv: &Invocation, dirs: &EntryDirs) 
     }
     let Invocation::Run(req) = inv else {
         return Err(
-            "`flatpak run --command=…` without a valid app id has the form of a line the portals write; refused".into(),
+            "`flatpak run --command=…` without a valid app id has the form of a line the portals write. Refused".into(),
         );
     };
     for (entry, kf) in portal_entries(&req.app_id, dirs) {
@@ -887,7 +899,7 @@ pub fn check_portal_line(argv: &[OsString], inv: &Invocation, dirs: &EntryDirs) 
     Err(format!(
         "`flatpak run --command=… {id}` has the form of a line the portals write for apps, and neither \
          the desktop entry it was started from (none, or one that names no app) nor an autostart entry \
-         or launcher the portals wrote for {id} has this line; refused. \
+         or launcher the portals wrote for {id} has this line. Refused. \
          To run it yourself, put another option first: `flatpak run --user --command=…` (or `--system`)",
         id = req.app_id
     ))
@@ -1077,7 +1089,7 @@ pub fn kill(args: &[OsString], runtime_dir: &str, warn: &mut dyn FnMut(String)) 
     for inst in matches {
         if !verify_child(inst.child_pid, &inst.id, &inst.app) {
             warn(format!(
-                "instance {}: pid {} is not that instance's sandbox; not killed",
+                "instance {}: pid {} is not that instance's sandbox. Not killed",
                 inst.id, inst.child_pid
             ));
             continue;
@@ -1109,11 +1121,12 @@ mod tests {
     /// What `check_launch` decides for `flatpak run <app_id>` started from
     /// the one desktop entry `entry`: the app it is for (`X-Flatpak`,
     /// `X-XDP-Autostart`) must be `app_id`; an entry that names no app
-    /// binds nothing; an entry that cannot be read is refused.
+    /// binds nothing; an entry that is there but cannot be read is refused.
     fn check_origin(entry: &str, app_id: &str) -> Result<(), String> {
-        let inv = classify(&os(&["run", app_id]));
+        let argv = os(&["run", app_id]);
+        let inv = classify(&argv);
         assert!(matches!(inv, Invocation::Run(_)), "not a run: {}", app_id);
-        check_launch(&[entry.to_string()], &inv).map(|_| ())
+        check_launch(&[entry.to_string()], &argv, &inv).map(|_| ())
     }
 
     fn os(a: &[&str]) -> Vec<OsString> {
@@ -1509,8 +1522,9 @@ mod tests {
         std::os::unix::fs::symlink(&dl, &link).unwrap();
         assert!(check_origin(link.to_str().unwrap(), "org.b.App").is_err());
         assert!(check_origin(link.to_str().unwrap(), "org.a.App").is_ok());
-        // missing, a directory, too large: refused
-        assert!(check_origin(t.0.join("missing.desktop").to_str().unwrap(), "org.a.App").is_err());
+        // missing: no portal writes this line, so it binds nothing (launch_checks)
+        assert!(check_origin(t.0.join("missing.desktop").to_str().unwrap(), "org.a.App").is_ok());
+        // a directory, too large: refused
         assert!(check_origin(t.0.to_str().unwrap(), "org.a.App").is_err());
         let big = w("big.desktop", &"#".repeat(MAX_ENTRY_SIZE as usize + 1));
         assert!(check_origin(&big, "org.a.App").is_err());
@@ -1530,8 +1544,9 @@ mod tests {
         );
         let term = w("term.desktop", "[Desktop Entry]\nExec=xterm\nTerminal=false\n");
         let inv = |a: &[&str]| classify(&os(a));
-        let ok =
-            |o: &[&String], a: &[&str]| check_launch(&o.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &inv(a));
+        let ok = |o: &[&String], a: &[&str]| {
+            check_launch(&o.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &os(a), &inv(a))
+        };
         // no origin, or one naming no app: anything
         for a in [&["run", "org.example.Target"][..], &["install", "x"], &["ps"]] {
             assert!(ok(&[], a).is_ok());
@@ -1572,7 +1587,7 @@ mod tests {
         ] {
             let e = ok(&[&own], a).unwrap_err();
             assert!(
-                e.contains("org.example.Caller") && e.contains("refused"),
+                e.contains("org.example.Caller") && e.contains("Refused"),
                 "{:?}: {}",
                 a,
                 e
@@ -1588,7 +1603,22 @@ mod tests {
         assert!(ok(&[&two], &["run", "org.example.Caller"]).is_err());
         assert!(ok(&[&two], &["run", "org.example.Target"]).is_err());
         let gone = t.0.join("gone.desktop").to_str().unwrap().to_string();
-        assert!(ok(&[&gone], &["ps"]).is_err());
+        // a missing one refuses only a line that has the portals' form
+        for a in [&["ps"][..], &["list"], &["run", "org.example.Target"]] {
+            assert_eq!(ok(&[&gone], a), Ok(false), "{:?}", a);
+            // ... an entry that is there but no regular file, any line
+            assert!(ok(&[&t.0.to_str().unwrap().to_string()], a).is_err(), "{:?}", a);
+            // ... and another entry still binds
+            assert!(ok(&[&gone, &two], a).is_err(), "{:?}", a);
+        }
+        assert!(ok(&[&gone, &own], &["ps"]).is_err());
+        for a in [
+            &["run", "--command=x", "org.example.Target"][..],
+            &["run", "--command=x"],
+        ] {
+            let e = ok(&[&gone], a).unwrap_err();
+            assert!(e.contains("gone.desktop") && e.contains("Refused"), "{}", e);
+        }
         assert_eq!(origin_app(&own).unwrap().unwrap().0, "org.example.Caller");
         // whether an entry named the app (else the line itself is checked)
         assert_eq!(ok(&[&own], &["run", "org.example.Caller"]), Ok(true));
@@ -1668,11 +1698,8 @@ mod tests {
                 ),
             );
             assert!(check_origin(&forge, "org.example.Target").is_err());
-            assert!(check_launch(
-                std::slice::from_ref(&forge),
-                &classify(&os(&["run", "--command=x", "org.example.Target"]))
-            )
-            .is_err());
+            let argv = os(&["run", "--command=x", "org.example.Target"]);
+            assert!(check_launch(std::slice::from_ref(&forge), &argv, &classify(&argv)).is_err());
         }
     }
 
@@ -2000,7 +2027,7 @@ mod tests {
             ],
         ] {
             let e = check(a).unwrap_err();
-            assert!(e.contains("refused"), "{:?}: {}", a, e);
+            assert!(e.contains("Refused"), "{:?}: {}", a, e);
         }
         // lines the portals wrote run, through any launcher
         for a in [

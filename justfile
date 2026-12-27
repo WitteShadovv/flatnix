@@ -78,6 +78,9 @@ hygiene:
     done < <({{ files }})
     {{ files }} '*.json' | xargs -r python3 -I -c 'import json, sys; [json.load(open(f)) for f in sys.argv[1:]]' || rc=1
     {{ files }} '*.toml' | xargs -r python3 -I -c 'import sys, tomllib; [tomllib.load(open(f, "rb")) for f in sys.argv[1:]]' || rc=1
+    # examples/README.md shows the demo VM's commands verbatim, in a sh block (the
+    # vm-try VM test runs that file and checks the output it shows)
+    python3 -I -c 'import sys; c = open(sys.argv[1]).read(); sys.exit(0 if "```sh\n" + c + "```\n" in open(sys.argv[2]).read() else sys.argv[2] + ": does not show " + sys.argv[1] + " verbatim in a sh block")' examples/demo-vm/commands.txt examples/README.md || rc=1
     # every VM test (checks.*.vm-*) is in exactly one CI group or under
     # `ondemand`, and the two name nothing else (tests/vm/ci-groups.json, tests/vm/README.md)
     groups=tests/vm/ci-groups.json
@@ -118,8 +121,10 @@ hygiene:
     # test systems take the flake's package set (tests/shared-pkgs.nix): a
     # nixosSystem with its own nixpkgs.hostPlatform (or system, localSystem,
     # ...) evaluates every package it uses again (CONTRIBUTING.md,
-    # "Evaluation cost")
-    if own=$({{ files }} 'tests/*.nix' | xargs -r grep -nE 'nixpkgs\.(hostPlatform|buildPlatform|localSystem|crossSystem|system)([^A-Za-z]|$)|(hostPlatform|buildPlatform|localSystem|crossSystem) *=' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#') && [ -n "$own" ]; then
+    # "Evaluation cost"). tests/fixtures/ holds users' configurations as
+    # they are (the previous release's template, tests/eval/previous-release.nix
+    # gives it the shared package set instead).
+    if own=$({{ files }} 'tests/*.nix' ':!tests/fixtures/**' | xargs -r grep -nE 'nixpkgs\.(hostPlatform|buildPlatform|localSystem|crossSystem|system)([^A-Za-z]|$)|(hostPlatform|buildPlatform|localSystem|crossSystem) *=' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#') && [ -n "$own" ]; then
         echo "a test system with a nixpkgs of its own (use tests/shared-pkgs.nix):"
         echo "$own"; rc=1
     fi
@@ -146,6 +151,9 @@ hygiene:
     # changed since the run it records (scripts/check-matrix-results.py)
     python3 -I scripts/check-matrix-results.py --self-test || rc=1
     python3 -I scripts/check-matrix-results.py || rc=1
+    # docs/tested-apps.md is what tests/apps/expected.json renders
+    # (scripts/app-matrix tested-apps, tests/apps/appmatrix/testedapps.py)
+    python3 -I scripts/app-matrix tested-apps --check || rc=1
     # every file under the core's directories is listed in
     # docs/security-core.md as core or outside it, and the sizes the page
     # gives are roughly the measured ones (scripts/security-core.py)
@@ -297,6 +305,7 @@ unit-scripts:
     FLATNIX_PERMISSIONS_DIFF={{ justfile_directory() }}/launcher/target/debug/flatnix-permissions-diff python3 -I -B scripts/pyunit.py scripts/tests/test_permissions_diff_action.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_security_core.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_compare_bwrap_args.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_ci_build.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz
@@ -316,6 +325,7 @@ unit-lib:
     python3 -I -B scripts/pyunit.py lib/tests/test_mkprofile.py lib/mkprofile lib/tests/fixtures/db db/flathub-permissions.json
     python3 -I -B scripts/pyunit.py lib/tests/test_pathchars.py lib/mkprofile --require-glib
     FLATNIX_REQUIRE_GLIB=1 python3 -I -B scripts/pyunit.py lib/tests/test_builder_negatives.py lib/mkprofile tests/fixtures/flatpak-vectors.json
+    python3 -I -B scripts/pyunit.py lib/tests/test_build_check.py lib/buildcheck lib/mkprofile lib/data lib/tests/fixtures/db
 
 # The app matrix's planner, parsers, verdicts and comparison, on recorded
 # inputs (tests/apps/README.md; no network, no Nix, no VM).
@@ -398,6 +408,12 @@ bench *args:
 media:
     scripts/media
 
+# The README's demo in docs/media (demo.gif, demo.png, demo.txt) from the
+# vm-demo VM test (needs KVM). Starts no app on the host. FLATNIX_VM_LOCK=<file>
+# runs the VM test under flock.
+demo:
+    scripts/media-demo
+
 # Refresh db/*.json from Flathub, cross-checked against `flatpak remote-info`
 # (a throwaway flatpak user installation; the real ones are not touched).
 db-update *args="--validate":
@@ -436,6 +452,12 @@ app-matrix shards="8":
     done && \
     scripts/app-matrix report --results "$out" --plan "$out/plan.json" --out "$out/report" \
         --fail-on never --summary /dev/null
+
+# docs/tested-apps.md, the app matrix's verdicts in plain words, from
+# tests/apps/expected.json, popular.json and apps.json. `just hygiene`
+# fails when the page is out of date.
+tested-apps:
+    python3 -I scripts/app-matrix tested-apps
 
 # How confined the matrix's apps are (docs/confinement.md): builds each
 # app's wrapper under both strictness settings and a report with only those

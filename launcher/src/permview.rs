@@ -446,7 +446,7 @@ fn ns(s: &str) -> String {
     context::for_terminal(&nix_string(s), 4096)
 }
 
-const NOT_RECORDED: &str = "where each grant comes from is not recorded in this build; set \
+const NOT_RECORDED: &str = "where each grant comes from is not recorded in this build. Set \
 security.flatnix.permissionOrigins = true and rebuild to see it";
 
 /// The table `flatnix permissions` prints.
@@ -513,7 +513,7 @@ pub fn format_nix(v: &View) -> String {
     }
     if v.current.is_none() {
         out.push_str(&format!(
-            "# Your current entries of this option are not shown: {}.\n# Keep them in the list; if they sit under another key (the app ID),\n# merge these lines into that entry instead.\n",
+            "# Your current entries of this option are not shown: {}.\n# Keep them in the list. If they sit under another key (the app ID),\n# merge these lines into that entry instead.\n",
             NOT_RECORDED
         ));
     }
@@ -557,7 +557,7 @@ pub fn format_nix(v: &View) -> String {
     }
     out.push_str("];\n");
     if v.rows.iter().any(|(_, o)| matches!(o, Origin::Launch)) || !v.removed_at_launch.is_empty() {
-        out.push_str("# Some permissions come from override files read at launch; this list does not change them.\n");
+        out.push_str("# Some permissions come from override files read at launch. This list does not change them.\n");
     }
     out
 }

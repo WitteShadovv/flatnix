@@ -339,6 +339,9 @@ in
                   as_alice(f"{PACTL} list short sinks | grep -q {SINK}"), timeout=30
               )
               sh(f"test -S {RUNTIME}/pulse/native && test -S {RUNTIME}/pipewire-0")
+              # the positive control of the "no sound permission" subtest's
+              # pipewire-0-manager check: the host has the socket
+              sh(f"test -S {RUNTIME}/pipewire-0-manager")
               # a virtual source stands in for a microphone (PipeWire's
               # recipe for a virtual microphone)
               alice(

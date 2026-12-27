@@ -73,6 +73,7 @@ fn one_line_per_item_and_fails_without_a_session_bus() {
     for (l, name) in status.iter().zip([
         "user namespaces",
         "Landlock",
+        "Linux security modules",
         "xdg-desktop-portal",
         "portal backend",
         "Wayland security context",
@@ -83,12 +84,13 @@ fn one_line_per_item_and_fails_without_a_session_bus() {
         "Spawn portal",
         "desktop components",
         "unsandboxed copies",
+        "runtime override files",
     ]) {
         let (label, rest) = l.split_once("  ").unwrap();
         assert!(["PASS", "WARN", "FAIL", "SKIP"].contains(&label), "{}", l);
         assert!(rest.starts_with(&format!("{}: ", name)), "{}", l);
     }
-    assert_eq!(status.len(), 12, "{}", out);
+    assert_eq!(status.len(), 14, "{}", out);
     // no session bus and no portal backend: FAIL, exit 1
     assert!(
         out.contains("FAIL  xdg-desktop-portal: cannot reach the session bus"),

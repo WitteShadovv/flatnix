@@ -98,17 +98,40 @@ class Waits(unittest.TestCase):
             self.fake("pgrep", "", rc)
             self.assertFalse(self.holds(cond), f"pgrep exit {rc}")
 
+    def fake_systemctl(self, state: str, rc: int, load: str) -> None:
+        """A stand-in systemctl: `is-active` prints `state` and exits `rc`,
+        `show -P LoadState` prints `load` (nothing and exit 1 for "")."""
+        p = os.path.join(self.bin, "systemctl")
+        with open(p, "w") as f:
+            f.write(
+                "#!/bin/sh\n"
+                f"if [ \"$2\" = is-active ]; then printf '%s' '{state}'; exit {rc}; fi\n"
+                f"[ -n '{load}' ] || exit 1\n"
+                f"printf '%s\\n' '{load}'\n"
+            )
+        os.chmod(p, 0o755)
+
     def test_unit_stopped(self) -> None:
         cond = self.h["unit_stopped"]("u.service")
-        for state, rc, want in (
-            ("inactive", 3, True),
-            ("failed", 3, True),
-            ("active", 0, False),
-            ("deactivating", 3, False),
-            ("", 1, False),  # no bus: systemctl printed nothing
+        transient = self.h["unit_stopped"]("u.service", transient=True)
+        for state, rc, load, want, want_transient in (
+            ("inactive", 3, "loaded", True, True),
+            ("failed", 3, "loaded", True, True),
+            ("active", 0, "loaded", False, False),
+            ("deactivating", 3, "loaded", False, False),
+            ("", 1, "", False, False),  # no bus: systemctl printed nothing
+            # a misspelled unit, or a transient one that exited cleanly
+            ("inactive", 3, "not-found", False, True),
+            ("inactive", 3, "", False, False),
+            ("inactive", 3, "bad-setting", False, False),
         ):
-            self.fake("systemctl", state, rc)
-            self.assertEqual(self.holds(cond), want, f"{state!r} exit {rc}")
+            self.fake_systemctl(state, rc, load)
+            self.assertEqual(self.holds(cond), want, f"{state!r} exit {rc} LoadState {load!r}")
+            self.assertEqual(
+                self.holds(transient),
+                want_transient,
+                f"transient: {state!r} exit {rc} LoadState {load!r}",
+            )
 
     def test_unlocked(self) -> None:
         path = os.path.join(self.dir, "ref")

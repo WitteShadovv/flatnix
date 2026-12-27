@@ -25,6 +25,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # "true" only on main and development (reviewed code), as in ci.yml
+  CACHE_PUSH: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development' }}
+
 # a second run of the same test on the same branch replaces the first
 concurrency:
   group: vm-test-${{ github.ref }}-${{ inputs.target }}-${{ inputs.nixpkgs }}
@@ -65,12 +69,18 @@ jobs:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
             fallback = true
-      # what CI built for this branch is downloaded from here; only saves time
+      # what CI built for this branch is downloaded from here; only saves
+      # time. As in ci.yml (CONTRIBUTING.md, Binary caches in CI): only main
+      # and development push to the public cache; any other branch reads it
+      # and pushes to the CI-only cache, if CACHIX_CI_NAME and its token are
+      # set, or nowhere.
       - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         if: vars.CACHIX_NAME != ''
         continue-on-error: true
         with:
-          name: ${{ vars.CACHIX_NAME }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          name: ${{ env.CACHE_PUSH != 'true' && vars.CACHIX_CI_NAME != '' && secrets.CACHIX_CI_AUTH_TOKEN != '' && vars.CACHIX_CI_NAME || vars.CACHIX_NAME }}
+          extraPullNames: ${{ env.CACHE_PUSH != 'true' && vars.CACHIX_CI_NAME != '' && secrets.CACHIX_CI_AUTH_TOKEN != '' && vars.CACHIX_NAME || '' }}
+          authToken: ${{ env.CACHE_PUSH == 'true' && secrets.CACHIX_AUTH_TOKEN || env.CACHE_PUSH != 'true' && vars.CACHIX_CI_NAME != '' && secrets.CACHIX_CI_AUTH_TOKEN || '' }}
+          skipPush: ${{ env.CACHE_PUSH != 'true' && (vars.CACHIX_CI_NAME == '' || secrets.CACHIX_CI_AUTH_TOKEN == '') }}
       - name: Run the VM test or group
         run: scripts/ci-vm-group "$TARGET"
