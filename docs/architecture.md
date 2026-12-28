@@ -3422,7 +3422,12 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    launcher then takes the terminal back and stops itself with SIGSTOP, so the
    shell sees a stopped job. `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
    sandbox's group is not mirrored, so a tool that later continues only
-   the sandbox does not leave the launcher stopped. In `app | cat`, ^Z typed
+   the sandbox does not leave the launcher stopped. If a ^C has ended `bwrap`
+   and the app goes on, nothing reports its stop. The launcher then looks at the
+   app five times a second and stops when it finds it stopped, for whatever
+   reason. If the launcher's group has the terminal and no ^Z came through it,
+   the app wants the terminal and gets it. Without a terminal the launcher never
+   stops, because no shell would continue it. In `app | cat`, ^Z typed
    while the app has the terminal does not reach `cat`. A second ^Z stops it.
 5. **Exit status.** This is `bwrap`'s exit status (the app's code, or 128+N if
    the app died of signal N). If `bwrap` itself was killed, it is the exit code
