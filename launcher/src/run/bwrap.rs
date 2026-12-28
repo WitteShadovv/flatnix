@@ -10,6 +10,7 @@
 //   Copyright © 2014-2019 Red Hat, Inc
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use crate::util::{self, Error, Result};
@@ -35,6 +36,15 @@ struct FdSlot {
     path: Option<String>,
 }
 
+impl FdSlot {
+    fn raw(&self) -> Option<RawFd> {
+        match &self.src {
+            FdSource::Owned(f) => Some(f.as_raw_fd()),
+            _ => None,
+        }
+    }
+}
+
 /// [+] A mount in the arguments so far (`Bwrap::mounts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mount {
@@ -44,24 +54,22 @@ pub struct Mount {
     pub writable: bool,
     /// The index of the argument after it.
     pub end: usize,
-    /// Its opened source, when it has one.
-    fd: Option<usize>,
 }
 
-#[derive(Clone)]
 enum Arg {
     S(String),
-    Fd(usize),
+    Fd(FdSlot),
+    /// The path of a file that only the launcher has open
+    /// (`add_opened_path`).
+    Opened(String, OwnedFd),
 }
 
 pub struct Bwrap {
     pub dry: bool,
     args: Vec<Arg>,
-    fds: Vec<FdSlot>,
     /// `bwrap->envp`; converted to sorted `--setenv` at the end.
     pub env: BTreeMap<String, String>,
     pub runtime_dir_members: Vec<String>,
-    sync_read: Option<usize>,
     sync_write: Option<OwnedFd>,
     sync_added: bool,
 }
@@ -75,17 +83,22 @@ pub enum MountSrc<'a> {
     Data,
     /// Where a link leads.
     Link(&'a str),
+    /// No mount either: a directory or a file.
+    Node,
     /// No source on the host: a tmpfs, `/proc`, a remount.
     None,
 }
 
-/// A mount or link of the command line (`Bwrap::mount_args`), with what
-/// bwrap itself makes too, unlike `Mount`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An argument of the command line that makes or changes something in the
+/// sandbox's file system (`Bwrap::mount_args`), with what bwrap itself makes
+/// too, unlike `Mount`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountArg<'a> {
     pub opt: &'a str,
     pub src: MountSrc<'a>,
     pub dest: &'a str,
+    /// Its arguments, a `--perms` or `--size` before them included.
+    pub at: Range<usize>,
 }
 
 /// How many operands a bwrap option takes, or None for an unknown one.
@@ -124,10 +137,8 @@ impl Bwrap {
         Bwrap {
             dry,
             args: Vec::new(),
-            fds: Vec::new(),
             env: BTreeMap::new(),
             runtime_dir_members: Vec::new(),
-            sync_read: None,
             sync_write: None,
             sync_added: false,
         }
@@ -143,38 +154,50 @@ impl Bwrap {
         self.args.is_empty()
     }
 
-    fn push_fd(&mut self, role: &str, src: FdSource) -> usize {
+    fn push_fd(&mut self, role: &str, src: FdSource, path: Option<&str>) {
         let src = if self.dry {
             // Drop anything that was opened; nothing may leak in dry runs.
             FdSource::Dry
         } else {
             src
         };
-        self.fds.push(FdSlot {
+        self.args.push(Arg::Fd(FdSlot {
             role: role.to_string(),
             src,
-            path: None,
-        });
-        self.fds.len() - 1
+            path: path.map(String::from),
+        }));
+    }
+
+    /// The open file that `role` names.
+    pub fn fd_of(&self, role: &str) -> Option<RawFd> {
+        self.args.iter().find_map(|a| match a {
+            Arg::Fd(s) if s.role == role => s.raw(),
+            _ => None,
+        })
     }
 
     /// `<opt> <fd> [dest]`, e.g. `--ro-bind-data <fd> /etc/passwd`.
     pub fn add_fd_arg(&mut self, opt: &str, role: &str, src: FdSource, dest: Option<&str>) {
-        let i = self.push_fd(role, src);
-        self.args.push(Arg::S(opt.to_string()));
-        self.args.push(Arg::Fd(i));
-        if let Some(d) = dest {
-            self.args.push(Arg::S(d.to_string()));
-        }
+        self.add(&[opt]);
+        self.push_fd(role, src, None);
+        self.add(dest.as_slice());
     }
 
     /// [+] `--bind-fd` or `--ro-bind-fd` (`opt`) of the host path `path`,
     /// opened as `src`. The path is for `mounts`.
     pub fn add_host_fd(&mut self, opt: &str, role: &str, src: FdSource, path: &str, dest: &str) {
-        self.add_fd_arg(opt, role, src, Some(dest));
-        if let Some(slot) = self.fds.last_mut() {
-            slot.path = Some(path.to_string());
-        }
+        self.add(&[opt]);
+        self.push_fd(role, src, Some(path));
+        self.add(&[dest]);
+    }
+
+    /// [+] `<opt> <path> <dest>` where the launcher has opened `path` as
+    /// `fd`, for an option without a form for open files. bwrap does not see
+    /// that it is still the same file, so the launcher looks (places.rs).
+    pub fn add_opened_path(&mut self, opt: &str, path: &str, fd: OwnedFd, dest: &str) {
+        self.add(&[opt]);
+        self.args.push(Arg::Opened(path.to_string(), fd));
+        self.add(&[dest]);
     }
 
     /// The number of arguments so far.
@@ -186,7 +209,7 @@ impl Bwrap {
     /// one shows at or below its destination.
     pub fn mounts(&self) -> Vec<Mount> {
         let text = |i: usize| match self.args.get(i) {
-            Some(Arg::S(s)) => Some(s.clone()),
+            Some(Arg::S(s) | Arg::Opened(s, _)) => Some(s.clone()),
             _ => None,
         };
         let mut out = Vec::new();
@@ -194,17 +217,13 @@ impl Bwrap {
         while i < self.args.len() {
             let opt = text(i).unwrap_or_default();
             i += 1;
-            let fd = match self.args.get(i) {
-                Some(Arg::Fd(n)) => Some(*n),
-                _ => None,
-            };
             let (src, dest) = match opt.as_str() {
                 "--bind" | "--bind-try" | "--dev-bind" | "--dev-bind-try" | "--ro-bind" | "--ro-bind-try" => {
                     (text(i), text(i + 1))
                 }
-                "--bind-fd" | "--ro-bind-fd" => match fd {
-                    Some(n) => (self.fds[n].path.clone(), text(i + 1)),
-                    None => continue,
+                "--bind-fd" | "--ro-bind-fd" => match self.args.get(i) {
+                    Some(Arg::Fd(s)) => (s.path.clone(), text(i + 1)),
+                    _ => continue,
                 },
                 "--tmpfs" => (None, text(i)),
                 _ => continue,
@@ -225,7 +244,6 @@ impl Bwrap {
                 dest: util::canonicalize_filename(&dest),
                 writable: !opt.starts_with("--ro-"),
                 end: i,
-                fd,
             });
         }
         out
@@ -234,8 +252,8 @@ impl Bwrap {
     /// [+] The opened source of the mount `m` (`None`: it is mounted by
     /// path, or this is a dry run).
     pub fn source_fd(&self, m: &Mount) -> Option<RawFd> {
-        match &self.fds[m.fd?].src {
-            FdSource::Owned(f) => Some(f.as_raw_fd()),
+        match self.args.get(m.end.checked_sub(2)?)? {
+            Arg::Fd(s) => s.raw(),
             _ => None,
         }
     }
@@ -244,6 +262,11 @@ impl Bwrap {
     /// index `to`.
     pub fn move_back(&mut self, from: usize, to: usize) {
         self.args[to..].rotate_left(from - to);
+    }
+
+    /// [+] Leave out the arguments `at` and close their files.
+    pub fn cut(&mut self, at: Range<usize>) {
+        self.args.drain(at);
     }
 
     /// `flatpak_bwrap_add_args_data`.
@@ -274,11 +297,8 @@ impl Bwrap {
             return Ok(self.sync_write.as_ref().map(|f| f.as_raw_fd()));
         }
         if self.dry {
-            let i = self.push_fd("sync", FdSource::Dry);
-            self.args.push(Arg::S("--sync-fd".into()));
-            self.args.push(Arg::Fd(i));
+            self.add_fd_arg("--sync-fd", "sync", FdSource::Dry, None);
             self.sync_added = true;
-            self.sync_read = Some(i);
             return Ok(None);
         }
         let mut p = [0 as RawFd; 2];
@@ -291,22 +311,11 @@ impl Bwrap {
         }
         // SAFETY: fresh fds from pipe2.
         let (r, w) = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
-        let i = self.push_fd("sync", FdSource::Owned(r));
-        self.args.push(Arg::S("--sync-fd".into()));
-        self.args.push(Arg::Fd(i));
+        self.add_fd_arg("--sync-fd", "sync", FdSource::Owned(r), None);
         self.sync_added = true;
-        self.sync_read = Some(i);
         let raw = w.as_raw_fd();
         self.sync_write = Some(w);
         Ok(Some(raw))
-    }
-
-    pub fn sync_read_fd(&self) -> Option<RawFd> {
-        let i = self.sync_read?;
-        match &self.fds[i].src {
-            FdSource::Owned(f) => Some(f.as_raw_fd()),
-            _ => None,
-        }
     }
 
     /// Give up the launcher's copy of the sync write end (after the proxy
@@ -325,15 +334,16 @@ impl Bwrap {
         }
     }
 
-    /// The mounts and links of the command line, in order. It ends at an option that
-    /// `operands` does not know, which a debug build does not accept.
+    /// What the command line makes in the sandbox's file system, in order.
+    /// It ends at an option that `operands` does not know, which a debug
+    /// build does not accept.
     pub fn mount_args(&self) -> Vec<MountArg<'_>> {
         let text = |i: usize| match self.args.get(i) {
             Some(Arg::S(s)) => s.as_str(),
             _ => "",
         };
         let mut out = Vec::new();
-        let mut i = 0;
+        let (mut start, mut i) = (0, 0);
         while i < self.args.len() {
             let opt = text(i);
             let Some(n) = operands(opt) else {
@@ -344,22 +354,25 @@ impl Bwrap {
             let src = match (opt, self.args.get(i + 1)) {
                 ("--tmpfs" | "--proc" | "--dev" | "--mqueue" | "--remount-ro", _) => Some(MountSrc::None),
                 ("--symlink", _) => Some(MountSrc::Link(text(i + 1))),
+                ("--dir" | "--file" | "--chmod", _) => Some(MountSrc::Node),
                 ("--bind-data" | "--ro-bind-data", _) => Some(MountSrc::Data),
-                ("--bind-fd" | "--ro-bind-fd", Some(Arg::Fd(f))) => match &self.fds[*f].src {
-                    FdSource::Owned(fd) => Some(MountSrc::Fd(fd.as_raw_fd())),
-                    _ => Some(MountSrc::None),
-                },
+                ("--bind-fd" | "--ro-bind-fd", Some(Arg::Fd(s))) => Some(s.raw().map_or(MountSrc::None, MountSrc::Fd)),
+                (_, Some(Arg::Opened(_, fd))) => Some(MountSrc::Fd(fd.as_raw_fd())),
                 (o, Some(Arg::S(s))) if o.contains("bind") => Some(MountSrc::Path(s)),
                 _ => None,
             };
+            i += n + 1;
             if let Some(src) = src {
                 out.push(MountArg {
                     opt,
                     src,
-                    dest: text(i + n),
+                    dest: text(i - 1),
+                    at: start..i,
                 });
             }
-            i += n + 1;
+            if !matches!(opt, "--perms" | "--size") {
+                start = i;
+            }
         }
         out
     }
@@ -369,8 +382,8 @@ impl Bwrap {
         self.args
             .iter()
             .map(|a| match a {
-                Arg::S(s) => s.clone(),
-                Arg::Fd(i) => format!("{{fd:{}}}", self.fds[*i].role),
+                Arg::S(s) | Arg::Opened(s, _) => s.clone(),
+                Arg::Fd(s) => format!("{{fd:{}}}", s.role),
             })
             .collect()
     }
@@ -378,8 +391,9 @@ impl Bwrap {
     /// Materialize all fds and render the arguments with real fd numbers.
     fn render_real(&mut self, files: Option<&util::FileLimit>) -> Result<(Vec<String>, Vec<OwnedFd>)> {
         let mut keep: Vec<OwnedFd> = Vec::new();
-        for slot in self.fds.drain(..) {
-            let fd = match slot.src {
+        for a in &mut self.args {
+            let Arg::Fd(slot) = a else { continue };
+            let fd = match std::mem::replace(&mut slot.src, FdSource::Dry) {
                 FdSource::Owned(f) => f,
                 FdSource::Data(d) => util::sealed_memfd(&slot.role, &d)
                     .map_err(|e| Error::setup(format!("memfd for {}: {}", slot.role, e)))?,
@@ -391,15 +405,15 @@ impl Bwrap {
             l.make_room(&mut keep)
                 .map_err(|e| Error::setup(format!("open files: {}", e)))?;
         }
+        let mut fds = keep.iter().map(|f| f.as_raw_fd().to_string());
         let argv = self
             .args
             .iter()
-            .map(|a| match a {
-                Arg::S(s) => s.clone(),
-                Arg::Fd(i) => keep[*i].as_raw_fd().to_string(),
+            .filter_map(|a| match a {
+                Arg::S(s) | Arg::Opened(s, _) => Some(s.clone()),
+                Arg::Fd(_) => fds.next(),
             })
             .collect();
-        self.sync_read = None;
         Ok((argv, keep))
     }
 

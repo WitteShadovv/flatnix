@@ -618,6 +618,9 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
 
     super::relaunch::add_app_cwd(&mut bw, s.cwd.as_deref());
 
+    // [+] sub-sandboxes are refused with a setuid bwrap (above)
+    let places = places::settle(&mut bw);
+    let pending = gate::Pending::new(&mut bw, places, None)?;
     if profile.options.read_only_root {
         bw.add(&["--remount-ro", "/"]);
     }
@@ -669,7 +672,6 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         }),
         None => None,
     };
-    let pending = super::netns::Pending::new(&mut bw, None)?;
     let fin = bw.finish(&bwrap_path, None)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
@@ -957,7 +959,8 @@ mod tests {
     }
 
     /// The caller can write to what it exposes. So bwrap waits until the
-    /// launcher has checked an expose inside another one (places.rs).
+    /// launcher has checked an expose inside another one (places.rs). One that
+    /// a later one covers does not get a mount at all.
     #[test]
     fn an_expose_inside_another_one_is_checked() {
         let Some((base, exe)) = dry_fixture("exposes") else {
@@ -965,17 +968,34 @@ mod tests {
         };
         std::fs::create_dir_all(base.join("home/docs/in")).unwrap();
         crate::spawn::identity::tests_support::chmod(&base.join("rt"), 0o700);
-        for (dirs, waits) in [(&["home/docs"][..], false), (&["home/docs", "home/docs/in"], true)] {
+        let (outer, inner) = ("home/docs", "home/docs/in");
+        for (dirs, mounted, waits) in [
+            (&[outer][..], &[outer][..], false),
+            (&[outer, inner], &[outer, inner], true),
+            (&[outer, inner, inner], &[outer, inner], true),
+            (&[outer, inner, outer], &[outer], false),
+            (&[inner, outer], &[outer], false),
+        ] {
+            let at = |d: &&str| base.join(d).to_str().unwrap().to_string();
             let exposes = dirs.iter().map(|d| Exposed {
                 fd: dir_fd(&base.join(d)),
-                dest: base.join(d).to_str().unwrap().into(),
+                dest: at(d),
                 writable: true,
             });
-            match build(&base, &exe, "allow", None, Some(exposes.collect())).map_err(|e| e.msg) {
-                Ok(Outcome::Exec(l)) => assert_eq!(l.pending.is_some(), waits, "{:?}", dirs),
+            let l = match build(&base, &exe, "allow", None, Some(exposes.collect())).map_err(|e| e.msg) {
+                Ok(Outcome::Exec(l)) => l,
                 Ok(_) => panic!("a dry run"),
                 Err(e) => panic!("{}", e),
-            }
+            };
+            assert_eq!(l.pending.is_some(), waits, "{:?}", dirs);
+            let args = std::fs::read(format!("/proc/self/fd/{}", String::from_utf8_lossy(&l.argv[2]))).unwrap();
+            let args: Vec<&[u8]> = args.split(|b| *b == 0).collect();
+            let binds = args.windows(3).filter(|w| w[0] == b"--bind-fd").map(|w| w[2]);
+            let mounted: Vec<String> = mounted.iter().map(at).collect();
+            assert_eq!(
+                binds.collect::<Vec<_>>(),
+                mounted.iter().map(|d| d.as_bytes()).collect::<Vec<_>>()
+            );
         }
         let _ = std::fs::remove_dir_all(&base);
     }

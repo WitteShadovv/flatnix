@@ -11,14 +11,9 @@
 # `<file>::<Class>.<test>` (scripts/pyunit.py), and a skip in a class's
 # setUpClass, which skips the whole class, by `<file>::<Class>.setUpClass`.
 
-# needs FLATNIX_TEST_BWRAP and FLATNIX_TEST_PASTA, which `just unit` does not
-# set; vm-network runs apps in pasta's namespace end to end
-run::netns::tests::attach_connects_a_bwrap_sandbox
-
-# needs FLATNIX_TEST_BWRAP and the closure of a program, to start it in a real
-# sandbox. The tests next to it check bwrap's arguments without one
-a_link_that_appears_above_a_hidden_directory_is_not_followed
-what_an_app_with_the_whole_home_saves_is_there_at_the_next_start
+# needs FLATNIX_TEST_PASTA, which `just unit` does not set; vm-network runs
+# apps in pasta's namespace end to end
+run::gate::tests::the_network_is_connected_before_the_app_runs
 
 # needs the kernel's dummy network driver, which some runner images leave out
 ?run::netns::tests::filter_stops_sockets_bound_to_the_interface

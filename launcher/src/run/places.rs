@@ -10,122 +10,155 @@
 //! but it looks up the place once more for that. What it finds then can be
 //! the directory as the mount above shows it.
 //!
-//! So bwrap waits before it starts the app (`netns::Pending`), and the
-//! launcher looks at these places. No other program can change what a mount
-//! shows once it is made.
+//! So bwrap waits before it starts the app (gate.rs), and the launcher looks
+//! at these places. No other program can change what a mount shows once it is
+//! made. Two things make the look complete:
+//!
+//! * bwrap makes no mount that a later one covers (`settle`), so none of them
+//!   is out of sight.
+//! * Each of these mounts gets an empty mount of its own right below it, the
+//!   layer. A bind can bring mounts of the host along. Among those, one lies
+//!   right on another only if the host has the same two.
+//!
+//! So a mount with a layer is one of bwrap. Each counts for one place only,
+//! and bwrap makes one for each place. If all places are right, none of the
+//! binds shows a directory of the host elsewhere.
 //!
 //! Without a source on the host there is nothing to get wrong but the place.
 //! Every sandbox that could move a hidden directory has it hidden as well,
 //! so masks alone are no reason to wait.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::time::{Duration, Instant};
+use std::path::Path;
 
-use super::bwrap::{MountArg, MountSrc};
+use super::bwrap::{Bwrap, MountArg, MountSrc};
 use crate::spawn::sys;
 use crate::util;
 
-/// Every sandbox has it.
-const INFO: &str = "/.flatpak-info";
-
-/// How long the launcher waits for access to bwrap's child. The kernel can
-/// refuse it while bwrap still changes its privileges.
-const DENIED: Duration = Duration::from_secs(5);
-
-/// What must be at a place.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Shows {
-    /// This file or directory of the host (device and inode).
-    Host(u64, u64),
-    Tmpfs,
-    /// A file with content of the launcher.
-    Data,
-}
-
+/// A place to look at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     dest: String,
-    shows: Shows,
+    /// The file or directory of the host that is there (device and inode).
+    /// `None`: something that bwrap makes.
+    shows: Option<(u64, u64)>,
     ro: bool,
-    /// The mount above brings a mount of the same directory along: the
-    /// directory has a mount of its own on the host.
-    over: bool,
-    /// Whether it lies in a host directory. One that does not is here because
-    /// it shows the same directory as one that does.
-    nested: bool,
 }
 
-/// The places to look at before the app runs. Empty: bwrap need not wait.
-pub fn of(mounts: &[MountArg]) -> Vec<Place> {
-    let mut links: Vec<(String, &str)> = Vec::new();
-    // the mounts so far: where, and which host path a bind shows
-    let mut shown: Vec<(String, Option<String>)> = Vec::new();
+/// Leave out the mounts that a later one covers, and say which of the others
+/// the launcher has to look at before the app runs. Empty: bwrap need not
+/// wait.
+pub fn settle(bw: &mut Bwrap) -> Vec<Place> {
+    for at in covered(&bw.mount_args(), bw.dry) {
+        bw.cut(at);
+    }
     let mut places: Vec<Place> = Vec::new();
-    for m in mounts {
-        let dest = inside(m.dest, &links);
-        let (shows, path) = match m.src {
-            MountSrc::Link(to) => {
-                links.push((dest, to));
-                continue;
-            }
+    // where a layer goes: the index of the argument, the place, a directory?
+    let mut layers: Vec<(usize, String, bool)> = Vec::new();
+    let mounts = bw.mount_args();
+    let dests = resolved(&mounts);
+    let mut hosts: HashSet<&Path> = HashSet::new();
+    for (m, dest) in mounts.iter().zip(&dests) {
+        let (shows, dir) = match m.src {
             MountSrc::None if m.opt == "--remount-ro" => {
-                if let Some(p) = places.iter_mut().find(|p| p.dest == dest) {
+                if let Some(p) = places.iter_mut().find(|p| p.dest == *dest) {
                     p.ro = true;
                 }
                 continue;
             }
-            MountSrc::None => ((m.opt == "--tmpfs").then_some(Shows::Tmpfs), None),
-            MountSrc::Data => (Some(Shows::Data), None),
+            MountSrc::Link(_) | MountSrc::Node => continue,
             // no app can change what is there
-            MountSrc::Path(p) if util::has_path_prefix(p, "/nix/store") => (None, None),
-            // bwrap leaves it out
-            MountSrc::Path(p) if m.opt.ends_with("-try") && !util::exists(p) => continue,
-            MountSrc::Path(p) => (Some(host(util::stat(p))), util::realpath(p)),
-            MountSrc::Fd(fd) => (
-                Some(host(util::fstat(fd))),
-                util::readlink(&format!("/proc/self/fd/{}", fd)),
-            ),
+            MountSrc::Path(p) if util::has_path_prefix(p, "/nix/store") => continue,
+            MountSrc::None => (None, true),
+            MountSrc::Data => (None, false),
+            MountSrc::Path(p) => of_host(util::stat(p)),
+            MountSrc::Fd(fd) => of_host(util::fstat(fd)),
         };
-        let above = shown.iter().rev().find(|(d, _)| util::has_path_prefix(&dest, d));
-        let over = match above {
-            Some((d, Some(path))) => {
-                let at = format!("{}/{}", path, dest[d.len()..].trim_start_matches('/'));
-                util::is_mount_point(&at) && shows == Some(host(util::stat(&at)))
-            }
-            _ => false,
-        };
-        let nested = shown
-            .iter()
-            .any(|(d, host)| host.is_some() && *d != dest && util::has_path_prefix(&dest, d));
-        // this mount covers what is at and below its place
-        shown.retain(|(d, _)| !util::has_path_prefix(d, &dest));
-        places.retain(|p| !util::has_path_prefix(&p.dest, &dest));
-        shown.push((dest.clone(), path));
-        places.extend(shows.map(|shows| Place {
-            dest,
-            shows,
-            ro: m.opt.starts_with("--ro-"),
-            over,
-            nested,
-        }));
+        let nested = Path::new(dest).ancestors().skip(1).any(|a| hosts.contains(a));
+        // bwrap does not compare the source of a `--dev-bind`
+        let unseen = m.opt.starts_with("--dev-bind") && matches!(m.src, MountSrc::Fd(_));
+        if nested || unseen {
+            places.push(Place {
+                dest: dest.clone(),
+                shows,
+                ro: m.opt.starts_with("--ro-"),
+            });
+            layers.push((m.at.start, m.dest.to_string(), dir));
+        }
+        if shows.is_some() {
+            hosts.insert(Path::new(dest));
+        }
     }
-    let hosts: Vec<Shows> = places
-        .iter()
-        .filter(|p| p.nested && matches!(p.shows, Shows::Host(..)))
-        .map(|p| p.shows.clone())
-        .collect();
-    places.retain(|p| !hosts.is_empty() && p.nested || hosts.contains(&p.shows));
+    if places.iter().all(|p| p.shows.is_none()) {
+        return Vec::new();
+    }
+    for (to, dest, dir) in layers.into_iter().rev() {
+        let from = bw.len();
+        if dir {
+            bw.add(&["--tmpfs", &dest]);
+        } else {
+            bw.add(&["--ro-bind", "/dev/null", &dest]);
+        }
+        bw.move_back(from, to);
+    }
     places
 }
 
-/// What a bind of the file with the status `st` shows. Without one bwrap
-/// fails, and nothing else is right either.
-fn host(st: Option<libc::stat>) -> Shows {
-    st.map_or(Shows::Host(0, 0), |st| Shows::Host(st.st_dev, st.st_ino))
+/// What a bind with a source of this status shows, and whether that is a
+/// directory. bwrap fails without a status, and says why.
+fn of_host(st: Option<libc::stat>) -> (Option<(u64, u64)>, bool) {
+    let dir = st.map_or(true, |st| util::is_type(&st, libc::S_IFDIR));
+    (Some(id(st)), dir)
 }
 
-/// `path` as the sandbox resolves it through the links the launcher makes.
+/// The arguments of what a later mount covers, from the last to the first.
+fn covered(mounts: &[MountArg], dry: bool) -> Vec<std::ops::Range<usize>> {
+    let dests = resolved(mounts);
+    let mut covers: HashSet<&Path> = HashSet::new();
+    let mut cut = Vec::new();
+    for (m, dest) in mounts.iter().zip(&dests).rev() {
+        let dest = Path::new(dest);
+        let made = !matches!(m.src, MountSrc::Link(_) | MountSrc::Node);
+        // bwrap leaves it out if it is still missing then
+        let missing = is_missing(m);
+        // the file below a mount stays: the app would see it without the mount
+        if missing && !dry || dest.ancestors().skip(!made as usize).any(|a| covers.contains(a)) {
+            cut.push(m.at.clone());
+        } else if made && !missing && m.opt != "--remount-ro" {
+            covers.insert(dest);
+        }
+    }
+    cut
+}
+
+fn is_missing(m: &MountArg) -> bool {
+    m.opt.ends_with("-try") && matches!(m.src, MountSrc::Path(p) if !util::exists(p))
+}
+
+fn id(st: Option<libc::stat>) -> (u64, u64) {
+    st.map_or((0, 0), |st| (st.st_dev, st.st_ino))
+}
+
+/// The destinations of `mounts` as the sandbox resolves them through the
+/// links the launcher makes.
+fn resolved(mounts: &[MountArg]) -> Vec<String> {
+    let mut links: Vec<(String, &str)> = Vec::new();
+    let mut out = Vec::new();
+    for m in mounts {
+        let dest = inside(m.dest, &links);
+        match m.src {
+            MountSrc::Link(to) => links.push((dest.clone(), to)),
+            MountSrc::Node => {}
+            _ if is_missing(m) => {}
+            // this mount covers the links below it
+            _ => links.retain(|(at, _)| !util::has_path_prefix(at, &dest)),
+        }
+        out.push(dest);
+    }
+    out
+}
+
 fn inside(path: &str, links: &[(String, &str)]) -> String {
     let mut path = util::canonicalize_filename(path);
     for _ in 0..40 {
@@ -142,32 +175,31 @@ fn inside(path: &str, links: &[(String, &str)]) -> String {
     path
 }
 
-/// The ID of the mount whose root is `fd`.
-fn mount_of(fd: RawFd) -> Option<u64> {
-    // SAFETY: zeroed statx is a valid out-parameter.
-    let mut st: libc::statx = unsafe { std::mem::zeroed() };
-    // SAFETY: an open file, an empty path and a valid buffer.
-    let r = unsafe { libc::statx(fd, c"".as_ptr(), libc::AT_EMPTY_PATH, libc::STATX_MNT_ID, &mut st) };
-    (r == 0 && st.stx_attributes & libc::STATX_ATTR_MOUNT_ROOT as u64 != 0).then_some(st.stx_mnt_id)
-}
-
-/// Wait until bwrap has mounted everything for its child `child`, and compare
-/// the places. Also `Ok` if bwrap has failed: it says why itself.
-pub fn check(child: libc::pid_t, places: &[Place]) -> Result<(), String> {
+/// Compare the places below `root`, the root directory of the sandbox of
+/// bwrap's child `child`, once bwrap has mounted everything.
+pub fn check(child: libc::pid_t, root: &OwnedFd, places: &[Place]) -> Result<(), String> {
     if places.is_empty() {
         return Ok(());
     }
-    let Some(root) = sandbox_root(child)? else {
-        return Ok(());
+    let table = |pid: &str| {
+        let path = format!("/proc/{}/mountinfo", pid);
+        std::fs::read(&path).map_err(|e| format!("{}: {}", path, e))
     };
-    // One mount can stand for one place only. The others that show the same
-    // directory come first.
+    // the launcher's second, so that it has whatever the sandbox got from it
+    let (theirs, ours) = (table(&child.to_string())?, table("self")?);
+    let (theirs, ours) = (mounts(&theirs), mounts(&ours));
+    // what the host itself has below another mount. A bind can bring that along
+    let host = ours.values().filter_map(|m| below(&ours, m));
+    let host: BTreeSet<_> = host.map(|l| (l.device, l.root)).collect();
+    // one mount can stand for one place only
     let mut seen = BTreeSet::new();
-    for p in places.iter().filter(|p| !p.nested) {
-        seen.extend(p.look(&root, child));
-    }
-    for p in places.iter().filter(|p| p.nested) {
-        if !p.look(&root, child).is_some_and(|id| seen.insert(id)) {
+    let mut right = |p: &Place| {
+        let id = p.look(root)?;
+        let layer = below(&theirs, theirs.get(id.to_string().as_bytes())?)?;
+        (!host.contains(&(layer.device, layer.root)) && seen.insert(id)).then_some(())
+    };
+    for p in places {
+        if right(p).is_none() {
             return Err(format!(
                 "{} changed while the app was starting. Start the app again",
                 p.dest
@@ -178,91 +210,60 @@ pub fn check(child: libc::pid_t, places: &[Place]) -> Result<(), String> {
     Ok(())
 }
 
+/// A line of `/proc/<pid>/mountinfo`.
+struct Mount<'a> {
+    parent: &'a [u8],
+    device: &'a [u8],
+    root: &'a [u8],
+    at: &'a [u8],
+}
+
+/// The lines of `/proc/<pid>/mountinfo` by their mount ID.
+type Mounts<'a> = BTreeMap<&'a [u8], Mount<'a>>;
+
+fn mounts(table: &[u8]) -> Mounts<'_> {
+    let line = |l| {
+        let mut f = <[u8]>::split(l, |b| *b == b' ');
+        let id = f.next()?;
+        let m = Mount {
+            parent: f.next()?,
+            device: f.next()?,
+            root: f.next()?,
+            at: f.next()?,
+        };
+        Some((id, m))
+    };
+    table.split(|b| *b == b'\n').filter_map(line).collect()
+}
+
+/// The mount right below `m`, at the same place.
+fn below<'t, 'a>(all: &'t Mounts<'a>, m: &Mount) -> Option<&'t Mount<'a>> {
+    all.get(m.parent).filter(|l| l.at == m.at)
+}
+
 impl Place {
-    /// The ID of the mount at this place, if it is the right one.
-    fn look(&self, root: &OwnedFd, child: libc::pid_t) -> Option<u64> {
+    /// The ID of the mount at this place, if it shows the right thing.
+    fn look(&self, root: &OwnedFd) -> Option<u64> {
         let flags = libc::O_PATH | libc::O_NOFOLLOW;
         let fd = sys::openat2(root.as_raw_fd(), &self.dest, flags, libc::RESOLVE_IN_ROOT).ok()?;
-        let id = mount_of(fd.as_raw_fd())?;
-        let right = match self.shows {
-            Shows::Host(..) => host(util::fstat(fd.as_raw_fd())) == self.shows,
-            Shows::Tmpfs => is_tmpfs(fd.as_raw_fd()),
-            Shows::Data => true,
-        };
+        let right = self.shows.map_or(true, |s| s == id(util::fstat(fd.as_raw_fd())));
         let ro = !self.ro || sys::fd_on_readonly_mount(fd.as_raw_fd()).unwrap_or(false);
-        (right && ro && (!self.over || lies_on_another(child, id))).then_some(id)
+        mount_of(fd.as_raw_fd()).filter(|_| right && ro)
     }
 }
 
-fn is_tmpfs(fd: RawFd) -> bool {
-    // SAFETY: zeroed statfs is a valid out-parameter.
-    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-    // SAFETY: an open file and a valid buffer.
-    unsafe { libc::fstatfs(fd, &mut st) == 0 && st.f_type as i64 == libc::TMPFS_MAGIC }
-}
-
-/// The root directory of the sandbox, once everything is mounted: bwrap goes
-/// there after its last mount. `None` if the process has ended.
-fn sandbox_root(child: libc::pid_t) -> Result<Option<OwnedFd>, String> {
-    let pidfd = match sys::pidfd_open(child) {
-        Ok(fd) => fd,
-        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
-        Err(e) => return Err(format!("pidfd_open: {}", e)),
-    };
-    let path = format!("/proc/{}/root", child);
-    let own = host(util::stat("/"));
-    let start = Instant::now();
-    loop {
-        match util::open_fd(&path, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0) {
-            Ok(root) => {
-                let info = |r: &OwnedFd| sys::openat2(r.as_raw_fd(), INFO, libc::O_PATH, libc::RESOLVE_IN_ROOT).is_ok();
-                if host(util::fstat(root.as_raw_fd())) != own && info(&root) {
-                    return Ok(Some(root));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && start.elapsed() > DENIED => {
-                return Err(format!("{}: {}", path, e));
-            }
-            Err(_) => {}
-        }
-        let mut p = libc::pollfd {
-            fd: pidfd.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // nothing tells when bwrap is ready, so look often
-        let wait = (start.elapsed() / 64).clamp(Duration::from_micros(100), Duration::from_millis(10));
-        let t = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: wait.subsec_nanos() as _,
-        };
-        // SAFETY: one valid pollfd and timespec.
-        if unsafe { libc::ppoll(&mut p, 1, &t, std::ptr::null()) } > 0 {
-            return Ok(None);
-        }
-    }
-}
-
-/// Whether the mount `id` of `child` is mounted on the root of another one.
-fn lies_on_another(child: libc::pid_t, id: u64) -> bool {
-    let table = std::fs::read(format!("/proc/{}/mountinfo", child)).unwrap_or_default();
-    // its parent and its mount point
-    let line = |id: &[u8]| {
-        table.split(|b| *b == b'\n').find_map(|l| {
-            let f: Vec<&[u8]> = l.split(|b| *b == b' ').take(5).collect();
-            (f.len() == 5 && f[0] == id).then(|| (f[1], f[4]))
-        })
-    };
-    let this = line(id.to_string().as_bytes());
-    this.is_some_and(|(parent, at)| line(parent).is_some_and(|(_, below)| below == at))
+/// The ID of the mount whose root is `fd`.
+fn mount_of(fd: RawFd) -> Option<u64> {
+    // SAFETY: zeroed statx is a valid out-parameter.
+    let mut st: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: an open file, an empty path and a valid buffer.
+    let r = unsafe { libc::statx(fd, c"".as_ptr(), libc::AT_EMPTY_PATH, libc::STATX_MNT_ID, &mut st) };
+    (r == 0 && st.stx_attributes & libc::STATX_ATTR_MOUNT_ROOT as u64 != 0).then_some(st.stx_mnt_id)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::process::CommandExt;
-
-    use super::super::bwrap::Bwrap;
-    use super::super::netns::{attach, Pending};
+    use super::super::gate::tests_support::{real_bwrap, start};
     use super::*;
 
     struct Tmp(String);
@@ -290,189 +291,177 @@ mod tests {
     }
 
     type Args<'a> = &'a dyn Fn(&mut Bwrap);
+    type Change<'a> = &'a dyn Fn(&mut Vec<String>);
 
-    fn plan(f: Args) -> Vec<Place> {
+    /// The places, and what bwrap gets for `add`.
+    fn plan(add: Args) -> (Vec<Place>, Vec<String>) {
         let mut bw = Bwrap::new(false);
-        f(&mut bw);
-        of(&bw.mount_args())
+        add(&mut bw);
+        let places = settle(&mut bw);
+        (places, bw.render_dry())
     }
 
     #[test]
     fn only_places_in_a_host_directory_are_compared() {
         let t = Tmp::new("plan", &["out/in/sub", "x"]);
-        let (out, inner, x) = (t.p("out"), t.p("out/in"), t.p("x"));
-        let dests = |f: Args| plan(f).into_iter().map(|p| p.dest).collect::<Vec<_>>();
-        let none: [&str; 0] = [];
+        std::fs::write(t.p("out/file"), "").unwrap();
+        let (out, inner, x, file) = (t.p("out"), t.p("out/in"), t.p("x"), t.p("out/file"));
+        // and whether it is read-only
+        let dests = |add: Args| {
+            let p = plan(add).0.into_iter();
+            p.map(|p| (p.dest, p.ro)).collect::<Vec<_>>()
+        };
+        let at = |d: &str, ro| (d.to_string(), ro);
         // side by side, below a tmpfs, a source that is not there
         let beside = |bw: &mut Bwrap| {
             bw.add(&["--tmpfs", "/t", "--bind", &x, "/t/x", "--bind", &out, "/o"]);
             bw.add(&["--bind-try", "/no/such/dir", "/o/y", "--proc", "/proc"]);
         };
-        assert_eq!(dests(&beside), none);
+        assert_eq!(dests(&beside), []);
         // what no app can change, and what has no source on the host
         let harmless = |bw: &mut Bwrap| {
-            bw.add(&[
-                "--bind",
-                &out,
-                "/o",
-                "--ro-bind",
-                "/nix/store/x",
-                "/o/s",
-                "--tmpfs",
-                "/o/t",
-            ]);
+            bw.add(&["--bind", &out, "/o", "--ro-bind", "/nix/store/x", "/o/s"]);
+            bw.add(&["--tmpfs", "/o/t"]);
             bw.add_data("d", b"", "/o/d");
         };
-        assert_eq!(dests(&harmless), none);
-        // then these count as well, and the same directory elsewhere
+        assert_eq!(dests(&harmless), []);
+        // then these count as well
         let nested = |bw: &mut Bwrap| {
-            bw.add(&["--bind", &inner, "/before"]);
             harmless(bw);
             bw.add(&["--bind", &inner, "/o/./in", "--bind", &x, "/x", "--remount-ro", "/o/in"]);
+            bw.add(&["--perms", "0700", "--ro-bind", &file, "/o/file"]);
         };
-        assert_eq!(dests(&nested), ["/before", "/o/t", "/o/d", "/o/in"]);
         assert_eq!(
-            plan(&nested).iter().map(|p| p.ro).collect::<Vec<_>>(),
-            [false, false, true, true]
+            dests(&nested),
+            [
+                at("/o/t", false),
+                at("/o/d", true),
+                at("/o/in", true),
+                at("/o/file", true)
+            ]
         );
+        // each of them gets a layer below it
+        let args = plan(&nested).1.join(" ");
+        for layer in [
+            format!("--tmpfs /o/./in --bind {} /o/./in", inner),
+            format!("--ro-bind /dev/null /o/file --perms 0700 --ro-bind {} /o/file", file),
+            "--tmpfs /o/t --tmpfs /o/t --ro-bind /dev/null /o/d --ro-bind-data {fd:d} /o/d".into(),
+        ] {
+            assert!(args.contains(&layer), "{} in {}", layer, args);
+        }
         // through a link of the launcher
         let linked = |bw: &mut Bwrap| {
             bw.add(&["--symlink", "var/home", "/home", "--bind", &out, "/var/home/o"]);
             bw.add(&["--ro-bind", &inner, "/home/o/in"]);
         };
-        assert_eq!(dests(&linked), ["/var/home/o/in"]);
-        // covered by a later mount
-        let covered = |bw: &mut Bwrap| {
-            bw.add(&["--bind", &out, "/o", "--bind", &inner, "/o/in", "--tmpfs", "/o"]);
+        assert_eq!(dests(&linked), [at("/var/home/o/in", true)]);
+        // bwrap does not compare the source of this one itself
+        let dev = |bw: &mut Bwrap| {
+            let fd = std::fs::File::open(&x).unwrap();
+            bw.add(&["--dev-bind", "/dev", "/dev"]);
+            bw.add_opened_path("--dev-bind", &x, fd.into(), "/x");
         };
-        assert_eq!(dests(&covered), none);
+        assert_eq!(dests(&dev), [at("/x", false)]);
     }
 
-    fn real_bwrap() -> Option<String> {
-        let bwrap = std::env::var("FLATNIX_TEST_BWRAP").ok();
-        if bwrap.is_none() {
-            crate::test_skip("FLATNIX_TEST_BWRAP not set");
-        }
-        bwrap
-    }
-
-    /// Start `bwrap` with the mounts `got` where the launcher asked for
-    /// `wanted`: what the app printed, or why it did not start.
-    fn start(bwrap: &str, wanted: Vec<Place>, got: Args) -> Result<String, String> {
-        let mut bw = Bwrap::new(false);
-        bw.add(&[
-            "--unshare-user",
-            "--unshare-pid",
-            "--disable-userns",
-            "--die-with-parent",
-        ]);
-        for d in ["/nix", "/usr", "/bin", "/lib", "/lib64"] {
-            bw.add(&["--ro-bind-try", d, d]);
-        }
-        bw.add(&["--proc", "/proc"]);
-        bw.add_data("info", b"", INFO);
-        got(&mut bw);
-        let mut pending = Pending::new(&mut bw, None).unwrap().expect("bwrap does not wait");
-        pending.places = wanted;
-        let fin = bw.finish(bwrap, None).unwrap();
-        let mut cmd = std::process::Command::new(&fin.argv[0]);
-        cmd.args(&fin.argv[1..])
-            .args(["--", "/bin/sh", "-c", "echo started"])
-            .process_group(0)
-            .stdout(std::process::Stdio::piped());
-        let fds: Vec<RawFd> = fin.inherit.iter().map(|f| f.as_raw_fd()).collect();
-        // SAFETY: fcntl on fds that exist in the child.
-        unsafe {
-            cmd.pre_exec(move || {
-                for fd in &fds {
-                    libc::fcntl(*fd, libc::F_SETFD, 0);
-                }
-                Ok(())
-            });
-        }
-        let child = cmd.spawn().unwrap();
-        drop(fin);
-        let r = attach(*pending, child.id() as libc::pid_t);
-        let out = child.wait_with_output().unwrap();
-        let text = String::from_utf8(out.stdout).unwrap();
-        if let Err(e) = &r {
-            assert_eq!(text, "", "the app ran: {}", e);
-        }
-        r.map(|_| text)
+    #[test]
+    fn bwrap_does_not_mount_what_a_later_mount_covers() {
+        let t = Tmp::new("covered", &["out/in", "x"]);
+        let (out, inner, x) = (t.p("out"), t.p("out/in"), t.p("x"));
+        let args = |add: Args| {
+            let (places, args) = plan(add);
+            let args: Vec<_> = args.iter().map(|a| a.replace(&t.0, "T")).collect();
+            (places.len(), args.join(" "))
+        };
+        let same = |bw: &mut Bwrap| {
+            bw.add(&["--bind", &out, "/o", "--perms", "0700", "--tmpfs", "/o/in"]);
+            bw.add(&["--symlink", "a", "/o/in/l", "--dir", "/o/in/d", "--remount-ro", "/o/in"]);
+            bw.add(&["--dir", "/o/in", "--bind", &inner, "/o/in", "--setenv", "A", "b"]);
+        };
+        let kept = "--bind T/out /o --dir /o/in --tmpfs /o/in --bind T/out/in /o/in --setenv A b";
+        assert_eq!(args(&same), (1, kept.into()));
+        let above = |bw: &mut Bwrap| {
+            bw.add(&["--symlink", "o", "/l", "--bind", &out, "/l", "--bind", &inner, "/l/in"]);
+            // this one is not made
+            bw.add(&["--bind-try", "/no/such/dir", "/"]);
+            bw.add(&["--ro-bind", &x, "/o"]);
+        };
+        assert_eq!(args(&above), (0, "--symlink o /l --ro-bind T/x /o".into()));
+        // a link that is covered leads nowhere
+        let link = |bw: &mut Bwrap| {
+            bw.add(&["--symlink", "/x", "/a/l", "--tmpfs", "/a", "--bind", &out, "/a/l"]);
+            bw.add(&["--bind", &inner, "/a/l/in"]);
+        };
+        assert_eq!(plan(&link).0[0].dest, "/a/l/in");
     }
 
     #[test]
     fn a_mount_that_is_not_where_it_should_be_ends_the_start() {
         let Some(bwrap) = real_bwrap() else { return };
         let t = Tmp::new("check", &["out/in/sub", "out/mask", "out/other/sub", "x/sub"]);
+        for f in ["out/file", "out/data", "out/empty"] {
+            std::fs::write(t.p(f), "").unwrap();
+        }
+        std::os::unix::fs::symlink("other", t.p("out/last")).unwrap();
         std::os::unix::fs::symlink("/x", t.p("out/link")).unwrap();
         let (out, inner, sub, x) = (t.p("out"), t.p("out/in"), t.p("out/in/sub"), t.p("x"));
-        let wanted = |bw: &mut Bwrap| {
-            bw.add(&["--dir", "/x", "--bind", &out, "/o", "--ro-bind", &inner, "/o/in"]);
-            bw.add(&["--tmpfs", "/o/mask"]);
+        let add = |bw: &mut Bwrap| {
+            bw.add(&["--bind", &sub, "/x/sub", "--bind", &out, "/o"]);
+            bw.add(&["--ro-bind", &inner, "/o/in", "--tmpfs", "/o/mask"]);
+            bw.add(&["--ro-bind", &t.p("out/file"), "/o/file"]);
+            bw.add_data("data", b"", "/o/data");
         };
-        let run = |got: &[&[&str]]| {
-            start(&bwrap, plan(&wanted), &|bw: &mut Bwrap| {
-                bw.add(&["--dir", "/x", "--bind", &out, "/o"]);
-                got.iter().for_each(|a| bw.add(a));
-            })
+        let run = |change: Change| start(&bwrap, None, &add, change, "echo started");
+        assert_eq!(run(&|_| {}).unwrap(), "started\n");
+        // the argument `n` after the mount number `nth` with the destination
+        // `dest`, where 0 is the layer
+        let set = |dest: &'static str, nth: usize, n: usize, to: &str| {
+            let to = to.to_string();
+            move |args: &mut Vec<String>| {
+                let mut at = 0..args.len();
+                let opt = |a: &str| a.starts_with("--tmpfs") || a.starts_with("--ro-bind");
+                let i = at
+                    .by_ref()
+                    .filter(|i| opt(&args[*i]) && args[*i + 1..].iter().take(2).any(|a| a == dest));
+                let i = i.collect::<Vec<_>>()[nth];
+                args[i + n] = to.clone();
+            }
         };
-        let right: &[&str] = &["--ro-bind", &inner, "/o/in"];
-        let mask: &[&str] = &["--tmpfs", "/o/mask"];
-        assert_eq!(run(&[right, mask]).unwrap(), "started\n");
-        let bad: [(&str, &[&[&str]]); 5] = [
-            ("/o/in", &[&["--ro-bind", &inner, "/o/other"], mask]),
-            ("/o/in", &[&["--ro-bind", &x, "/o/in"], mask]),
-            ("/o/in", &[&["--bind", &inner, "/o/in"], mask]),
-            ("/o/mask", &[right]),
-            ("/o/mask", &[right, &["--proc", "/o/mask"]]),
+        let bad: [(&str, Change); 11] = [
+            // another place, for a mount or its layer
+            ("/o/in", &set("/o/in", 0, 1, "/o/other")),
+            ("/o/in", &set("/o/in", 1, 2, "/o/other")),
+            ("/o/mask", &set("/o/mask", 0, 1, "/o/other")),
+            ("/o/mask", &set("/o/mask", 1, 1, "/o/other")),
+            ("/o/file", &set("/o/file", 0, 2, "/o/empty")),
+            ("/o/file", &set("/o/file", 1, 2, "/o/empty")),
+            ("/o/data", &set("/o/data", 0, 2, "/o/empty")),
+            ("/o/data", &set("/o/data", 1, 2, "/o/empty")),
+            // another directory or file, or not read-only
+            ("/o/in", &set("/o/in", 1, 1, &x)),
+            ("/o/file", &set("/o/file", 1, 1, &t.p("out/empty"))),
+            ("/o/in", &set("/o/in", 1, 0, "--bind")),
         ];
-        for (place, got) in bad {
-            let e = run(got).unwrap_err();
-            assert!(e.starts_with(&format!("{} changed", place)), "{:?}: {}", got, e);
+        for (i, (place, change)) in bad.into_iter().enumerate() {
+            let e = run(change).unwrap_err();
+            assert!(e.starts_with(&format!("{} changed", place)), "{}: {}", i, e);
             assert!(e.contains("Start the app again"), "{}", e);
         }
-        // one mount for two places, seen through a link in the host directory
-        let twice = |bw: &mut Bwrap| {
-            bw.add(&[
-                "--bind",
-                &sub,
-                "/x/sub",
-                "--bind",
-                &out,
-                "/o",
-                "--bind",
-                &sub,
-                "/o/link/sub",
-            ]);
-        };
-        let once = |bw: &mut Bwrap| {
-            bw.add(&[
-                "--bind", &sub, "/x/sub", "--bind", &out, "/o", "--bind", &inner, "/o/other",
-            ]);
-        };
-        assert!(start(&bwrap, plan(&twice), &once).is_err());
         // bwrap fails: the launcher leaves the message to it
-        let missing: &[&str] = &["--bind", "/no/such/dir", "/z"];
-        assert_eq!(run(&[right, mask, missing]).unwrap(), "");
-    }
-
-    /// The directory has a mount of its own on the host. The bind above it
-    /// shows that one too, so the right directory is there either way.
-    #[test]
-    fn a_mount_of_the_host_does_not_count_as_the_one_of_bwrap() {
-        let Some(bwrap) = real_bwrap() else { return };
-        let t = Tmp::new("over", &["out/in"]);
-        let (out, inner) = (t.p("out"), t.p("out/in"));
-        let one = |bw: &mut Bwrap| bw.add(&["--bind", &out, "/o", "--bind", &inner, "/o/in"]);
-        let two = |bw: &mut Bwrap| {
-            one(bw);
-            bw.add(&["--bind", &inner, "/o/in"]);
-        };
-        let mut wanted = plan(&one);
-        assert!(!wanted[0].over);
-        wanted[0].over = true;
-        assert!(start(&bwrap, wanted.clone(), &one).is_err());
-        assert_eq!(start(&bwrap, wanted, &two).unwrap(), "started\n");
+        let missing = set("/o/in", 1, 1, "/no/such/dir");
+        assert_eq!(run(&missing).unwrap(), "");
+        // a link in the place of a directory, or above it
+        for (dest, to) in [("/o/last", "/o/other"), ("/o/link/sub", "/o/other/sub")] {
+            let add = |bw: &mut Bwrap| {
+                bw.add(&["--bind", &sub, "/x/sub", "--bind", &out, "/o", "--bind", &sub, dest]);
+            };
+            let change = |args: &mut Vec<String>| {
+                for a in args.iter_mut().filter(|a| *a == dest) {
+                    *a = to.into();
+                }
+            };
+            let e = start(&bwrap, None, &add, &change, "echo started").unwrap_err();
+            assert!(e.starts_with(&format!("{} changed", dest)), "{}", e);
+        }
     }
 }

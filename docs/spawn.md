@@ -967,13 +967,14 @@ below a grant would be readable (`vm-spawn`, "exposes show the caller's
 view").
 
 Accepted exposes are mounted by object (`--ro-bind-fd`/`--bind-fd` of the
-verified fd) at `D`, after the tmpfs `$HOME`. The sub-instance sees them
-where the caller does. If one expose is inside another, the launcher also checks
-that each mount is in its place before the command runs ([architecture.md
-§6.3](architecture.md#63-bwrap-argv-canonical-order)). The caller could swap a
-directory in between. flatpak-portal's own check (same inode at the
-readlink path from the host) only ignores failures. flatnix's checks fail
-the request.
+verified fd) at `D`, after the tmpfs `$HOME`. The sub-instance sees them where
+the caller does. An expose that a later one covers, such as the first of two
+for the same directory, is not mounted. If one expose is inside another, the
+launcher also checks that each mount is in its place before the command runs
+([architecture.md §6.3](architecture.md#63-bwrap-argv-canonical-order)). This
+also applies to a relaunch. flatpak-portal's own check (same inode at the
+readlink path from the host) only ignores failures. flatnix's checks fail the
+request.
 
 **`usr-fd` and `app-fd`** go through checks 1-3, 5 and 6, with "directory"
 required. They are mounted read-only.

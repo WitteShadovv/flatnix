@@ -22,6 +22,7 @@ pub mod exports;
 pub mod fallback_x11;
 pub mod fhs;
 pub mod fonts;
+pub mod gate;
 pub mod host;
 pub mod info;
 pub mod instance;
@@ -1846,8 +1847,8 @@ pub struct Launch {
     pub stop_leftovers: bool,
     /// Landlock ruleset the child applies before it execs bwrap.
     pub landlock: Option<landlock::Ruleset>,
-    /// [+] What to do before bwrap starts the app (netns.rs).
-    pub pending: Option<Box<netns::Pending>>,
+    /// [+] What to do before bwrap starts the app (gate.rs).
+    pub pending: Option<Box<gate::Pending>>,
     /// The untrusted Nix daemon proxy (`allowNixDaemon`): killed when the
     /// launcher exits.
     pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
@@ -2916,9 +2917,8 @@ fn prepare_full(
     if shares & SHARED_NETWORK == 0 || private_net {
         bw.add(&["--unshare-net"]);
     }
-    // [+] options.network (netns.rs): bwrap waits on --block-fd until the
-    // launcher has connected its namespace (supervise.rs), and reports its
-    // child's pid on --json-status-fd (netns::Pending::new)
+    // [+] options.network (netns.rs): bwrap waits until the launcher has
+    // connected its namespace (gate.rs)
     let net = if private_net {
         let mode = profile
             .options
@@ -2940,13 +2940,9 @@ fn prepare_full(
             return Err(Error::setup(format!("pasta {} not found (options.network)", pasta)));
         }
         if dry {
-            bw.add_fd_arg("--block-fd", "net-block", FdSource::Dry, None);
-            bw.add_fd_arg("--json-status-fd", "net-status", FdSource::Dry, None);
             net_dry = Some(netns::dry_argv(&pasta));
-            None
-        } else {
-            Some((mode, pasta))
         }
+        Some((mode, pasta))
     } else {
         None
     };
@@ -3489,7 +3485,7 @@ fn prepare_full(
         } else {
             let write = bw.take_sync_write().ok_or_else(|| Error::setup("no sync pipe"))?;
             let _ = sync;
-            let read = bw.sync_read_fd().ok_or_else(|| Error::setup("no sync pipe"))?;
+            let read = bw.fd_of("sync").ok_or_else(|| Error::setup("no sync pipe"))?;
             let (log_read, log_write) = if notify_dbus {
                 let (r, w) = notify::log_pipe()?;
                 (Some(r), Some(w))
@@ -4016,6 +4012,16 @@ fn prepare_full(
         }
     }
 
+    // [+] what bwrap mounts is complete: it waits here if the launcher has to
+    // look at some of it, or to connect the network
+    let places = places::settle(&mut bw);
+    let pending = if bwrap_unprivileged {
+        gate::Pending::new(&mut bw, places, net)?
+    } else {
+        // of a setuid bwrap the launcher sees nothing in /proc
+        None
+    };
+
     // ---- O ----
     if opts_p.read_only_root {
         bw.add(&["--remount-ro", "/"]);
@@ -4184,12 +4190,6 @@ fn prepare_full(
         others_run: &others_run,
     };
     mountpoints::prepare(&bw.mount_args(), (!ephemeral).then_some(&own), &h.real_rt);
-    // of a setuid bwrap the launcher sees nothing in /proc
-    let pending = if bwrap_unprivileged {
-        netns::Pending::new(&mut bw, net)?
-    } else {
-        None
-    };
     let fin = bw.finish(&bwrap_path, files)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
