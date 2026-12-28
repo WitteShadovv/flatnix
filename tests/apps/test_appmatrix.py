@@ -1001,9 +1001,9 @@ class PixelTest(unittest.TestCase):
         )
         self.assertTrue(few["blank"])
         # 99.5 % of one colour is blank with the few shades of a spinner
-        # (the matrix saw 70 to 82), but not with the many of a small text on
+        # (the matrix saw 70 to 90), but not with the many of a small text on
         # an empty page (a new document, a timer: 100 and more)
-        for shades, blank in ((79, True), (100, False)):
+        for shades, blank in ((89, True), (99, False)):
             edge = diag.pixel_stats(
                 ppm(
                     200,

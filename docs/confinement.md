@@ -3,8 +3,9 @@
 This page shows what Flathub's most installed apps can reach in flatnix's
 sandbox. It covers the network, the home directory, the host's files, host
 sockets, devices and bus names. It also shows what the report says about each
-app. The figures cover the 100 apps of the [app matrix](app-matrix.md), with
-the default settings and with `strictness = "narrowed"` ([security-tradeoffs.md
+app. The figures cover Flathub's 100 most installed apps of December 2026, the
+first third of the [app matrix](app-matrix.md). They are given with the default
+settings and with `strictness = "narrowed"` ([security-tradeoffs.md
 4.14](security-tradeoffs/04-identity-permissions-and-data.md#414-narrowed-broad-grants-strictness--narrowed)).
 
 The figures come from the profiles that flatnix generates for each app and from

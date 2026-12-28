@@ -467,9 +467,9 @@
       "unfree": true
     },
     "com.dec05eba.gpu_screen_recorder": {
-      "attr": "gpu-screen-recorder",
+      "attr": "gpu-screen-recorder-gtk",
       "mapping": "curated",
-      "why": "the same project as on Flathub (homepages compared)"
+      "why": "the graphical program of the same project, as on Flathub (gpu-screen-recorder is its command-line tool)"
     },
     "org.nickvision.tubeconverter": {
       "attr": "parabolic",
@@ -533,8 +533,9 @@
       "why": "no nixpkgs package"
     },
     "com.logseq.Logseq": {
-      "attr": "logseq",
-      "mapping": "alias"
+      "attr": "logseq_2",
+      "mapping": "curated",
+      "why": "the project of the Flathub app. The attribute logseq is now logseq-og, a separate app of the same authors"
     },
     "com.github.IsmaelMartinez.teams_for_linux": {
       "attr": "teams-for-linux",
@@ -658,9 +659,8 @@
       "mapping": "alias"
     },
     "org.flameshot.Flameshot": {
-      "attr": "flameshot",
-      "mapping": "curated",
-      "why": "the same project as on Flathub (homepages compared)"
+      "skip": "no-window",
+      "why": "a screenshot tool (nixpkgs flameshot) that waits in the tray: it opens no window until a screenshot is taken"
     },
     "net.ankiweb.Anki": {
       "attr": "anki",
@@ -1242,9 +1242,9 @@
       "mapping": "alias"
     },
     "hu.irl.cameractrls": {
-      "attr": "cameractrls",
+      "attr": "cameractrls-gtk4",
       "mapping": "curated",
-      "why": "the same project as on Flathub (homepages compared)"
+      "why": "the program Flathub starts (cameractrls has only the command-line tools)"
     },
     "org.fkoehler.KTailctl": {
       "attr": "ktailctl",
@@ -1353,8 +1353,9 @@
       "mapping": "alias"
     },
     "com.snes9x.Snes9x": {
-      "attr": "snes9x",
-      "mapping": "alias",
+      "attr": "snes9x-gtk",
+      "mapping": "curated",
+      "why": "the program Flathub starts (snes9x is the version without a window toolkit and desktop entry)",
       "unfree": true
     },
     "org.ardour.Ardour": {

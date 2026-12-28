@@ -1,16 +1,12 @@
 {
   "schemaVersion": 1,
   "source": {
-    "run": "https://github.com/WitteShadovv/flatnix/actions/runs/50369698157",
-    "date": "2026-12-18",
-    "notes": "docs/app-matrix-results.md: the verdict per app of this run. Update an entry in the pull request that changes it. Zoom, PPSSPP, OrcaSlicer, the Epic Games Launcher and Thunderbird ESR follow the weekly run of 2026-12-20 (actions/runs/50600799874). ONLYOFFICE follows a targeted run of the change that keeps its X11 (FHS runScripts in the X11 detection). ONLYOFFICE, RetroArch, PrimeHack and ProtonUp-Qt follow a targeted run of the change that withholds the broad grants of unconfirmed app IDs (actions/runs/50948070308). ONLYOFFICE, PPSSPP, OrcaSlicer and ProtonUp-Qt are confirmed on top of that change by actions/runs/50991295256. Proton VPN, Brave, Edge, Chromium and ungoogled-chromium follow a targeted run of the test VM with an unlocked keyring, NetworkManager and a camera"
+    "run": "https://github.com/WitteShadovv/flatnix/actions/runs/52186662074",
+    "date": "2026-12-27"
   },
   "apps": {
     "org.mozilla.firefox": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "org.vinegarhq.Sober": {
       "verdict": "skip",
@@ -19,10 +15,7 @@
       "why": "no nixpkgs package (proprietary, distributed only on Flathub)"
     },
     "com.google.Chrome": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "com.discordapp.Discord": {
       "verdict": "warn",
@@ -34,10 +27,7 @@
       ]
     },
     "com.brave.Browser": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "com.usebottles.bottles": {
       "verdict": "skip",
@@ -47,16 +37,10 @@
       "why": "a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test"
     },
     "io.github.kolunmi.Bazaar": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "com.spotify.Client": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "org.kicad.KiCad": {
       "verdict": "warn",
@@ -86,16 +70,12 @@
       "why": "the default Spawn access (none) refuses the flatpak-spawn check of Steam's bootstrap. Steam needs spawn = \"all\" and x11 = \"flatpak\", and the matrix tests defaults"
     },
     "org.telegram.desktop": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "com.obsproject.Studio": {
       "verdict": "warn",
       "warnings": [
-        "broad-grant",
-        "dbus-denials"
+        "broad-grant"
       ]
     },
     "com.github.tchx84.Flatseal": {
@@ -134,8 +114,7 @@
     "org.libreoffice.LibreOffice": {
       "verdict": "warn",
       "warnings": [
-        "broad-grant",
-        "dbus-denials"
+        "broad-grant"
       ]
     },
     "org.qbittorrent.qBittorrent": {
@@ -153,8 +132,7 @@
     "md.obsidian.Obsidian": {
       "verdict": "warn",
       "warnings": [
-        "broad-grant",
-        "dbus-denials"
+        "broad-grant"
       ]
     },
     "org.gimp.GIMP": {
@@ -187,15 +165,11 @@
     "com.bitwarden.desktop": {
       "verdict": "warn",
       "warnings": [
-        "chromium-gpu-unusable",
-        "dbus-denials"
+        "chromium-gpu-unusable"
       ]
     },
     "io.gitlab.librewolf-community": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "org.DolphinEmu.dolphin-emu": {
       "verdict": "warn",
@@ -235,8 +209,7 @@
     "org.chromium.Chromium": {
       "verdict": "warn",
       "warnings": [
-        "broad-grant",
-        "dbus-denials"
+        "broad-grant"
       ]
     },
     "com.stremio.Stremio": {
@@ -258,10 +231,7 @@
       "why": "the build gate (repack) would compile wxwidgets-3.1.7"
     },
     "io.freetubeapp.FreeTube": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "org.kde.kdenlive": {
       "verdict": "warn",
@@ -275,8 +245,7 @@
     "net.kuribo64.melonDS": {
       "verdict": "warn",
       "warnings": [
-        "broad-grant",
-        "dbus-denials"
+        "broad-grant"
       ]
     },
     "org.fedoraproject.MediaWriter": {
@@ -286,10 +255,7 @@
       ]
     },
     "com.epicgames.launcher": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "com.rustdesk.RustDesk": {
       "verdict": "skip",
@@ -300,15 +266,11 @@
     "app.xemu.xemu": {
       "verdict": "warn",
       "warnings": [
-        "broad-grant",
-        "dbus-denials"
+        "broad-grant"
       ]
     },
     "dev.vencord.Vesktop": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "org.kde.krita": {
       "verdict": "warn",
@@ -317,10 +279,7 @@
       ]
     },
     "com.moonlight_stream.Moonlight": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "org.freecad.FreeCAD": {
       "verdict": "warn",
@@ -329,10 +288,7 @@
       ]
     },
     "org.torproject.torbrowser-launcher": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "io.github.peazip.PeaZip": {
       "verdict": "warn",
@@ -347,10 +303,7 @@
       ]
     },
     "org.mozilla.thunderbird": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "com.github.wwmm.easyeffects": {
       "verdict": "pass"
@@ -377,10 +330,7 @@
       ]
     },
     "com.microsoft.Edge": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "com.orcaslicer.OrcaSlicer": {
       "verdict": "warn",
@@ -392,7 +342,6 @@
       "verdict": "warn",
       "warnings": [
         "broad-grant",
-        "dbus-denials",
         "wider-than-flathub"
       ]
     },
@@ -436,10 +385,7 @@
       ]
     },
     "org.signal.Signal": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "org.gnome.Calculator": {
       "verdict": "pass"
@@ -460,7 +406,10 @@
       ]
     },
     "app.ryujinx.Ryujinx": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "com.github.PintaProject.Pinta": {
       "verdict": "pass"
@@ -481,7 +430,6 @@
       "verdict": "warn",
       "warnings": [
         "coredump",
-        "dbus-denials",
         "wider-than-flathub"
       ]
     },
@@ -492,10 +440,7 @@
       "why": "no nixpkgs package"
     },
     "org.mozilla.thunderbird_esr": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "net.nokyan.Resources": {
       "verdict": "skip",
@@ -567,7 +512,11 @@
       "why": "not in the binary cache, and its own build fails in nixpkgs (a bundled C library)"
     },
     "io.github.Faugus.faugus-launcher": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant",
+        "dbus-denials"
+      ]
     },
     "io.github.jeffshee.Hidamari": {
       "verdict": "skip",
@@ -576,13 +525,13 @@
       "why": "no nixpkgs package"
     },
     "io.github.ungoogled_software.ungoogled_chromium": {
-      "verdict": "warn",
-      "warnings": [
-        "dbus-denials"
-      ]
+      "verdict": "pass"
     },
     "com.modrinth.ModrinthApp": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-in-binary-cache",
+      "category": "environment",
+      "why": "the build gate (repack) would compile gradle-9.9.3"
     },
     "com.fightcade.Fightcade": {
       "verdict": "skip",
@@ -591,28 +540,47 @@
       "why": "no nixpkgs package"
     },
     "tv.kodi.Kodi": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "the wrapper build passed it through unsandboxed: system-component:share/wayland-sessions",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "com.wps.Office": {
       "verdict": "pass"
     },
     "com.dec05eba.gpu_screen_recorder": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.nickvision.tubeconverter": {
       "verdict": "pass"
     },
     "org.gnome.TextEditor": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.remmina.Remmina": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant",
+        "dbus-denials",
+        "gtk-critical"
+      ]
     },
     "rocks.shy.VacuumTube": {
       "verdict": "pass"
     },
     "org.gnome.Boxes": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "a builtin exclude (lib/data/excludes.json): a system administration tool, needs host devices, polkit or the system bus",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "org.jdownloader.JDownloader": {
       "verdict": "skip",
@@ -621,13 +589,23 @@
       "why": "no nixpkgs package"
     },
     "org.kde.okular": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.gnome.Firmware": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "a builtin exclude (lib/data/excludes.json): a system administration tool, needs host devices, polkit or the system bus",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "org.shotcut.Shotcut": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "com.vivaldi.Vivaldi": {
       "verdict": "pass"
@@ -645,37 +623,69 @@
       "why": "no nixpkgs package"
     },
     "com.logseq.Logseq": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "window",
+      "category": "environment",
+      "why": "it opens no window without flatnix either, neither in the VM's Wayland session nor through Xwayland"
     },
     "com.github.IsmaelMartinez.teams_for_linux": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant",
+        "chromium-gpu-unusable",
+        "coredump"
+      ]
     },
     "com.ranfdev.DistroShelf": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "dbus-denials"
+      ]
     },
     "com.github.johnfactotum.Foliate": {
       "verdict": "pass"
     },
     "org.openrgb.OpenRGB": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "a builtin exclude (lib/data/excludes.json): a system administration tool, needs host devices, polkit or the system bus",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "com.prusa3d.PrusaSlicer": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "crashed",
+      "category": "environment",
+      "why": "it crashes at the same place without flatnix. The VM has no GPU, and PrusaSlicer fails after its 3D setup"
     },
     "org.kde.konsole": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "a builtin exclude (lib/data/excludes.json): a terminal, whose shells must not inherit a sandbox",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "io.github.alainm23.planify": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "gio-critical"
+      ]
     },
     "com.anydesk.Anydesk": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "the wrapper build passed it through unsandboxed: system-component:lib/systemd/system",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "org.gnome.Maps": {
       "verdict": "pass"
     },
     "com.jeffser.Alpaca": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "gtk-critical"
+      ]
     },
     "com.opera.Opera": {
       "verdict": "skip",
@@ -693,7 +703,10 @@
       "verdict": "pass"
     },
     "org.kde.isoimagewriter": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "com.overwolf.curseforge": {
       "verdict": "skip",
@@ -702,7 +715,11 @@
       "why": "no nixpkgs package"
     },
     "org.kde.dolphin": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "a builtin exclude (lib/data/excludes.json): a file manager, needs the whole host filesystem and starts other apps",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "app.rufin.rufin": {
       "verdict": "pass"
@@ -720,7 +737,11 @@
       "verdict": "pass"
     },
     "io.mpv.Mpv": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant",
+        "wider-than-flathub"
+      ]
     },
     "org.gnome.font-viewer": {
       "verdict": "pass"
@@ -735,16 +756,25 @@
       "verdict": "pass"
     },
     "com.calibre_ebook.calibre": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.flameshot.Flameshot": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "no-window",
+      "category": "not-flatnix",
+      "why": "a screenshot tool (nixpkgs flameshot) that waits in the tray: it opens no window until a screenshot is taken"
     },
     "net.ankiweb.Anki": {
       "verdict": "pass"
     },
     "io.github.aandrew_me.ytdn": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "window",
+      "category": "environment",
+      "why": "it opens no window without flatnix either"
     },
     "io.github.cosmic_utils.camera": {
       "verdict": "skip",
@@ -759,16 +789,26 @@
       "verdict": "pass"
     },
     "com.github.xournalpp.xournalpp": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.gnome.Logs": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "a builtin exclude (lib/data/excludes.json): a system administration tool, needs host devices, polkit or the system bus",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "org.gnome.Characters": {
       "verdict": "pass"
     },
     "com.makemkv.MakeMKV": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "build",
+      "category": "not-flatnix",
+      "why": "the nixpkgs package does not build. The vendor replaced the source file of this version, so its hash no longer matches"
     },
     "space.bigrat.mocktail": {
       "verdict": "skip",
@@ -777,10 +817,17 @@
       "why": "no nixpkgs package"
     },
     "org.kde.haruna": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "ai.opencode.opencode": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "chromium-gpu-unusable",
+        "coredump"
+      ]
     },
     "org.freedownloadmanager.Manager": {
       "verdict": "skip",
@@ -789,10 +836,18 @@
       "why": "no nixpkgs package"
     },
     "io.github.thetumultuousunicornofdarkness.cpu-x": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "com.google.AndroidStudio": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "a builtin exclude (lib/data/excludes.json): an editor used as a development tool, needs host toolchains and files",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "eu.betterbird.Betterbird": {
       "verdict": "skip",
@@ -801,22 +856,41 @@
       "why": "no nixpkgs package"
     },
     "org.filezillaproject.Filezilla": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "io.dbeaver.DBeaverCommunity": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "cc.arduino.IDE2": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "sandbox-unverified",
+        "wider-than-flathub"
+      ]
     },
     "org.azahar_emu.Azahar": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.gnome.DejaDup": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.gnome.Contacts": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "launch",
+      "category": "environment",
+      "why": "it exits at once without flatnix too. The test VM has no evolution-data-server, the address book service it needs"
     },
     "io.github.giantpinkrobots.bootqt": {
       "verdict": "skip",
@@ -831,22 +905,38 @@
       "why": "no nixpkgs package"
     },
     "io.podman_desktop.PodmanDesktop": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant",
+        "dbus-denials",
+        "sandbox-unverified"
+      ]
     },
     "org.strawberrymusicplayer.strawberry": {
       "verdict": "pass"
     },
     "org.godotengine.Godot": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "dev.zed.Zed": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "a builtin exclude (lib/data/excludes.json): an editor used as a development tool, needs host toolchains and files",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "xyz.xclicker.xclicker": {
       "verdict": "pass"
     },
     "org.virt_manager.virt-manager": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "a builtin exclude (lib/data/excludes.json): a system administration tool, needs host devices, polkit or the system bus",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "org.quadrahq.Quadra": {
       "verdict": "skip",
@@ -855,10 +945,17 @@
       "why": "no nixpkgs package"
     },
     "org.gnome.FileRoller": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "ai.jan.Jan": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "launch",
+      "category": "known-issue",
+      "why": "the start script in its AppImage sets GDK_BACKEND=x11, and Flathub grants the app X11 only in a session without Wayland. It needs x11 = \"flatpak\" and --socket=x11",
+      "link": "docs/apps.md#apps-that-need-x11"
     },
     "com.valvesoftware.SteamLink": {
       "verdict": "skip",
@@ -873,7 +970,10 @@
       "why": "duckstation was removed from nixpkgs in March 2026, as its authors asked"
     },
     "com.nextcloud.desktopclient.nextcloud": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "com.warlordsoftwares.youtube-downloader-4ktube": {
       "verdict": "skip",
@@ -894,10 +994,17 @@
       "verdict": "pass"
     },
     "net.rpcs3.RPCS3": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "build-budget-exceeded",
+      "category": "environment",
+      "why": "not in the binary cache, and its build takes longer than the 10 min the matrix allows"
     },
     "io.github.flattool.Ignition": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "launch",
+      "category": "known-issue",
+      "why": "it edits ~/.config/autostart. flatnix does not take that Flathub grant, because the host runs what is in there",
+      "link": "docs/security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub"
     },
     "me.proton.Pass": {
       "verdict": "pass"
@@ -906,7 +1013,10 @@
       "verdict": "pass"
     },
     "org.kde.gwenview": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "com.github.k4zmu2a.spacecadetpinball": {
       "verdict": "pass"
@@ -918,7 +1028,11 @@
       "why": "no nixpkgs package"
     },
     "com.xnview.XnViewMP": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "its nixpkgs package has no desktop entry, so flatnix takes it for a command-line program. extraPackagesToWrap overrides that",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "net.mullvad.MullvadBrowser": {
       "verdict": "pass"
@@ -930,7 +1044,11 @@
       "verdict": "pass"
     },
     "org.upscayl.Upscayl": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "launch",
+      "category": "known-issue",
+      "why": "the app bundles its own Electron, which uses X11 unless it is told otherwise, and the default X11 policy (wayland-preferred) gives it Wayland only. It needs x11 = \"flatpak\"",
+      "link": "docs/apps.md#apps-that-need-x11"
     },
     "com.github.Rosalie241.RMG": {
       "verdict": "pass"
@@ -939,7 +1057,11 @@
       "verdict": "pass"
     },
     "org.gnome.World.PikaBackup": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant",
+        "flatnix-run"
+      ]
     },
     "org.jellyfin.JellyfinServer": {
       "verdict": "skip",
@@ -954,7 +1076,10 @@
       "verdict": "pass"
     },
     "org.kde.kate": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "app.fluxer.Fluxer": {
       "verdict": "skip",
@@ -975,10 +1100,16 @@
       "why": "floorp-bin was removed from nixpkgs in November 2026"
     },
     "org.darktable.Darktable": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.flycast.Flycast": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "io.github.benjamimgois.goverlay": {
       "verdict": "pass"
@@ -1008,7 +1139,11 @@
       "why": "no nixpkgs package"
     },
     "com.transmissionbt.Transmission": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "the wrapper build passed it through unsandboxed: system-component:lib/systemd/system",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "ru.yandex.Browser": {
       "verdict": "skip",
@@ -1023,7 +1158,11 @@
       "why": "no nixpkgs package"
     },
     "page.tesk.Refine": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "launch",
+      "category": "known-issue",
+      "why": "it runs commands on the host through flatpak-spawn --host at its start. flatnix does not take that Flathub grant, because it lets an app leave its sandbox",
+      "link": "docs/security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub"
     },
     "org.raspberrypi.rpi-imager": {
       "verdict": "pass"
@@ -1032,7 +1171,10 @@
       "verdict": "pass"
     },
     "im.riot.Riot": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "wider-than-flathub"
+      ]
     },
     "org.waywallen.waywallen": {
       "verdict": "skip",
@@ -1065,19 +1207,33 @@
       "verdict": "pass"
     },
     "com.geeks3d.furmark": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "launch",
+      "category": "known-issue",
+      "why": "FurMark crashes when XDG_SESSION_TYPE is x11, and flatnix sets that for an app that has only X11. It needs environment.XDG_SESSION_TYPE = \"wayland\"",
+      "link": "docs/app-matrix-results.md#the-failures"
     },
     "de.schmidhuberj.DieBahn": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "gtk-critical"
+      ]
     },
     "com.system76.Popsicle": {
       "verdict": "pass"
     },
     "org.gnome.gitlab.somas.Apostrophe": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "com.getpostman.Postman": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "launch",
+      "category": "known-issue",
+      "why": "the app bundles its own Electron, which uses X11 unless it is told otherwise, and the default X11 policy (wayland-preferred) gives it Wayland only. It needs x11 = \"flatpak\"",
+      "link": "docs/apps.md#apps-that-need-x11"
     },
     "com.adobe.Reader": {
       "verdict": "skip",
@@ -1092,16 +1248,29 @@
       "verdict": "pass"
     },
     "org.kde.kolourpaint": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "info.cemu.Cemu": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "io.github.pwr_solaar.solaar": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "a builtin exclude (lib/data/excludes.json): a system administration tool, needs host devices, polkit or the system bus",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "com.github.qarmin.czkawka": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "io.github.catpieleaf.Stud": {
       "verdict": "skip",
@@ -1113,7 +1282,11 @@
       "verdict": "pass"
     },
     "org.mozilla.vpn": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "the wrapper build passed it through unsandboxed: system-component:share/dbus-1/system-services",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "io.github.db_mobile.resonance": {
       "verdict": "skip",
@@ -1125,28 +1298,48 @@
       "verdict": "pass"
     },
     "io.mgba.mGBA": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "dev.edfloreshz.CosmicTweaks": {
       "verdict": "pass"
     },
     "org.openshot.OpenShot": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.gnome.Extensions": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "dbus-denials"
+      ]
     },
     "org.bleachbit.BleachBit": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "org.geogebra.GeoGebra": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "launch",
+      "category": "known-issue",
+      "why": "a Java program that draws through X11, and the default X11 policy (wayland-preferred) gives it Wayland only. It needs x11 = \"flatpak\"",
+      "link": "docs/apps.md#apps-that-need-x11"
     },
     "com.viber.Viber": {
       "verdict": "pass"
     },
     "ch.threema.threema-desktop": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "unclean-teardown"
+      ]
     },
     "com.github.maoschanz.drawing": {
       "verdict": "pass"
@@ -1155,10 +1348,16 @@
       "verdict": "pass"
     },
     "org.zotero.Zotero": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "attr-error",
+      "category": "not-flatnix",
+      "why": "nixpkgs marks it insecure at this revision (it contains an old Firefox ESR)"
     },
     "org.cryptomator.Cryptomator": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.dupot.easyflatpak": {
       "verdict": "skip",
@@ -1179,7 +1378,10 @@
       "verdict": "pass"
     },
     "org.freac.freac": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-in-binary-cache",
+      "category": "environment",
+      "why": "the build gate (repack) would compile faac-1.50"
     },
     "io.github.wiiznokes.fan-control": {
       "verdict": "skip",
@@ -1188,7 +1390,11 @@
       "why": "no nixpkgs package"
     },
     "io.github.tobagin.karere": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "dbus-denials",
+        "foreign-window"
+      ]
     },
     "org.cosmic_utils.enroll": {
       "verdict": "pass"
@@ -1200,7 +1406,10 @@
       "verdict": "pass"
     },
     "com.github.dail8859.NotepadNext": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "hu.irl.cameractrls": {
       "verdict": "pass"
@@ -1215,13 +1424,23 @@
       "why": "no nixpkgs package"
     },
     "com.jetbrains.PyCharm-Community": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "attr-error",
+      "category": "not-flatnix",
+      "why": "nixpkgs marks it insecure at this revision (an unmaintained version)"
     },
     "org.x.Warpinator": {
-      "verdict": "pass"
+      "verdict": "skip",
+      "detail": "not-sandboxed",
+      "category": "known-issue",
+      "why": "the wrapper build passed it through unsandboxed: system-component:share/polkit-1/actions",
+      "link": "docs/security-tradeoffs/05-what-stays-unsandboxed.md"
     },
     "org.kde.digikam": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "com.vixalien.sticky": {
       "verdict": "pass"
@@ -1233,13 +1452,22 @@
       "verdict": "pass"
     },
     "org.musicbrainz.Picard": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "io.github.radiolamp.mangojuice": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.kde.ark": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.gnome.Evolution": {
       "verdict": "pass"
@@ -1248,7 +1476,10 @@
       "verdict": "pass"
     },
     "org.mixxx.Mixxx": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "foreign-window"
+      ]
     },
     "xyz.z3ntu.razergenie": {
       "verdict": "pass"
@@ -1257,7 +1488,10 @@
       "verdict": "pass"
     },
     "com.bilingify.readest": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "coredump"
+      ]
     },
     "io.gitlab.news_flash.NewsFlash": {
       "verdict": "pass"
@@ -1269,25 +1503,46 @@
       "why": "no nixpkgs package"
     },
     "org.mamedev.MAME": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "com.collaboraoffice.Office": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "dbus-denials"
+      ]
     },
     "org.gnome.Aisleriot": {
       "verdict": "pass"
     },
     "io.gdevelop.ide": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "launch",
+      "category": "known-issue",
+      "why": "the app bundles its own Electron, which uses X11 unless it is told otherwise, and the default X11 policy (wayland-preferred) gives it Wayland only. It needs x11 = \"flatpak\"",
+      "link": "docs/apps.md#apps-that-need-x11"
     },
     "com.snes9x.Snes9x": {
-      "verdict": "pass"
+      "verdict": "fail",
+      "detail": "launch",
+      "category": "known-issue",
+      "why": "the nixpkgs package finds libGL only if it can reach an X server, and Flathub grants the app X11 only in a session without Wayland. It needs x11 = \"flatpak\" and --socket=x11",
+      "link": "docs/apps.md#apps-that-need-x11"
     },
     "org.ardour.Ardour": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant"
+      ]
     },
     "org.gnome.Brasero": {
-      "verdict": "pass"
+      "verdict": "warn",
+      "warnings": [
+        "broad-grant",
+        "wider-than-flathub"
+      ]
     }
   }
 }

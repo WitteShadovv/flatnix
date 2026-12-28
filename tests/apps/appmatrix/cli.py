@@ -925,7 +925,7 @@ def parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("update", help="refresh popular.json, propose rows in apps.json")
-    p.add_argument("--count", type=int, default=100)
+    p.add_argument("--count", type=int, default=300)
 
     def plan_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--apps", help="Flathub IDs or attributes, comma- or space-separated")

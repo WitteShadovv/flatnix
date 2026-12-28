@@ -198,7 +198,7 @@ def read_ppm(data: bytes) -> tuple[int, int, bytes]:
     return int(fields[1]), int(fields[2]), data[i + 1 :]
 
 
-BLANK_COLOURS = 90
+BLANK_COLOURS = 95
 
 
 def pixel_stats(data: bytes, step: int = 2) -> dict[str, Any]:
