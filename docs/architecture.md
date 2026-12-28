@@ -2478,8 +2478,10 @@ So the launcher compares these mounts itself before the app runs:
 * If a mount is not in its place, the launcher kills the sandbox before the app
   runs and exits with 126. The message names the place and says to start the app
   again. If every start ends like this, look for an `extraBinds` entry whose place
-  (`dest`, or `src` without one) leads through a link in a shared directory to or
-  above another mount. Give the real path as `dest` then.
+  (`dest`, or `src` without one) leads through a link to or above another mount.
+  The link can be in a shared directory or in the app's own home, where an
+  earlier start with other permissions may have left it. Give the real path as
+  `dest` then.
 
 **How `bwrap` waits** (`launcher/src/run/gate.rs`). After the last mount `bwrap`
 gets `--file`, which copies a file to `/.flatnix-ready`. It reads from one end of
