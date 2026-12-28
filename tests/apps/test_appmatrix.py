@@ -1339,7 +1339,7 @@ class ProfileCheckTest(unittest.TestCase):
         w = fake_wrapper(self.tmp.name, "org.example.App")
         job, res, _ = self.job(w, tools=FakeTools(check_rc=1))
         self.assertIsNone(job)
-        self.assertEqual(res["category"], "profile")
+        self.assertEqual((res["category"], res["cause"]), ("profile", "flatnix"))
         self.assertIn("--check-profile", res["reasons"][0])
         job, res, _ = self.job(self.tmp.name)
         self.assertIsNone(job)
@@ -2015,10 +2015,10 @@ class ReportTest(unittest.TestCase):
         )
         cur = report.merge(
             [
-                res("a", "fail", "crashed", reasons=["exited"]),
+                res("a", "fail", "crashed", cause="flatnix", reasons=["exited"]),
                 res("b", "pass"),
                 res("c", "warn", warnings=[{"kind": "stderr", "signature": "qt-fatal"}]),
-                res("d", "fail", "launch"),
+                res("d", "fail", "launch", cause="flatnix"),
                 res("e", "pass", times={"launchToWindowMs": 9000}),
                 res("new", "pass"),
                 res("s", "fail", "security"),
@@ -2168,7 +2168,37 @@ class ReportTest(unittest.TestCase):
         )
         d = report.compare(base, cur)
         self.assertEqual([r["appId"] for r in d["regressions"]], ["b"])
-        self.assertEqual([r["appId"] for r in d["environment"]], ["a"])
+        self.assertEqual([r["appId"] for r in d["excused"]], ["a"])
+
+    def test_only_an_app_that_works_without_flatnix_is_a_regression(self):
+        """The owner's rule for the scheduled runs: red only for an app that
+        works without flatnix and not with it. A result that does not show
+        that is listed with the reason."""
+        base = report.merge([res(a, "pass") for a in "abcdef"], {})
+        cur = report.merge(
+            [
+                res("a", "fail", "launch", cause="flatnix"),
+                res("b", "fail", "build", cause="environment"),
+                res("c", "fail", "launch", cause="environment"),
+                res("d", "fail", "launch", cause="unknown"),
+                res("e", "fail", "mapping"),
+                res("f", "skip", "not-in-binary-cache"),
+            ],
+            {},
+        )
+        d = report.compare(base, cur)
+        self.assertEqual([r["appId"] for r in d["regressions"]], ["a"])
+        self.assertEqual(
+            {r["appId"]: r["excuse"] for r in d["excused"]},
+            {
+                "b": "does not build in nixpkgs",
+                "c": "fails without flatnix too",
+                "d": "not shown to work without flatnix",
+                "e": "not shown to work without flatnix",
+            },
+        )
+        md = report.render_md(cur, d)
+        self.assertIn("| pass | fail launch | not shown to work without flatnix", md)
 
     def test_known_flaky_app_is_not_a_regression(self):
         base = report.merge([res("a", "pass"), res("b", "pass"), res("c", "pass")], {})
@@ -2364,15 +2394,58 @@ def exp(**apps):
     return {"schemaVersion": 1, "source": {"run": "https://x", "date": "2026-12-18"}, "apps": apps}
 
 
-class UnbuildableTest(unittest.TestCase):
-    def test_many_unbuildable_packages_fail_the_report(self):
-        apps = [res(f"a.b.C{i}", "fail", "build", cause="environment") for i in range(2)]
-        apps += [res(f"a.b.D{i}", "pass") for i in range(18)]
-        doc = report.merge(apps, {})
-        diff = report.compare(None, doc)
-        self.assertEqual(report.exit_status(diff, doc, "regression"), [])
-        why = report.exit_status(diff, doc, "regression", 0.05)
-        self.assertEqual(why, ["2 of 20 tested apps do not build in nixpkgs"])
+class UntestedTest(unittest.TestCase):
+    """A run in which many apps could not be tested says nothing: red."""
+
+    def why(self, *apps, share=0.1, known=frozenset()):
+        doc = report.merge([*apps, *(res(f"a.b.P{i}", "pass") for i in range(18))], {})
+        return report.exit_status(report.compare(None, doc), doc, "regression", share, known)
+
+    def test_few_are_listed_only(self):
+        few = [res(f"a.b.C{i}", "fail", "build", cause="environment") for i in range(2)]
+        self.assertEqual(self.why(*few), [])
+
+    def test_many_fail_the_report_whatever_stopped_them(self):
+        for kind, bad in (
+            ("do not build in nixpkgs", ("fail", "build", "environment")),
+            # the VM is broken: the control runs fail as well
+            ("fail without flatnix too", ("fail", "window", "environment")),
+            ("not shown to work without flatnix", ("fail", "launch", "unknown")),
+            ("ended in ERROR (infrastructure)", ("error", "infra", None)),
+            # the binary cache is gone: the build gate skips them all
+            ("skipped (not-in-binary-cache)", ("skip", "not-in-binary-cache", None)),
+        ):
+            st, cat, cause = bad
+            many = [res(f"a.b.C{i}", st, cat, cause=cause) for i in range(3)]
+            self.assertEqual(self.why(*many), [f"3 of 21 apps could not be tested: 3 {kind}"])
+
+    def test_reasons_add_up(self):
+        why = self.why(
+            res("a.b.C1", "error", "infra"),
+            res("a.b.C2", "fail", "build", cause="environment"),
+            res("a.b.C3", "skip", "attr-error"),
+        )
+        self.assertEqual(len(why), 1)
+        self.assertTrue(why[0].startswith("3 of 21 apps could not be tested: "), why)
+
+    def test_what_is_known_or_decided_does_not_count(self):
+        # apps that expected.json records as failing or skipped, and skips
+        # that a person or flatnix decided
+        many = [res(f"a.b.C{i}", "fail", "window", cause="environment") for i in range(3)]
+        self.assertEqual(self.why(*many, known={"a.b.C0", "a.b.C1", "a.b.C2"}), [])
+        many = [res(f"a.b.C{i}", "skip", "not-in-nixpkgs") for i in range(9)]
+        many += [res(f"a.b.D{i}", "skip", "not-sandboxed") for i in range(9)]
+        self.assertEqual(self.why(*many), [])
+
+    def test_a_run_without_any_test(self):
+        gone = [res(f"a.b.C{i}", "skip", "not-in-binary-cache") for i in range(9)]
+        doc = report.merge(gone, {})
+        why = report.exit_status(report.compare(None, doc), doc, "regression")
+        self.assertEqual(why, ["9 of 9 apps could not be tested: 9 skipped (not-in-binary-cache)"])
+
+    def test_failures_of_flatnix_are_a_result(self):
+        many = [res(f"a.b.C{i}", "fail", "launch", cause="flatnix") for i in range(9)]
+        self.assertEqual(self.why(*many), [])
 
 
 class ExpectedTest(unittest.TestCase):
@@ -2419,13 +2492,15 @@ class ExpectedTest(unittest.TestCase):
         d = self.run_(
             res("a.b.Pass", "fail", "window", cause="flatnix", reasons=["no window"]),
             res("a.b.Warn", "fail", "crashed", cause="environment"),
+            res("a.b.Gone", "fail", "launch", cause="unknown"),
         )
-        self.assertEqual(self.ids(d, "worse"), ["a.b.Pass", "a.b.Warn"])
-        # a FAIL the control run without flatnix shares is listed, not fatal
+        self.assertEqual(self.ids(d, "worse"), ["a.b.Gone", "a.b.Pass", "a.b.Warn"])
+        # listed, not fatal: a FAIL the control run without flatnix shares,
+        # and one whose control run could not start the app
         self.assertEqual([x["appId"] for x in expected.failures(d)], ["a.b.Pass"])
-        self.assertEqual(d["worse"][0]["expected"], "pass")
-        self.assertEqual(d["worse"][0]["actual"], "fail window")
-        self.assertEqual(d["worse"][0]["reason"], "no window")
+        self.assertEqual(d["worse"][1]["expected"], "pass")
+        self.assertEqual(d["worse"][1]["actual"], "fail window")
+        self.assertEqual(d["worse"][1]["reason"], "no window")
 
     def test_unsandboxed_is_worse(self):
         d = self.run_(res("a.b.Pass", "skip", "not-sandboxed"))
@@ -2587,7 +2662,9 @@ class ExpectedTest(unittest.TestCase):
         )
         md = "\n".join(expected.render_md(d, "tests/apps/expected.json"))
         self.assertIn("1 worse, 1 better", md)
-        self.assertIn("| `a.b.Pass` | pass | fail window | without flatnix too: a \\| b |", md)
+        self.assertIn(
+            "| `a.b.Pass` | pass | fail window | fails without flatnix too: a \\| b |", md
+        )
         self.assertIn("### Better than expected", md)
 
     def test_schema_and_lint(self):
@@ -3138,8 +3215,8 @@ class ReportCommandTest(unittest.TestCase):
         )
 
     def test_merge_render_and_status(self):
-        # 2 of the 3 tested apps ended in ERROR: an infrastructure problem,
-        # which fails the report whatever --fail-on says
+        # most apps ended in ERROR or could not be built or evaluated, which
+        # fails the report whatever --fail-on says
         self.assertEqual(self.report("--fail-on", "never"), 1)
         doc = common.load_json(os.path.join(self.out, "results.json"))
         by = {r["appId"]: r for r in doc["apps"]}
@@ -3166,7 +3243,7 @@ class ReportCommandTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.out, "apps", "x")))
         with open(self.summary) as f:
             self.assertIn("# flatnix app matrix", f.read())
-        self.assertEqual(self.report("--fail-on", "never", "--max-error-share", "0.7"), 0)
+        self.assertEqual(self.report("--fail-on", "never", "--max-error-share", "0.9"), 0)
 
     def test_a_broken_live_list_does_not_lose_the_results(self):
         def bad(url):
@@ -3183,7 +3260,7 @@ class ReportCommandTest(unittest.TestCase):
             "--fail-on",
             "never",
             "--max-error-share",
-            "0.7",
+            "0.9",
             "--live",
         ]
         self.assertEqual(quiet(cli.main, args, fetch=bad), 0)
@@ -3198,7 +3275,13 @@ class ReportCommandTest(unittest.TestCase):
         d = os.path.join(self.tmp.name, "shards", "app-matrix-shard-1", "com.spotify.Client")
         common.write_json(
             os.path.join(d, "result.json"),
-            res("com.spotify.Client", "fail", "crashed", reasons=["its window closed"]),
+            res(
+                "com.spotify.Client",
+                "fail",
+                "crashed",
+                cause="flatnix",
+                reasons=["its window closed"],
+            ),
         )
         self.assertEqual(self.report("--baseline", base, "--max-error-share", "1"), 1)
         self.assertEqual(
@@ -3217,7 +3300,7 @@ class ReportCommandTest(unittest.TestCase):
         )
         d = os.path.join(self.tmp.name, "shards", "app-matrix-shard-1", "com.spotify.Client")
         args = ("--expected", path, "--baseline", base, "--max-error-share", "1")
-        for cause, code in (("environment", 0), ("flatnix", 1)):
+        for cause, code in (("environment", 0), ("unknown", 0), ("flatnix", 1)):
             bad = res("com.spotify.Client", "fail", "build", cause=cause, reasons=["realise: x"])
             common.write_json(os.path.join(d, "result.json"), bad)
             self.assertEqual(self.report(*args), code, cause)

@@ -94,6 +94,19 @@ def control_cause(passed: bool, exit_status: str | None) -> str:
     return "environment"
 
 
+def excuse(res: dict[str, Any]) -> str | None:
+    """Why a FAIL does not count against flatnix, or None if it does: the
+    app works without flatnix and not with it, or it violates the sandbox
+    (docs/app-matrix.md 7.1)."""
+    if res.get("category") == "security" or res.get("cause") == "flatnix":
+        return None
+    if res.get("cause") != "environment":
+        return "not shown to work without flatnix"
+    if res.get("category") == "build":
+        return "does not build in nixpkgs"
+    return "fails without flatnix too"
+
+
 # an ERROR that says so is not retried: the shard ran out of time
 BUDGET_ERROR = "shard-time-budget"
 # an ERROR that says so came from a full disk in the guest (appmatrix.disk);

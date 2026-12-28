@@ -9,7 +9,8 @@ from collections import Counter
 from typing import Any
 
 from .common import SCHEMA_VERSION, STATUS_ORDER, STATUSES
-from .result import DISK_FULL_ERROR
+from .expected import UNCOMPARED_SKIPS
+from .result import excuse, had_full_disk
 
 GOOD = ("pass", "warn")
 
@@ -82,7 +83,7 @@ def compare(
         for k in (
             "regressions",
             "flaky",
-            "environment",
+            "excused",
             "securityNew",
             "improvements",
             "newWarnings",
@@ -130,10 +131,11 @@ def compare(
                 or (b["status"] == "skip" and b.get("category") == "not-in-binary-cache")
             )
         ):
-            # the control run without flatnix failed too: the app or the
-            # test environment broke, not flatnix (listed, never a failed run)
-            if r.get("cause") == "environment" and not sec_now and not unsandboxed:
-                out["environment"].append(row)
+            # nothing shows that flatnix broke the app: listed, never a
+            # failed run
+            why = None if unsandboxed else excuse(r)
+            if why:
+                out["excused"].append({**row, "excuse": why})
             elif app_id in flaky and not sec_now and not unsandboxed:
                 out["flaky"].append(row)
             else:
@@ -153,31 +155,44 @@ def compare(
     return out
 
 
+def untested(r: dict[str, Any]) -> str | None:
+    """Why a result says nothing about the app under flatnix, or None."""
+    if r["status"] == "error":
+        return "ended in ERROR (infrastructure)"
+    if r["status"] == "skip" and r.get("category") in UNCOMPARED_SKIPS:
+        return f"skipped ({r['category']})"
+    why = excuse(r) if r["status"] == "fail" else None
+    return why and why.replace("does not", "do not").replace("fails", "fail")
+
+
 def exit_status(
-    diff: dict[str, Any], current: dict[str, Any], fail_on: str, max_error_share: float = 0.1
+    diff: dict[str, Any],
+    current: dict[str, Any],
+    fail_on: str,
+    max_error_share: float = 0.1,
+    known: frozenset[str] | set[str] = frozenset(),
 ) -> list[str]:
     """Why the report job fails (empty: it passes). Ordinary app FAILs never
-    fail it: the matrix is the record. More than `max_error_share` of the
-    tested apps in ERROR is an infrastructure problem. With as many that do
-    not build in nixpkgs, the run says too little about flatnix."""
+    fail it: the matrix is the record. If more than `max_error_share` of the
+    apps could not be tested, the run says too little about flatnix: the VM,
+    the binary cache or nixpkgs is broken. `known`: the apps expected.json
+    records as FAIL or SKIP, which do not count here."""
     why = []
     if diff["securityNew"]:
         why.append(f"{len(diff['securityNew'])} new security FAIL(s)")
     if fail_on == "regression" and diff["regressions"]:
         why.append(f"{len(diff['regressions'])} regression(s)")
-    tested = [r for r in current["apps"] if r["status"] != "skip"]
-    errors = [r for r in tested if r["status"] == "error"]
-    if tested and len(errors) > max_error_share * len(tested):
-        full = [
-            r for r in errors if any(x.startswith(DISK_FULL_ERROR) for x in r.get("reasons") or [])
-        ]
-        disk = f"; {len(full)} of them: the guest's disk was full" if full else ""
-        why.append(
-            f"{len(errors)} of {len(tested)} tested apps ended in ERROR (infrastructure{disk})"
-        )
-    unbuilt = [r for r in tested if (r["category"], r.get("cause")) == ("build", "environment")]
-    if len(unbuilt) > max_error_share * len(tested):
-        why.append(f"{len(unbuilt)} of {len(tested)} tested apps do not build in nixpkgs")
+    apps = [
+        r
+        for r in current["apps"]
+        if r["appId"] not in known and (r["status"] != "skip" or untested(r))
+    ]
+    lost = Counter(filter(None, map(untested, apps)))
+    if lost.total() > max_error_share * len(apps):
+        kinds = ", ".join(f"{n} {kind}" for kind, n in lost.most_common())
+        full = sum(had_full_disk(r) for r in apps if r["status"] == "error")
+        disk = f"; {full} of them: the guest's disk was full" if full else ""
+        why.append(f"{lost.total()} of {len(apps)} apps could not be tested: {kinds}{disk}")
     return why
 
 
@@ -252,7 +267,7 @@ def _header(doc: dict[str, Any]) -> list[str]:
 CHANGES = (
     ("regressions", "Regressions"),
     ("securityNew", "New security failures"),
-    ("environment", "New failures that happen without flatnix too"),
+    ("excused", "New failures that do not count against flatnix"),
     ("flaky", "New failures of apps known to be flaky (tests/apps/expected.json)"),
     ("improvements", "Improvements"),
 )
@@ -271,7 +286,8 @@ def render_md(
         if diff.get(key):
             lines += [f"## {title}", "", "| app | before | after | reason |", "|---|---|---|---|"]
             lines += [
-                f"| `{d['appId']}` | {d['before']} | {d['after']} | {_md(d['reason'])} |"
+                f"| `{d['appId']}` | {d['before']} | {d['after']} "
+                f"| {_md(': '.join(filter(None, (d.get('excuse'), d['reason']))))} |"
                 for d in diff[key]
             ]
             lines.append("")
