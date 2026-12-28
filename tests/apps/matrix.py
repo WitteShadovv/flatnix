@@ -358,6 +358,7 @@ def boot(memory_mib: int | None = None) -> None:
     machine.start()
     start_session(control=False)
     sh(f"mkdir -p {AM} && chmod 1777 {AM}")
+    alice(disk.home_dirs_cmd(HOME))
     sh(disk.home_snapshot_cmd(HOME, HOME_LIST))
 
 

@@ -702,8 +702,10 @@ running app, but the diagnostics are still collected. The status is
     threads is judged by a live thread's links, so a live process outside
     the sandbox is never skipped.
 - **S screenshot**: `grim -g <view rect>` gives the pixel statistics of the
-  view's content. It is blank when one colour covers more than 99 % or there
-  are fewer than 8 colours. Up to 3 tries 2 s apart. Still blank is FAIL
+  view's content. It is blank with fewer than 8 colours. It is also blank when
+  one colour covers more than 99 % and there are fewer than 90 colours, as with
+  a spinner on an empty window. A new document or a timer covers as little of
+  its window but has more shades. Up to 3 tries 2 s apart. Still blank is FAIL
   `blank`. `grim` also saves the output as PNG and a quarter-size JPEG
   thumbnail, so the report job needs no image tools.
 - **D diagnostics** (WARN, never FAIL):
@@ -776,8 +778,10 @@ running app, but the diagnostics are still collected. The status is
     even when the app then fills the disk. Another FAIL is retried in a
     fresh boot anyway. A full disk during the control run also keeps the
     sandboxed run's FAIL and makes `cause` unknown.
-  - Then alice's home is reset. Every path down to three levels that the
-    session did not have when it started is deleted: `~/.var/app/<id>`,
+  - Then alice's home is reset. It has the XDG directories every desktop user
+    has, such as `~/.config`, because some programs do not create them. Every
+    path down to three levels that the session did not have when it started is
+    deleted: `~/.var/app/<id>`,
     `~/.cache/<name>`, `~/.config/<name>`, `~/.local/share/<name>` and the
     canaries. This covers a control run's files outside `~/.var/app` too.
     Also deleted are alice's files in `/tmp` and `/var/tmp`, the logs and

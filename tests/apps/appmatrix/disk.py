@@ -54,6 +54,15 @@ def harness_error(e: BaseException) -> str:
     return f"harness: {text}"[:500]
 
 
+def home_dirs_cmd(home: str) -> str:
+    """Create the XDG directories every desktop user has. A program may
+    create a file or one directory in them, and fail in a home that has only
+    just been made, with flatnix and without."""
+    return "mkdir -p " + " ".join(
+        shlex.quote(f"{home}/{d}") for d in (".cache", ".config", ".local/share", ".local/state")
+    )
+
+
 def home_snapshot_cmd(home: str, listing: str) -> str:
     """Record the paths under `home`, `DEPTH` levels down."""
     h, lst = shlex.quote(home), shlex.quote(listing)

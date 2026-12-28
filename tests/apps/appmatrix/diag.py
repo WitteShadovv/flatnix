@@ -198,10 +198,15 @@ def read_ppm(data: bytes) -> tuple[int, int, bytes]:
     return int(fields[1]), int(fields[2]), data[i + 1 :]
 
 
+BLANK_COLOURS = 90
+
+
 def pixel_stats(data: bytes, step: int = 2) -> dict[str, Any]:
     """Distinct colours and the share of the most frequent one, over every
-    `step`-th pixel of every `step`-th row. Blank: one colour covers more
-    than 99 % or there are fewer than 8 colours."""
+    `step`-th pixel of every `step`-th row. Blank: there are fewer than 8
+    colours, or one covers more than 99 % and the rest has fewer shades than
+    a line of text (BLANK_COLOURS): an empty document or a timer has more, a
+    spinner has less."""
     width, height, px = read_ppm(data)
     counts: collections.Counter[bytes] = collections.Counter()
     for y in range(0, height, step):
@@ -217,7 +222,7 @@ def pixel_stats(data: bytes, step: int = 2) -> dict[str, Any]:
         "distinctColours": len(counts),
         "dominantShare": round(share, 4),
         "dominant": "#" + colour.hex(),
-        "blank": share > 0.99 or len(counts) < 8,
+        "blank": len(counts) < (BLANK_COLOURS if share > 0.99 else 8),
     }
 
 
