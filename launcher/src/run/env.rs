@@ -206,11 +206,7 @@ pub fn match_session_type(
     if app_sets_it {
         return None;
     }
-    let set = |k: &str| env.get(k).is_some_and(|v| !v.is_empty());
-    let wayland =
-        (wayland_socket && env.get("WAYLAND_DISPLAY").map_or(true, |v| !v.is_empty())) || set("WAYLAND_SOCKET");
-    let x11 = set("DISPLAY");
-    let want = match (wayland, x11) {
+    let want = match displays(env, wayland_socket) {
         (true, false) => "wayland",
         (false, true) => "x11",
         _ => return None,
@@ -219,6 +215,15 @@ pub fn match_session_type(
         return None;
     }
     Some(env.insert("XDG_SESSION_TYPE".into(), want.into()))
+}
+
+/// Whether the sandbox has a Wayland and an X11 display, by its environment
+/// and by whether its Wayland socket is bound.
+pub fn displays(env: &BTreeMap<String, String>, wayland_socket: bool) -> (bool, bool) {
+    let set = |k: &str| env.get(k).is_some_and(|v| !v.is_empty());
+    let wayland =
+        (wayland_socket && env.get("WAYLAND_DISPLAY").map_or(true, |v| !v.is_empty())) || set("WAYLAND_SOCKET");
+    (wayland, set("DISPLAY"))
 }
 
 /// A Spawn or relaunch caller sets (`--env-fd`) or unsets (`--unset-env`)
