@@ -60,6 +60,8 @@ fn which(n: &str) -> String {
 
 struct Env {
     root: PathBuf,
+    /// `$XDG_RUNTIME_DIR`. The path of a socket in it must not be long.
+    rt: PathBuf,
     /// The program of the profile. The scripts in place of bwrap never run it.
     exe: String,
     /// Its store path.
@@ -81,6 +83,7 @@ impl Drop for Env {
             let _ = c.wait();
         }
         let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_dir_all(&self.rt);
     }
 }
 
@@ -88,16 +91,23 @@ impl Env {
     fn new(name: &str) -> Option<Env> {
         let filters = common::seccomp_filters("a launch")?;
         common::nss_wrapper("a launch")?;
-        let root = std::env::temp_dir().join(format!("flatnix-supervise-{}-{}", name, std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for d in ["home", "rt"] {
-            std::fs::create_dir_all(root.join(d)).unwrap();
+        // /tmp in the sandbox is a directory of the host, so the launcher would
+        // wait for a real bwrap to mount something in it (gate.rs)
+        let tmp = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
+        assert!(!tmp.starts_with("/tmp"), "these tests cannot run in a checkout in /tmp");
+        let root = tmp.join(format!("flatnix-supervise-{}-{}", name, std::process::id()));
+        let rt = std::env::temp_dir().join(format!("flatnix-rt-{}-{}", name, std::process::id()));
+        for d in [&root, &rt] {
+            let _ = std::fs::remove_dir_all(d);
         }
-        std::fs::set_permissions(root.join("rt"), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let root = root.canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::create_dir_all(&rt).unwrap();
+        std::fs::set_permissions(&rt, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (root, rt) = (root.canonicalize().unwrap(), rt.canonicalize().unwrap());
         let (store, exe) = store_exe();
         let e = Env {
             root,
+            rt,
             exe,
             store,
             filters,
@@ -136,16 +146,14 @@ impl Env {
         v["fhs"]["usrBinEnv"] = json!(self.exe);
     }
 
-    /// Makes `profile.json` that of a cli tool, with a project to start in. It
-    /// is not in the home, or the launcher would wait for a real bwrap
-    /// (gate.rs).
+    /// Makes `profile.json` that of a cli tool, with a project to start in.
     fn cli(&self) {
         let mut v: Value = serde_json::from_str(CLI_EXAMPLE).unwrap();
         self.common(&mut v);
         v["cli"]["shell"] = json!(self.exe);
         v["options"]["systemdScope"] = json!(false);
         std::fs::write(self.p("profile.json"), v.to_string()).unwrap();
-        std::fs::create_dir_all(self.p("proj/.git")).unwrap();
+        std::fs::create_dir_all(self.p("home/proj/.git")).unwrap();
     }
 
     /// bwrap and the sandbox's first process: a PID namespace in bwrap's
@@ -169,7 +177,7 @@ impl Env {
         let err = std::fs::File::create(self.p("err")).unwrap();
         let c = self
             .launch()
-            .current_dir(self.p("proj"))
+            .current_dir(self.p("home/proj"))
             .stdout(Stdio::null())
             .stderr(err)
             .spawn()
@@ -231,7 +239,7 @@ impl Env {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.p("home"))
-            .env("XDG_RUNTIME_DIR", self.p("rt"))
+            .env("XDG_RUNTIME_DIR", &self.rt)
             .env("FLATPAK_USER_DIR", self.p("fp-user"))
             .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"))
             .stdin(Stdio::null());
@@ -698,7 +706,7 @@ fn ctrl_c_ends_the_wait_for_leftovers() {
     e.sandbox("trap '' TERM INT; setsid sleep 300 &", "exit 6");
     let (m, leader) = e.on_tty(&format!(
         "trap : INT; cd {}; $RUN 2>{}; echo $? >{}; read z",
-        e.p("proj"),
+        e.p("home/proj"),
         e.p("err"),
         e.p("code")
     ));
@@ -785,7 +793,7 @@ fn an_app_may_go_on_after_its_first_process() {
         return;
     }
     let Some(mut e) = Env::new("left-app") else { return };
-    std::fs::create_dir_all(e.p("proj")).unwrap();
+    std::fs::create_dir_all(e.p("home/proj")).unwrap();
     std::fs::write(e.p("app"), format!("{}; echo >{}", e.wait_go(), e.p("done"))).unwrap();
     e.sandbox(&format!("setsid bash {} &", e.p("app")), "exit 0");
     let c = e.start_tool();
@@ -806,7 +814,7 @@ fn a_slow_start_keeps_its_instance_directory() {
     let c = e.launch().stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     e.children.push(c);
     wait_until("bwrap did not start", || exists(&e.p("started")));
-    let base = e.p("rt/.flatpak");
+    let base = format!("{}/.flatpak", e.rt.display());
     let id = std::fs::read_dir(&base)
         .unwrap()
         .flatten()
@@ -890,7 +898,7 @@ fn resolv_conf_is_a_link_to_a_copy() {
         .find(|w| w[0] == "--ro-bind" && w[2] == "/run/host/monitor")
         .expect("no monitor directory")[1];
     assert!(
-        dir.starts_with(&e.p("rt/.flatpak/")) && dir.ends_with("-private/monitor"),
+        dir.starts_with(&format!("{}/.flatpak/", e.rt.display())) && dir.ends_with("-private/monitor"),
         "{}",
         dir
     );

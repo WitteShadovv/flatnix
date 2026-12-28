@@ -2462,7 +2462,9 @@ So the launcher compares these mounts itself before the app runs:
   setuid `bwrap` nothing is compared, because the launcher cannot look at its
   child in `/proc`.
 * `bwrap` does not get a mount that a later one covers, for example the first of
-  two binds with the same place. So every mount that it makes can be seen.
+  two binds with the same place. So every mount that it makes can be seen. If the
+  place of a mount leads through a link that the launcher makes in the sandbox,
+  `bwrap` gets the place behind the link.
 * An outer bind also shows what is mounted below its directory on the host, such
   as a second disk. To tell those mounts from the ones of `bwrap`, the launcher
   puts a layer right below each mount that it compares: an empty tmpfs, or
@@ -2475,7 +2477,9 @@ So the launcher compares these mounts itself before the app runs:
   binds shows a directory elsewhere.
 * If a mount is not in its place, the launcher kills the sandbox before the app
   runs and exits with 126. The message names the place and says to start the app
-  again.
+  again. If every start ends like this, look for an `extraBinds` entry whose place
+  (`dest`, or `src` without one) leads through a link in a shared directory to or
+  above another mount. Give the real path as `dest` then.
 
 **How `bwrap` waits** (`launcher/src/run/gate.rs`). After the last mount `bwrap`
 gets `--file`, which copies a file to `/.flatnix-ready`. It reads from one end of

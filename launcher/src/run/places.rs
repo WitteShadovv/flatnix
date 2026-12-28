@@ -50,19 +50,21 @@ pub struct Place {
 /// the launcher has to look at before the app runs. Empty: bwrap need not
 /// wait.
 pub fn settle(bw: &mut Bwrap) -> Vec<Place> {
+    // a mount that is left out may be what makes the target of a link
+    for (i, dest) in resolved(&bw.mount_args()) {
+        bw.set(i, dest);
+    }
     for at in covered(&bw.mount_args(), bw.dry) {
         bw.cut(at);
     }
     let mut places: Vec<Place> = Vec::new();
     // where a layer goes: the index of the argument, the place, a directory?
     let mut layers: Vec<(usize, String, bool)> = Vec::new();
-    let mounts = bw.mount_args();
-    let dests = resolved(&mounts);
     let mut hosts: HashSet<&Path> = HashSet::new();
-    for (m, dest) in mounts.iter().zip(&dests) {
+    for m in bw.mount_args() {
         let (shows, dir) = match m.src {
             MountSrc::None if m.opt == "--remount-ro" => {
-                if let Some(p) = places.iter_mut().find(|p| p.dest == *dest) {
+                if let Some(p) = places.iter_mut().find(|p| p.dest == m.dest) {
                     p.ro = true;
                 }
                 continue;
@@ -75,19 +77,19 @@ pub fn settle(bw: &mut Bwrap) -> Vec<Place> {
             MountSrc::Path(p) => of_host(util::stat(p)),
             MountSrc::Fd(fd) => of_host(util::fstat(fd)),
         };
-        let nested = Path::new(dest).ancestors().skip(1).any(|a| hosts.contains(a));
+        let nested = Path::new(m.dest).ancestors().skip(1).any(|a| hosts.contains(a));
         // bwrap does not compare the source of a `--dev-bind`
         let unseen = m.opt.starts_with("--dev-bind") && matches!(m.src, MountSrc::Fd(_));
         if nested || unseen {
             places.push(Place {
-                dest: dest.clone(),
+                dest: m.dest.to_string(),
                 shows,
                 ro: m.opt.starts_with("--ro-"),
             });
             layers.push((m.at.start, m.dest.to_string(), dir));
         }
         if shows.is_some() {
-            hosts.insert(Path::new(dest));
+            hosts.insert(Path::new(m.dest));
         }
     }
     if places.iter().all(|p| p.shows.is_none()) {
@@ -114,11 +116,10 @@ fn of_host(st: Option<libc::stat>) -> (Option<(u64, u64)>, bool) {
 
 /// The arguments of what a later mount covers, from the last to the first.
 fn covered(mounts: &[MountArg], dry: bool) -> Vec<std::ops::Range<usize>> {
-    let dests = resolved(mounts);
     let mut covers: HashSet<&Path> = HashSet::new();
     let mut cut = Vec::new();
-    for (m, dest) in mounts.iter().zip(&dests).rev() {
-        let dest = Path::new(dest);
+    for m in mounts.iter().rev() {
+        let dest = Path::new(m.dest);
         let made = !matches!(m.src, MountSrc::Link(_) | MountSrc::Node);
         // bwrap leaves it out if it is still missing then
         let missing = is_missing(m);
@@ -141,12 +142,15 @@ fn id(st: Option<libc::stat>) -> (u64, u64) {
 }
 
 /// The destinations of `mounts` as the sandbox resolves them through the
-/// links the launcher makes.
-fn resolved(mounts: &[MountArg]) -> Vec<String> {
+/// links the launcher makes, with the index of the argument. Not the last part
+/// of the path: bwrap refuses to mount on a link.
+fn resolved(mounts: &[MountArg]) -> Vec<(usize, String)> {
     let mut links: Vec<(String, &str)> = Vec::new();
     let mut out = Vec::new();
     for m in mounts {
-        let dest = inside(m.dest, &links);
+        let dest = util::canonicalize_filename(m.dest);
+        let (dir, name) = (util::dirname(&dest), util::basename(&dest));
+        let dest = util::canonicalize_filename(&format!("{}/{}", inside(&dir, &links), name));
         match m.src {
             MountSrc::Link(to) => links.push((dest.clone(), to)),
             MountSrc::Node => {}
@@ -154,7 +158,7 @@ fn resolved(mounts: &[MountArg]) -> Vec<String> {
             // this mount covers the links below it
             _ => links.retain(|(at, _)| !util::has_path_prefix(at, &dest)),
         }
-        out.push(dest);
+        out.push((m.at.end - 1, dest));
     }
     out
 }
@@ -343,7 +347,7 @@ mod tests {
         // each of them gets a layer below it
         let args = plan(&nested).1.join(" ");
         for layer in [
-            format!("--tmpfs /o/./in --bind {} /o/./in", inner),
+            format!("--tmpfs /o/in --bind {} /o/in", inner),
             format!("--ro-bind /dev/null /o/file --perms 0700 --ro-bind {} /o/file", file),
             "--tmpfs /o/t --tmpfs /o/t --ro-bind /dev/null /o/d --ro-bind-data {fd:d} /o/d".into(),
         ] {
@@ -381,7 +385,8 @@ mod tests {
         let kept = "--bind T/out /o --dir /o/in --tmpfs /o/in --bind T/out/in /o/in --setenv A b";
         assert_eq!(args(&same), (1, kept.into()));
         let above = |bw: &mut Bwrap| {
-            bw.add(&["--symlink", "o", "/l", "--bind", &out, "/l", "--bind", &inner, "/l/in"]);
+            bw.add(&["--symlink", "o", "/l", "--bind", &out, "/l/a"]);
+            bw.add(&["--bind", &inner, "/l/a/in"]);
             // this one is not made
             bw.add(&["--bind-try", "/no/such/dir", "/"]);
             bw.add(&["--ro-bind", &x, "/o"]);
@@ -393,10 +398,24 @@ mod tests {
             bw.add(&["--bind", &inner, "/a/l/in"]);
         };
         assert_eq!(plan(&link).0[0].dest, "/a/l/in");
+        // what is left out made the target of the link, or is the link
+        let target = |bw: &mut Bwrap| {
+            bw.add(&["--bind", &inner, "/o/in", "--symlink", "o", "/l"]);
+            bw.add(&["--bind", &x, "/l/in", "--dir", "/l/d"]);
+        };
+        assert_eq!(args(&target), (0, "--symlink o /l --bind T/x /o/in --dir /o/d".into()));
+        let link = |bw: &mut Bwrap| {
+            bw.add(&["--symlink", "/o", "/a/l", "--bind", &x, "/a/l/in", "--tmpfs", "/a"]);
+        };
+        assert_eq!(args(&link), (0, "--bind T/x /o/in --tmpfs /a".into()));
+        // bwrap sees that this one is on a link, and refuses it
+        let on_link = |bw: &mut Bwrap| bw.add(&["--dir", "/o", "--symlink", "o", "/l", "--bind", &x, "/l"]);
+        assert_eq!(args(&on_link), (0, "--dir /o --symlink o /l --bind T/x /l".into()));
     }
 
     #[test]
     fn a_mount_that_is_not_where_it_should_be_ends_the_start() {
+        // skip-ok: real_bwrap reports the skip
         let Some(bwrap) = real_bwrap() else { return };
         let t = Tmp::new("check", &["out/in/sub", "out/mask", "out/other/sub", "x/sub"]);
         for f in ["out/file", "out/data", "out/empty"] {
