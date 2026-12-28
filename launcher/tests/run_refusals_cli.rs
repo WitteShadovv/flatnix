@@ -337,7 +337,7 @@ fn extra_bind_over_resolv_conf() {
         });
         let a = e.args(&[]);
         assert!(find(&a, &link).is_none(), "{:?}", a);
-        assert!(find(&a, &["--ro-bind", &src, dest]).is_some(), "{:?}", a);
+        assert!(find(&a, &["--ro-bind", &src, "/etc/resolv.conf"]).is_some(), "{:?}", a);
     }
     // an optional entry without its source binds nothing
     let src = e.p("home/none");
@@ -2199,7 +2199,10 @@ fn a_directory_above_a_hidden_one_is_mounted_as_it_was_checked() {
             check(&g, &above, "/var/data/s", "--bind-fd");
             check(&g, &above, &above, "--bind-fd");
             if grants == json!(["host-root"]) {
-                check(&g, &above, &format!("/run/host/root{}", above), "--bind-fd");
+                // all data of apps is hidden there
+                let there = format!("/run/host/root{}", above);
+                let dir = format!("/run/host/root{}", e.p("home/.var/app"));
+                assert_eq!(seen(&g.args, &there), ("--tmpfs", dir.as_str()), "{:?}", g.args);
             }
         }
         std::fs::remove_file(&at).unwrap();
@@ -2371,6 +2374,21 @@ fn a_mount_that_lands_elsewhere_ends_the_start() {
         v["permissions"]["extraBinds"] = json!([binds[1]]);
     });
     check("extraBinds over a grant");
+    // the directory of the link's target is there only for the mounts in it
+    std::os::unix::fs::symlink("proj", e.p("home/link")).unwrap();
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["~/link/in"]);
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/proj/other", "dest": "~/link/in", "mode": "rw" }]);
+    });
+    let o = app(&inner, 1).out;
+    assert_eq!(stdout(&o), "started\n", "over a grant behind a link: {}", stderr(&o));
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["~/link/in"]);
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/proj/other", "dest": "~/link", "mode": "rw" }]);
+    });
+    let o = app(&inner, 1).out;
+    assert_eq!(stdout(&o), "", "on a link");
+    assert!(stderr(&o).contains("on symlink destination"), "{}", stderr(&o));
     e.cli_profile(|v| v["cli"]["project"]["readOnly"] = json!(["in"]));
     check("a read-only path of the project");
 }
@@ -2526,6 +2544,7 @@ fn relaunch_helper() {
         Ok(_) => panic!("a dry run"),
         Err(e) => e,
     };
+    // skip-ok: a helper process whose caller reads it
     eprintln!("{}", e);
     std::process::exit(e.code);
 }

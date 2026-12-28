@@ -264,6 +264,11 @@ impl Bwrap {
         self.args[to..].rotate_left(from - to);
     }
 
+    /// [+] Put `text` in the place of the argument `i`.
+    pub fn set(&mut self, i: usize, text: String) {
+        self.args[i] = Arg::S(text);
+    }
+
     /// [+] Leave out the arguments `at` and close their files.
     pub fn cut(&mut self, at: Range<usize>) {
         self.args.drain(at);
