@@ -15,6 +15,11 @@
 # printed as one section when it finishes, headed by its name and result; a
 # failed test is named in an error annotation and the step summary, and the
 # others still run. Exits 1 if any test failed.
+#
+# A test that reaches the test driver's own time limit (30 minutes) runs once
+# more, with a warning. Every launch in a test has a much shorter limit, so
+# then the driver itself was stuck: once a `mkdir` it sent never started in the
+# VM. The weekly run (vm-flake-rate.yml) does not repeat anything.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -45,6 +50,19 @@ section() { # TITLE, then the log on stdin
     if [ -n "$gha" ]; then echo "::endgroup::"; fi
 }
 
+run_test() { # TEST
+    local log=$logs/$1.log status=0
+    scripts/ci-build attrs "checks.$1" > "$log" 2>&1 || status=$?
+    if [ "$status" -ne 0 ] && grep -q 'timeout reached; test terminating' "$log"; then
+        mv "$log" "$log.stuck"
+        [ -z "$gha" ] || echo "::warning title=VM test stuck::$1 (nixpkgs $branch, group $group) reached the time limit and runs again"
+        status=0
+        scripts/ci-build attrs "checks.$1" > "$log" 2>&1 || status=$?
+        section "$1: the run that reached the time limit" < "$log.stuck"
+    fi
+    return "$status"
+}
+
 finish() { # PID STATUS
     local t=${test_of[$1]} secs=$((SECONDS - started[$1])) result
     unset "test_of[$1]"
@@ -69,6 +87,7 @@ wait_one() {
 # Cancelled or timed out: show what the unfinished tests were doing.
 on_signal() {
     for pid in "${!test_of[@]}"; do
+        pkill -P "$pid" 2>/dev/null || true
         kill "$pid" 2>/dev/null || true
         section "${test_of[$pid]}: INTERRUPTED (nixpkgs $branch)" < "$logs/${test_of[$pid]}.log"
         [ -z "$gha" ] || echo "::error title=VM test interrupted::${test_of[$pid]} (nixpkgs $branch, group $group): cancelled or timed out before it finished"
@@ -87,7 +106,7 @@ echo "group $group (nixpkgs $branch), $parallel at a time: ${tests[*]}"
 for t in "${tests[@]}"; do
     while [ "$running" -ge "$parallel" ]; do wait_one; done
     echo "started $t"
-    scripts/ci-build attrs "checks.$t" > "$logs/$t.log" 2>&1 &
+    run_test "$t" &
     test_of[$!]=$t
     started[$!]=$SECONDS
     running=$((running + 1))
