@@ -1136,11 +1136,12 @@ DB = os.path.join(HERE, "testdata", "flathub-db.json")
 class FakeTools:
     """flatnix-run --check-profile and flatnix-permissions-diff, recorded."""
 
-    def __init__(self, check_rc=0, diff=None, app_id="org.example.App"):
+    def __init__(self, check_rc=0, diff=None, app_id="org.example.App", flathub=None):
         self.app_id = app_id
         self.calls: list[list[str]] = []
         self.check_rc = check_rc
         self.diff = diff if diff is not None else []
+        self.flathub = flathub
 
     def __call__(self, argv):
         self.calls.append(argv)
@@ -1157,6 +1158,7 @@ class FakeTools:
                 "options": {"x11": "wayland-preferred"},
                 "flathub": {"context": {"sockets": ["wayland", "x11"]}},
             }
+            app["flathub"] = self.flathub or app["flathub"]
             self.manifest_roots = roots
             with open(argv[2], "w") as f:
                 json.dump(
@@ -1187,6 +1189,22 @@ class ProfileCheckTest(unittest.TestCase):
         tools = tools or FakeTools()
         job = prepare.job_app({"appId": app_id, "hints": hints or {}}, w, DB, res, run=tools)
         return job, res, tools
+
+    def test_variables_that_flathub_unsets_are_no_difference(self):
+        """A profile spells an unset variable as a null in `environment`
+        (docs/profile-schema.md), Flathub's entry as `unset-environment`.
+        Compared as they are, every such app looked wider than on Flathub."""
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        tools = FakeTools(
+            flathub={
+                "context": {"sockets": ["wayland"], "unset-environment": ["QT_PLUGIN_PATH"]},
+                "environment": {"A": "1"},
+            }
+        )
+        self.job(w, tools=tools)
+        theirs = tools.old["apps"]["org.example.App"]["permissions"]
+        self.assertEqual(theirs["context"], {"sockets": ["wayland"]})
+        self.assertEqual(theirs["environment"], {"A": "1", "QT_PLUGIN_PATH": None})
 
     def test_ok(self):
         w = fake_wrapper(self.tmp.name, "org.example.App")
