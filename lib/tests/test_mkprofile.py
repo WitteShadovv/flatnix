@@ -2279,6 +2279,56 @@ class RealPackageIdentity(unittest.TestCase):
         )
         self.assertApp(res, "com.epicgames.launcher")
 
+    def test_curated_alias_with_a_second_signal(self):
+        # Popular apps that the app matrix found without their Flathub
+        # permissions. An alias for the pname alone is not adopted: the
+        # desktop file, the program or the homepage has to name the app too.
+        for pname, version, programs, desktop, homepage, app_id in (
+            (
+                "jan",
+                "0.8.8",
+                ["Jan-Desktop"],
+                "Jan.desktop",
+                "https://github.com/janhq/jan",
+                "ai.jan.Jan",
+            ),
+            (
+                "protonmail-desktop",
+                "1.16.1",
+                ["proton-mail"],
+                "proton-mail.desktop",
+                "https://github.com/ProtonMail/WebClients",
+                "me.proton.Mail",
+            ),
+            (
+                "arduino-ide",
+                "2.3.10",
+                ["arduino-ide"],
+                "arduino-ide.desktop",
+                "https://www.arduino.cc/en/software",
+                "cc.arduino.IDE2",
+            ),
+            (
+                "threema-desktop",
+                "1.2.50",
+                ["threema"],
+                "threema-desktop.desktop",
+                "https://threema.ch",
+                "ch.threema.threema-desktop",
+            ),
+            (
+                "masterpdfeditor",
+                "5.9.99",
+                ["masterpdfeditor5"],
+                "net.code-industry.masterpdfeditor5.desktop",
+                "https://code-industry.net/free-pdf-editor/",
+                "net.code_industry.MasterPDFEditor",
+            ),
+        ):
+            with self.subTest(pname):
+                res = self.r(pname, version, programs, desktop_ids=[desktop], homepage=homepage)
+                self.assertApp(res, app_id)
+
     def test_release_line_in_the_version(self):
         # thunderbird-esr has the pname of thunderbird; its version names
         # the release line, which Flathub ships as another app
