@@ -2453,28 +2453,47 @@ grant shows it.
 
 So the launcher compares these mounts itself before the app runs:
 
-* A mount counts if its place is below an earlier bind of a host directory. If
-  one of these mounts has a source on the host, `bwrap` gets `--block-fd` and
-  `--json-status-fd`. A source in the store does not count, because no app can
-  change it. Other starts do not wait. A dry run does not print these two
-  options, except for `options.network`. With a setuid `bwrap` nothing is
-  compared, because the launcher cannot look at its child in `/proc`.
-  The wait makes such a start 1 to 2 ms longer.
-* `bwrap` reports the PID of its child before it mounts, and reads `--block-fd`
-  after its last mount. The launcher waits until `/proc/<pid>/root` is the root
-  of the sandbox.
-* At each place there must be a mount of the file that the launcher opened (the
-  same device and inode). It must be read-only if the launcher asked for that,
-  and a mask must be a tmpfs. One mount counts for one place only. `bwrap`
-  makes one mount for each argument. So if all of them are in their places, none
-  of them shows another directory elsewhere.
-* The device number is the one that `stat` returns, as in `bwrap`'s own
-  comparison. btrfs subvolumes, overlay and FUSE file systems need no special
-  case.
+* A mount counts if its place is below an earlier bind of a host directory. It
+  does not matter whether that one is read-only. An `extraBinds` entry with
+  `mode = "dev"` counts everywhere, because `bwrap` does not compare its source.
+  A source in the store does not count, because no app can change it.
+* `bwrap` waits for the launcher if one of these mounts has a source on the host.
+  Other starts do not wait. The wait makes such a start 1 to 2 ms longer. With a
+  setuid `bwrap` nothing is compared, because the launcher cannot look at its
+  child in `/proc`.
+* `bwrap` does not get a mount that a later one covers, for example the first of
+  two binds with the same place. So every mount that it makes can be seen.
+* An outer bind also shows what is mounted below its directory on the host, such
+  as a second disk. To tell those mounts from the ones of `bwrap`, the launcher
+  puts a layer right below each mount that it compares: an empty tmpfs, or
+  `/dev/null` for a file. A mount of the host has none. If the host itself has
+  two mounts at the same place, the lower one does not count as a layer.
+* At each place there must be a mount with a layer. A bind must show the file or
+  directory that the launcher opened (the same device and inode). It must be
+  read-only if the launcher asked for that. One mount counts for one place only,
+  and `bwrap` makes one for each place. So if all places are right, none of the
+  binds shows a directory elsewhere.
 * If a mount is not in its place, the launcher kills the sandbox before the app
   runs and exits with 126. The message names the place and says to start the app
-  again. If the launcher dies while `bwrap` waits, a guard process kills the
-  sandbox.
+  again.
+
+**How `bwrap` waits** (`launcher/src/run/gate.rs`). After the last mount `bwrap`
+gets `--file`, which copies a file to `/.flatnix-ready`. It reads from one end of
+a socket pair. In the launcher's end lies a byte that nobody has read:
+
+* If the launcher closes its end or is killed, the kernel resets the connection.
+  `bwrap` cannot read then and ends. So no app runs without the comparison, and
+  this does not depend on another process. A small process next to `bwrap` holds
+  the same end. It kills whatever is left of `bwrap` then.
+* To start the app the launcher reads the byte and then closes its end. `bwrap`
+  gets an empty file and goes on. The file stays in the sandbox.
+
+`bwrap` creates the file before it reads, which tells the launcher that all mounts
+are made. At this point `bwrap`'s child has not entered the user namespace of the
+app. So no app can look into it, even one that shares its PID namespace. The
+kernel can refuse the launcher access for a moment as well. The start ends if it
+does so for 5 seconds. `options.network` connects the network during the same
+wait.
 
 An editor that replaces a granted file at that moment ends the start as well,
 because Linux removes a mount when its mount point is replaced.

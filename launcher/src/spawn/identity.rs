@@ -157,7 +157,8 @@ pub fn check_info(kf: &KeyFile, id: &str, req: &Request) -> Result<()> {
     Ok(())
 }
 
-fn parse_child_pid(json: &[u8]) -> Result<libc::pid_t> {
+/// The `child-pid` of what bwrap writes for `--info-fd`.
+pub fn parse_child_pid(json: &[u8]) -> Result<libc::pid_t> {
     let v: serde_json::Value = serde_json::from_slice(json).map_err(|e| refuse(format!("bwrapinfo.json: {}", e)))?;
     let p = v
         .get("child-pid")

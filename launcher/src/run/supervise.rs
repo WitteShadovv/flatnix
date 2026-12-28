@@ -297,6 +297,7 @@ pub fn run(l: Launch) -> Error {
     // flags, applied by the child only, so the launcher stays outside the
     // domain and can keep forwarding signals into it.
     let landlock: Option<(RawFd, u32)> = l.landlock.as_ref().map(|r| (r.raw(), r.flags));
+    let gate = l.pending.as_ref().map(|p| p.theirs);
 
     // Signals the caller ignored stay ignored (and are inherited by bwrap
     // and the app across fork + execve, as with a plain exec).
@@ -378,6 +379,9 @@ pub fn run(l: Launch) -> Error {
                 let fl = libc::fcntl(*fd, libc::F_GETFD);
                 libc::fcntl(*fd, libc::F_SETFD, fl & !libc::FD_CLOEXEC);
             }
+            if let Some(fd) = gate {
+                super::gate::end_with_launcher(fd);
+            }
             // Last, so that nothing above runs restricted: no_new_privs,
             // then the Landlock domain that bwrap and the app inherit.
             if let Some((fd, flags)) = landlock {
@@ -437,33 +441,22 @@ pub fn run(l: Launch) -> Error {
         });
     }
     let mut l = l;
-    // [+] bwrap waits on its --block-fd until the launcher has looked at the
-    // mounts (places.rs) and the sandbox's network namespace is connected
-    // (options.network, netns.rs). A failure ends the sandbox before the app
-    // has run.
-    // held until the launcher exits (netns::attach)
-    let mut _status: Option<OwnedFd> = None;
+    // [+] bwrap waits until the launcher has compared the mounts and connected
+    // the network (gate.rs). After a failure the app has not run.
     if let Some(pending) = l.pending.take() {
-        // our copies of what bwrap inherited: its status pipe must reach EOF
-        // if bwrap exits before it reports the sandbox's pid
-        drop(std::mem::take(&mut l.inherit));
-        match super::netns::attach(*pending, pid) {
-            Ok(fd) => _status = Some(fd),
-            Err(e) => {
-                // attach killed the sandbox before it closed --block-fd
-                loop {
-                    // SAFETY: plain syscall.
-                    let r = unsafe { libc::waitpid(-pid, std::ptr::null_mut(), 0) };
-                    if r < 0 && util::errno() != libc::EINTR {
-                        break;
-                    }
+        if let Err(e) = pending.finish(pid) {
+            loop {
+                // SAFETY: plain syscall.
+                let r = unsafe { libc::waitpid(-pid, std::ptr::null_mut(), 0) };
+                if r < 0 && util::errno() != libc::EINTR {
+                    break;
                 }
-                for p in &l.cleanup {
-                    remove_path(p);
-                }
-                tty.take_back(pid);
-                return Error::setup(format!("Unable to start app: {}", e));
             }
+            for p in &l.cleanup {
+                remove_path(p);
+            }
+            tty.take_back(pid);
+            return Error::setup(format!("Unable to start app: {}", e));
         }
     }
     // [+] NOTIFY_START (docs/spawn.md 5.9): the instance id after the pid

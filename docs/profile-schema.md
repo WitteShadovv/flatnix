@@ -349,9 +349,8 @@ binds `/dev/snd` and replaces it with an empty directory under
 
 With `network` and `shared=network`, the app gets a private network
 namespace (`--unshare-net`). The launcher connects it through `tools.pasta`
-before the app starts (bwrap `--block-fd`, `--json-status-fd`). It has no
-access to the host's loopback, no port forwarding and a synthesised
-`/etc/resolv.conf`.
+before the app starts. It has no access to the host's loopback, no port
+forwarding and a synthesised `/etc/resolv.conf`.
 
 Routing rules and an nf_tables filter refuse the host's own addresses. With
 `no-lan` they also refuse private, link-local, shared-address and multicast

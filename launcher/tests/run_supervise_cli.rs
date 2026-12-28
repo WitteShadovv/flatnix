@@ -136,14 +136,16 @@ impl Env {
         v["fhs"]["usrBinEnv"] = json!(self.exe);
     }
 
-    /// Makes `profile.json` that of a cli tool, with a project to start in.
+    /// Makes `profile.json` that of a cli tool, with a project to start in. It
+    /// is not in the home, or the launcher would wait for a real bwrap
+    /// (gate.rs).
     fn cli(&self) {
         let mut v: Value = serde_json::from_str(CLI_EXAMPLE).unwrap();
         self.common(&mut v);
         v["cli"]["shell"] = json!(self.exe);
         v["options"]["systemdScope"] = json!(false);
         std::fs::write(self.p("profile.json"), v.to_string()).unwrap();
-        std::fs::create_dir_all(self.p("home/proj/.git")).unwrap();
+        std::fs::create_dir_all(self.p("proj/.git")).unwrap();
     }
 
     /// bwrap and the sandbox's first process: a PID namespace in bwrap's
@@ -167,7 +169,7 @@ impl Env {
         let err = std::fs::File::create(self.p("err")).unwrap();
         let c = self
             .launch()
-            .current_dir(self.p("home/proj"))
+            .current_dir(self.p("proj"))
             .stdout(Stdio::null())
             .stderr(err)
             .spawn()
@@ -200,15 +202,7 @@ impl Env {
         let p = self.p("bwrap");
         // a new file: the old one may still be executed
         let _ = std::fs::remove_file(&p);
-        // the launcher waits for bwrap's --json-status-fd (places.rs). It goes
-        // on when that is closed.
-        let script = format!(
-            "#!{}\necho >{}\nwhile IFS= read -r -d '' a; do\n\
-             [ \"$last\" != --json-status-fd ] || eval \"exec $a>&-\"\nlast=$a\ndone </proc/self/fd/$2\n{}\n",
-            which("bash"),
-            self.p("started"),
-            body
-        );
+        let script = format!("#!{}\necho >{}\n{}\n", which("bash"), self.p("started"), body);
         std::fs::write(&p, script).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -704,7 +698,7 @@ fn ctrl_c_ends_the_wait_for_leftovers() {
     e.sandbox("trap '' TERM INT; setsid sleep 300 &", "exit 6");
     let (m, leader) = e.on_tty(&format!(
         "trap : INT; cd {}; $RUN 2>{}; echo $? >{}; read z",
-        e.p("home/proj"),
+        e.p("proj"),
         e.p("err"),
         e.p("code")
     ));
@@ -791,7 +785,7 @@ fn an_app_may_go_on_after_its_first_process() {
         return;
     }
     let Some(mut e) = Env::new("left-app") else { return };
-    std::fs::create_dir_all(e.p("home/proj")).unwrap();
+    std::fs::create_dir_all(e.p("proj")).unwrap();
     std::fs::write(e.p("app"), format!("{}; echo >{}", e.wait_go(), e.p("done"))).unwrap();
     e.sandbox(&format!("setsid bash {} &", e.p("app")), "exit 0");
     let c = e.start_tool();

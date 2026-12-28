@@ -316,11 +316,13 @@ fields of each entry.
     namespaces, seccomp, no capabilities) to limit that. It costs some memory
     per instance and some throughput.
   - **Set-up.** The filter, the rules and pasta are set up after bubblewrap has
-    made the namespace and before the app starts (bwrap `--block-fd`). The
-    filter is in place before pasta connects the namespace. If a step fails,
-    the launcher kills the sandbox before bubblewrap goes on. The app never
-    starts on the host's network or without its rules. A guard process kills
-    the sandbox as well if the launcher itself dies during the set-up.
+    made the namespace and before the app starts. The filter is in place before
+    pasta connects the namespace. If a step fails, the launcher kills the
+    sandbox before bubblewrap goes on. The app never starts on the host's
+    network or without its rules. This also holds if the launcher itself is
+    killed during the set-up, because bubblewrap goes on only when the launcher
+    tells it to ([architecture.md
+    §6.3](../architecture.md#63-bwrap-argv-canonical-order)).
 
     A short-lived helper that joins the namespace's owning user namespace
     writes the rules and the filter over netlink. The app holds no capability
@@ -1088,12 +1090,12 @@ fields of each entry.
 
   Grants and binds are opened when they are checked, and `bwrap` gets them as
   open files. `extraBinds` with `mode = "dev"` are the exception. `bwrap` gets
-  their paths.
+  their paths, and the launcher compares what it mounts with what it checked.
 
   A mount can lie inside another shared directory, for example a grant of
   `~/Documents/work` next to one of `~/Documents`. Another program that can write
   there could replace a directory during the start. So the launcher compares
-  these mounts with what it opened before the app runs ([architecture.md
+  these mounts as well before the app runs ([architecture.md
   §6.3](../architecture.md#63-bwrap-argv-canonical-order)). If one is not in its
   place, the app does not start.
 
@@ -1140,7 +1142,7 @@ fields of each entry.
 - **Recommended.** Grant real paths:
   `apps.<name>.permissions = [ "--filesystem=/mnt/disk/Documents" ]`.
 - **Evidence.** `launcher/src/run/linktrust.rs`,
-  `launcher/src/run/places.rs`,
+  `launcher/src/run/places.rs`, `launcher/src/run/gate.rs`,
   `launcher/src/run/exports.rs`, `launcher/src/run/refusal_tests.rs`,
   `launcher/tests/run_refusals_cli.rs`, `vm-sandbox` and `vm-spawn`. The VM
   tests do not cover impermanence, automounts and directories that ignore

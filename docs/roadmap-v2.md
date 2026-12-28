@@ -776,9 +776,8 @@ them on older kernels too.
   an ordinary socket `EACCES`. The chain is the barrier, because the rules
   don't hold an IPv4 socket that names its interface. Where only the chain
   applies, a UDP send gets `EPERM` and a TCP connect times out.
-- bwrap waits on `--block-fd` until pasta and the rules are in place. A
-  failure, or a launcher that dies during the set-up, kills the sandbox
-  before the app runs.
+- bwrap waits until pasta and the rules are in place. After a failure, or
+  if the launcher dies during the set-up, the app does not run.
 - Spawn sub-sandboxes of such an app get no network, because they cannot
   join its namespace. Relaunches get their own namespace.
 - Landlock is decided as for an app without the host network, so the

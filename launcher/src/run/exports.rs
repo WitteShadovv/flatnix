@@ -125,7 +125,10 @@ impl Source {
     /// at `dest`: from its fd when it was opened.
     pub fn bind(self, bw: &mut Bwrap, opt: &str, dest: &str) {
         match self.fd {
-            Some(fd) if !bw.dry && !opt.starts_with("--dev-bind") => {
+            Some(fd) if !bw.dry && opt.starts_with("--dev-bind") => {
+                bw.add_opened_path(opt, &self.path, fd, dest);
+            }
+            Some(fd) if !bw.dry => {
                 let opt = if opt.starts_with("--ro-bind") {
                     "--ro-bind-fd"
                 } else {
