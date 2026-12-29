@@ -85,20 +85,22 @@ impl Pending {
     /// Do it, for the sandbox of `bwrap`, which leads its process group. `Ok`
     /// also if bwrap has failed: it says why itself. After an error nothing
     /// of the sandbox is left. `stopped` is called with the signal that has
-    /// stopped bwrap.
-    pub fn finish(mut self, bwrap: libc::pid_t, stopped: &dyn Fn(libc::c_int)) -> Result<(), String> {
+    /// stopped bwrap. If a signal asks for the end, bwrap waits on until the
+    /// result is dropped.
+    pub fn finish(mut self, bwrap: libc::pid_t, stopped: &dyn Fn(libc::c_int)) -> Result<Option<Pending>, String> {
         let r = self.pass(bwrap, stopped);
         if r.is_err() {
             // bwrap would end by itself, but with a message of its own
             // SAFETY: plain syscall.
             unsafe { libc::kill(-bwrap, libc::SIGKILL) };
         }
-        r
+        r.map(|started| (!started).then_some(self))
     }
 
-    fn pass(&mut self, bwrap: libc::pid_t, stopped: &dyn Fn(libc::c_int)) -> Result<(), String> {
+    /// Whether the app starts.
+    fn pass(&mut self, bwrap: libc::pid_t, stopped: &dyn Fn(libc::c_int)) -> Result<bool, String> {
         let Some((child, root)) = self.wait(bwrap, stopped)? else {
-            return Ok(());
+            return Ok(false);
         };
         places::check(child, &root, &self.places, &self.mounts)?;
         if let Some((mode, pasta)) = &self.net {
@@ -106,9 +108,8 @@ impl Pending {
                 .map_err(|e| format!("options.network: {} (docs/troubleshooting.md, \"Network control\")", e))?;
         }
         // the app starts once `gate` is closed after this
-        self.gate
-            .read_exact(&mut [0])
-            .map_err(|e| format!("releasing bwrap: {}", e))
+        let r = self.gate.read_exact(&mut [0]);
+        r.map(|()| true).map_err(|e| format!("releasing bwrap: {}", e))
     }
 
     /// Wait until bwrap has made its last mount: its child, and the root

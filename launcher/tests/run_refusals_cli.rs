@@ -2573,7 +2573,12 @@ fn relaunch_helper() {
         if pid != 0 {
             let mut st = 0;
             libc::waitpid(pid, &mut st, 0);
-            libc::_exit(libc::WEXITSTATUS(st));
+            let signaled = libc::WIFSIGNALED(st);
+            libc::_exit(if signaled {
+                128 + libc::WTERMSIG(st)
+            } else {
+                libc::WEXITSTATUS(st)
+            });
         }
     }
     let open = |p: &str| std::os::fd::OwnedFd::from(std::fs::File::open(p).unwrap());
@@ -2665,18 +2670,43 @@ fn a_relaunch_compares_its_mounts_as_well() {
     assert_eq!((binds(&outer), binds(&inner)), (1, 0));
 }
 
-/// The first process of the only sandbox that runs, once bwrap has told.
-fn first_process(e: &Env) -> String {
+/// The first process of the only sandbox that runs, once bwrap has told. The
+/// one of `app` does not count.
+fn first_process(e: &Env, app: &str) -> String {
     let mut first = None;
     let look = || {
         let dirs = std::fs::read_dir(e.p("rt/.flatpak")).into_iter().flatten().flatten();
         let infos = dirs.filter_map(|d| std::fs::read(d.path().join("bwrapinfo.json")).ok());
         let mut pids = infos.filter_map(|i| Some(serde_json::from_slice::<Value>(&i).ok()?["child-pid"].to_string()));
-        first = pids.find(|p| exists(&format!("/proc/{}", p)));
+        first = pids.find(|p| p != app && exists(&format!("/proc/{}", p)));
         first.is_some()
     };
     assert!(soon(look), "bwrap has started nothing");
     first.unwrap()
+}
+
+/// The only child of a process.
+fn child_of(pid: libc::pid_t) -> libc::pid_t {
+    let parent = |p: &str| {
+        let s = std::fs::read_to_string(format!("/proc/{}/stat", p)).ok()?;
+        s.rsplit(") ").next()?.split(' ').nth(1)?.parse().ok()
+    };
+    let dirs = std::fs::read_dir("/proc").unwrap().flatten();
+    let mut pids = dirs.filter_map(|d| d.file_name().into_string().ok());
+    let child = pids.find(|p| parent(p) == Some(pid));
+    child.expect("no child").parse().unwrap()
+}
+
+/// A bwrap at `path` that waits right before it starts the app, until the
+/// result is written to.
+fn waiting_bwrap(path: &str, bwrap: &str) -> std::fs::File {
+    let fifo = format!("{}.fifo", path);
+    let o = Command::new("mkfifo").arg(&fifo).output().unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let f = std::fs::OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
+    let slow = format!("{} --block-fd 9", bwrap);
+    common::bwrap_with(path, &slow, &format!("exec 9<>{}", fifo), ("", "", 1));
+    f
 }
 
 /// bwrap hears nothing of the end of a sandbox in a PID namespace below the
@@ -2685,10 +2715,12 @@ fn first_process(e: &Env) -> String {
 #[test]
 fn a_sandbox_below_the_app_leaves_no_launcher() {
     use std::io::{BufRead, BufReader, Read};
+    use std::os::fd::AsRawFd;
     use std::process::Stdio;
     let Some(e) = Env::new("below") else { return };
     let Some(bwrap) = real_bwrap(&e) else { return };
-    let (outer, inner, wrapper) = (e.p("home/proj"), e.p("home/proj/in"), e.p("below"));
+    let (outer, inner) = (e.p("home/proj"), e.p("home/proj/in"));
+    let (wrapper, waiting) = (e.p("below"), e.p("waiting"));
     std::fs::create_dir_all(&inner).unwrap();
     common::bwrap_with(&wrapper, &bwrap, "", (&inner, "/proc/none/in", 1));
     e.profile(|v| v["tools"]["bwrap"] = json!(bwrap));
@@ -2699,7 +2731,7 @@ fn a_sandbox_below_the_app_leaves_no_launcher() {
     let mut out = BufReader::new(app.stdout.take().unwrap());
     out.read_line(&mut line).unwrap();
     assert_eq!(line, "up\n");
-    let above = first_process(&e);
+    let above = first_process(&e, "");
     // with these directories the launcher waits for bwrap's mounts
     let start = |cwd: &str, bwrap: &str| {
         e.profile(|v| v["tools"]["bwrap"] = json!(bwrap));
@@ -2707,29 +2739,56 @@ fn a_sandbox_below_the_app_leaves_no_launcher() {
         c.env(ABOVE, &above).env(CWD, cwd);
         c.stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
     };
-    let end = |mut c: std::process::Child, what: &str| {
+    let end = |mut c: std::process::Child, what: &str, code: i32| {
         let ended = soon(|| c.try_wait().unwrap().is_some());
         assert!(ended, "{}: the launcher hangs", what);
+        // the app reads from the pipe that `c` still has, and holds this one
+        let mut pipe = c.stderr.take().unwrap();
+        let mut p = libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd.
+        let left = unsafe { libc::poll(&mut p, 1, 20_000) } == 0;
+        assert!(!left, "{}: the sandbox runs on", what);
         let mut err = String::new();
-        c.stderr.take().unwrap().read_to_string(&mut err).unwrap();
-        assert_eq!(c.wait().unwrap().code(), Some(1), "{}: {}", what, err);
+        pipe.read_to_string(&mut err).unwrap();
+        assert_eq!(c.wait().unwrap().code(), Some(code), "{}: {}", what, err);
         err
     };
-    let err = end(start("/", &wrapper), "a mount that fails");
+    let err = end(start("/", &wrapper), "a mount that fails", 1);
     assert!(err.contains("/proc/none"), "{}", err);
-    let err = end(start("/nowhere", &bwrap), "a directory that does not exist");
+    let err = end(start("/nowhere", &bwrap), "a directory that does not exist", 1);
     assert!(err.contains("Can't chdir to /nowhere"), "{}", err);
-    let mut c = start("/", &bwrap);
-    let mut err = BufReader::new(c.stderr.take().unwrap());
-    while !line.contains("started") {
-        line.clear();
-        assert!(err.read_line(&mut line).unwrap() > 0, "it did not start");
-    }
-    c.stderr = Some(err.into_inner());
-    // SAFETY: a process of this test. All below it go too.
-    unsafe { libc::kill(above.parse().unwrap(), libc::SIGKILL) };
+    // SAFETY: a process of this test each time.
+    let kill = |pid: libc::pid_t, s| assert_eq!(unsafe { libc::kill(pid, s) }, 0);
+    let launcher = |c: &std::process::Child| child_of(c.id() as libc::pid_t);
+    let _waits = waiting_bwrap(&waiting, &bwrap);
+    let c = start("/", &waiting);
+    first_process(&e, &above);
+    kill(launcher(&c), libc::SIGTERM);
+    end(c, "a signal during the start", 128 + libc::SIGTERM);
+    let c = start("/", &waiting);
+    first_process(&e, &above);
+    kill(child_of(launcher(&c)), libc::SIGKILL);
+    end(c, "bwrap was killed during the start", 128 + libc::SIGKILL);
+    let started = || {
+        let mut c = start("/", &bwrap);
+        let mut err = BufReader::new(c.stderr.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("started") {
+            line.clear();
+            assert!(err.read_line(&mut line).unwrap() > 0, "it did not start");
+        }
+        c.stderr = Some(err.into_inner());
+        c
+    };
+    let c = started();
+    // all below it go too
+    kill(above.parse().unwrap(), libc::SIGKILL);
     app.wait().unwrap();
-    end(c, "the app was killed");
+    end(c, "the app was killed", 1);
 }
 
 /// Before 0.13.1 bubblewrap uses only the last `--sync-fd` and leaves the other
@@ -2779,11 +2838,43 @@ fn a_signal_right_after_bwrap_has_begun_ends_the_start() {
     e.profile(|v| v["tools"]["bwrap"] = json!(wrapper));
     let args = ["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", ":"];
     let mut c = e.cmd(&args).spawn().unwrap();
-    first_process(&e);
+    first_process(&e, "");
     // SAFETY: the launcher that this test has started.
     unsafe { libc::kill(c.id() as libc::pid_t, libc::SIGTERM) };
     assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
     assert_eq!(c.wait().unwrap().signal(), Some(libc::SIGTERM));
+}
+
+/// The sandbox's first process ignores a signal. If only bwrap hears it, the app
+/// starts after that.
+#[test]
+fn a_signal_right_before_the_app_starts_ends_the_start() {
+    use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
+    let Some(e) = Env::new("late") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let wrapper = e.p("late");
+    let mut go = waiting_bwrap(&wrapper, &bwrap);
+    e.profile(|v| v["tools"]["bwrap"] = json!(wrapper));
+    let args = [
+        "--profile",
+        &e.p("profile.json"),
+        "--",
+        &e.s.a_exe,
+        "-c",
+        "echo started",
+    ];
+    let mut c = e.cmd(&args).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    first_process(&e, "");
+    let pid = child_of(c.id() as libc::pid_t);
+    // SAFETY: the launcher that this test has started.
+    unsafe { libc::kill(c.id() as libc::pid_t, libc::SIGTERM) };
+    // SAFETY: signal 0 only asks whether the process exists.
+    assert!(soon(|| unsafe { libc::kill(pid, 0) } != 0), "bwrap goes on");
+    go.write_all(b"x").unwrap();
+    assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+    let o = c.wait_with_output().unwrap();
+    assert_eq!((o.status.signal(), &o.stdout[..]), (Some(libc::SIGTERM), &b""[..]));
 }
 
 /// A grant inside another one can have a mount of its own on the host. The
