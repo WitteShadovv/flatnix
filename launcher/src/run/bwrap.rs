@@ -366,7 +366,8 @@ impl Bwrap {
                 ("--symlink", _) => Some(MountSrc::Link(text(i + 1))),
                 ("--dir" | "--file" | "--chmod", _) => Some(MountSrc::Node),
                 ("--bind-data" | "--ro-bind-data", _) => Some(MountSrc::Data),
-                ("--bind-fd" | "--ro-bind-fd", Some(Arg::Fd(s))) => Some(s.raw().map_or(MountSrc::None, MountSrc::Fd)),
+                // (a dry run opens none)
+                ("--bind-fd" | "--ro-bind-fd", Some(Arg::Fd(s))) => Some(MountSrc::Fd(s.raw().unwrap_or(-1))),
                 (_, Some(Arg::Opened(_, fd))) => Some(MountSrc::Fd(fd.as_raw_fd())),
                 (o, Some(Arg::S(s))) if o.contains("bind") => Some(MountSrc::Path(s)),
                 _ => None,
