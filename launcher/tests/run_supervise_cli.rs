@@ -156,6 +156,15 @@ impl Env {
         std::fs::create_dir_all(self.p("home/proj/.git")).unwrap();
     }
 
+    /// Makes the launcher wait until bwrap has mounted everything (gate.rs).
+    fn nested_grants(&self) {
+        let p = self.p("profile.json");
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/in"]);
+        std::fs::write(&p, v.to_string()).unwrap();
+        std::fs::create_dir_all(self.p("home/proj/in")).unwrap();
+    }
+
     /// bwrap and the sandbox's first process: a PID namespace in bwrap's
     /// process group whose first process runs `inside` and then waits. bwrap
     /// goes on with `outside` once `inside` is done.
@@ -600,14 +609,26 @@ fn an_app_in_a_pid_namespace_gets_the_terminal() {
     }
 }
 
+/// A signal ends a start whose bwrap does not get done with its mounts.
+#[test]
+fn a_start_can_be_ended() {
+    let Some(mut e) = Env::new("end-start") else { return };
+    e.nested_grants();
+    e.bwrap(&e.wait_go());
+    let c = e.launch().spawn().unwrap();
+    let pid = c.id() as libc::pid_t;
+    e.children.push(c);
+    wait_until("bwrap did not start", || exists(&e.p("started")));
+    // SAFETY: the launcher that this test has started.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    assert_eq!(e.code_within(0, 20), None, "not ended by the signal");
+}
+
 /// ^Z while the launcher still waits for bwrap to mount everything (gate.rs).
 #[test]
 fn a_start_can_be_stopped() {
     let Some(mut e) = Env::new("stop-start") else { return };
-    let mut v: Value = serde_json::from_slice(&std::fs::read(e.p("profile.json")).unwrap()).unwrap();
-    v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/in"]);
-    std::fs::write(e.p("profile.json"), v.to_string()).unwrap();
-    std::fs::create_dir_all(e.p("home/proj/in")).unwrap();
+    e.nested_grants();
     e.bwrap(&e.wait_go());
     let script = format!(
         "set -m; $RUN; echo $? >{}; read a; fg; echo $? >{}; read z",
