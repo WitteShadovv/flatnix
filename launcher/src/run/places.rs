@@ -317,7 +317,7 @@ impl<'a> Host<'a> {
     /// told apart. It is still there, so another start would end the same way.
     fn in_the_way(&self, theirs: &Mounts, id: u64) -> Option<String> {
         let at = self.on_null[1].filter(|_| below(theirs, id).is_some_and(|l| self.is_null(l)))?;
-        Some(unescape(&String::from_utf8_lossy(at)))
+        Some(util::one_line(&unescape(&String::from_utf8_lossy(at))))
     }
 }
 
@@ -635,8 +635,8 @@ mod tests {
             let (before, now) = (mounts(&before), mounts(&now));
             Host::new([&before, &now], 2).in_the_way(&mounts(&sandbox), id)
         };
-        let on_null = on_null.replace("/out/b", "/out/a\\040b");
-        assert_eq!(in_the_way(&all, &on_null, 14).as_deref(), Some("/out/a b"));
+        let on_null = on_null.replace("/out/b", "/out/a\\012\\040b");
+        assert_eq!(in_the_way(&all, &on_null, 14).as_deref(), Some("/out/a\\n b"));
         assert_eq!(in_the_way(&on_null, &all, 14), None);
         assert_eq!(in_the_way(&on_null, &on_null, 16), None);
     }
