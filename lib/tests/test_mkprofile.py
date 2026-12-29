@@ -2334,6 +2334,17 @@ class RealPackageIdentity(unittest.TestCase):
         )
         self.assertApp(res, "com.spotify.Client")
 
+    def test_alias_follows_a_rename_on_flathub(self):
+        # Spotube names no Flathub ID of its own, only the alias does
+        res = self.r(
+            "spotube",
+            "5.1.2",
+            ["spotube"],
+            desktop_ids=["spotube.desktop"],
+            homepage="https://spotube.krtirtho.dev/",
+        )
+        self.assertApp(res, "org.spotube.spotube")
+
     def test_package_of_one_channel(self):
         # bruno-bin is in nixos-unstable only (added after nixos-26.11)
         res = self.r(
