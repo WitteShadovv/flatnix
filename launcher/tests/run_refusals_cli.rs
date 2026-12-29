@@ -2445,6 +2445,47 @@ fn soon(f: impl Fn() -> bool) -> bool {
     f()
 }
 
+/// A launch that has to wait for its mounts, and a bwrap that writes the second
+/// path and does not begin before the third one exists. The first is for the app.
+fn waiting(e: &Env, bwrap: &str) -> (String, String, String) {
+    std::fs::create_dir_all(e.p("home/proj/in")).unwrap();
+    let (wrapper, ran, here, go) = (e.p("waiting"), e.p("home/proj/ran"), e.p("here"), e.p("go"));
+    let wait = format!("echo > {}\nwhile [ ! -e {} ]; do sleep 0.01; done", here, go);
+    common::bwrap_with(&wrapper, bwrap, &wait, ("", "", 1));
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/in"]);
+        v["tools"]["bwrap"] = json!(wrapper);
+    });
+    (ran, here, go)
+}
+
+/// A signal ends a start that waits, but not one that the caller ignores.
+#[test]
+fn nohup_holds_for_a_start_that_waits() {
+    use std::os::unix::process::CommandExt;
+    let Some(e) = Env::new("nohup") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let (ran, here, go) = waiting(&e, &bwrap);
+    let script = format!("echo > {}", ran);
+    let mut c = e.cmd(&["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", &script]);
+    // SAFETY: async-signal-safe call only.
+    unsafe {
+        c.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut c = c.spawn().unwrap();
+    assert!(soon(|| exists(&here)), "bwrap did not begin");
+    // SAFETY: the launcher that this test has started.
+    unsafe { libc::kill(c.id() as libc::pid_t, libc::SIGHUP) };
+    // the launcher looks about 100 times in the meantime
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(c.wait().unwrap().code(), Some(0));
+    assert!(exists(&ran), "the app did not run");
+}
+
 /// The app runs only after the launcher has looked at the mounts. So it does
 /// not run if the launcher is killed before that, alone or with its process
 /// group, and bwrap ends too.
@@ -2453,14 +2494,7 @@ fn no_app_without_the_launcher_that_checks_it() {
     use std::os::unix::process::CommandExt;
     let Some(e) = Env::new("killed") else { return };
     let Some(bwrap) = real_bwrap(&e) else { return };
-    std::fs::create_dir_all(e.p("home/proj/in")).unwrap();
-    let (wrapper, ran, here, go) = (e.p("waiting"), e.p("home/proj/ran"), e.p("here"), e.p("go"));
-    let wait = format!("echo > {}\nwhile [ ! -e {} ]; do sleep 0.01; done", here, go);
-    common::bwrap_with(&wrapper, &bwrap, &wait, ("", "", 1));
-    e.profile(|v| {
-        v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/in"]);
-        v["tools"]["bwrap"] = json!(wrapper);
-    });
+    let (ran, here, go) = waiting(&e, &bwrap);
     for (early, group) in [(true, true), (true, false), (false, true), (false, false)] {
         let what = format!("before bwrap has begun: {}, the group: {}", early, group);
         let script = format!("echo > {}", ran);

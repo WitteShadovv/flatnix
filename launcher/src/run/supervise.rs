@@ -269,6 +269,18 @@ const STOP: &[libc::c_int] = &[
     libc::SIGALRM,
 ];
 
+/// Whether one of them waits to be forwarded. A blocked signal waits also if it
+/// is ignored, as SIGHUP is with nohup. That one does not count.
+pub fn asked_to_stop() -> bool {
+    // SAFETY: a zeroed set is a valid out-parameter.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigpending(&mut set);
+        STOP.iter()
+            .any(|s| libc::sigismember(&set, *s) == 1 && !sig_ignored(*s))
+    }
+}
+
 /// Runs once the sandbox has exited, on both ways out (an exit code, or
 /// the signal that killed it, die_of).
 fn run_cleanup() {

@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use super::bwrap::{Bwrap, FdSource};
 use super::netns::{self, Mode};
 use super::places::{self, Place};
+use super::supervise;
 use crate::spawn::{identity, sys};
 use crate::util::{self, Error};
 
@@ -111,7 +112,8 @@ impl Pending {
     }
 
     /// Wait until bwrap has made its last mount: its child, and the root
-    /// directory of the sandbox. `None` if bwrap has ended.
+    /// directory of the sandbox. `None` if bwrap has ended, or if a signal asks
+    /// for that. The supervisor passes it on.
     fn wait(
         &self,
         bwrap: libc::pid_t,
@@ -141,7 +143,7 @@ impl Pending {
                 tv_nsec: wait.subsec_nanos() as _,
             };
             // SAFETY: one valid pollfd and timespec.
-            if unsafe { libc::ppoll(&mut p, 1, &t, std::ptr::null()) } > 0 {
+            if unsafe { libc::ppoll(&mut p, 1, &t, std::ptr::null()) } > 0 || supervise::asked_to_stop() {
                 return Ok(None);
             }
             // SAFETY: zeroed siginfo is a valid out-parameter, bwrap is our
