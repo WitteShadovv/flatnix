@@ -7,6 +7,56 @@ git history has the details.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-29
+
+Update if you share a directory with an app that lies inside another shared one, or
+if you use Chromium or Electron apps. The security section says who is affected.
+Restart your apps afterwards.
+
+### Changed
+
+- An app that crashes at its start because it finds no X11 display, as older
+  Electron versions do, now gets the hint about its `x11` option that other
+  failed starts already got.
+
+### Fixed
+
+- The hint after a failed start no longer says that an app had no display when
+  it had an X11 display.
+- An app whose own permissions have `fallback-x11` gets a hint that helps when
+  it needs X11 on Wayland. `x11 = "flatpak"` alone changes nothing for it
+  ([apps that need X11](docs/apps.md#apps-that-need-x11)).
+- Apps whose desktop file starts them with `gapplication launch`, such as
+  GNOME Weather, start from every launcher. Before, only desktops that start
+  apps over D-Bus could open them and other launchers got "command not
+  found" from the sandbox
+  ([architecture](docs/architecture.md#54-desktop-files-d-bus-services-systemd-units-autostart)).
+- Browsers that use Chromium's own Flatpak sandbox code, such as Vivaldi,
+  start their sandboxed processes. They ask for the working directory
+  `/app`, which flatnix apps do not have, and crashed at the start with
+  "Can't chdir to /app" ([spawn.md](docs/spawn.md#55-argv-and-cwd)).
+- ^Z works again after an app or tool has handled a ^C and gone on. The terminal
+  stayed blocked before.
+
+### Security
+
+- If a directory that you share with an app lies inside another shared one, the
+  launcher compares it with what it opened before the app runs. It does the same
+  for `extraBinds` with `mode = "dev"`. Up to 0.4.0 another program that can write
+  to the outer directory, such as a second sandboxed app, could replace a directory
+  while the app started. The app could then get a different directory of yours. Now
+  the app does not start in that case, and the message says to start it again
+  ([links on granted paths](docs/security-tradeoffs/06-host-exposure.md#611-links-on-granted-paths)).
+  You are affected if one of these is true:
+  - An app has a grant or bind inside another one, such as `~/Documents` and
+    `~/Documents/work`. It does not matter whether they are read-only.
+  - An app has an `extraBinds` entry with `mode = "dev"` whose source is not in
+    `/dev`.
+  - An app may start sub-sandboxes (`apps.<name>.spawn`). Chromium and Electron
+    apps in zypak mode may do that by default.
+- An app with `apps.<name>.network = "no-loopback"` or `"no-lan"` never runs if the
+  launcher is killed before it has connected the network.
+
 ## [0.4.0] - 2026-12-27
 
 One change can stop your next rebuild: each app ID now belongs to one installed
