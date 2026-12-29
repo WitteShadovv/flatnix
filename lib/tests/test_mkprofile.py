@@ -2279,6 +2279,56 @@ class RealPackageIdentity(unittest.TestCase):
         )
         self.assertApp(res, "com.epicgames.launcher")
 
+    def test_curated_alias_with_a_second_signal(self):
+        # Popular apps that the app matrix found without their Flathub
+        # permissions. An alias for the pname alone is not adopted: the
+        # desktop file, the program or the homepage has to name the app too.
+        for pname, version, programs, desktop, homepage, app_id in (
+            (
+                "jan",
+                "0.8.8",
+                ["Jan-Desktop"],
+                "Jan.desktop",
+                "https://github.com/janhq/jan",
+                "ai.jan.Jan",
+            ),
+            (
+                "protonmail-desktop",
+                "1.16.1",
+                ["proton-mail"],
+                "proton-mail.desktop",
+                "https://github.com/ProtonMail/WebClients",
+                "me.proton.Mail",
+            ),
+            (
+                "arduino-ide",
+                "2.3.10",
+                ["arduino-ide"],
+                "arduino-ide.desktop",
+                "https://www.arduino.cc/en/software",
+                "cc.arduino.IDE2",
+            ),
+            (
+                "threema-desktop",
+                "1.2.50",
+                ["threema"],
+                "threema-desktop.desktop",
+                "https://threema.ch",
+                "ch.threema.threema-desktop",
+            ),
+            (
+                "masterpdfeditor",
+                "5.9.99",
+                ["masterpdfeditor5"],
+                "net.code-industry.masterpdfeditor5.desktop",
+                "https://code-industry.net/free-pdf-editor/",
+                "net.code_industry.MasterPDFEditor",
+            ),
+        ):
+            with self.subTest(pname):
+                res = self.r(pname, version, programs, desktop_ids=[desktop], homepage=homepage)
+                self.assertApp(res, app_id)
+
     def test_release_line_in_the_version(self):
         # thunderbird-esr has the pname of thunderbird; its version names
         # the release line, which Flathub ships as another app
@@ -2333,6 +2383,17 @@ class RealPackageIdentity(unittest.TestCase):
             homepage="https://github.com/dasJ/spotifywm",
         )
         self.assertApp(res, "com.spotify.Client")
+
+    def test_alias_follows_a_rename_on_flathub(self):
+        # Spotube names no Flathub ID of its own, only the alias does
+        res = self.r(
+            "spotube",
+            "5.1.2",
+            ["spotube"],
+            desktop_ids=["spotube.desktop"],
+            homepage="https://spotube.krtirtho.dev/",
+        )
+        self.assertApp(res, "org.spotube.spotube")
 
     def test_package_of_one_channel(self):
         # bruno-bin is in nixos-unstable only (added after nixos-26.11)
@@ -10264,7 +10325,7 @@ class ExportPlan(unittest.TestCase):
         )
         self.put("share/applications/mimeinfo.cache", "[MIME Cache]\n")
         p, g = self.plan()
-        kf = p.rewrite_desktop(g, g.desktops[0], set())
+        kf = p.rewrite_desktop(g, g.desktops[0], {})
         text = kf.to_text()
         self.assertIn("Exec=/run/flatnix-run --profile", text)
         self.assertNotIn("SubstituteUID", text)
@@ -12047,6 +12108,46 @@ class ExportAllowlist(OnePackage):
             self.assertIn("/run/flatnix-run --profile ", self.written(p, rel) or "", rel)
         for top in ("bin", "share", "etc", "share/applications", "share/icons"):
             self.assertFalse(self.gone(p, top), top)
+
+    def test_an_exec_that_only_activates_the_app_over_dbus(self):
+        """An entry can start the app by its bus name with a tool of the
+        host (`gapplication launch <id>`), which the sandbox does not have:
+        the program of the app's own D-Bus service starts instead."""
+        rel = "share/applications/org.example.App.desktop"
+        entry = (
+            "[Desktop Entry]\nType=Application\nName=App\nDBusActivatable=true\n"
+            "Exec={0} launch org.example.App %U\nActions=new;\n"
+            "[Desktop Action new]\nName=New\nExec={0} action org.example.App new\n"
+        )
+        service = "share/dbus-1/services/org.example.App.service"
+
+        def execs():
+            p, _g = self.plan()
+            kf = W.KeyFile(self.written(p, rel))
+            return [
+                W.parse_exec(kf.get(grp, "Exec"))[3:]
+                for grp in ("Desktop Entry", "Desktop Action new")
+            ]
+
+        self.put(rel, entry.format("activate-tool"))
+        words = ["launch", "org.example.App", "@@u", "%U", "@@"]
+        # without a service of its own there is nothing better to run
+        first = ["--file-forwarding", "--", "activate-tool"]
+        self.assertEqual(execs()[0], first + words)
+        self.put(
+            service,
+            f"[D-BUS Service]\nName=org.example.App\nExec={self.pkg}/bin/app --service\n",
+        )
+        app = ["--file-forwarding", "--", self.pkg + "/bin/app"]
+        self.assertEqual(execs(), [app + ["@@u", "%U", "@@"], app])
+        # a program that the sandbox has stays as it is
+        self.put(rel, entry.format("app"))
+        self.assertEqual(execs()[0], app + words)
+        self.put(rel, entry.format(self.pkg + "/bin/app"))
+        self.assertEqual(execs()[0], app + words)
+        # so does an entry that names no service of the app
+        self.put(rel, entry.format("activate-tool").replace("org.example.App %U", "org.x.Y %U"))
+        self.assertEqual(execs()[0], first + ["launch", "org.x.Y", "@@u", "%U", "@@"])
 
     def test_icons_only_images(self):
         # share/icons keeps icon images only: an index.theme can make a
