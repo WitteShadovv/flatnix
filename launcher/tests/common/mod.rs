@@ -97,12 +97,12 @@ pub fn passwd_home(cmd: &mut std::process::Command, dir: &std::path::Path, home:
 
 /// Write a program to `path` that takes the place of bwrap: it runs the shell
 /// script `first`, and then `bwrap` with other arguments. Where `from` is one
-/// of them for the `nth` time, it becomes `to`.
+/// of them for the `nth` time, it becomes `to`. `nth` 0 is each time.
 pub fn bwrap_with(path: &str, bwrap: &str, first: &str, (from, to, nth): (&str, &str, usize)) {
     // the arguments come as standard input
     let script = format!(
         "#!/bin/sh\nPATH={}\n{}\n\
-         F='{}' T='{}' N={} awk 'BEGIN {{ RS = ORS = \"\\0\" }} $0 == ENVIRON[\"F\"] && ++i == ENVIRON[\"N\"] {{ $0 = ENVIRON[\"T\"] }} 1' \
+         F='{}' T='{}' N={} awk 'BEGIN {{ RS = ORS = \"\\0\" }} $0 == ENVIRON[\"F\"] && (++i == ENVIRON[\"N\"] || !ENVIRON[\"N\"]+0) {{ $0 = ENVIRON[\"T\"] }} 1' \
          \"/proc/self/fd/$2\" > {path}.args\nshift 2\nexec {} --args 0 \"$@\" < {path}.args\n",
         std::env::var("PATH").unwrap(),
         first,

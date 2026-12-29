@@ -2469,13 +2469,18 @@ So the launcher compares these mounts itself before the app runs:
 * An outer bind also shows what is mounted below its directory on the host, such
   as a second disk. To tell those mounts from the ones of `bwrap`, the launcher
   puts a layer right below each mount that it compares: an empty tmpfs, or
-  `/dev/null` for a file. A mount of the host has none. If the host itself has
-  two mounts at the same place, the lower one does not count as a layer.
+  `/dev/null` for a file. The host can have two mounts at one place as well. The
+  lower one is not taken for a layer, whatever it is called: no mount of the host
+  has the device of a tmpfs that `bwrap` has just made, and nobody can rename
+  `/dev/null`. The launcher reads the devices of the host before `bwrap` starts
+  and again after the last mount. So a mount that goes away or comes during the
+  start is known too. If the host has a mount on a `/dev/null`, no file passes.
 * At each place there must be a mount with a layer. A bind must show the file or
   directory that the launcher opened (the same device and inode). It must be
   read-only if the launcher asked for that. One mount counts for one place only,
   and `bwrap` makes one for each place. So if all places are right, none of the
-  binds shows a directory elsewhere.
+  binds shows a directory elsewhere. A mount that shows the directory only
+  somewhere below its own root does not count.
 * If a mount is not in its place, the launcher kills the sandbox before the app
   runs and exits with 126. The message names the place and says to start the app
   again. If every start ends like this, look for an `extraBinds` entry whose place
