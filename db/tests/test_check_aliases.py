@@ -946,6 +946,19 @@ class RunTest(Tmp):
         self.assertEqual(checks["nixpkgs:nixos-unstable"]["status"], "warn")
         self.assertIn("still in locked, nixos-26.11", checks["nixpkgs:nixos-unstable"]["detail"])
 
+    def test_a_name_that_an_older_release_has_is_kept(self):
+        # current unstable merged viewer-qt into viewer, which is a key too.
+        # The other two releases still need the old key
+        both = {"byPname": dict.fromkeys(("viewer-qt", "viewer"), "org.example.Viewer")}
+        old = {"locked", "nixos-26.11"}
+        checks = self.releases(self.THREE, old, aliases=both)[0]["checks"]
+        gone = checks["nixpkgs:nixos-unstable"]
+        self.assertEqual(gone["status"], "warn")
+        self.assertEqual(gone["suggestion"], "keep it for locked, nixos-26.11")
+        # no checked release has it
+        gone = self.releases(self.THREE, set(), aliases=both)[0]["checks"]["nixpkgs:locked"]
+        self.assertTrue(gone["suggestion"].startswith("remove: viewer is already"), gone)
+
     def test_three_releases_missing_from_the_middle_one_warns(self):
         # in the oldest and the newest release, not in the one between:
         # not "added later" for the middle one, since an older release has it

@@ -504,18 +504,22 @@ of it parsing the 420 MB package list as a stream (under 250 MB of memory).
 After that a run makes one conditional request for `summary.idx` and takes
 about a second.
 
-The check never edits a key. When a key's attribute now has another pname,
-it suggests that pname and names the other packages that share it, since a
-key matches all of them (`transmission_4-gtk`'s pname, `transmission`, is
-also the daemon's). `--fix-renames` only rewrites a target whose
-replacement is live and is the only live app with that homepage. It leaves
-the rest, such as a rename to Thunderbird ESR while Thunderbird itself
-shares the homepage, to a person. The weekly database update runs the
-check with `--flathub db --nixpkgs locked --nixpkgs nixos-26.11 --nixpkgs
-nixos-unstable` and puts its report in the pull request, so a package that
-disappears from or is renamed in current unstable shows there before a
-`flake.lock` update picks it up. CI does not run the check: it needs the
-network.
+The check never edits a key. When a key's attribute now has another
+pname, it suggests that pname and names the other packages that share
+it, since a key matches all of them (`transmission_4-gtk`'s pname,
+`transmission`, is also the daemon's). A key that is gone from one
+release but that another checked release still has is a warning, and it
+stays for that release. So check every supported release before you
+remove a key: with one release alone the check cannot know that another
+one needs it. `--fix-renames` only rewrites a target whose replacement
+is live and is the only live app with that homepage. It leaves the rest,
+such as a rename to Thunderbird ESR while Thunderbird itself shares the
+homepage, to a person. The weekly database update runs the check with
+`--flathub db --nixpkgs locked --nixpkgs nixos-26.11 --nixpkgs
+nixos-unstable` and puts its report in the pull request, so a package
+that disappears from or is renamed in current unstable shows there
+before a `flake.lock` update picks it up. CI does not run the check: it
+needs the network.
 
 ## How the flake uses the database
 
