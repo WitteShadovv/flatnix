@@ -486,7 +486,8 @@ A plan made with `--strictness narrowed` also has
   `unknown` means that no control run was possible, or that the control runs
   of the two attempts disagree. A FAIL `build` has no control run. There
   `environment` means that nixpkgs cannot build the package itself, and
-  `flatnix` that the wrapper does not build.
+  `flatnix` that the wrapper does not build. A FAIL `profile` is always
+  `flatnix`, and a FAIL `mapping` has no cause.
 - `warnings[].kind`: `stderr`, `dbus-denials`, `coredump`, `oom`,
   `wider-than-flathub`, `broad-grant`, `outside-sandbox`,
   `sandbox-unverified`, `flaky`, `unclean-teardown`, `old-app-id`,
@@ -882,20 +883,36 @@ here is pushed. That also keeps unfree repacks out of Cachix. The trigger is
   2. Run `scripts/app-matrix report`.
   3. Write `matrix.md` to `$GITHUB_STEP_SUMMARY`, cut to the 1 MiB limit
      with a pointer to the HTML.
-  4. Add `::error` annotations for regressions and security FAILs.
+  4. Add `::error` annotations for what turns the run red.
   5. Upload `app-matrix-results` (results.json, matrix.md, matrix.html, 90
      days).
 
-The report job fails when:
+A run is red for one reason: an app works without flatnix and not with it.
+In detail, the report job fails when:
 
-- there is a FAIL `security` that is not in the baseline
-- there is any regression (8.2), with `fail-on: regression`
-- more than 10 % of the tested apps ended in ERROR, which is an
-  infrastructure problem
-- more than 10 % of the tested apps do not build in nixpkgs
+- an app that worked in the baseline (8.2) or should work by `expected.json`
+  (8.3) is FAIL now with cause `flatnix`. Its control run without flatnix
+  passed, or flatnix could not build its wrapper or refused its own profile.
+- an app violates the sandbox (FAIL `security`) and did not before
+- flatnix stopped sandboxing an app (SKIP `not-sandboxed`)
+- more than 10 % of the apps could not be tested. Such a run says nothing
+  about flatnix, because the VM, the binary cache or nixpkgs is broken.
 
-App FAILs alone do not fail the run, because the pass rate starts below
-100 %.
+Every other new failure is in the report and gets a `::notice`, and the run
+stays green:
+
+- the package does not build in nixpkgs, or the binary cache does not have it
+- the app fails without flatnix too
+- no control run shows that the app works without flatnix. The control run
+  could not start it (cause `unknown`), or the app failed before one (FAIL
+  `mapping`).
+
+These and the apps in ERROR are the ones that count as not tested. Apps that
+`expected.json` records as FAIL or SKIP do not count. Neither do skips that
+`apps.json` or flatnix decided.
+
+A FAIL that is in the baseline and in `expected.json` does not fail the run
+either. The pass rate starts below 100 %.
 
 ### 7.2 Sharding
 
@@ -994,7 +1011,8 @@ three inputs:
   has flatnix's own packages for the lock only, so each shard builds them
   within its budget.
 - `expected: true`. The report compares the run with `expected.json` (8.3).
-  A worse verdict fails the run. A better one is listed and noted.
+  An app that flatnix breaks fails the run (7.1). A better verdict is listed
+  and noted.
 - `history: app-matrix-unstable.yml`. The baseline (7.4) is the last
   successful daily run. The weekly run's baseline stays the locked nixpkgs,
   and the two never compare with each other. A manual run with
@@ -1002,9 +1020,9 @@ three inputs:
 
 The weekly run keeps the locked nixpkgs and compares with `expected.json` as
 well. On the lock, an app worse than its expected verdict is a change in
-flatnix or in the lock file. The weekly run fails for it, like for a
-regression against its baseline (7.4), and lists the apps that do better
-than recorded. A manual run compares only when asked (Run workflow:
+flatnix or in the lock file. The weekly run fails if flatnix breaks the app
+(7.1), like for a regression against its baseline (7.4), and lists the apps
+that do better than recorded. A manual run compares only when asked (Run workflow:
 `nixpkgs`, `expected`).
 
 The daily workflow has its own concurrency group with `cancel-in-progress`,
@@ -1014,9 +1032,9 @@ daily run, the weekly run and a manual run on nixos-unstable therefore never
 cancel each other. At most 4 of the 8 shards run at once (`max-parallel`),
 to leave concurrent jobs to `ci.yml`. The weekly run keeps 8.
 
-A red daily run means that an app is worse than its expected verdict. If
-flatnix is unchanged since the last green daily run, the cause is in
-nixpkgs. The report names both runs' revisions. Look at the app's result.
+A red daily run means that flatnix breaks an app that should work, or that
+too many apps could not be tested (7.1). If flatnix is unchanged since the
+last green daily run, a change in nixpkgs brought it out. The report names both runs' revisions. Look at the app's result.
 Then fix flatnix, record a `known-issue` with a link, or record
 `not-flatnix` when the package itself broke. The entry changes in a pull
 request. `expected-diff.json` in the `app-matrix-results` artifact and the
@@ -1049,17 +1067,17 @@ thumbnails inlined as base64 JPEG of about 10 KB each), in this order:
 The comparison is per app ID:
 
 - Regression. These are:
-  - `pass` or `warn` to `fail`
+  - `pass` or `warn` to `fail` with cause `flatnix`
   - any new `security` FAIL
-  - a skip `not-in-binary-cache` to `fail`, an app that came back broken
+  - a skip `not-in-binary-cache` to `fail` with cause `flatnix`, an app that
+    came back broken
   - an app the baseline tested that is now SKIP `not-sandboxed`, because
     flatnix stopped sandboxing it
 - Not a regression:
   - An ERROR or a pass on retry (WARN `flaky`).
-  - A FAIL whose control run without flatnix failed too, or a package that
-    nixpkgs cannot build (`cause` `environment`). It is listed under "New failures that happen without
-    flatnix too" and does not fail the run. Otherwise one app that breaks on
-    its own would turn the weekly run red and freeze its baseline.
+  - A FAIL with another cause (7.1). It is listed with that cause under "New
+    failures that do not count against flatnix". Otherwise one app that breaks
+    on its own would turn the weekly run red and freeze its baseline.
   - A FAIL of an app that `expected.json` marks `flaky` (5.5), unless it is
     a new `security` FAIL or SKIP `not-sandboxed`. The marker counts without
     `--expected` too. It is listed under "New failures of apps known to be
@@ -1088,9 +1106,9 @@ does not show it.
   - a `security` FAIL that the entry does not expect, whatever the entry's
     verdict (PASS, WARN, a FAIL of another step, or a SKIP)
 
-  If the control run without flatnix failed too or nixpkgs cannot build the
-  package (`cause` `environment`), a FAIL other than `security` is listed as worse "without flatnix too". It does not
-  fail the run, as in 8.2. A sandbox violation always fails it.
+  A FAIL other than `security` whose cause is not `flatnix` is listed as worse
+  with the reason and does not fail the run, as in 8.2. A sandbox violation
+  always fails it.
 - Known flaky: what would be worse, for an entry marked `flaky` (5.5),
   other than a `security` FAIL or SKIP `not-sandboxed`. It is listed with
   the entry's evidence and does not fail the run.
