@@ -1353,6 +1353,7 @@ class Group:
         self.override_dir_grants = []
         self.exported_services = []
         self.removed_services = []
+        self.path = []  # command.path
         self.profile = None
         self.profile_rel = None
         self.closure_rel = None
@@ -4776,6 +4777,7 @@ class Plan:
                 data_dirs.append(os.path.join(p, "share"))
                 conf_dirs.append(os.path.join(p, "etc/xdg"))
             path += spec.get("extraPath") or []
+            g.path = path
 
             # bins: original path inside the group closure; in FHS mode each
             # of the package's bubblewrap scripts is replaced by its own init
@@ -5119,20 +5121,22 @@ class Plan:
                     "Exec",
                     f"{launcher} --profile {P} -- {self.own_exec_line(g, raw)}",
                 )
+                try:
+                    words = parse_exec(raw)
+                    it.start = words[: (env_prog_index(words) or 0) + 1]
+                except ExecParseError:
+                    it.start = []
                 sd = kf.get("D-BUS Service", "SystemdService")
                 if sd and sd not in g.rewritten_units:
                     kf.remove("D-BUS Service", "SystemdService")
                 self.add_write(it.output, it.rel, kf.to_text())
                 self._export_note(g, it.output, it.rel, notes)
                 g.exported_services.append(it.name)
-            exported_names = set()
-            for it in g.services:
-                if it.name in g.exported_services and it.kf is not None:
-                    exported_names.add(it.kf.get("D-BUS Service", "Name"))
+            services = self.exported_starts(g)
             # desktop files and autostart
             for it in g.desktops + g.autostart:
                 try:
-                    kf = self.rewrite_desktop(g, it, exported_names)
+                    kf = self.rewrite_desktop(g, it, services)
                 except (ExecParseError, BuildError, exports_mod.ExportError) as e:
                     log(f"{it.rel}: removing desktop file: {e}")
                     self.add_remove(it.output, it.rel)
@@ -5204,6 +5208,28 @@ class Plan:
             return line
         parts[2 * i0] = new
         return "".join(parts)
+
+    def exported_starts(self, g):
+        """{bus name: the program, behind its `env` prefix, that the group's
+        exported D-Bus service of that name starts}"""
+        return {
+            it.kf.get("D-BUS Service", "Name"): it.start
+            for it in g.services
+            if it.name in g.exported_services and it.kf is not None
+        }
+
+    def activated_argv(self, g, argv, services):
+        """The argv of an Exec line that only asks the bus to start the app
+        (`gapplication launch <app ID> %U`) with a tool that the sandbox does
+        not have: the program of the app's own service that it names, with
+        the line's files. What else the line asks for (an action) is lost, as
+        without D-Bus. Any other line is returned as it is."""
+        if not argv or "/" in argv[0] or self.resolve_prog(argv[0], g, g.path):
+            return argv
+        start = next((services[a] for a in argv[1:] if services.get(a)), None)
+        if start is None:
+            return argv
+        return start + [a for a in argv[1:] if a.lower() in ("%f", "%u")]
 
     def launcher_argv(self, g, argv, file_forwarding=True):
         """argv of an Exec line routed through the launcher; the program
@@ -5393,7 +5419,7 @@ class Plan:
         else:
             kf.remove(grp, "TryExec")
 
-    def rewrite_desktop(self, g, it, exported_names):
+    def rewrite_desktop(self, g, it, services):
         # Flatpak's key allowlist first (architecture.md 5.4.1); TryExec is
         # set to the wrapper below or removed
         text, it.export_notes = exports_mod.sanitise_desktop(
@@ -5407,12 +5433,12 @@ class Plan:
             ex = kf.get(grp, "Exec")
             if ex is None:
                 continue
-            new = self.launcher_argv(g, parse_exec(ex))
+            new = self.launcher_argv(g, self.activated_argv(g, parse_exec(ex), services))
             kf.set(grp, "Exec", join_exec(new))
         self.rewrite_tryexec(g, it, kf, de)
         if kf.get_bool(de, "DBusActivatable"):
             stem = it.desktop_id[:-8] if it.desktop_id.endswith(".desktop") else it.desktop_id
-            if stem not in exported_names:
+            if stem not in services:
                 kf.remove(de, "DBusActivatable")
         kf.set(de, "X-Flatpak", g.app_id)
         # Read the result back as a host program would: every Exec that a
@@ -5567,13 +5593,8 @@ class Plan:
             if typ == "Application":
                 continue
             if typ == "Service" and it.kind == "desktop":
-                names = {
-                    s.kf.get("D-BUS Service", "Name")
-                    for s in g.services
-                    if s.name in g.exported_services and s.kf is not None
-                }
                 try:
-                    kf = self.rewrite_desktop(g, it, names)
+                    kf = self.rewrite_desktop(g, it, self.exported_starts(g))
                 except (ExecParseError, BuildError, exports_mod.ExportError) as e:
                     self._export_remove(g, it.output, it.rel, f"desktop file removed: {e}")
                     continue

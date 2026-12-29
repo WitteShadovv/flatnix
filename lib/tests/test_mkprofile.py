@@ -10314,7 +10314,7 @@ class ExportPlan(unittest.TestCase):
         )
         self.put("share/applications/mimeinfo.cache", "[MIME Cache]\n")
         p, g = self.plan()
-        kf = p.rewrite_desktop(g, g.desktops[0], set())
+        kf = p.rewrite_desktop(g, g.desktops[0], {})
         text = kf.to_text()
         self.assertIn("Exec=/run/flatnix-run --profile", text)
         self.assertNotIn("SubstituteUID", text)
@@ -12097,6 +12097,46 @@ class ExportAllowlist(OnePackage):
             self.assertIn("/run/flatnix-run --profile ", self.written(p, rel) or "", rel)
         for top in ("bin", "share", "etc", "share/applications", "share/icons"):
             self.assertFalse(self.gone(p, top), top)
+
+    def test_an_exec_that_only_activates_the_app_over_dbus(self):
+        """An entry can start the app by its bus name with a tool of the
+        host (`gapplication launch <id>`), which the sandbox does not have:
+        the program of the app's own D-Bus service starts instead."""
+        rel = "share/applications/org.example.App.desktop"
+        entry = (
+            "[Desktop Entry]\nType=Application\nName=App\nDBusActivatable=true\n"
+            "Exec={0} launch org.example.App %U\nActions=new;\n"
+            "[Desktop Action new]\nName=New\nExec={0} action org.example.App new\n"
+        )
+        service = "share/dbus-1/services/org.example.App.service"
+
+        def execs():
+            p, _g = self.plan()
+            kf = W.KeyFile(self.written(p, rel))
+            return [
+                W.parse_exec(kf.get(grp, "Exec"))[3:]
+                for grp in ("Desktop Entry", "Desktop Action new")
+            ]
+
+        self.put(rel, entry.format("activate-tool"))
+        words = ["launch", "org.example.App", "@@u", "%U", "@@"]
+        # without a service of its own there is nothing better to run
+        first = ["--file-forwarding", "--", "activate-tool"]
+        self.assertEqual(execs()[0], first + words)
+        self.put(
+            service,
+            f"[D-BUS Service]\nName=org.example.App\nExec={self.pkg}/bin/app --service\n",
+        )
+        app = ["--file-forwarding", "--", self.pkg + "/bin/app"]
+        self.assertEqual(execs(), [app + ["@@u", "%U", "@@"], app])
+        # a program that the sandbox has stays as it is
+        self.put(rel, entry.format("app"))
+        self.assertEqual(execs()[0], app + words)
+        self.put(rel, entry.format(self.pkg + "/bin/app"))
+        self.assertEqual(execs()[0], app + words)
+        # so does an entry that names no service of the app
+        self.put(rel, entry.format("activate-tool").replace("org.example.App %U", "org.x.Y %U"))
+        self.assertEqual(execs()[0], first + ["launch", "org.x.Y", "@@u", "%U", "@@"])
 
     def test_icons_only_images(self):
         # share/icons keeps icon images only: an index.theme can make a
