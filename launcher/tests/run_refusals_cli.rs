@@ -2697,6 +2697,37 @@ fn a_mount_of_the_host_is_not_taken_for_one_of_bwrap() {
             refused(&o, 126, &format!("{} changed while the app was starting", inner), what);
         }
     }
+    // a file is not told from a mount of the host on a /dev/null. Another start
+    // does not help, so the message says what does.
+    let (file, on_null) = (e.p("home/proj/a/file"), e.p("home/proj/on null"));
+    for f in [&file, &on_null] {
+        std::fs::write(f, "").unwrap();
+    }
+    let mounts = &[
+        ("/dev/null", "home/proj/on null"),
+        ("home/proj/a/file", "home/proj/on null"),
+    ];
+    let o = app(mounts, "", &inner, 1);
+    assert_eq!(stdout(&o), "started\n", "a directory: {}", stderr(&o));
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/a/file"]);
+        v["tools"]["bwrap"] = json!(wrapper);
+    });
+    let o = app(&[], "", &inner, 1);
+    assert_eq!(stdout(&o), "started\n", "a file: {}", stderr(&o));
+    let o = app(mounts, "", &inner, 1);
+    refused(
+        &o,
+        126,
+        &format!("mounted on a mount of /dev/null at {}. Unmount", on_null),
+        "a file",
+    );
+    assert!(
+        stderr(&o).contains(&format!("{} is in another", file)),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!stderr(&o).contains("Start the app again"), "{}", stderr(&o));
 }
 
 /// Where the app sees its own directory, and the part of it that is there.

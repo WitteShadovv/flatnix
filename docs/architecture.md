@@ -2481,6 +2481,7 @@ So the launcher compares these mounts itself before the app runs:
   `/dev/null`. The launcher reads the devices of the host before `bwrap` starts
   and again after the last mount. So a mount that goes away or comes during the
   start is known too. If the host has a mount on a `/dev/null`, no file passes.
+  The message says where that mount is.
 * At each place there must be a mount with a layer. A bind must show the file or
   directory that the launcher opened (the same device and inode). It must be
   read-only if the launcher asked for that. One mount counts for one place only,
