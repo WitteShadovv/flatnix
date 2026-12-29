@@ -72,8 +72,12 @@ pub fn settle(bw: &mut Bwrap) -> Vec<Place> {
                 continue;
             }
             MountSrc::Link(_) | MountSrc::Node => continue,
-            // no app can change what is there
-            MountSrc::Path(p) if util::has_path_prefix(p, "/nix/store") => continue,
+            // no app can change what is there, but a link in it can lead to a
+            // host directory
+            MountSrc::Path(p) if util::has_path_prefix(p, "/nix/store") => {
+                hosts.insert(Path::new(m.dest));
+                continue;
+            }
             MountSrc::None => (None, true),
             MountSrc::Data => (None, false),
             MountSrc::Path(p) => of_host(util::stat(p)),
@@ -468,6 +472,12 @@ mod tests {
             bw.add(&["--remount-ro", "/t", "--ro-bind", &inner, "/t/l/in"]);
         };
         assert_eq!(dests(&ro), [at("/o/in", true)]);
+        // through a link in the store, as Home Manager can make one
+        let store = |bw: &mut Bwrap| {
+            bw.add(&["--bind", &out, "/o", "--symlink", "/nix/store/x/o", "/h"]);
+            bw.add(&["--ro-bind", "/nix/store/x", "/nix/store/x", "--bind", &inner, "/h/in"]);
+        };
+        assert_eq!(dests(&store), [at("/nix/store/x/o/in", false)]);
         // bwrap does not compare the source of this one itself
         let dev = |bw: &mut Bwrap| {
             let fd = std::fs::File::open(&x).unwrap();
