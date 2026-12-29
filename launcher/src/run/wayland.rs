@@ -617,7 +617,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("flatnix-wl-failed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        drop(std::os::unix::net::UnixListener::bind(d.join("wayland-flatnix-test")).unwrap());
+        crate::test_dead_socket(d.join("wayland-flatnix-test"));
         let rt = d.to_str().unwrap().to_string();
         with_test_display(|| {
             let mut bw = Bwrap::new(true);

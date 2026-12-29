@@ -128,6 +128,12 @@ hygiene:
         echo "a test system with a nixpkgs of its own (use tests/shared-pkgs.nix):"
         echo "$own"; rc=1
     fi
+    # a test that drops a listener and expects nobody to listen fails now and
+    # then: a process that another test starts holds a copy for a moment
+    if own=$({{ files }} 'launcher/*.rs' | xargs -r grep -nE 'drop\([A-Za-z_:]*UnixListener::bind') && [ -n "$own" ]; then
+        echo "a dead socket made with drop() (use crate::test_dead_socket):"
+        echo "$own"; rc=1
+    fi
     # scripts/ci-docs-only lets a pull request that changes only Markdown
     # skip the builds and VM tests: nothing may read a .md file or anything
     # under docs/ but docs/examples (Nix paths, include_str!, file reads)
