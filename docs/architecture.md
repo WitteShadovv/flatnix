@@ -2464,9 +2464,10 @@ So the launcher compares these mounts itself before the app runs:
   `mode = "dev"` counts everywhere, because `bwrap` does not compare its source.
   A source in the store does not count, because no app can change it.
 * `bwrap` waits for the launcher if one of these mounts has a source on the host.
-  Other starts do not wait. The wait makes such a start 1 to 2 ms longer. With a
-  setuid `bwrap` nothing is compared, because the launcher cannot look at its
-  child in `/proc`.
+  Only a start with `options.network` waits as well. The wait makes a start about
+  2 ms longer with a few such mounts, and about 6 ms with a `home` grant or
+  `options.network`. With a setuid `bwrap` nothing is compared, because the
+  launcher cannot look at its child in `/proc`.
 * `bwrap` does not get a mount that a later one covers, for example the first of
   two binds with the same place. So every mount that it makes can be seen. If the
   place of a mount leads through a link that the launcher makes in the sandbox,
