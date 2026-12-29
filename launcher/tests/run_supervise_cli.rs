@@ -209,6 +209,7 @@ impl Env {
     }
 
     fn p(&self, rel: &str) -> String {
+        assert!(!rel.starts_with("rt/"), "use `rt`");
         self.root.join(rel).to_str().unwrap().to_string()
     }
 
@@ -1086,7 +1087,7 @@ fn resolv_conf_is_a_link_to_a_copy() {
 fn the_display_hint_knows_the_display() {
     let Some(e) = Env::new("display-hint") else { return };
     e.bwrap("exit 1");
-    let _compositor = std::os::unix::net::UnixListener::bind(e.p("rt/wayland-0")).unwrap();
+    let _compositor = std::os::unix::net::UnixListener::bind(e.rt.join("wayland-0")).unwrap();
     let start = |sockets: Value| {
         let mut v: Value = serde_json::from_slice(&std::fs::read(e.p("profile.json")).unwrap()).unwrap();
         v["permissions"]["context"]["shared"] = json!(["network"]);
