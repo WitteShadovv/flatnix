@@ -316,16 +316,9 @@ impl Bwrap {
         if self.sync_added {
             return Ok(self.sync_write.as_ref().map(|f| f.as_raw_fd()));
         }
-        self.sync_write = self.add_sync_pipe("sync")?;
-        self.sync_added = true;
-        Ok(self.sync_write.as_ref().map(|f| f.as_raw_fd()))
-    }
-
-    /// A pipe whose read end only the sandbox's pid 1 keeps. A poll of the
-    /// write end (None in dry runs) reports an error once that is gone.
-    pub fn add_sync_pipe(&mut self, role: &str) -> Result<Option<OwnedFd>> {
         if self.dry {
-            self.add_fd_arg("--sync-fd", role, FdSource::Dry, None);
+            self.add_fd_arg("--sync-fd", "sync", FdSource::Dry, None);
+            self.sync_added = true;
             return Ok(None);
         }
         let mut p = [0 as RawFd; 2];
@@ -338,8 +331,25 @@ impl Bwrap {
         }
         // SAFETY: fresh fds from pipe2.
         let (r, w) = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
-        self.add_fd_arg("--sync-fd", role, FdSource::Owned(r), None);
-        Ok(Some(w))
+        self.add_fd_arg("--sync-fd", "sync", FdSource::Owned(r), None);
+        self.sync_added = true;
+        let raw = w.as_raw_fd();
+        self.sync_write = Some(w);
+        Ok(Some(raw))
+    }
+
+    /// [+] `Launch::pid1`: a write end of that pipe for the launcher (None in
+    /// dry runs). Only the sandbox's pid 1 keeps the read end, so a poll reports
+    /// an error once it is gone. The proxy and the compositor use the same pipe:
+    /// before 0.13.1 bubblewrap uses only the last `--sync-fd`.
+    pub fn watch_pid1(&mut self) -> Result<Option<OwnedFd>> {
+        self.add_sync_fd()?;
+        let Some(read) = self.fd_of("sync") else {
+            return Ok(None);
+        };
+        let path = format!("/proc/self/fd/{}", read.as_raw_fd());
+        let write = util::open_fd(&path, libc::O_WRONLY | libc::O_CLOEXEC, 0);
+        write.map(Some).map_err(|e| Error::setup(format!("sync pipe: {}", e)))
     }
 
     /// Give up the launcher's copy of the sync write end (after the proxy

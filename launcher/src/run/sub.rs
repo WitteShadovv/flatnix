@@ -135,7 +135,7 @@ pub fn add_pidns_args(
     if mode == PidMode::Share {
         return Ok(None);
     }
-    bw.add_sync_pipe("pid1")
+    bw.watch_pid1()
 }
 
 /// [+] A caller whose profile allows user namespaces
