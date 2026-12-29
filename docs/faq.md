@@ -82,7 +82,7 @@ Please open an issue if your setup works or fails. It helps the next reader.
 
 ## Which apps have been tested?
 
-- [`tested-apps.md`](tested-apps.md) lists Flathub's 100 most installed apps
+- [`tested-apps.md`](tested-apps.md) lists Flathub's 300 most installed apps
   and whether each one starts under flatnix in a VM. "Starts" means that it
   showed a window for 10 seconds while the sandbox checks held. It doesn't
   mean that every feature works.
@@ -212,7 +212,7 @@ says where [outside review](../README.md#status-and-limits) stands.
   Flatpak's too.
 - [NixOS VM tests](../tests/vm/README.md) check the sandbox from outside:
   namespaces, seccomp, store paths and the D-Bus proxy.
-- The weekly app matrix checks the same for Flathub's 100 most installed
+- The weekly app matrix checks the same for Flathub's 300 most installed
   apps. It also puts test files in the home directory and checks that an app
   without a grant [can't see them](app-matrix.md#6-per-app-checks).
 - [`security-tradeoffs.md`](security-tradeoffs.md) lists every place where

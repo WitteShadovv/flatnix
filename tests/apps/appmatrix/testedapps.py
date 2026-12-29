@@ -134,6 +134,18 @@ WARNINGS: dict[str, tuple[str, str]] = {
         "The app printed a `Gtk-CRITICAL` message. Whether it prints it "
         "without flatnix too was not checked.",
     ),
+    "gio-critical": (
+        "a GIO error message",
+        "The app printed a `GLib-GIO-CRITICAL` message. Whether it prints it "
+        "without flatnix too was not checked.",
+    ),
+    "flatnix-run": (
+        "flatnix's launcher printed a warning",
+        "The launcher said that it did not share something the app's "
+        "permissions name, such as Flatpak's own folder "
+        "([trade-off 6.12](docs/security-tradeoffs/06-host-exposure.md"
+        "#612-flatpaks-directory-is-hidden-below-broader-grants)).",
+    ),
     "rust-panic": (
         "a Rust panic message",
         "A thread of the app panicked (`panicked at`), while its window stayed up.",

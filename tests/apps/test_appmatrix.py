@@ -1000,12 +1000,22 @@ class PixelTest(unittest.TestCase):
             ppm(200, 200, lambda x, y: (x, y, 0) if x < 2 and y < 2 else (1, 1, 1)), step=1
         )
         self.assertTrue(few["blank"])
-        # 99.5 % of one colour is blank; so are a handful of colours
-        edge = diag.pixel_stats(
-            ppm(200, 100, lambda x, y: (x, 0, 0) if x < 100 and y == 0 else (1, 1, 1)), step=1
-        )
-        self.assertAlmostEqual(edge["dominantShare"], 0.995)
-        self.assertTrue(edge["blank"])
+        # 99.5 % of one colour is blank with the few shades of a spinner
+        # (the matrix saw 70 to 90), but not with the many of a small text on
+        # an empty page (a new document, a timer: 100 and more)
+        for shades, blank in ((89, True), (99, False)):
+            edge = diag.pixel_stats(
+                ppm(
+                    200,
+                    100,
+                    lambda x, y, n=shades: (x % n, 0, 0) if x < 100 and y == 0 else (255, 1, 1),
+                ),
+                step=1,
+            )
+            self.assertAlmostEqual(edge["dominantShare"], 0.995)
+            self.assertEqual(edge["distinctColours"], shades + 1)
+            self.assertEqual(edge["blank"], blank, shades)
+        # so are a handful of colours
         stripes = diag.pixel_stats(ppm(70, 10, lambda x, y: (x // 10 * 30, 0, 0)), step=1)
         self.assertEqual(stripes["distinctColours"], 7)
         self.assertTrue(stripes["blank"])
@@ -1126,11 +1136,12 @@ DB = os.path.join(HERE, "testdata", "flathub-db.json")
 class FakeTools:
     """flatnix-run --check-profile and flatnix-permissions-diff, recorded."""
 
-    def __init__(self, check_rc=0, diff=None, app_id="org.example.App"):
+    def __init__(self, check_rc=0, diff=None, app_id="org.example.App", flathub=None):
         self.app_id = app_id
         self.calls: list[list[str]] = []
         self.check_rc = check_rc
         self.diff = diff if diff is not None else []
+        self.flathub = flathub
 
     def __call__(self, argv):
         self.calls.append(argv)
@@ -1147,6 +1158,7 @@ class FakeTools:
                 "options": {"x11": "wayland-preferred"},
                 "flathub": {"context": {"sockets": ["wayland", "x11"]}},
             }
+            app["flathub"] = self.flathub or app["flathub"]
             self.manifest_roots = roots
             with open(argv[2], "w") as f:
                 json.dump(
@@ -1177,6 +1189,22 @@ class ProfileCheckTest(unittest.TestCase):
         tools = tools or FakeTools()
         job = prepare.job_app({"appId": app_id, "hints": hints or {}}, w, DB, res, run=tools)
         return job, res, tools
+
+    def test_variables_that_flathub_unsets_are_no_difference(self):
+        """A profile spells an unset variable as a null in `environment`
+        (docs/profile-schema.md), Flathub's entry as `unset-environment`.
+        Compared as they are, every such app looked wider than on Flathub."""
+        w = fake_wrapper(self.tmp.name, "org.example.App")
+        tools = FakeTools(
+            flathub={
+                "context": {"sockets": ["wayland"], "unset-environment": ["QT_PLUGIN_PATH"]},
+                "environment": {"A": "1"},
+            }
+        )
+        self.job(w, tools=tools)
+        theirs = tools.old["apps"]["org.example.App"]["permissions"]
+        self.assertEqual(theirs["context"], {"sockets": ["wayland"]})
+        self.assertEqual(theirs["environment"], {"A": "1", "QT_PLUGIN_PATH": None})
 
     def test_ok(self):
         w = fake_wrapper(self.tmp.name, "org.example.App")
@@ -1967,6 +1995,9 @@ class DiskTest(unittest.TestCase):
                 ".local/state/wireplumber/default-nodes",
             ):
                 mk(rel)
+            # what a desktop user's home has: some programs create a file in
+            # ~/.config and never the directory
+            subprocess.run(["sh", "-c", disk.home_dirs_cmd(home)], check=True)
             subprocess.run(["sh", "-c", disk.home_snapshot_cmd(home, lst)], check=True)
             for rel in (
                 ".ssh/id_canary",
@@ -1995,8 +2026,9 @@ class DiskTest(unittest.TestCase):
                     "secret.txt",
                 ],
             )
-            for gone in (".cache", ".config", ".local/share", "Documents"):
-                self.assertFalse(os.path.exists(os.path.join(home, gone)), gone)
+            self.assertFalse(os.path.exists(os.path.join(home, "Documents")))
+            for empty in (".cache", ".config", ".local/share"):
+                self.assertEqual(os.listdir(os.path.join(home, empty)), [], empty)
 
 
 class ReportTest(unittest.TestCase):
@@ -2320,7 +2352,12 @@ class MappingTest(unittest.TestCase):
     def test_guesses(self):
         self.assertIn("text-editor", mapping.guess_names("org.gnome.TextEditor"))
         self.assertIn("localsend", mapping.guess_names("org.localsend.localsend_app"))
-        self.assertEqual(mapping.guess_names("org.gnome.Loupe")[0], "loupe")
+        self.assertIn("loupe", mapping.guess_names("org.gnome.Loupe"))
+        # nixpkgs' `boxes` and `weather` are other programs
+        self.assertEqual(mapping.guess_names("org.gnome.Boxes")[0], "gnome-boxes")
+        self.assertEqual(mapping.guess_names("org.gnome.SimpleScan")[0], "gnome-simplescan")
+        self.assertEqual(mapping.guess_names("org.kde.okular")[0], "kdePackages.okular")
+        self.assertNotIn("gnome-localsend", mapping.guess_names("org.localsend.localsend_app"))
 
     def test_propose_order(self):
         rev = {"org.example.App": ["example-app"]}

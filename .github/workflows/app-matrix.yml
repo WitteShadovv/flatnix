@@ -33,7 +33,7 @@ on:
       shards:
         description: number of VM shards (1 to 16)
         type: string
-        default: "8"
+        default: "16"
       allow-build:
         description: what may be built from source (docs/app-matrix.md 7.3)
         type: choice
@@ -57,7 +57,7 @@ on:
     inputs:
       shards:
         type: string
-        default: "8"
+        default: "16"
       max-parallel:
         description: shards running at once
         type: number
@@ -91,7 +91,7 @@ concurrency:
 
 env:
   APPS: ${{ inputs.apps || '' }}
-  SHARDS: ${{ inputs.shards || '8' }}
+  SHARDS: ${{ inputs.shards || '16' }}
   ALLOW_BUILD: ${{ inputs.allow-build || 'repack' }}
   FAIL_ON: ${{ inputs.fail-on || 'regression' }}
   NIXPKGS: ${{ inputs.nixpkgs || 'lock' }}
