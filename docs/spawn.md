@@ -2143,7 +2143,8 @@ Where the code differs from, or narrows, the design above:
   `--die-with-parent`, a forwarded SIGTERM that killed the outer bwrap
   would make the kernel SIGKILL the payload before its handler ran. The
   sandbox's pid 1 ignores signals it has no handler for, so the payload
-  gets the signal and its exit status reaches `SpawnExited`. SIGKILL cannot
+  gets the signal and its exit status reaches `SpawnExited`. Before the
+  payload has started, a stop signal ends the sandbox at once. SIGKILL cannot
   be forwarded. It kills `flatnix-spawn`. §5.8 says what that ends.
 * `flatnix-spawn --print-bwrap-args` prints the sub-sandbox's argv after
   the full identity checks. It is a debugging aid. `vm-spawn` uses it for
