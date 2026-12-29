@@ -30,7 +30,8 @@
 //! Every sandbox that could move a hidden directory has it hidden as well,
 //! so masks alone are no reason to wait.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
@@ -57,9 +58,7 @@ pub fn settle(bw: &mut Bwrap) -> Vec<Place> {
     for (i, dest) in resolved(&bw.mount_args()) {
         bw.set(i, dest);
     }
-    for at in covered(&bw.mount_args(), bw.dry) {
-        bw.cut(at);
-    }
+    bw.replace(covered(&bw.mount_args(), bw.dry));
     let mut places: Vec<Place> = Vec::new();
     // where a layer goes: the index of the argument, the place, a directory?
     let mut layers: Vec<(usize, String, bool)> = Vec::new();
@@ -118,23 +117,47 @@ fn of_host(st: Option<libc::stat>) -> (Option<(u64, u64)>, bool) {
     (Some(id(st)), dir)
 }
 
-/// The arguments of what a later mount covers, from the last to the first.
-fn covered(mounts: &[MountArg], dry: bool) -> Vec<std::ops::Range<usize>> {
-    let mut covers: HashSet<&Path> = HashSet::new();
-    let mut cut = Vec::new();
-    for m in mounts.iter().rev() {
+/// The arguments of what a later mount covers. That mount comes in the place
+/// of the first one, which makes the directories above it: after a
+/// `--remount-ro` bwrap could not make them any more.
+fn covered(mounts: &[MountArg], dry: bool) -> Vec<(Range<usize>, Option<Range<usize>>)> {
+    let mut covers: HashMap<&Path, usize> = HashMap::new();
+    // where a mount goes, what is left out, and what else is at its place
+    let mut first: HashMap<usize, usize> = HashMap::new();
+    let mut cut: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+    let mut nodes = Vec::new();
+    for (i, m) in mounts.iter().enumerate().rev() {
         let dest = Path::new(m.dest);
         let made = !matches!(m.src, MountSrc::Link(_) | MountSrc::Node);
         // bwrap leaves it out if it is still missing then
         let missing = is_missing(m);
-        // the file below a mount stays: the app would see it without the mount
-        if missing && !dry || dest.ancestors().skip(!made as usize).any(|a| covers.contains(a)) {
-            cut.push(m.at.clone());
-        } else if made && !missing && m.opt != "--remount-ro" {
-            covers.insert(dest);
+        let makes = !missing && m.opt != "--remount-ro";
+        // the next one of those that cover it
+        let by = dest.ancestors().skip(!made as usize).filter_map(|a| covers.get(a));
+        if let Some(by) = by.min() {
+            cut.insert(i, None);
+            if makes {
+                first.insert(*by, i);
+            }
+        } else if missing && !dry {
+            cut.insert(i, None);
+        } else if made && makes {
+            covers.insert(dest, i);
+        } else if let Some(by) = covers.get(dest) {
+            nodes.push((i, *by));
         }
     }
-    cut
+    // the file below a mount stays if it makes the place: the app would see it
+    // without the mount
+    cut.extend(
+        nodes
+            .iter()
+            .filter(|(i, by)| first.get(by) < Some(i) && first.contains_key(by))
+            .map(|(i, _)| (*i, None)),
+    );
+    cut.extend(first.iter().map(|(by, i)| (*i, Some(*by))));
+    let at = |i: usize| mounts[i].at.clone();
+    cut.into_iter().map(|(i, by)| (at(i), by.map(at))).collect()
 }
 
 fn is_missing(m: &MountArg) -> bool {
@@ -462,7 +485,7 @@ mod tests {
             bw.add(&["--symlink", "a", "/o/in/l", "--dir", "/o/in/d", "--remount-ro", "/o/in"]);
             bw.add(&["--dir", "/o/in", "--bind", &inner, "/o/in", "--setenv", "A", "b"]);
         };
-        let kept = "--bind T/out /o --dir /o/in --tmpfs /o/in --bind T/out/in /o/in --setenv A b";
+        let kept = "--bind T/out /o --tmpfs /o/in --bind T/out/in /o/in --setenv A b";
         assert_eq!(args(&same), (1, kept.into()));
         let above = |bw: &mut Bwrap| {
             bw.add(&["--symlink", "o", "/l", "--bind", &out, "/l/a"]);
@@ -483,14 +506,86 @@ mod tests {
             bw.add(&["--bind", &inner, "/o/in", "--symlink", "o", "/l"]);
             bw.add(&["--bind", &x, "/l/in", "--dir", "/l/d"]);
         };
-        assert_eq!(args(&target), (0, "--symlink o /l --bind T/x /o/in --dir /o/d".into()));
+        assert_eq!(args(&target), (0, "--bind T/x /o/in --symlink o /l --dir /o/d".into()));
         let link = |bw: &mut Bwrap| {
             bw.add(&["--symlink", "/o", "/a/l", "--bind", &x, "/a/l/in", "--tmpfs", "/a"]);
         };
-        assert_eq!(args(&link), (0, "--bind T/x /o/in --tmpfs /a".into()));
+        assert_eq!(args(&link), (0, "--tmpfs /a --bind T/x /o/in".into()));
         // bwrap sees that this one is on a link, and refuses it
         let on_link = |bw: &mut Bwrap| bw.add(&["--dir", "/o", "--symlink", "o", "/l", "--bind", &x, "/l"]);
         assert_eq!(args(&on_link), (0, "--dir /o --symlink o /l --bind T/x /l".into()));
+    }
+
+    /// Every order of a few mounts gives the same files with `settle` as
+    /// without it. (As the Qt settings: a file, its directory read-only, and
+    /// another file in its place.)
+    #[test]
+    fn an_app_sees_the_same_without_the_covered_mounts() {
+        // skip-ok: real_bwrap reports the skip
+        let Some(bwrap) = real_bwrap() else { return };
+        let t = Tmp::new("orders", &["one/d", "two"]);
+        for f in ["one/f", "one/d/f", "two/f"] {
+            std::fs::write(t.p(f), f).unwrap();
+        }
+        let (one, two, file) = (t.p("one"), t.p("two"), t.p("two/f"));
+        let ops: [&[&str]; 8] = [
+            &["--ro-bind", &one, "/t"],
+            &["--tmpfs", "/t/d"],
+            &["--perms", "0700", "--ro-bind", &two, "/t/d"],
+            &["--dir", "/t/d"],
+            &["--remount-ro", "/t"],
+            &["--remount-ro", "/t/d"],
+            &["--ro-bind", &file, "/t/d/f"],
+            &["--ro-bind", &t.p("one/d/f"), "/t/d/f"],
+        ];
+        let see = "for f in /t /t/* /t/*/*; do l=; w=ro; [ -w $f ] && w=rw; [ -f $f ] && read -r l < $f; \
+                   echo $f $w $l; done";
+        let run = |bw: &Bwrap| {
+            let mut cmd = std::process::Command::new(&bwrap);
+            cmd.args(["--unshare-user", "--ro-bind", "/nix", "/nix"]);
+            for d in ["/usr", "/bin", "/lib", "/lib64"] {
+                cmd.args(["--ro-bind-try", d, d]);
+            }
+            let o = cmd
+                .args(bw.render_dry())
+                .args(["--", "/bin/sh", "-c", see])
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&o.stderr).into_owned();
+            if o.status.success() {
+                Ok(String::from_utf8(o.stdout).unwrap())
+            } else {
+                Err(err)
+            }
+        };
+        let mut compared = 0;
+        for n in 0..ops.len().pow(4) {
+            let order: Vec<_> = (0..4).map(|i| ops[n / ops.len().pow(i) % ops.len()]).collect();
+            let build = || {
+                let mut bw = Bwrap::new(false);
+                bw.add(&["--tmpfs", "/t"]);
+                order.iter().for_each(|op| bw.add(op));
+                bw
+            };
+            let (before, mut after) = (build(), build());
+            let ro = order.iter().any(|op| op[0] == "--remount-ro");
+            if !ro || covered(&before.mount_args(), false).is_empty() {
+                continue;
+            }
+            settle(&mut after);
+            // bwrap may refuse the order itself
+            if let Ok(seen) = run(&before) {
+                assert_eq!(
+                    run(&after).as_ref(),
+                    Ok(&seen),
+                    "{:?} as {:?}",
+                    order,
+                    after.render_dry()
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared > 100, "{}", compared);
     }
 
     #[test]
