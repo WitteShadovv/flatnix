@@ -181,7 +181,7 @@ fn resolved(mounts: &[MountArg]) -> Vec<(usize, String)> {
         match m.src {
             MountSrc::Link(to) => links.push((dest.clone(), to)),
             MountSrc::Node => {}
-            _ if is_missing(m) => {}
+            _ if is_missing(m) || m.opt == "--remount-ro" => {}
             // this mount covers the links below it
             _ => links.retain(|(at, _)| !util::has_path_prefix(at, &dest)),
         }
@@ -462,6 +462,12 @@ mod tests {
             bw.add(&["--ro-bind", &inner, "/home/o/in"]);
         };
         assert_eq!(dests(&linked), [at("/var/home/o/in", true)]);
+        // also when the directory with the link is read-only by then
+        let ro = |bw: &mut Bwrap| {
+            bw.add(&["--bind", &out, "/o", "--tmpfs", "/t", "--symlink", "/o", "/t/l"]);
+            bw.add(&["--remount-ro", "/t", "--ro-bind", &inner, "/t/l/in"]);
+        };
+        assert_eq!(dests(&ro), [at("/o/in", true)]);
         // bwrap does not compare the source of this one itself
         let dev = |bw: &mut Bwrap| {
             let fd = std::fs::File::open(&x).unwrap();
