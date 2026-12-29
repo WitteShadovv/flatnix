@@ -174,6 +174,50 @@ impl Tty {
             }
         }
     }
+
+    /// Continue the sandbox of group `pid`, with the terminal if `give` and it
+    /// is ours.
+    fn resume(&self, pid: libc::pid_t, give: bool) {
+        if give && self.ours() {
+            self.give(pid);
+        }
+        // SAFETY: plain syscall.
+        unsafe { libc::kill(-pid, libc::SIGCONT) };
+    }
+
+    /// Stop like the job we belong to. The launcher continues here.
+    fn stop(&self, pid: libc::pid_t) {
+        self.take_back(pid);
+        // SAFETY: plain syscalls.
+        unsafe { libc::kill(libc::getpid(), libc::SIGSTOP) };
+        self.resume(pid, self.at_once);
+    }
+
+    /// `sig` has stopped bwrap, which leads the group `pid`.
+    fn stopped(&self, pid: libc::pid_t, sig: libc::c_int) {
+        // Mirror job-control stops only. A SIGSTOP of the sandbox's
+        // group (a debugger, a freezer script) is not a stop of our
+        // caller's job: stopping ourselves then would leave the
+        // launcher stopped when that tool continues only the sandbox.
+        if !is_job_stop(sig) {
+            return;
+        }
+        crate::debug(&format!("sandbox stopped (signal {})", sig));
+        if sig != libc::SIGTSTP {
+            // the app uses the terminal (rule 2)
+            for _ in 0..SELF_STOP_TRIES {
+                std::thread::sleep(SELF_STOP);
+                if !members(pid).any(|p| may_stop(p, sig)) {
+                    break;
+                }
+            }
+            if self.ours() {
+                self.resume(pid, true);
+                return;
+            }
+        }
+        self.stop(pid);
+    }
 }
 
 /// The type bits (S_IFMT) of an open file, 0 if it is closed.
@@ -440,7 +484,7 @@ pub fn run(l: Launch) -> Error {
     // [+] bwrap waits until the launcher has compared the mounts and connected
     // the network (gate.rs). After a failure the app has not run.
     if let Some(pending) = l.pending.take() {
-        if let Err(e) = pending.finish(pid) {
+        if let Err(e) = pending.finish(pid, &|sig| tty.stopped(pid, sig)) {
             loop {
                 // SAFETY: plain syscall.
                 let r = unsafe { libc::waitpid(-pid, std::ptr::null_mut(), 0) };
@@ -540,22 +584,6 @@ fn supervise(
     let mut tool = Tool::default();
     let mut asked_to_stop = false;
 
-    // Continue the sandbox, with the terminal if `give` and it is ours.
-    let resume = |give: bool| {
-        if give && tty.ours() {
-            tty.give(pid);
-        }
-        // SAFETY: plain syscall.
-        unsafe { libc::kill(-pid, libc::SIGCONT) };
-    };
-    // Stop like the job we belong to. The launcher continues here.
-    let stop = || {
-        tty.take_back(pid);
-        // SAFETY: plain syscalls.
-        unsafe { libc::kill(libc::getpid(), libc::SIGSTOP) };
-        resume(tty.at_once);
-    };
-
     loop {
         // Reap members of the sandbox's process group only: the outer bwrap
         // and, if it was killed, the reparented sandbox pid 1 (it keeps the
@@ -593,27 +621,8 @@ fn supervise(
                 };
             }
             if libc::WIFSTOPPED(st) {
-                // Mirror job-control stops only. A SIGSTOP of the sandbox's
-                // group (a debugger, a freezer script) is not a stop of our
-                // caller's job: stopping ourselves then would leave the
-                // launcher stopped when that tool continues only the sandbox.
-                if r == pid && is_job_stop(libc::WSTOPSIG(st)) {
-                    let sig = libc::WSTOPSIG(st);
-                    crate::debug(&format!("sandbox stopped (signal {})", sig));
-                    if sig != libc::SIGTSTP {
-                        // the app uses the terminal (rule 2)
-                        for _ in 0..SELF_STOP_TRIES {
-                            std::thread::sleep(SELF_STOP);
-                            if !members(pid).any(|p| may_stop(p, sig)) {
-                                break;
-                            }
-                        }
-                        if tty.ours() {
-                            resume(true);
-                            continue;
-                        }
-                    }
-                    stop();
+                if r == pid {
+                    tty.stopped(pid, libc::WSTOPSIG(st));
                 }
                 continue;
             }
@@ -633,9 +642,9 @@ fn supervise(
         if alone && tty.fd.is_some() && tool.stopped() {
             if tty.ours() && !asked_to_stop {
                 // the app uses the terminal (rule 2)
-                resume(true);
+                tty.resume(pid, true);
             } else {
-                stop();
+                tty.stop(pid);
             }
             asked_to_stop = false;
             continue;
@@ -686,7 +695,7 @@ fn supervise(
         };
         match sig {
             libc::SIGCHLD | libc::SIGTTIN | libc::SIGTTOU => {}
-            libc::SIGCONT => resume(tty.at_once),
+            libc::SIGCONT => tty.resume(pid, tty.at_once),
             s if forward.contains(&s) => {
                 crate::debug(&format!("forwarding signal {} to the sandbox", s));
                 forwarded |= STOP.contains(&s);
