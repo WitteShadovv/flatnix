@@ -2534,9 +2534,10 @@ The launcher does this for every host path it exposes
 2. If `S` is a key in an index, bind every path in that closure.
 3. Else, if `hostClosures.fallback == "nix-store"`, run
    `<tools.nixStore> -qR S` with the system's nix configuration only
-   (`NIX_USER_CONF_FILES=/dev/null`, `NIX_CONFIG` unset). An app with a home or
-   xdg-config grant can write `~/.config/nix/nix.conf`, and its `plugin-files`
-   would load into this process outside the sandbox. The result is cached in
+   (`NIX_USER_CONF_FILES=/dev/null`, `NIX_CONFIG` and `NIX_CONF_DIR` unset). An
+   app with a home or xdg-config grant can write `~/.config/nix/nix.conf`, and
+   its `plugin-files` would load into this process outside the sandbox. The
+   result is cached in
    `$XDG_RUNTIME_DIR/.flatnix/cache/v2/closures/<basename S>`. Store paths are
    immutable, so the cache is never invalidated. It is on a tmpfs and starts
    empty after a reboot.
@@ -3483,7 +3484,12 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    launcher then takes the terminal back and stops itself with SIGSTOP, so the
    shell sees a stopped job. `fg`/`bg` (SIGCONT) resume the sandbox. A plain SIGSTOP of the
    sandbox's group is not mirrored, so a tool that later continues only
-   the sandbox does not leave the launcher stopped. In `app | cat`, ^Z typed
+   the sandbox does not leave the launcher stopped. If a ^C has ended `bwrap`
+   and the app goes on, nothing reports its stop. The launcher then looks at the
+   app five times a second and stops when it finds it stopped, for whatever
+   reason. If the launcher's group has the terminal and no ^Z came through it,
+   the app wants the terminal and gets it. Without a terminal the launcher never
+   stops, because no shell would continue it. In `app | cat`, ^Z typed
    while the app has the terminal does not reach `cat`. A second ^Z stops it.
 5. **Exit status.** This is `bwrap`'s exit status (the app's code, or 128+N if
    the app died of signal N). If `bwrap` itself was killed, it is the exit code
@@ -3819,7 +3825,8 @@ The shim decides like this for each invocation (argv without argv[0]):
    refused (exit 125). `null` (launcher entries for the ID whose sandboxes
    differ, §5.1.2), a profile of another app ID or a cli profile give 125 too.
    Nothing in a writable directory is read, and `$XDG_DATA_DIRS` is not
-   searched.
+   searched. An ID that no index has is looked up among the apps that a launcher
+   fetches (below).
 3. A real Flatpak installation may also have the ID of a flatnix app
    (`$FLATPAK_USER_DIR`/`$XDG_DATA_HOME/flatpak`, `$FLATPAK_SYSTEM_DIR`/
    `/var/lib/flatpak`, `installations.d`). Then the call goes to the real
@@ -3861,25 +3868,60 @@ Standalone Home Manager indexes the packages before the shim inside the
 
 **Apps that a launcher fetches** at their first start (deferred-apps in recipe
 mode) are not in the index, because their wrapper is not part of the
-configuration. flatnix-migrate finds them through a second list with the same
+configuration. flatnix-migrate, the `flatnix` command and the shim
+(`launcher/src/deferred.rs`) find them through a second list with the same
 sections, `/etc/flatnix/deferred-apps.json` (standalone Home Manager has its own).
-It is a separate file because the shim and the `flatnix` command refuse an index
-with unknown fields. Each entry of the list has:
+It is a separate file because the readers of the index refuse unknown fields.
+Each entry of the list has:
 
 * `name`: the name the launcher gives the app (`passthru.deferred.name`)
 * `package`: `name` and `pname` of the app, or `null`
 * `program`: `passthru.deferred.exe`, or `null`
+* `sandbox`: the store path of the app's wrapper before the launcher adds the
+  recipe to it, or `null`. Launchers with the same value start the same sandbox.
 * `appId`: the ID that evaluation expects, from `apps.<name>.appId` or the alias
   table, or `null`
 * `recipe`: the store path of `passthru.deferredFlatnixRecipe`
 
 `launch.nix` in the recipe evaluates to the derivation that the launcher builds at
-each start. flatnix-migrate runs `nix-instantiate --eval` on it, which builds and
+each start. The readers run `nix-instantiate --eval` on it, which builds and
 fetches nothing and writes nothing to the store. It reads two things: the output
 path, which holds the file `app-id` once the app has started, and
-`wrapperOutputs`, the outputs of the wrapper with the profile. The user's Nix
-configuration is left out, because it can name a library that Nix loads. All
-paths have to be in the store.
+`wrapperOutputs`, the outputs of the wrapper with the profile. Only the system's
+Nix configuration in `/etc/nix` counts, because another one can name a library
+that Nix loads. `NIX_CONFIG`, `NIX_CONF_DIR`, `NIX_PATH` and the user's `nix.conf`
+have no effect. All paths have to be in the store. A list that is broken or
+outside the store is ignored with a warning, and a recipe that Nix refuses hides
+no other app.
+
+The first section that has an app decides, as in the index, also while the app
+has not started there. A deferred app of the system then does not run in the place
+of the user's own. Entries belong to one app if they have the same app ID, the real
+one or the expected one. An entry that expects none goes by the name of its
+package. If the two packages have different names, nothing says that they are one
+app until both have started. An `appId` for the app settles it. Two launchers in one section that start the same sandbox are one app,
+and it counts as started once one of them has. With different sandboxes none of
+them is chosen, whichever has started: the state is `unknown`, and `flatpak run`
+and `flatnix info` exit 125.
+
+The `flatnix` command and the shim ask Nix only when a list has entries and the
+index does not have the app. `flatnix list` always asks. An installed app of the
+index comes first. The shim answers for an app of the list like this:
+
+| Command | Before the first start | After it |
+|---|---|---|
+| `flatpak run` | goes to the real flatpak, or exits 127. It says to start the app once if the list has the app ID | starts the app with the profile of its wrapper |
+| `flatpak info` | the same as `run` | answers from that profile |
+| `flatpak list` | leaves the app out | lists it |
+| `flatpak ps`, `flatpak kill` | use the running instances, not the lists | the same |
+
+Before the first start there is nothing to run. A program that reads that an app
+is installed goes on to run it, so the shim says so only while the wrapper is in
+the store. `flatpak run` also never starts the download, because a portal's line
+at login is no request for it. After the first start the wrapper is an ordinary
+one. The autostart entry that the app asked the Background portal for then starts
+it, by the same rules as for an installed app. After an update or a garbage
+collection the wrapper is missing again until the launcher has made it.
 
 **One app ID belongs to one installed package per list**, as in a Flatpak
 installation. The lists are `apps` and each `users.<name>` section of the

@@ -16,7 +16,10 @@
 //! requested app. An app id that is also an installed Flatpak goes to the
 //! real flatpak.
 //! `flatpak info <flatnix app id>` is answered here (inspect.rs), as `run`
-//! would be run here. Without a real flatpak, `list` (the flatnix apps), and
+//! would be run here. An app that a launcher sandboxes at its first start
+//! (deferred.rs) counts as installed while its sandbox is there, and only
+//! then: a caller must be able to `run` what the shim says is installed.
+//! Without a real flatpak, `list` (the flatnix apps), and
 //! `ps` and `kill` of flatnix instances are answered here too, and the rest
 //! exits 127.
 
@@ -26,6 +29,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use flatnix::deferred;
 use flatnix::inspect;
 use flatnix::shim::{self, Config, Invocation, Lookup, EXIT_NOT_FOUND, EXIT_REFUSED};
 
@@ -97,6 +101,27 @@ fn exec(prog: &str, arg0: Option<&str>, args: &[OsString]) -> ! {
     die(EXIT_NOT_FOUND, &format!("cannot execute {}: {}", prog, e));
 }
 
+/// `app_id` in the indexes, else among the apps that a launcher sandboxes
+/// at their first start, and what to say if it is in neither. The second
+/// lookup runs Nix, so not for an app that the real flatpak answers for
+/// (`theirs`).
+fn lookup(cfg: &Config, app_id: &str, theirs: bool) -> (Lookup, String) {
+    let user = shim::user_name();
+    let mut warn = |m: String| eprintln!("{}: warning: {}", ME, m);
+    let none = format!("{} is not an installed flatnix app", app_id);
+    match shim::lookup(cfg, app_id, user.as_deref(), &mut warn) {
+        Lookup::NotFlatnix if !theirs => {
+            let apps = deferred::Apps::load(&cfg.deferred(), user.as_deref(), &mut warn);
+            let waiting = apps.waiting.iter().find(|w| w.app_id.as_deref() == Some(app_id));
+            (
+                apps.lookup(&cfg.store_dir, app_id),
+                waiting.map_or(none, |w| w.message()),
+            )
+        }
+        l => (l, none),
+    }
+}
+
 fn runtime_dir() -> String {
     std::env::var("XDG_RUNTIME_DIR")
         .ok()
@@ -163,22 +188,20 @@ fn main() {
     }
     match inv {
         Invocation::Run(req) => {
-            let user = shim::user_name();
-            let mut warn = |m: String| eprintln!("{}: warning: {}", ME, m);
-            match shim::lookup(&cfg, &req.app_id, user.as_deref(), &mut warn) {
-                Lookup::Found(path, profile) => {
-                    // the same app id installed as a real Flatpak: `flatpak
-                    // run` means that one (its exported entries and
-                    // exports/bin call `flatpak run`; flatnix's own entries
-                    // call flatnix-run)
-                    if real.is_some() {
-                        if let Some(dir) = shim::installed_flatpak(&req.app_id, dirs.data_home.as_deref()) {
-                            flatnix::debug(&format!(
-                                "shim: {} is also a Flatpak installed in {}: the real flatpak runs it",
-                                req.app_id, dir
-                            ));
-                            pass("unreachable");
-                        }
+            // the same app id installed as a real Flatpak: `flatpak run`
+            // means that one (its exported entries and exports/bin call
+            // `flatpak run`; flatnix's own entries call flatnix-run)
+            let theirs = real
+                .as_ref()
+                .and_then(|_| shim::installed_flatpak(&req.app_id, dirs.data_home.as_deref()));
+            match lookup(&cfg, &req.app_id, theirs.is_some()) {
+                (Lookup::Found(path, profile), _) => {
+                    if let Some(dir) = theirs {
+                        flatnix::debug(&format!(
+                            "shim: {} is also a Flatpak installed in {}: the real flatpak runs it",
+                            req.app_id, dir
+                        ));
+                        pass("unreachable");
                     }
                     let opts = match shim::parse_run_options(&req, &profile) {
                         Ok(o) => o,
@@ -188,21 +211,20 @@ fn main() {
                     flatnix::debug(&format!("shim: {} -> {} {:?}", req.app_id, cfg.flatnix_run, args));
                     exec(&cfg.flatnix_run, None, &args);
                 }
-                Lookup::Refused(e) => die(EXIT_REFUSED, &e),
-                Lookup::NotFlatnix => pass(&format!("{} is not an installed flatnix app", req.app_id)),
+                (Lookup::Refused(e), _) => die(EXIT_REFUSED, &e),
+                (Lookup::NotFlatnix, why) => pass(&why),
             }
         }
         Invocation::Info(args) => {
             let Some(app_id) = inspect::info_app_id(&args) else {
                 pass("`info` without a flatnix app id is not handled");
             };
-            let user = shim::user_name();
-            let mut warn = |m: String| eprintln!("{}: warning: {}", ME, m);
-            match shim::lookup(&cfg, &app_id, user.as_deref(), &mut warn) {
-                Lookup::Found(path, profile) => {
-                    // as for `run`: an installed Flatpak of the same id is
-                    // the real flatpak's
-                    if real.is_some() && shim::installed_flatpak(&app_id, dirs.data_home.as_deref()).is_some() {
+            // as for `run`: an installed Flatpak of the same id is the real
+            // flatpak's
+            let theirs = real.is_some() && shim::installed_flatpak(&app_id, dirs.data_home.as_deref()).is_some();
+            match lookup(&cfg, &app_id, theirs) {
+                (Lookup::Found(path, profile), _) => {
+                    if theirs {
                         pass("unreachable");
                     }
                     let req = match inspect::parse_info("flatpak", &args) {
@@ -214,8 +236,8 @@ fn main() {
                         Err(e) => die(e.code, &e.msg),
                     }
                 }
-                Lookup::Refused(e) => die(EXIT_REFUSED, &e),
-                Lookup::NotFlatnix => pass(&format!("{} is not an installed flatnix app", app_id)),
+                (Lookup::Refused(e), _) => die(EXIT_REFUSED, &e),
+                (Lookup::NotFlatnix, why) => pass(&why),
             }
         }
         Invocation::List(args) if real.is_none() => {
@@ -223,12 +245,19 @@ fn main() {
                 Ok(c) => c,
                 Err(e) => die(1, &e),
             };
+            if cols.is_empty() {
+                return;
+            }
             let user = shim::user_name();
             let mut warn = |m: String| eprintln!("{}: warning: {}", ME, m);
+            // callers take a row for an app that they can `run`
+            let mut deferred = deferred::Apps::load(&cfg.deferred(), user.as_deref(), &mut warn);
+            deferred.waiting.clear();
             let out = inspect::list(
                 &cfg.indexes,
                 &cfg.store_dir,
                 user.as_deref(),
+                &deferred,
                 &cols,
                 std::io::stdout().is_terminal(),
                 &mut warn,

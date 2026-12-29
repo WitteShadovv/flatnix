@@ -361,6 +361,12 @@ let
     "${indexOf wrapped}"
     "/etc/flatnix/apps.json"
   ];
+  # The lists of the apps that a launcher fetches at their first start, read
+  # by the same programs in the same order.
+  deferredFor = wrapped: [
+    "${appIndex.deferred { apps = glue.deferredApps [ glue.wrap ] wrapped; }}"
+    "/etc/flatnix/deferred-apps.json"
+  ];
   # the index of this configuration's wrapped packages (those before
   # flatnix's own, as `applyPackages` passes them to indexesFor)
   ownIndex =
@@ -391,6 +397,8 @@ let
     shimWiring.package {
       realFlatpak = null;
       indexes = indexesFor wrapped;
+      deferred = deferredFor wrapped;
+      inherit (glue) nixInstantiate;
       hostFlatpak = if shimAsked == true then "dispatch" else "yield";
     };
 
@@ -399,16 +407,11 @@ let
   # /etc/flatnix/apps.json indexes home.packages. Standalone they are added
   # by the `apply` below; the command shows this configuration's report
   # (linked into the data directory below), then a NixOS host's.
-  # flatnix-migrate also reads the lists of the apps that a launcher fetches
-  # at their first start.
   migrateFor =
     wrapped:
     appIndex.migrate {
       indexes = indexesFor wrapped;
-      deferred = [
-        "${appIndex.deferred { apps = glue.deferredApps [ glue.wrap ] wrapped; }}"
-        "/etc/flatnix/deferred-apps.json"
-      ];
+      deferred = deferredFor wrapped;
       inherit (glue) nixInstantiate;
     };
   reportDir = "${config.xdg.dataHome or "${config.home.homeDirectory}/.local/share"}/flatnix";
@@ -417,6 +420,8 @@ let
     appIndex.command {
       launcher = cfg.package;
       indexes = indexesFor wrapped;
+      deferred = deferredFor wrapped;
+      inherit (glue) nixInstantiate;
       reportDirs = [
         reportDir
         "/etc/flatnix"

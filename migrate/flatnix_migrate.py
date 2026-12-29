@@ -245,31 +245,66 @@ class App:
 
 STORE_NAME_RE = re.compile(r"[0-9a-z]{32}-[A-Za-z0-9+._?=-]+\Z")
 LAUNCH_EXPR = (
-    'map (recipe: let launch = import (recipe + "/launch.nix"); in'
-    " { launch = launch.outPath; wrapper = launch.wrapperOutputs; })"
+    'let f = "%s/launch.nix"; l = import f; in if builtins.pathExists f then'
+    " { launch = l.outPath or null; wrapper = l.wrapperOutputs or null; } else null"
 )
-NIX_TIMEOUT = 60
+MAX_RECIPES = 200  # for one run of Nix: more could pass the limit for arguments
+NIX_TIMEOUT = 20
 
 
 class Deferred:
     """An app of the list of deferred apps. `app_id` is what evaluation
-    expects until the wrapper is there. `problem`: why it cannot be looked
-    up, None if it only has no wrapper yet."""
+    expects until the wrapper is there. `path`: the profile then. `problem`:
+    why it cannot be looked up, None if it only has no wrapper yet."""
 
-    def __init__(self, entry):
+    def __init__(self, entry, section):
         def text(value):
             return value if isinstance(value, str) and value else None
 
         package = entry.get("package")
         package = package if isinstance(package, dict) else {}
+        self.section = section
         self.recipe = entry["recipe"]
+        self.sandbox = text(entry.get("sandbox"))
         self.pname = text(package.get("pname"))
         self.label = self.pname or text(entry.get("name")) or os.path.basename(self.recipe)
         names = (entry.get("name"), package.get("name"), self.pname, entry.get("program"))
         self.names = sorted({n for n in names if text(n)})
         app_id = text(entry.get("appId"))
         self.app_id = app_id if app_id and APP_ID_RE.match(app_id) else None
+        self.expected = self.app_id
+        self.package = text(package.get("name")) or self.label
+        self.path = None
         self.problem = None
+
+    def same_app(self, other):
+        """Whether `other` is a launcher of the same app, by the rules of the
+        `flatnix` command (launcher/src/deferred.rs `same_app`)."""
+        if self.recipe == other.recipe:
+            return True
+        if self.app_id is None or other.app_id is None:
+            return self.label == other.label
+        if self.app_id == other.app_id:
+            return True
+        both_real = self.path is not None and other.path is not None
+        return not both_real and self.expected is not None and self.expected == other.expected
+
+    def join(self, other):
+        """Take in `other`, a later launcher of the same app. The first
+        section that has an app decides, also while the app has not started
+        there."""
+        if self.path is None and (other.path is not None or self.app_id is None):
+            self.app_id = other.app_id
+        if self.section != other.section:
+            return
+        if self.recipe != other.recipe and (self.sandbox is None or self.sandbox != other.sandbox):
+            self.path = None
+            self.problem = (
+                f"{self.package} and {other.package} have the app ID {self.app_id} and"
+                if self.app_id
+                else f"{self.package} and {other.package} are one app with"
+            ) + " different sandboxes"
+        self.names = sorted({*self.names, *other.names})
 
     def not_there(self):
         """The error when the app is asked for and has no wrapper."""
@@ -293,12 +328,15 @@ def is_store_path(store, path):
 
 
 def nix_launches(config, recipes):
-    """[(launch path, [wrapper outputs])] of `recipes`, as Nix evaluates them.
-    The user's Nix configuration is left out, as the launcher does: it can
-    name a library that Nix loads."""
+    """What Nix says about `recipes`, in order: (launch path, [wrapper
+    outputs]) or the MigrateError. It stops at a recipe that Nix refuses.
+    Only the system's Nix configuration counts, as for the launcher: another
+    one can name a library that Nix loads. The working directory is /: Nix
+    does not run in one that was deleted."""
     tool = config.get("nixInstantiate") or "nix-instantiate"
     store = config.get("storeDir", "/nix/store")
-    env = {k: v for k, v in os.environ.items() if k not in ("NIX_CONFIG", "NIX_PATH")}
+    left_out = ("NIX_CONFIG", "NIX_CONF_DIR", "NIX_PATH")
+    env = {k: v for k, v in os.environ.items() if k not in left_out}
     env["NIX_USER_CONF_FILES"] = "/dev/null"
     cmd = [tool, "--eval", "--strict", "--json"]
     for option, value in (
@@ -309,45 +347,65 @@ def nix_launches(config, recipes):
     ):
         cmd += ["--option", option, value]
     # is_store_path: the paths hold nothing that a Nix string would expand
-    cmd += ["-E", "{} [ {} ]".format(LAUNCH_EXPR, " ".join(f'"{r}"' for r in recipes))]
+    cmd += ["-E", *(LAUNCH_EXPR % r for r in recipes)]
     try:
         r = subprocess.run(
-            cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=NIX_TIMEOUT
+            cmd,
+            env=env,
+            cwd="/",
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=NIX_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
         raise MigrateError(f"{tool} did not answer") from None
     except OSError as e:
         raise MigrateError(f"{tool}: {e.strerror}") from e
+    # one answer after the other, also in front of a refused recipe
+    found = []
+    for line in r.stdout.splitlines():
+        try:
+            answer = json.loads(line)
+        except ValueError:
+            break
+        launch, outputs = (
+            (answer.get("launch"), answer.get("wrapper"))
+            if isinstance(answer, dict)
+            else (None, None)
+        )
+        if answer is None:
+            found.append(MigrateError("its recipe has no launch.nix"))
+        elif launch is None or outputs is None:
+            found.append(MigrateError("its recipe names no wrapper"))
+        elif (
+            is_store_path(store, launch)
+            and isinstance(outputs, list)
+            and all(is_store_path(store, o) for o in outputs)
+        ):
+            found.append((launch, outputs))
+        else:
+            found.append(MigrateError(f"{tool} gave an unexpected answer"))
+    complete = len(found) == len(recipes)
+    if (r.returncode == 0) != complete or len(found) > len(recipes):
+        raise MigrateError(f"{tool} gave an unexpected answer")
     if r.returncode != 0:
         lines = [x.strip() for x in r.stderr.decode(errors="replace").splitlines() if x.strip()]
         errors = [x for x in lines if x.startswith("error: ")] or lines
-        raise MigrateError(errors[-1] if errors else f"{tool} failed")
-    try:
-        found = [(x["launch"], x["wrapper"]) for x in json.loads(r.stdout)]
-    except (ValueError, TypeError, KeyError):
-        found = []
-    if len(found) != len(recipes) or not all(
-        is_store_path(store, launch)
-        and isinstance(outputs, list)
-        and all(is_store_path(store, o) for o in outputs)
-        for launch, outputs in found
-    ):
-        raise MigrateError(f"{tool} gave an unexpected answer")
+        found.append(MigrateError(errors[-1] if errors else f"{tool} failed"))
     return found
 
 
 def find_launches(config, recipes):
-    """{recipe: (launch path, [wrapper outputs]) or the MigrateError}. All
-    in one evaluation, or each alone when one of them fails."""
-    try:
-        return dict(zip(recipes, nix_launches(config, recipes), strict=True))
-    except MigrateError as e:
-        if len(recipes) == 1:
-            return {recipes[0]: e}
-    found = {}
-    for r in recipes:
-        found.update(find_launches(config, [r]))
-    return found
+    """{recipe: (launch path, [wrapper outputs]) or the MigrateError}. After a
+    recipe that Nix refuses, the ones behind it are asked for again."""
+    found = []
+    while len(found) < len(recipes):
+        rest = recipes[len(found) :]
+        try:
+            found += nix_launches(config, rest[:MAX_RECIPES])
+        except MigrateError as e:
+            found += [e] * len(rest)
+    return dict(zip(recipes, found, strict=True))
 
 
 def deferred_profile(store, launch, outputs):
@@ -376,42 +434,41 @@ def add_deferred(config, user, apps):
     the installed ones. Returns their names in the configuration, {app ID:
     names}, and the others, [Deferred]."""
     store = config.get("storeDir", "/nix/store")
-    sections = [
-        [
-            Deferred(e)
-            for e in section
-            if isinstance(e, dict) and is_store_path(store, e.get("recipe"))
-        ]
-        for section in index_sections(
-            config.get("deferred", []), store, user, "list of deferred apps", list
-        )
+    sections = index_sections(
+        config.get("deferred", []), store, user, "list of deferred apps", list
+    )
+    entries = [
+        Deferred(e, n)
+        for n, section in enumerate(sections)
+        for e in section
+        if isinstance(e, dict) and is_store_path(store, e.get("recipe"))
     ]
-    recipes = list(dict.fromkeys(d.recipe for section in sections for d in section))
-    if not recipes:
+    if not entries:
         return {}, []
-    launches = find_launches(config, recipes)
-    names, waiting = {}, {}
-    for section in sections:
-        here = {}
-        for d in section:
-            try:
-                launch = launches[d.recipe]
-                if isinstance(launch, MigrateError):
-                    raise launch
-                found = deferred_profile(store, *launch)
-            except MigrateError as e:
-                d.problem = str(e)
-                found = None
-            if found is None:
-                waiting.setdefault(d.recipe, d)
-                continue
-            app_id, path = found
-            names.setdefault(app_id, set()).update(d.names)
-            # two packages with one app ID in one list: as in the app index
-            here[app_id] = path if here.get(app_id, path) == path else None
-        for app_id, path in here.items():
-            apps.setdefault(app_id, path)
-    return names, list(waiting.values())
+    launches = find_launches(config, list(dict.fromkeys(d.recipe for d in entries)))
+    for d in entries:
+        try:
+            launch = launches[d.recipe]
+            if isinstance(launch, MigrateError):
+                raise launch
+            found = deferred_profile(store, *launch)
+            if found is not None:
+                d.app_id, d.path = found
+        except MigrateError as e:
+            d.problem = str(e)
+    # what is known best first: it speaks for the others of its section
+    entries.sort(key=lambda d: (d.section, d.path is None, d.problem is not None))
+    launchers = []
+    for d in entries:
+        first = next((x for x in launchers if x.same_app(d)), None)
+        if first is not None:
+            first.join(d)
+        else:
+            launchers.append(d)
+    started = [d for d in launchers if d.path is not None]
+    for d in started:
+        apps.setdefault(d.app_id, d.path)
+    return {d.app_id: d.names for d in started}, [d for d in launchers if d.path is None]
 
 
 def resolve_app(name, config, home):
@@ -523,6 +580,8 @@ def list_apps(config):
             names = sorted({*profile_names(prof), *more.get(app_id, ())})
         say(f"{app_id:<40} {' '.join(names)}")
     for d in sorted(waiting, key=lambda d: (d.app_id or "~", d.label)):
+        if d.app_id in apps:  # installed as well
+            continue
         note = "(not found)" if d.problem else "(not started yet)"
         say(f"{d.app_id or '-':<40} {' '.join(d.names)} {note}")
     warn_problems(waiting)

@@ -65,15 +65,15 @@ current numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 35 | about 16,900 |
+| Launcher | 35 | about 18,600 |
 | D-Bus proxy | 3 | about 1,800 |
-| Spawn and shim | 16 | about 4,400 |
+| Spawn and shim | 17 | about 4,900 |
 | Seccomp | 3 | about 900 |
-| Builder | 14 | about 11,200 |
+| Builder | 14 | about 11,300 |
 | Curated data | 6 | about 900 |
-| Module guards | 8 | about 6,300 |
+| Module guards | 8 | about 6,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 88 | about 43,300 |
+| **Total** | 89 | about 46,100 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -187,6 +187,7 @@ host.
 | `launcher/src/run/sub.rs` | the `bwrap` argv of a sandbox-mode sub-instance, reduced from the caller's |
 | `launcher/src/run/relaunch.rs` | a relaunch of the caller's own profile with the request's modifiers |
 | `launcher/src/shim.rs` | which `flatpak` command lines the shim runs, for which app, and what it passes to the real `flatpak` |
+| `launcher/src/deferred.rs` | which profile the shim runs for an app that a launcher sandboxes at its first start |
 | `launcher/src/gshell.rs` | how an `Exec` line is split into words, byte for byte as GLib does |
 | `launcher/src/bin/flatpak-shim.rs` | the entry point of the shim |
 | `modules/app-index.nix` | the app index the shim looks app IDs up in |

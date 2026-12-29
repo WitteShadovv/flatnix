@@ -537,6 +537,8 @@ fn supervise(
     let mut outer: Option<libc::c_int> = None;
     let mut inner: Option<libc::c_int> = None;
     let mut forwarded = false;
+    let mut tool = Tool::default();
+    let mut asked_to_stop = false;
 
     // Continue the sandbox, with the terminal if `give` and it is ours.
     let resume = |give: bool| {
@@ -545,6 +547,13 @@ fn supervise(
         }
         // SAFETY: plain syscall.
         unsafe { libc::kill(-pid, libc::SIGCONT) };
+    };
+    // Stop like the job we belong to. The launcher continues here.
+    let stop = || {
+        tty.take_back(pid);
+        // SAFETY: plain syscalls.
+        unsafe { libc::kill(libc::getpid(), libc::SIGSTOP) };
+        resume(tty.at_once);
     };
 
     loop {
@@ -604,11 +613,7 @@ fn supervise(
                             continue;
                         }
                     }
-                    tty.take_back(pid);
-                    // Stop like the job we belong to; we continue here.
-                    // SAFETY: plain syscalls.
-                    unsafe { libc::kill(libc::getpid(), libc::SIGSTOP) };
-                    resume(tty.at_once);
+                    stop();
                 }
                 continue;
             }
@@ -620,9 +625,25 @@ fn supervise(
             }
         }
 
+        // `bwrap` exits when the tool does. If a signal killed it, the tool may
+        // handle that signal and go on. A stop of the tool is not reported then.
+        let killed = outer.is_some_and(|o| !libc::WIFEXITED(o));
+        let alone = killed && (leftovers.is_some() || tty.fd.is_some()) && tool.runs(pid);
+        // Without a terminal nobody would continue the launcher.
+        if alone && tty.fd.is_some() && tool.stopped() {
+            if tty.ours() && !asked_to_stop {
+                // the app uses the terminal (rule 2)
+                resume(true);
+            } else {
+                stop();
+            }
+            asked_to_stop = false;
+            continue;
+        }
         // [+] cli mode: the terminal does not wait for what the tool left
-        let look = match (&mut leftovers, outer) {
-            (Some(l), Some(o)) => Some(l.step(pid, o, tty)),
+        let look = match &mut leftovers {
+            _ if alone => Some(TOOL_POLL),
+            Some(l) if outer.is_some() => Some(l.step(pid, tty)),
             _ => None,
         };
 
@@ -669,6 +690,7 @@ fn supervise(
             s if forward.contains(&s) => {
                 crate::debug(&format!("forwarding signal {} to the sandbox", s));
                 forwarded |= STOP.contains(&s);
+                asked_to_stop |= s == libc::SIGTSTP;
                 if STOP.contains(&s) {
                     if let Some(l) = &mut leftovers {
                         l.hurry();
@@ -811,6 +833,36 @@ fn ppid(p: libc::pid_t) -> Option<libc::pid_t> {
     stat_field(&stat_line(p)?, 1)
 }
 
+/// The tool or app itself, once `bwrap` was killed. It is searched for once:
+/// that reads all of `/proc`, and a tool that handled a ^C may go on for hours.
+#[derive(Default)]
+struct Tool {
+    found: Option<(libc::pid_t, OwnedFd)>,
+    gone: bool,
+}
+
+impl Tool {
+    fn runs(&mut self, pgid: libc::pid_t) -> bool {
+        if let Some((_, fd)) = &self.found {
+            return crate::spawn::sys::pidfd_alive(fd);
+        }
+        let p = if self.gone { None } else { tool(pgid) };
+        let Some(p) = p else {
+            self.gone = true;
+            return false;
+        };
+        // the number may be another process's by the time the pidfd is open
+        let fd = crate::spawn::sys::pidfd_open(p).ok().filter(|_| tool(pgid) == Some(p));
+        self.found = fd.map(|fd| (p, fd));
+        true
+    }
+
+    fn stopped(&self) -> bool {
+        let stat = self.found.as_ref().and_then(|(p, _)| stat_line(*p));
+        stat.and_then(|s| stat_state(&s)) == Some('T')
+    }
+}
+
 /// What still runs in the sandbox of a cli tool that has exited: servers and
 /// shells it started in the background, often in sessions of their own. The
 /// launcher waits for the sandbox's pid 1, which waits for all of them, and a
@@ -818,8 +870,6 @@ fn ppid(p: libc::pid_t) -> Option<libc::pid_t> {
 /// to exit and at last killed (architecture.md 6.12).
 #[derive(Default)]
 struct Leftovers {
-    /// The tool, if it was seen to outlive `bwrap`.
-    tool: Option<OwnedFd>,
     /// When the tool was seen to have exited.
     since: Option<Instant>,
     /// The last look at what the processes do.
@@ -842,17 +892,12 @@ impl Leftovers {
         self.hurry = self.since.is_some();
     }
 
-    /// The next step for the sandbox of group `pgid` whose `bwrap` ended
-    /// with status `outer`. Returns when to look again.
-    fn step(&mut self, pgid: libc::pid_t, outer: libc::c_int, tty: &Tty) -> Duration {
+    /// The next step for the sandbox of group `pgid` whose tool has exited.
+    /// Returns when to look again.
+    fn step(&mut self, pgid: libc::pid_t, tty: &Tty) -> Duration {
         let since = match self.since {
             Some(t) => t,
             None => {
-                // `bwrap` exits when the tool does. If a signal killed it,
-                // the tool may handle that signal and go on.
-                if !libc::WIFEXITED(outer) && self.tool_runs(pgid) {
-                    return TOOL_POLL;
-                }
                 // ^C is the caller's again
                 tty.take_back(pgid);
                 *self.since.insert(Instant::now())
@@ -891,18 +936,6 @@ impl Leftovers {
             unsafe { libc::kill(p, libc::SIGKILL) };
         }
         LEFTOVER_GRACE
-    }
-
-    /// Whether the tool still runs. It is searched for once: that reads all of
-    /// `/proc`, and a tool that handled a ^C may go on for hours.
-    fn tool_runs(&mut self, pgid: libc::pid_t) -> bool {
-        if let Some(fd) = &self.tool {
-            return crate::spawn::sys::pidfd_alive(fd);
-        }
-        let Some(p) = tool(pgid) else { return false };
-        // the number may be another process's by the time the pidfd is open
-        self.tool = crate::spawn::sys::pidfd_open(p).ok().filter(|_| tool(pgid) == Some(p));
-        true
     }
 
     /// When to look again at processes that still work and have time left.

@@ -32,6 +32,8 @@ fn cfg(store: &str) -> Config {
         flatnix_run: "/x/flatnix-run".into(),
         real_flatpak: None,
         indexes: vec![],
+        deferred: vec![],
+        nix_instantiate: String::new(),
         store_dir: store.into(),
         host_flatpak: "dispatch".into(),
         fallback_dirs: vec![],

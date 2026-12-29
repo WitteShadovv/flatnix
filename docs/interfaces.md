@@ -23,6 +23,7 @@ launcher/                         Cargo package, crate "flatnix"
   src/spawn/                      flatnix-spawn: request grammar, env-fd, identity, narrowing, exposes, instance records
   src/overrides.rs                runtime permission overrides (roadmap-v2.md section 5)
   src/shim.rs  src/gshell.rs      the `flatpak` shim and its port of g_shell_parse_argv (architecture.md §6.15)
+  src/deferred.rs                 apps that a launcher sandboxes at their first start, for the shim and `flatnix` (architecture.md §6.15)
   src/bin/flatnix-run.rs
   src/bin/flatnix-spawn.rs        flatpak-portal's FLATPAK program (§6.1)
   src/bin/flatpak-shim.rs
@@ -34,6 +35,7 @@ launcher/                         Cargo package, crate "flatnix"
   src/bin/flatnix-profile-tool.rs debugging: parse-finish-args and check-profile through the Rust code
   tests/spawn_cli.rs              flatnix-spawn pass-through and refusals, run as a program
   tests/shim_cli.rs               the shim's dispatch, pass-through and refusals, run as a program
+  tests/deferred_cli.rs           `flatnix list/info` and the shim for an app before and after its first start, with a fake nix-instantiate
   tests/run_info_cli.rs           --show-permissions and --file-access, run as a program
   tests/flatnix_check_cli.rs      `flatnix check` with a fake store, PATH and XDG_DATA_DIRS
   tests/doctor_cli.rs             `flatnix doctor`'s arguments, output and exit status, without a session

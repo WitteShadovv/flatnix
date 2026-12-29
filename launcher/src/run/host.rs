@@ -150,11 +150,15 @@ fn write_cache_atomic(path: &str, data: &str) {
 /// a home or xdg-config grant can write ~/.config/nix/nix.conf, and
 /// settings there (`plugin-files`, `store`, `include`) would load a
 /// library into, or redirect, a process of the launcher's at the next
-/// launch. The system configuration (/etc/nix, or the session's
-/// $NIX_CONF_DIR) is not an app's to write.
+/// launch. The system configuration (/etc/nix) is not an app's to write.
+/// `NIX_CONF_DIR` would name another one, so it is dropped too. The working
+/// directory is `/`: Nix does not run in one that was deleted.
 pub fn host_nix_command(prog: &str) -> std::process::Command {
     let mut c = std::process::Command::new(prog);
-    c.env("NIX_USER_CONF_FILES", "/dev/null").env_remove("NIX_CONFIG");
+    c.env("NIX_USER_CONF_FILES", "/dev/null")
+        .env_remove("NIX_CONFIG")
+        .env_remove("NIX_CONF_DIR")
+        .current_dir("/");
     c
 }
 
@@ -632,5 +636,7 @@ mod tests {
             .collect();
         assert_eq!(envs.get("NIX_USER_CONF_FILES"), Some(&Some("/dev/null".to_string())));
         assert_eq!(envs.get("NIX_CONFIG"), Some(&None));
+        assert_eq!(envs.get("NIX_CONF_DIR"), Some(&None));
+        assert_eq!(c.get_current_dir(), Some(std::path::Path::new("/")));
     }
 }
