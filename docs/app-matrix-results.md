@@ -178,9 +178,9 @@ Flatpak gives it no X11 on Wayland either. It needs X11 as an extra grant
 **FurMark.** It crashes when `XDG_SESSION_TYPE` is `x11`, without flatnix too.
 flatnix sets that value for an app that has X11 as its only display, because
 Electron and Qt choose their display by it. With
-`apps.<name>.environment.XDG_SESSION_TYPE = "wayland"` FurMark starts. The run
-also showed that it calls `grep`, which the sandbox did not have. Every
-graphical app now finds the basic tools.
+`apps.<name>.environment.XDG_SESSION_TYPE = "wayland"` FurMark starts. The log
+also says `grep: command not found`, because `grep` is not in its sandbox.
+FurMark starts without it.
 
 **PrusaSlicer.** It shows its window and crashes when it sets up its 3D view. The
 control run passed in the first run only because it stopped at an error dialog
