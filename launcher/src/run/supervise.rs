@@ -652,7 +652,10 @@ fn supervise(
             }
             if r == pid {
                 outer = Some(st);
-                if begun(pid, exposed) == Some(false) {
+                // --die-with-parent does not reach a pid 1 that is not bwrap's
+                // child, nor what the app has started with SHARE_PIDS
+                let app = begun(pid, exposed);
+                if app == Some(false) || (app.is_some() && spare_outer && libc::WIFSIGNALED(st)) {
                     end_group(pid);
                     ended = ended.or(Some(End::Signaled(libc::WTERMSIG(st))));
                 }

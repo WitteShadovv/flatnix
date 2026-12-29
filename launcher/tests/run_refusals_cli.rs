@@ -2711,7 +2711,8 @@ fn waiting_bwrap(path: &str, bwrap: &str) -> std::fs::File {
 
 /// bwrap hears nothing of the end of a sandbox in a PID namespace below the
 /// app's: its first process is a child of a process there. The launcher has to
-/// end all the same if that sandbox cannot start, or if the app is killed.
+/// end all the same if that sandbox cannot start, or if the app is killed. If
+/// bwrap is killed, the launcher ends the sandbox.
 #[test]
 fn a_sandbox_below_the_app_leaves_no_launcher() {
     use std::io::{BufRead, BufReader, Read};
@@ -2784,6 +2785,9 @@ fn a_sandbox_below_the_app_leaves_no_launcher() {
         c.stderr = Some(err.into_inner());
         c
     };
+    let c = started();
+    kill(child_of(launcher(&c)), libc::SIGKILL);
+    end(c, "bwrap was killed", 128 + libc::SIGKILL);
     let c = started();
     // all below it go too
     kill(above.parse().unwrap(), libc::SIGKILL);

@@ -1005,7 +1005,8 @@ required. They are mounted read-only.
   namespace apart from the caller's. With `EXPOSE_PIDS` its pid 1 is a child of
   the caller's, so it runs until it exits or the caller ends. With `SHARE_PIDS`
   the payload is killed, but processes that it has started can go on until the
-  caller ends.
+  caller ends. [+] If only `bwrap` is killed, the launcher ends what is left
+  of the sub-sandbox's process group.
 * The launcher keeps the supervision of architecture.md §6.12. bwrap runs
   in its own process group (flatpak-portal already made the launcher a
   session leader), signals are forwarded, and the exit status is passed
