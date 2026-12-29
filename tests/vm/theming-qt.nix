@@ -291,9 +291,13 @@ in
           (the widget background: the palette's Window colour) and the
           app's JSON report."""
           machine.succeed(as_alice(f"FLATNIX_DEBUG=1 {cmd} >/tmp/{label}.log 2>/tmp/{label}.err &"))  # noqa: F821
-          machine.wait_until_succeeds(  # noqa: F821
-              as_alice(f"{CFG['swaymsg']} -t get_tree -r | grep -q '\"name\": \"{title}\"'"), timeout=120
-          )
+          try:
+              machine.wait_until_succeeds(  # noqa: F821
+                  as_alice(f"{CFG['swaymsg']} -t get_tree -r | grep -q '\"name\": \"{title}\"'"), timeout=120
+              )
+          except Exception:
+              machine.log(sh(f"cat /tmp/{label}.err"))  # noqa: F821
+              raise
           machine.wait_until_succeeds(f"grep -q '^{{' /tmp/{label}.log", timeout=60)  # noqa: F821
           # grab every 0.5 s until two grabs in a row agree on the band's
           # colour and place (the window has settled), at most 30 s

@@ -274,9 +274,19 @@ impl Bwrap {
         self.args[i] = Arg::S(text);
     }
 
-    /// [+] Leave out the arguments `at` and close their files.
-    pub fn cut(&mut self, at: Range<usize>) {
-        self.args.drain(at);
+    /// [+] Leave out these arguments, in their order, and close their files.
+    /// Later arguments can come in their place.
+    pub fn replace(&mut self, parts: Vec<(Range<usize>, Option<Range<usize>>)>) {
+        let mut old: Vec<Option<Arg>> = std::mem::take(&mut self.args).into_iter().map(Some).collect();
+        let mut done = 0;
+        for (at, by) in parts {
+            self.args
+                .extend(old[done..at.start].iter_mut().filter_map(Option::take));
+            self.args
+                .extend(old[by.unwrap_or(0..0)].iter_mut().filter_map(Option::take));
+            done = at.end;
+        }
+        self.args.extend(old.drain(done..).flatten());
     }
 
     /// `flatpak_bwrap_add_args_data`.
