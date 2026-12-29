@@ -8,6 +8,7 @@
     "anki-bin": "net.ankiweb.Anki",
     "anydesk": "com.anydesk.Anydesk",
     "ardour": "org.ardour.Ardour",
+    "arduino-ide": "cc.arduino.IDE2",
     "audacious": "org.atheme.audacious",
     "audacity": "org.audacityteam.Audacity",
     "bambu-studio": "com.bambulab.BambuStudio",
@@ -160,6 +161,7 @@
     "teams-for-linux": "com.github.IsmaelMartinez.teams_for_linux",
     "telegram-desktop": "org.telegram.desktop",
     "thonny": "org.thonny.Thonny",
+    "threema-desktop": "ch.threema.threema-desktop",
     "thunderbird": "org.mozilla.thunderbird",
     "thunderbird-bin": "org.mozilla.thunderbird",
     "thunderbird-bin@esr": "org.mozilla.thunderbird_esr",
@@ -190,6 +192,7 @@
     "zotero": "org.zotero.Zotero"
   },
   "byDesktopId": {
+    "Jan.desktop": "ai.jan.Jan",
     "Zoom.desktop": "us.zoom.Zoom",
     "base.desktop": "org.libreoffice.LibreOffice",
     "brave-browser.desktop": "com.brave.Browser",
@@ -208,7 +211,9 @@
     "librewolf.desktop": "io.gitlab.librewolf-community",
     "math.desktop": "org.libreoffice.LibreOffice",
     "mpv.desktop": "io.mpv.Mpv",
+    "net.code-industry.masterpdfeditor5.desktop": "net.code_industry.MasterPDFEditor",
     "obsidian.desktop": "md.obsidian.Obsidian",
+    "proton-mail.desktop": "me.proton.Mail",
     "proton.vpn.app.gtk.desktop": "com.protonvpn.www",
     "slack.desktop": "com.slack.Slack",
     "spotify.desktop": "com.spotify.Client",
