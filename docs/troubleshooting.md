@@ -432,6 +432,11 @@ when the sandbox is there, and `flatnix-migrate` needs them to check the paths.
 Start the app once in its sandbox, close it and try again
 ([configuration.md](configuration.md#choosing-the-app-and-the-paths)).
 
+`flatnix list` shows such an app as `not-started`, and `flatnix info` prints what
+your configuration says about it
+([Inspecting the effective permissions](#inspecting-the-effective-permissions)).
+The `flatpak` shim has the app once its sandbox is there.
+
 ## When an app fails at start
 
 The launcher reports an app that ends within 10 seconds of its start with a
@@ -456,10 +461,11 @@ bytes of the program the sandbox runs. They never depend on which app it is.
 | The program is a script whose `#!` interpreter is outside the store (other than `/bin/sh` and `/usr/bin/env`) | The interpreter does not exist in the sandbox | `patchShebangs`, or FHS mode |
 | Status 127 | A program the app runs was not found: the shell's "command not found", or a missing loader | Add the program's package to the app's dependencies. In FHS mode, add it to the root's `targetPkgs`. |
 | Status 126 | A program the app runs could not be executed | Check that it is executable and built for this machine |
-| Another non-zero status, no X11 display in the sandbox, and the X11 policy (`wayland-preferred`) turned the app's X11 grant into `fallback-x11` | If the app printed "cannot open display", it needs X11 | `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)) |
-| Another non-zero status, neither Wayland nor X11 in the sandbox, and the compositor's Wayland security context failed | The app got no Wayland socket. The line names the error. | Check that the compositor works and that `$XDG_RUNTIME_DIR` is writable and not full. Or set `wayland.securityContext = "off"` to use the raw socket ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)) |
-| Another non-zero status, neither Wayland nor X11 in the sandbox, and none in the launch environment | The launch environment had no display | Start the app from a graphical session (`WAYLAND_DISPLAY` or `DISPLAY` set) |
-| Another non-zero status, neither Wayland nor X11 in the sandbox, but a display in the launch environment | If it is a graphical app, its grants gave it no display in this session | Check its socket grants in the report |
+| Another non-zero status or a crash, no X11 display in the sandbox, and the X11 policy (`wayland-preferred`) turned the app's X11 grant into `fallback-x11` | If the app printed "cannot open display" or "Missing X server", it needs X11 | `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)) |
+| The same, but the app's own permissions have `fallback-x11` | If the app printed one of these, it needs X11, and Flathub grants it only in a session without Wayland | `x11 = "flatpak"` and two permissions ([Apps that need X11](apps.md#apps-that-need-x11)) |
+| Another non-zero status or a crash, neither Wayland nor X11 in the sandbox, and the compositor's Wayland security context failed | The app got no Wayland socket. The line names the error. | Check that the compositor works and that `$XDG_RUNTIME_DIR` is writable and not full. Or set `wayland.securityContext = "off"` to use the raw socket ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)) |
+| Another non-zero status or a crash, neither Wayland nor X11 in the sandbox, and none in the launch environment | The launch environment had no display | Start the app from a graphical session (`WAYLAND_DISPLAY` or `DISPLAY` set) |
+| Another non-zero status or a crash, neither Wayland nor X11 in the sandbox, but a display in the launch environment | If it is a graphical app, its grants gave it no display in this session | Check its socket grants in the report |
 | Status 1, nothing above matched, SELinux enforcing and the launcher in a confined domain (or one it cannot read) | The policy refused bwrap a step of building the sandbox | `sudo ausearch -m avc -c bwrap` or `sudo selinux-why` ([SELinux and AppArmor](#selinux-and-apparmor)) |
 
 Other failures get no guess, only the log. An app can exit with one of these
@@ -1256,6 +1262,30 @@ shim's `flatpak info --show-permissions` and `--file-access=<path>` print the
 same answers. They look in the app index (`/etc/flatnix/apps.json`), as the
 shim's `flatpak run` does. `flatnix info` then also looks in
 `$XDG_DATA_DIRS`.
+
+An app of [deferred-apps](https://github.com/WitteShadovv/deferred-apps) in
+recipe mode gets its sandbox at its first start. From then on the `flatnix`
+command and the shim answer as for an installed app. `flatnix-run` takes the
+profile that `flatnix list --columns=application,profile` prints, with
+`--profile`. Before the first start `flatnix list` shows the app with the word
+`not-started` instead of `flatnix`:
+
+```console
+$ flatnix list
+name	application	version	branch	installation
+gnome-calculator	org.gnome.Calculator	50.0	stable	flatnix
+vlc	org.videolan.VLC	3.0.21	-	not-started
+```
+
+The app ID is the one that flatnix expects from the configuration. A `-` stands
+for what only the sandbox tells. `flatnix info vlc` prints the same facts with
+exit status 0. The permissions, the ref, the location and the runtime are known
+after the first start. Before it the options that ask for them exit with 1. An
+update or a garbage collection can remove the sandbox until the next start. The
+word `unknown` means that Nix could not look the app up, or that two launchers
+have the app with different settings. A warning says why.
+A script that wants only the apps with a sandbox takes the rows with `flatnix` in
+the `installation` column. Nothing is built or downloaded for these answers.
 
 An app that is installed only through desktop entries that start it, such as
 Home Manager's `xdg.desktopEntries`, has a profile per entry,

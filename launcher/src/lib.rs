@@ -7,6 +7,7 @@ pub mod context;
 pub mod cves;
 pub mod dbus;
 pub mod dconf;
+pub mod deferred;
 pub mod doctor;
 pub mod gshell;
 pub mod gvariant;

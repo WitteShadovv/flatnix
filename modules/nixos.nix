@@ -91,6 +91,8 @@ let
   shimPackage = shimWiring.package {
     realFlatpak = if flatpakEnabled then "${config.services.flatpak.package}/bin/flatpak" else null;
     indexes = [ "/etc/flatnix/apps.json" ];
+    deferred = [ "/etc/flatnix/deferred-apps.json" ];
+    inherit (glue) nixInstantiate;
   };
   # apps that opt into DynamicLauncher: their launchers need the shim
   # (docs/security-tradeoffs.md 3.1, 3.5)
@@ -104,6 +106,8 @@ let
   commandPackage = appIndex.command {
     launcher = cfg.package;
     indexes = [ "/etc/flatnix/apps.json" ];
+    deferred = [ "/etc/flatnix/deferred-apps.json" ];
+    inherit (glue) nixInstantiate;
     reportDirs = [ "/etc/flatnix" ];
     vulnix = if cfg.cves.enable then cfg.cves.package else null;
     # the file's own store path, not the /etc link: no indirection
@@ -386,7 +390,7 @@ let
     users = packagesOfUsers;
   };
   # The apps in the same lists that a launcher fetches at their first start,
-  # for flatnix-migrate (/etc/flatnix/deferred-apps.json)
+  # for the readers of the app index (/etc/flatnix/deferred-apps.json)
   deferredAppsFile =
     let
       of = glue.deferredApps ([ glue.wrap ] ++ hmWrapFns);

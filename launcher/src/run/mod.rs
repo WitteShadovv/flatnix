@@ -3710,7 +3710,8 @@ fn prepare_full(
     // [+] relaunch: /app and the verified exposes (docs/spawn.md 5.3, 5.7)
     let mut expose_entries: Vec<(String, i32)> = Vec::new();
     if let Some(r) = rl.as_mut() {
-        relaunch::add_app_args(&mut bw, std::mem::replace(&mut r.app, relaunch::App::None));
+        let app = std::mem::replace(&mut r.app, relaunch::App::None);
+        relaunch::add_app_args(&mut bw, app, r.cwd.as_deref());
         for (i, e) in std::mem::take(&mut r.exposes).into_iter().enumerate() {
             let opt = if e.writable { "--bind-fd" } else { "--ro-bind-fd" };
             expose_entries.push((
@@ -4034,6 +4035,8 @@ fn prepare_full(
 
     // ---- P ----
     let env_snapshot = bw.env.clone();
+    // for advice.rs. envp_to_args empties bw.env.
+    let (wayland, x11) = env::displays(&bw.env, wayland_socket);
     bw.envp_to_args();
 
     // [+] A host file named on the command line that the sandbox will not
@@ -4154,8 +4157,7 @@ fn prepare_full(
         None => None,
     };
     let locks: Vec<OwnedFd> = owned_inst_lock.into_iter().chain(per_app.map(|pa| pa.lock)).collect();
-    // [+] for the advice after a failed start (advice.rs): the displays
-    // the sandbox has, as match_session_type sees them
+    // [+] for the advice after a failed start (advice.rs)
     let advice_facts = advice::Facts {
         app_id: app_id.clone(),
         real_rt: h.real_rt.clone(),
@@ -4163,11 +4165,12 @@ fn prepare_full(
         chosen_command,
         fhs: fhs_mode,
         multiarch: features & FEATURE_MULTIARCH != 0,
-        x11: bw.env.get("DISPLAY").is_some_and(|v| !v.is_empty()),
-        wayland: (wayland_socket && bw.env.get("WAYLAND_DISPLAY").map_or(true, |v| !v.is_empty()))
-            || bw.env.get("WAYLAND_SOCKET").is_some_and(|v| !v.is_empty()),
+        x11,
+        wayland,
         x11_policy: profile.options.x11.clone(),
         fallback_x11: ctx.sockets.allows_unconditionally("fallback-x11"),
+        own_fallback_x11: profile.permissions.context.sockets.iter().any(|s| s == "fallback-x11")
+            && !profile.match_.layers.iter().any(|l| l.starts_with("policy:x11=")),
         host_display: ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
             .iter()
             .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),

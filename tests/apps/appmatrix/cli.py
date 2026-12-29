@@ -716,8 +716,8 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
     # the apps expected.json marks flaky (the default table without
     # --expected): their failures are listed, not regressions
     table = a.expected or a.expected_table
-    flaky = X.flaky_apps(X.load(table)) if table and os.path.exists(table) else set()
-    diff = report.compare(baseline_doc(a.baseline), doc, flaky)
+    want = X.load(table) if table and os.path.exists(table) else {}
+    diff = report.compare(baseline_doc(a.baseline), doc, X.flaky_apps(want))
     write_json(os.path.join(out, "results.json"), doc)
     write_json(os.path.join(out, "diff.json"), diff)
     ediff, extra = None, None
@@ -742,13 +742,17 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
     for r in diff["securityNew"]:
         gh_error("app matrix security FAIL", f"{r['appId']}: {r['reason']}")
     log(f"{out}/matrix.html: {doc['run']['counts']}")
-    why = report.exit_status(diff, doc, a.fail_on, a.max_error_share)
+    for r in diff["excused"]:
+        gh_notice("app matrix: fails, not flatnix's", f"{r['appId']}: {r['excuse']}: {r['reason']}")
+    why = report.exit_status(diff, doc, a.fail_on, a.max_error_share, X.not_working(want))
     if ediff is not None:
         for d in ediff["worse"]:
-            note = " (without flatnix too)" if d.get("environment") else ""
+            note = f" ({d['excuse']})" if d["excuse"] else ""
             msg = f"{d['appId']}: expected {d['expected']}, now {d['actual']}{note}: {d['reason']}"
             log(f"worse than expected: {msg}")
-            if not d.get("environment"):
+            if d["excuse"]:
+                gh_notice("app matrix: worse than expected, not flatnix's", msg)
+            else:
                 gh_error("app matrix: worse than expected", msg)
         for d in ediff["flaky"]:
             log(f"worse than expected, known flaky: {d['appId']}: now {d['actual']} ({d['link']})")

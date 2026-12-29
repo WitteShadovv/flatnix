@@ -38,6 +38,7 @@ use std::os::unix::ffi::OsStrExt;
 use serde::Deserialize;
 
 use crate::context;
+use crate::deferred;
 use crate::keyfile::KeyFile;
 use crate::profile::Profile;
 use crate::util;
@@ -69,6 +70,14 @@ pub struct Config {
     /// Missing files are skipped; an index that is not store-backed is
     /// ignored with a warning.
     pub indexes: Vec<String>,
+    /// Lists of the apps that a launcher sandboxes at their first start, in
+    /// order (deferred.rs), under the same rules.
+    #[serde(default)]
+    pub deferred: Vec<String>,
+    /// nix-instantiate, which evaluates where their sandboxes are. Needed
+    /// with `deferred`.
+    #[serde(default)]
+    pub nix_instantiate: String,
     /// The Nix store (`builtins.storeDir`).
     #[serde(default = "default_store")]
     pub store_dir: String,
@@ -118,11 +127,21 @@ impl Config {
         if c.indexes.iter().chain(&c.fallback_dirs).any(|i| !i.starts_with('/')) {
             return Err(format!("{}: indexes and fallbackDirs must be absolute", path));
         }
+        c.deferred().check().map_err(|e| format!("{}: {}", path, e))?;
         match c.host_flatpak.as_str() {
             "dispatch" | "yield" => {}
             s => return Err(format!("{}: invalid hostFlatpak {:?}", path, s)),
         }
         Ok(c)
+    }
+
+    /// Where the apps that a launcher sandboxes at their first start are.
+    pub fn deferred(&self) -> deferred::Source<'_> {
+        deferred::Source {
+            lists: &self.deferred,
+            store_dir: &self.store_dir,
+            nix_instantiate: &self.nix_instantiate,
+        }
     }
 
     /// Whether `path` (already resolved) is inside the store.
@@ -360,35 +379,34 @@ pub enum Lookup {
     Refused(String),
 }
 
-/// Read an index if it is store-backed (`None`: absent or ignored).
-fn load_index(store_dir: &str, path: &str, warn: &mut dyn FnMut(String)) -> Option<Index> {
+/// Read the file `path` (`what` in messages) if it is store-backed
+/// (`None`: absent or ignored).
+pub(crate) fn read_store_file(store_dir: &str, what: &str, path: &str, warn: &mut dyn FnMut(String)) -> Option<String> {
     util::lstat(path)?;
     let Some(real) = util::realpath(path) else {
-        warn(format!("app index {} does not resolve. Ignored", path));
+        warn(format!("{} {} does not resolve. Ignored", what, path));
         return None;
     };
     if !in_store_dir(store_dir, &real) {
-        warn(format!(
-            "app index {} is not in {} ({}). Ignored",
-            path, store_dir, real
-        ));
+        warn(format!("{} {} is not in {} ({}). Ignored", what, path, store_dir, real));
         return None;
     }
     let size_ok = std::fs::metadata(&real).map(|m| m.is_file() && m.len() <= MAX_INDEX_SIZE);
     if !matches!(size_ok, Ok(true)) {
         warn(format!(
-            "app index {} is not a regular file of at most 16 MiB. Ignored",
-            path
+            "{} {} is not a regular file of at most 16 MiB. Ignored",
+            what, path
         ));
         return None;
     }
-    let data = match std::fs::read_to_string(&real) {
-        Ok(d) => d,
-        Err(e) => {
-            warn(format!("cannot read app index {}: {}. Ignored", path, e));
-            return None;
-        }
-    };
+    std::fs::read_to_string(&real)
+        .map_err(|e| warn(format!("cannot read {} {}: {}. Ignored", what, path, e)))
+        .ok()
+}
+
+/// Read an index if it is store-backed (`None`: absent or ignored).
+fn load_index(store_dir: &str, path: &str, warn: &mut dyn FnMut(String)) -> Option<Index> {
+    let data = read_store_file(store_dir, "app index", path, warn)?;
     match serde_json::from_str::<Index>(&data) {
         Ok(i) if i.schema_version == 1 => Some(i),
         Ok(i) => {
@@ -2101,6 +2119,8 @@ mod tests {
             flatnix_run: "/x/flatnix-run".into(),
             real_flatpak: None,
             indexes,
+            deferred: vec![],
+            nix_instantiate: String::new(),
             store_dir: store.into(),
             host_flatpak: "dispatch".into(),
             fallback_dirs: vec![],

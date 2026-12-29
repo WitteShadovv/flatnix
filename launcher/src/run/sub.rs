@@ -616,6 +616,8 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         ]);
     }
 
+    super::relaunch::add_app_cwd(&mut bw, s.cwd.as_deref());
+
     if profile.options.read_only_root {
         bw.add(&["--remount-ro", "/"]);
     }
@@ -885,6 +887,10 @@ mod tests {
     /// The bwrap arguments of a sub-sandbox of an app with
     /// `options.ioUring = io_uring`.
     fn dry_args(base: &std::path::Path, exe: &str, io_uring: &str) -> Result<Vec<String>> {
+        dry_args_at(base, exe, io_uring, None)
+    }
+
+    fn dry_args_at(base: &std::path::Path, exe: &str, io_uring: &str, cwd: Option<String>) -> Result<Vec<String>> {
         let b = |rel: &str| base.join(rel).to_str().unwrap().to_string();
         let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
         v["options"]["ioUring"] = serde_json::json!(io_uring);
@@ -927,7 +933,7 @@ mod tests {
             unset_env: Vec::new(),
             exposes: Vec::new(),
             pid_mode: PidMode::New,
-            cwd: None,
+            cwd,
             command: b"/bin/sh".to_vec(),
             args: Vec::new(),
             notify_fd: None,
@@ -936,6 +942,30 @@ mod tests {
             Outcome::Printed(d) => d.bwrap,
             Outcome::Exec(_) => panic!("a dry run started a sandbox"),
         })
+    }
+
+    /// Every Flatpak sandbox has `/app`, so a caller may ask for it as the
+    /// working directory without looking (Chromium's own Flatpak sandbox
+    /// code does). flatnix apps have none: the sub-sandbox gets an empty one.
+    #[test]
+    fn a_working_directory_of_app_exists() {
+        let Some((base, exe)) = dry_fixture("app-cwd") else {
+            return;
+        };
+        let args = |cwd: Option<&str>| {
+            dry_args_at(&base, &exe, "allow", cwd.map(Into::into))
+                .map_err(|e| e.msg)
+                .unwrap()
+        };
+        let at = |a: &[String], want: [&str; 2]| a.windows(2).position(|w| w == want);
+        let a = args(Some("/app"));
+        let dir = at(&a, ["--dir", "/app"]);
+        assert!(dir.is_some() && dir < at(&a, ["--remount-ro", "/"]), "{:?}", a);
+        assert!(dir < at(&a, ["--chdir", "/app"]), "{:?}", a);
+        for other in [None, Some("/"), Some("/app/x")] {
+            assert_eq!(at(&args(other), ["--dir", "/app"]), None, "{:?}", other);
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A sub-sandbox gets the user's fonts too, without what a link to a
