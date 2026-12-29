@@ -2439,18 +2439,23 @@ fn processes_with(text: &str) -> Vec<libc::pid_t> {
 /// Whether it becomes true within 20 seconds.
 fn soon(f: impl Fn() -> bool) -> bool {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !f() && std::time::Instant::now() < end {
+    // no second look: what was seen need not stay so
+    while !f() {
+        if std::time::Instant::now() > end {
+            return false;
+        }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    f()
+    true
 }
 
-/// A launch that has to wait for its mounts, and a bwrap that writes the second
-/// path and does not begin before the third one exists. The first is for the app.
+/// A launch that has to wait for its mounts, and a bwrap that writes its PID to
+/// the second path and does not begin before the third one exists. The first is
+/// for the app.
 fn waiting(e: &Env, bwrap: &str) -> (String, String, String) {
     std::fs::create_dir_all(e.p("home/proj/in")).unwrap();
     let (wrapper, ran, here, go) = (e.p("waiting"), e.p("home/proj/ran"), e.p("here"), e.p("go"));
-    let wait = format!("echo > {}\nwhile [ ! -e {} ]; do sleep 0.01; done", here, go);
+    let wait = format!("echo $$ > {}\nwhile [ ! -e {} ]; do sleep 0.01; done", here, go);
     common::bwrap_with(&wrapper, bwrap, &wait, ("", "", 1));
     e.profile(|v| {
         v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/in"]);
@@ -2501,7 +2506,12 @@ fn no_app_without_the_launcher_that_checks_it() {
         let args = ["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", &script];
         let mut c = e.cmd(&args).process_group(0).spawn().unwrap();
         let pid = c.id() as libc::pid_t;
-        assert!(soon(|| exists(&here)), "{}: bwrap did not begin", what);
+        let bwrap = || std::fs::read_to_string(&here).ok()?.trim().parse::<u32>().ok();
+        assert!(soon(|| bwrap().is_some()), "{}: bwrap did not begin", what);
+        // a process has no command line while it starts another program, so the
+        // end of bwrap is seen by its PID. A zombie has no working directory.
+        let dir = format!("/proc/{}/cwd", bwrap().unwrap());
+        let over = || std::fs::read_link(&dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         if !early {
             // the launcher does not go on, so bwrap waits for it
             // SAFETY: the launcher that this test has started.
@@ -2514,7 +2524,7 @@ fn no_app_without_the_launcher_that_checks_it() {
         unsafe { libc::kill(if group { -pid } else { pid }, libc::SIGKILL) };
         c.wait().unwrap();
         std::fs::write(&go, "").unwrap();
-        let ended = soon(|| processes_with(&ran).is_empty());
+        let ended = soon(|| over() && processes_with(&ran).is_empty());
         for p in processes_with(&ran) {
             // SAFETY: bwrap processes of this test.
             unsafe { libc::kill(p, libc::SIGKILL) };

@@ -298,6 +298,7 @@ mod tests {
         let info = std::fs::File::open("/dev/null").unwrap();
         bw.add_fd_arg("--info-fd", "info", FdSource::Owned(info.into()), None);
         let p = Pending::new(&mut bw, Vec::new(), net).unwrap().unwrap();
+        assert!(!p.mounts.is_empty(), "no mount table from before the start");
         // what bwrap has
         let theirs = bw.fd_of("gate").unwrap().try_clone_to_owned().unwrap();
         let mut theirs = UnixStream::from(theirs);
@@ -305,6 +306,9 @@ mod tests {
         let e = theirs.read(&mut [0; 8]).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::WouldBlock);
         drop(p);
+        // a child that another test has forked can have a copy for a moment
+        theirs.set_nonblocking(false).unwrap();
+        theirs.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let e = theirs.read(&mut [0; 8]).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::ConnectionReset);
     }
