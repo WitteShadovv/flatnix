@@ -1495,6 +1495,12 @@ favourites, MIME defaults and `mimeapps.list` keep working.
   (`@@ %f @@`, `@@u %u @@`, ...). Other codes are kept. This is a port of the
   Exec rewriting in `flatpak-dir.c` export_desktop_file. It parses the line
   with the Desktop Entry quoting rules, rebuilds it and wraps the file codes.
+* An `Exec=` that only asks the session bus to start the app, such as
+  `gapplication launch <appId> %U`, names a tool that the sandbox does not
+  have. When the line names an exported D-Bus service of the app, it becomes
+  that service's program without its options, with the line's file codes. An
+  action the line asked for is not passed on: the app just starts. Desktops
+  that honour `DBusActivatable` do not read this line.
 * `TryExec=` is rewritten to the wrapper's `$out/bin/<name>` if one exists,
   else removed. In the other launch files below a bare name stays, since
   nothing runs it.

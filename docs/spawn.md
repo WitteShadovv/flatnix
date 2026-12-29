@@ -853,7 +853,9 @@ so the property is transitive. §10 lists the tests.
 * cwd must be absolute, contain no NUL and be at most `PATH_MAX`. It
   becomes `--chdir`. bwrap resolves it inside the new namespace. If it
   does not exist there, bwrap fails and the request fails (Flatpak
-  behaviour).
+  behaviour). [+] A cwd of `/app` always works, because every Flatpak
+  sandbox has that directory and Chromium's own Flatpak sandbox code relies
+  on it. flatnix apps have no `/app`, so the new sandbox gets an empty one.
 
 ### 5.6 Environment
 

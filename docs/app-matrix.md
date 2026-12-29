@@ -1,6 +1,6 @@
 # The app matrix
 
-The app matrix tests whether the 100 most installed Flathub apps start and
+The app matrix tests whether the 300 most installed Flathub apps start and
 run under flatnix. It runs weekly on GitHub Actions against the locked
 nixpkgs and daily against the head of nixos-unstable (7.6). You can also run
 it locally.
@@ -148,7 +148,7 @@ popular.json (generated) + apps.json (curated)
     those apps as its packages. `scripts/app-matrix confinement` builds it
     (3.2). The machine it belongs to is never built.
 - It is in `legacyPackages`, not `checks`, so that `nix flake check` and
-  normal CI never evaluate 100 apps.
+  normal CI never evaluate 300 apps.
 - The test's own package set allows unfree packages, so that the matrix can
   wrap fetchable unfree apps. The image contains nothing unfree, and no
   module or library code changes.
@@ -168,7 +168,7 @@ subcommand, takes the apps' wrappers and plan entries from
 `strictness`, `run --plan` follows the plan, and the report's header names
 it. CI uses the default, `flathub`. Subcommands:
 
-- `update [--count 100]` fetches the Flathub ranking and writes
+- `update [--count 300]` fetches the Flathub ranking and writes
   `tests/apps/popular.json`. It adds rows for new apps to
   `tests/apps/apps.json` with a proposed attribute (3.4). You run it by hand
   or with `just app-matrix-update`, and the result goes through a pull
@@ -370,8 +370,8 @@ both.
 }
 ```
 
-The list is fetched as `?page=1&per_page=100`, with more pages for a
-`--count` over 100. It is Flathub's top 100 as it is, console apps included.
+The list is fetched as `?page=1&per_page=100`, with one page for every 100 of
+`--count` (default 300). It is Flathub's ranking as it is, console apps included.
 Wine, for example, is skipped with a reason and not replaced.
 `/api/v2/popular/last-month` returns 404 and is not used.
 `/api/v2/stats/{app_id}` can cross-check a single app.
@@ -379,7 +379,7 @@ Wine, for example, is skipped with a reason and not replaced.
 ### 5.2 `apps.json` (curated)
 
 The file is keyed by Flathub ID, with one row per app in `popular.json`.
-Rows for apps that left the top 100 stay for one update with
+Rows for apps that left the top 300 stay for one update with
 `"dropped": true`, so the comparison stays readable.
 
 ```json
@@ -486,7 +486,8 @@ A plan made with `--strictness narrowed` also has
   `unknown` means that no control run was possible, or that the control runs
   of the two attempts disagree. A FAIL `build` has no control run. There
   `environment` means that nixpkgs cannot build the package itself, and
-  `flatnix` that the wrapper does not build.
+  `flatnix` that the wrapper does not build. A FAIL `profile` is always
+  `flatnix`, and a FAIL `mapping` has no cause.
 - `warnings[].kind`: `stderr`, `dbus-denials`, `coredump`, `oom`,
   `wider-than-flathub`, `broad-grant`, `outside-sandbox`,
   `sandbox-unverified`, `flaky`, `unclean-teardown`, `old-app-id`,
@@ -702,8 +703,10 @@ running app, but the diagnostics are still collected. The status is
     threads is judged by a live thread's links, so a live process outside
     the sandbox is never skipped.
 - **S screenshot**: `grim -g <view rect>` gives the pixel statistics of the
-  view's content. It is blank when one colour covers more than 99 % or there
-  are fewer than 8 colours. Up to 3 tries 2 s apart. Still blank is FAIL
+  view's content. It is blank with fewer than 8 colours. It is also blank when
+  one colour covers more than 99 % and there are fewer than 95 colours, as with
+  a spinner on an empty window. A new document or a timer covers as little of
+  its window but has more shades. Up to 3 tries 2 s apart. Still blank is FAIL
   `blank`. `grim` also saves the output as PNG and a quarter-size JPEG
   thumbnail, so the report job needs no image tools.
 - **D diagnostics** (WARN, never FAIL):
@@ -776,8 +779,10 @@ running app, but the diagnostics are still collected. The status is
     even when the app then fills the disk. Another FAIL is retried in a
     fresh boot anyway. A full disk during the control run also keeps the
     sandboxed run's FAIL and makes `cause` unknown.
-  - Then alice's home is reset. Every path down to three levels that the
-    session did not have when it started is deleted: `~/.var/app/<id>`,
+  - Then alice's home is reset. It has the XDG directories every desktop user
+    has, such as `~/.config`, because some programs do not create them. Every
+    path down to three levels that the session did not have when it started is
+    deleted: `~/.var/app/<id>`,
     `~/.cache/<name>`, `~/.config/<name>`, `~/.local/share/<name>` and the
     canaries. This covers a control run's files outside `~/.var/app` too.
     Also deleted are alice's files in `/tmp` and `/var/tmp`, the logs and
@@ -833,7 +838,7 @@ on:
   workflow_dispatch:
     inputs:
       apps:        {description: "Flathub IDs or attrs, comma-separated; empty = all", default: ""}
-      shards:      {default: "8"}
+      shards:      {default: "16"}
       allow-build: {type: choice, options: [repack, none, all], default: repack}
       fail-on:     {type: choice, options: [regression, never], default: regression}
       nixpkgs:     {type: choice, options: [lock, nixos-unstable], default: lock}
@@ -882,24 +887,40 @@ here is pushed. That also keeps unfree repacks out of Cachix. The trigger is
   2. Run `scripts/app-matrix report`.
   3. Write `matrix.md` to `$GITHUB_STEP_SUMMARY`, cut to the 1 MiB limit
      with a pointer to the HTML.
-  4. Add `::error` annotations for regressions and security FAILs.
+  4. Add `::error` annotations for what turns the run red.
   5. Upload `app-matrix-results` (results.json, matrix.md, matrix.html, 90
      days).
 
-The report job fails when:
+A run is red for one reason: an app works without flatnix and not with it.
+In detail, the report job fails when:
 
-- there is a FAIL `security` that is not in the baseline
-- there is any regression (8.2), with `fail-on: regression`
-- more than 10 % of the tested apps ended in ERROR, which is an
-  infrastructure problem
-- more than 10 % of the tested apps do not build in nixpkgs
+- an app that worked in the baseline (8.2) or should work by `expected.json`
+  (8.3) is FAIL now with cause `flatnix`. Its control run without flatnix
+  passed, or flatnix could not build its wrapper or refused its own profile.
+- an app violates the sandbox (FAIL `security`) and did not before
+- flatnix stopped sandboxing an app (SKIP `not-sandboxed`)
+- more than 10 % of the apps could not be tested. Such a run says nothing
+  about flatnix, because the VM, the binary cache or nixpkgs is broken.
 
-App FAILs alone do not fail the run, because the pass rate starts below
-100 %.
+Every other new failure is in the report and gets a `::notice`, and the run
+stays green:
+
+- the package does not build in nixpkgs, or the binary cache does not have it
+- the app fails without flatnix too
+- no control run shows that the app works without flatnix. The control run
+  could not start it (cause `unknown`), or the app failed before one (FAIL
+  `mapping`).
+
+These and the apps in ERROR are the ones that count as not tested. Apps that
+`expected.json` records as FAIL or SKIP do not count. Neither do skips that
+`apps.json` or flatnix decided.
+
+A FAIL that is in the baseline and in `expected.json` does not fail the run
+either. The pass rate starts below 100 %.
 
 ### 7.2 Sharding
 
-There are 8 shards by default. They are packed greedily, longest app first, by
+There are 16 shards by default, and the daily run has 8. They are packed greedily, longest app first, by
 the baseline's `times.totalS` per app (45 s without history). Each shard is
 capped at 14 GiB of unpacked closure, from the narinfo data the plan already
 fetched. Apps on the same Flathub runtime family (GNOME, KDE, freedesktop) go
@@ -968,10 +989,10 @@ Measured in the first runs (section 12):
 | | typical | worst |
 |---|---|---|
 | per app (realise and wrap on the host, launch, 10 s alive, checks, teardown) | 20–45 s | about 2.5 min (window timeout plus control run), or a repack's compile (up to the 10 min budget) |
-| shard of 10–12 apps: setup 0.5 min, evaluation 1 min, realising 1–3 min, boot 0.5 min, apps 4–6 min, retries 0–2 min | 4.5–8.5 min | the 45 min budget |
-| run: 8 shards, plan (1 min) and report (0.5 min) | about 60 runner-minutes, 10 min wall clock | |
+| shard of 11–18 apps: setup 0.5 min, evaluation 1 min, boot 0.5 min, apps with realising and retries 4–19 min | 6–21 min | the 45 min budget |
+| run: 16 shards, plan (1 min) and report (0.5 min) | about 150 runner-minutes, 25 min wall clock | |
 
-Weekly that is about 250 runner-minutes a month, free on standard runners
+Weekly that is about 600 runner-minutes a month, free on standard runners
 for a public repository. The daily run (7.6) adds about 30 runs a month.
 There each shard also builds flatnix's own packages for the new nixpkgs,
 which Cachix does not have. Expect a few thousand runner-minutes a month in
@@ -994,7 +1015,8 @@ three inputs:
   has flatnix's own packages for the lock only, so each shard builds them
   within its budget.
 - `expected: true`. The report compares the run with `expected.json` (8.3).
-  A worse verdict fails the run. A better one is listed and noted.
+  An app that flatnix breaks fails the run (7.1). A better verdict is listed
+  and noted.
 - `history: app-matrix-unstable.yml`. The baseline (7.4) is the last
   successful daily run. The weekly run's baseline stays the locked nixpkgs,
   and the two never compare with each other. A manual run with
@@ -1002,9 +1024,9 @@ three inputs:
 
 The weekly run keeps the locked nixpkgs and compares with `expected.json` as
 well. On the lock, an app worse than its expected verdict is a change in
-flatnix or in the lock file. The weekly run fails for it, like for a
-regression against its baseline (7.4), and lists the apps that do better
-than recorded. A manual run compares only when asked (Run workflow:
+flatnix or in the lock file. The weekly run fails if flatnix breaks the app
+(7.1), like for a regression against its baseline (7.4), and lists the apps
+that do better than recorded. A manual run compares only when asked (Run workflow:
 `nixpkgs`, `expected`).
 
 The daily workflow has its own concurrency group with `cancel-in-progress`,
@@ -1012,11 +1034,11 @@ so a newer daily run replaces one still running. The called workflow's group
 includes the nixpkgs branch and the calling workflow's history input. The
 daily run, the weekly run and a manual run on nixos-unstable therefore never
 cancel each other. At most 4 of the 8 shards run at once (`max-parallel`),
-to leave concurrent jobs to `ci.yml`. The weekly run keeps 8.
+to leave concurrent jobs to `ci.yml`. The weekly run keeps 8 of its 16.
 
-A red daily run means that an app is worse than its expected verdict. If
-flatnix is unchanged since the last green daily run, the cause is in
-nixpkgs. The report names both runs' revisions. Look at the app's result.
+A red daily run means that flatnix breaks an app that should work, or that
+too many apps could not be tested (7.1). If flatnix is unchanged since the
+last green daily run, a change in nixpkgs brought it out. The report names both runs' revisions. Look at the app's result.
 Then fix flatnix, record a `known-issue` with a link, or record
 `not-flatnix` when the package itself broke. The entry changes in a pull
 request. `expected-diff.json` in the `app-matrix-results` artifact and the
@@ -1041,25 +1063,25 @@ thumbnails inlined as base64 JPEG of about 10 KB each), in this order:
    `flatpak` `refuses`, per destination and member, with the apps and the
    number of messages. They are information, not a warning.
 5. SKIPs grouped by reason, with the `why`.
-6. Apps in the live Flathub top 100 that are not in `popular.json`. The
-   report job fetches page 1 once, for information only.
+6. Apps in the live Flathub top 300 that are not in `popular.json`. The
+   report job fetches the list once, for information only.
 
 ### 8.2 Comparison with the baseline
 
 The comparison is per app ID:
 
 - Regression. These are:
-  - `pass` or `warn` to `fail`
+  - `pass` or `warn` to `fail` with cause `flatnix`
   - any new `security` FAIL
-  - a skip `not-in-binary-cache` to `fail`, an app that came back broken
+  - a skip `not-in-binary-cache` to `fail` with cause `flatnix`, an app that
+    came back broken
   - an app the baseline tested that is now SKIP `not-sandboxed`, because
     flatnix stopped sandboxing it
 - Not a regression:
   - An ERROR or a pass on retry (WARN `flaky`).
-  - A FAIL whose control run without flatnix failed too, or a package that
-    nixpkgs cannot build (`cause` `environment`). It is listed under "New failures that happen without
-    flatnix too" and does not fail the run. Otherwise one app that breaks on
-    its own would turn the weekly run red and freeze its baseline.
+  - A FAIL with another cause (7.1). It is listed with that cause under "New
+    failures that do not count against flatnix". Otherwise one app that breaks
+    on its own would turn the weekly run red and freeze its baseline.
   - A FAIL of an app that `expected.json` marks `flaky` (5.5), unless it is
     a new `security` FAIL or SKIP `not-sandboxed`. The marker counts without
     `--expected` too. It is listed under "New failures of apps known to be
@@ -1088,9 +1110,9 @@ does not show it.
   - a `security` FAIL that the entry does not expect, whatever the entry's
     verdict (PASS, WARN, a FAIL of another step, or a SKIP)
 
-  If the control run without flatnix failed too or nixpkgs cannot build the
-  package (`cause` `environment`), a FAIL other than `security` is listed as worse "without flatnix too". It does not
-  fail the run, as in 8.2. A sandbox violation always fails it.
+  A FAIL other than `security` whose cause is not `flatnix` is listed as worse
+  with the reason and does not fail the run, as in 8.2. A sandbox violation
+  always fails it.
 - Known flaky: what would be worse, for an entry marked `flaky` (5.5),
   other than a `security` FAIL or SKIP `not-sandboxed`. It is listed with
   the entry's evidence and does not fail the run.
@@ -1218,14 +1240,17 @@ memory, 85 GiB of free disk, kernel 7.0 azure) measured:
   and wrapping under 30 s, and the VM with four apps under 2 min. Each app
   took 16 to 21 s in the guest and 2 to 6 s from launch to window. The image
   and driver came from Cachix.
-- The full list in 8 shards took about 10 min from the first job to the
+- Flathub's top 100 in 8 shards took about 10 min from the first job to the
   report. Shards took 4.5 to 8.5 min, an app 26 s on average. The slowest
   first window took 11.6 s, and Chromium and Electron apps 5 to 12 s. A
   shard used at most 14 GiB of disk. Blender (2.0 s to its window) and
   FreeCAD (2.8 s) start well within the 60 s timeout under llvmpipe. The
   longest app was a repack the gate allowed, which compiled for 4.5 min.
 
-So the defaults are 8 shards, the 14 GiB cap and a 60 s window timeout (90 s
+- Flathub's top 300 in 16 shards took 22 min. 217 apps were tested in 123 min
+  of shard time. The shards took 4 to 19 min for their apps.
+
+So the defaults are 16 shards, the 14 GiB cap and a 60 s window timeout (90 s
 with zypak). An app without history counts as 45 s. A shard reaches its 45 min
 budget only when apps time out in a row.
 

@@ -469,5 +469,5 @@ confinement *args:
 
 # Refresh tests/apps/popular.json from Flathub and propose rows for new apps
 # in tests/apps/apps.json (review them before committing).
-app-matrix-update count="100":
+app-matrix-update count="300":
     scripts/app-matrix update --count {{ count }}

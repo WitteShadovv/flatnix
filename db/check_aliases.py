@@ -1578,6 +1578,8 @@ def run_checks(aliases, fh, fh_kind, perms, index, specs, listings, files, ident
                 else:
                     checks[k]["status"] = "warn"
                     checks[k]["detail"] += f" (still in {names})"
+                    if checks[k].get("suggestion", "").startswith("remove"):
+                        checks[k]["suggestion"] = f"keep it for {names}"
             if ident_attrs:
                 checks["identity"] = ident.check(ident_attrs[0], ident_attrs[1], key, target)
             cons = check_consistency(table, key, target, perms, index)

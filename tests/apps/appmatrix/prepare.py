@@ -35,6 +35,8 @@ def job_app(
     res["profile"] = pc["profile"]
     res["warnings"] += pc["warnings"]
     if pc["failure"]:
+        if pc["failure"][0] == "profile":
+            res["cause"] = "flatnix"  # the wrapper is flatnix's own work
         R.fail(res, *pc["failure"])
         return None
     timeout = hints.get("windowTimeout") or (

@@ -3,15 +3,15 @@
   "source": "https://flathub.org/api/v2/collection/popular",
   "docs": "https://flathub.org/api/v2/openapi.json",
   "sortedBy": "installs_last_month (installs in the previous 30 days)",
-  "fetchedAt": "2026-12-18T10:25:50Z",
-  "totalHits": 3419,
-  "count": 100,
+  "fetchedAt": "2026-12-27T21:19:48Z",
+  "totalHits": 3443,
+  "count": 300,
   "apps": [
     {
       "rank": 1,
       "appId": "org.mozilla.firefox",
       "name": "Firefox",
-      "installsLastMonth": 204032,
+      "installsLastMonth": 221828,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/25.08"
@@ -20,7 +20,7 @@
       "rank": 2,
       "appId": "org.vinegarhq.Sober",
       "name": "Sober",
-      "installsLastMonth": 196022,
+      "installsLastMonth": 209503,
       "isFreeLicense": false,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
@@ -29,26 +29,26 @@
       "rank": 3,
       "appId": "com.google.Chrome",
       "name": "Google Chrome",
-      "installsLastMonth": 169080,
+      "installsLastMonth": 175517,
       "isFreeLicense": false,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 4,
-      "appId": "com.brave.Browser",
-      "name": "Brave",
-      "installsLastMonth": 149537,
-      "isFreeLicense": true,
+      "appId": "com.discordapp.Discord",
+      "name": "Discord",
+      "installsLastMonth": 156977,
+      "isFreeLicense": false,
       "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 5,
-      "appId": "com.discordapp.Discord",
-      "name": "Discord",
-      "installsLastMonth": 147877,
-      "isFreeLicense": false,
+      "appId": "com.brave.Browser",
+      "name": "Brave",
+      "installsLastMonth": 156142,
+      "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
@@ -56,7 +56,7 @@
       "rank": 6,
       "appId": "com.usebottles.bottles",
       "name": "Bottles",
-      "installsLastMonth": 122413,
+      "installsLastMonth": 120942,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/50"
@@ -65,7 +65,7 @@
       "rank": 7,
       "appId": "io.github.kolunmi.Bazaar",
       "name": "Bazaar",
-      "installsLastMonth": 108795,
+      "installsLastMonth": 117748,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
@@ -74,44 +74,44 @@
       "rank": 8,
       "appId": "com.spotify.Client",
       "name": "Spotify",
-      "installsLastMonth": 100741,
+      "installsLastMonth": 103539,
       "isFreeLicense": false,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/25.08"
     },
     {
       "rank": 9,
+      "appId": "org.kicad.KiCad",
+      "name": "KiCad",
+      "installsLastMonth": 98573,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Sdk/x86_64/51"
+    },
+    {
+      "rank": 10,
       "appId": "org.videolan.VLC",
       "name": "VLC",
-      "installsLastMonth": 94711,
+      "installsLastMonth": 98046,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/5.15-25.08"
     },
     {
-      "rank": 10,
+      "rank": 11,
       "appId": "com.heroicgameslauncher.hgl",
       "name": "Heroic",
-      "installsLastMonth": 89261,
+      "installsLastMonth": 94667,
       "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/26.08"
-    },
-    {
-      "rank": 11,
-      "appId": "com.valvesoftware.Steam",
-      "name": "Steam",
-      "installsLastMonth": 87070,
-      "isFreeLicense": false,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 12,
-      "appId": "com.obsproject.Studio",
-      "name": "OBS Studio",
-      "installsLastMonth": 86238,
-      "isFreeLicense": true,
+      "appId": "com.valvesoftware.Steam",
+      "name": "Steam",
+      "installsLastMonth": 89589,
+      "isFreeLicense": false,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
@@ -119,295 +119,295 @@
       "rank": 13,
       "appId": "org.telegram.desktop",
       "name": "Telegram",
-      "installsLastMonth": 85335,
+      "installsLastMonth": 88032,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 14,
-      "appId": "com.github.tchx84.Flatseal",
-      "name": "Flatseal",
-      "installsLastMonth": 84456,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/50"
-    },
-    {
-      "rank": 15,
-      "appId": "org.onlyoffice.desktopeditors",
-      "name": "ONLYOFFICE Desktop Editors",
-      "installsLastMonth": 73102,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/25.08"
-    },
-    {
-      "rank": 16,
-      "appId": "it.mijorus.gearlever",
-      "name": "Gear Lever",
-      "installsLastMonth": 72293,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/50"
-    },
-    {
-      "rank": 17,
-      "appId": "org.localsend.localsend_app",
-      "name": "LocalSend",
-      "installsLastMonth": 71044,
+      "appId": "com.obsproject.Studio",
+      "name": "OBS Studio",
+      "installsLastMonth": 87001,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
-      "rank": 18,
-      "appId": "com.mattjakeman.ExtensionManager",
-      "name": "Extension Manager",
-      "installsLastMonth": 65822,
+      "rank": 15,
+      "appId": "com.github.tchx84.Flatseal",
+      "name": "Flatseal",
+      "installsLastMonth": 84596,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/51"
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 16,
+      "appId": "org.localsend.localsend_app",
+      "name": "LocalSend",
+      "installsLastMonth": 76036,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 17,
+      "appId": "it.mijorus.gearlever",
+      "name": "Gear Lever",
+      "installsLastMonth": 75066,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 18,
+      "appId": "org.onlyoffice.desktopeditors",
+      "name": "ONLYOFFICE Desktop Editors",
+      "installsLastMonth": 72588,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
     },
     {
       "rank": 19,
-      "appId": "org.kicad.KiCad",
-      "name": "KiCad",
-      "installsLastMonth": 63087,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.gnome.Sdk/x86_64/51"
-    },
-    {
-      "rank": 20,
-      "appId": "io.github.phase1geo.minder",
-      "name": "Minder",
-      "installsLastMonth": 61686,
+      "appId": "com.mattjakeman.ExtensionManager",
+      "name": "Extension Manager",
+      "installsLastMonth": 68198,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
-      "rank": 21,
+      "rank": 20,
       "appId": "org.prismlauncher.PrismLauncher",
       "name": "Prism Launcher",
-      "installsLastMonth": 61079,
+      "installsLastMonth": 66190,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.10"
     },
     {
+      "rank": 21,
+      "appId": "org.ppsspp.PPSSPP",
+      "name": "PPSSPP",
+      "installsLastMonth": 57907,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
       "rank": 22,
       "appId": "org.libreoffice.LibreOffice",
       "name": "LibreOffice",
-      "installsLastMonth": 56703,
+      "installsLastMonth": 57010,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 23,
-      "appId": "org.ppsspp.PPSSPP",
-      "name": "PPSSPP",
-      "installsLastMonth": 55272,
+      "appId": "org.qbittorrent.qBittorrent",
+      "name": "qBittorrent",
+      "installsLastMonth": 56634,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+      "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
       "rank": 24,
-      "appId": "com.visualstudio.code",
-      "name": "Visual Studio Code",
-      "installsLastMonth": 55235,
-      "isFreeLicense": false,
+      "appId": "net.davidotek.pupgui2",
+      "name": "ProtonUp-Qt",
+      "installsLastMonth": 55910,
+      "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.freedesktop.Sdk/x86_64/26.08"
+      "runtime": "org.kde.Platform/x86_64/6.10"
     },
     {
       "rank": 25,
       "appId": "md.obsidian.Obsidian",
       "name": "Obsidian",
-      "installsLastMonth": 54889,
+      "installsLastMonth": 55889,
       "isFreeLicense": false,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 26,
-      "appId": "org.qbittorrent.qBittorrent",
-      "name": "qBittorrent",
-      "installsLastMonth": 54594,
+      "appId": "org.gimp.GIMP",
+      "name": "GNU Image Manipulation Program",
+      "installsLastMonth": 54862,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 27,
+      "appId": "org.libretro.RetroArch",
+      "name": "RetroArch",
+      "installsLastMonth": 53702,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
-      "rank": 27,
-      "appId": "net.davidotek.pupgui2",
-      "name": "ProtonUp-Qt",
-      "installsLastMonth": 53257,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.kde.Platform/x86_64/6.10"
-    },
-    {
       "rank": 28,
-      "appId": "org.gimp.GIMP",
-      "name": "GNU Image Manipulation Program",
-      "installsLastMonth": 52667,
+      "appId": "net.lutris.Lutris",
+      "name": "Lutris",
+      "installsLastMonth": 50703,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 29,
-      "appId": "org.libretro.RetroArch",
-      "name": "RetroArch",
-      "installsLastMonth": 51594,
-      "isFreeLicense": true,
+      "appId": "com.visualstudio.code",
+      "name": "Visual Studio Code",
+      "installsLastMonth": 48606,
+      "isFreeLicense": false,
       "type": "desktop-application",
-      "runtime": "org.kde.Platform/x86_64/6.11"
+      "runtime": "org.freedesktop.Sdk/x86_64/26.08"
     },
     {
       "rank": 30,
-      "appId": "net.lutris.Lutris",
-      "name": "Lutris",
-      "installsLastMonth": 51266,
-      "isFreeLicense": true,
+      "appId": "com.bitwarden.desktop",
+      "name": "Bitwarden Password Manager",
+      "installsLastMonth": 48132,
+      "isFreeLicense": false,
       "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/51"
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 31,
       "appId": "io.gitlab.librewolf-community",
       "name": "LibreWolf",
-      "installsLastMonth": 49121,
+      "installsLastMonth": 47459,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 32,
-      "appId": "io.missioncenter.MissionCenter",
-      "name": "Mission Center",
-      "installsLastMonth": 44733,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/50"
-    },
-    {
-      "rank": 33,
       "appId": "org.DolphinEmu.dolphin-emu",
       "name": "Dolphin Emulator",
-      "installsLastMonth": 44348,
+      "installsLastMonth": 46674,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
-      "rank": 34,
-      "appId": "com.vysp3r.ProtonPlus",
-      "name": "ProtonPlus",
-      "installsLastMonth": 44142,
+      "rank": 33,
+      "appId": "io.github.phase1geo.minder",
+      "name": "Minder",
+      "installsLastMonth": 46627,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
+      "rank": 34,
+      "appId": "io.missioncenter.MissionCenter",
+      "name": "Mission Center",
+      "installsLastMonth": 46038,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
       "rank": 35,
-      "appId": "com.protonvpn.www",
-      "name": "Proton VPN",
-      "installsLastMonth": 43678,
+      "appId": "com.vysp3r.ProtonPlus",
+      "name": "ProtonPlus",
+      "installsLastMonth": 45033,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 36,
-      "appId": "org.chromium.Chromium",
-      "name": "Chromium Web Browser",
-      "installsLastMonth": 43330,
+      "appId": "app.zen_browser.zen",
+      "name": "Zen",
+      "installsLastMonth": 43726,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/25.08"
     },
     {
       "rank": 37,
-      "appId": "app.zen_browser.zen",
-      "name": "Zen",
-      "installsLastMonth": 43207,
+      "appId": "com.protonvpn.www",
+      "name": "Proton VPN",
+      "installsLastMonth": 43575,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 38,
+      "appId": "org.chromium.Chromium",
+      "name": "Chromium Web Browser",
+      "installsLastMonth": 42334,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/25.08"
     },
     {
-      "rank": 38,
-      "appId": "com.bitwarden.desktop",
-      "name": "Bitwarden Password Manager",
-      "installsLastMonth": 40595,
-      "isFreeLicense": false,
-      "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/26.08"
-    },
-    {
       "rank": 39,
-      "appId": "com.github.Matoking.protontricks",
-      "name": "Protontricks",
-      "installsLastMonth": 38457,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/26.08"
-    },
-    {
-      "rank": 40,
       "appId": "com.stremio.Stremio",
       "name": "Stremio",
-      "installsLastMonth": 37931,
+      "installsLastMonth": 40505,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/50"
     },
     {
-      "rank": 41,
-      "appId": "org.kde.kdenlive",
-      "name": "Kdenlive",
-      "installsLastMonth": 35407,
+      "rank": 40,
+      "appId": "com.github.Matoking.protontricks",
+      "name": "Protontricks",
+      "installsLastMonth": 39684,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.kde.Platform/x86_64/6.11"
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 41,
+      "appId": "com.bambulab.BambuStudio",
+      "name": "Bambu Studio",
+      "installsLastMonth": 39529,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 42,
       "appId": "io.freetubeapp.FreeTube",
       "name": "FreeTube",
-      "installsLastMonth": 35357,
+      "installsLastMonth": 37486,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 43,
-      "appId": "com.bambulab.BambuStudio",
-      "name": "Bambu Studio",
-      "installsLastMonth": 35201,
+      "appId": "org.kde.kdenlive",
+      "name": "Kdenlive",
+      "installsLastMonth": 36431,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/51"
+      "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
       "rank": 44,
-      "appId": "net.kuribo64.melonDS",
-      "name": "melonDS",
-      "installsLastMonth": 33055,
+      "appId": "com.ktechpit.whatsie",
+      "name": "Whatsie",
+      "installsLastMonth": 34680,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
       "rank": 45,
-      "appId": "com.ktechpit.whatsie",
-      "name": "Whatsie",
-      "installsLastMonth": 32607,
+      "appId": "net.kuribo64.melonDS",
+      "name": "melonDS",
+      "installsLastMonth": 34668,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
@@ -416,496 +416,2296 @@
       "rank": 46,
       "appId": "org.fedoraproject.MediaWriter",
       "name": "Fedora Media Writer",
-      "installsLastMonth": 32558,
+      "installsLastMonth": 33019,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
       "rank": 47,
+      "appId": "com.epicgames.launcher",
+      "name": "Epic Games Launcher",
+      "installsLastMonth": 32714,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 48,
       "appId": "com.rustdesk.RustDesk",
       "name": "RustDesk",
-      "installsLastMonth": 32391,
+      "installsLastMonth": 32343,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/25.08"
     },
     {
-      "rank": 48,
-      "appId": "dev.vencord.Vesktop",
-      "name": "Vesktop",
-      "installsLastMonth": 31288,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/26.08"
-    },
-    {
       "rank": 49,
       "appId": "app.xemu.xemu",
       "name": "xemu",
-      "installsLastMonth": 30728,
+      "installsLastMonth": 31616,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 50,
-      "appId": "com.epicgames.launcher",
-      "name": "Epic Games Launcher",
-      "installsLastMonth": 30336,
-      "isFreeLicense": false,
+      "appId": "dev.vencord.Vesktop",
+      "name": "Vesktop",
+      "installsLastMonth": 31329,
+      "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/51"
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 51,
       "appId": "org.kde.krita",
       "name": "Krita",
-      "installsLastMonth": 29486,
+      "installsLastMonth": 31119,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 52,
-      "appId": "org.mozilla.thunderbird",
-      "name": "Thunderbird",
-      "installsLastMonth": 29439,
+      "appId": "com.moonlight_stream.Moonlight",
+      "name": "Moonlight",
+      "installsLastMonth": 30728,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+      "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
       "rank": 53,
-      "appId": "org.torproject.torbrowser-launcher",
-      "name": "Tor Browser Launcher",
-      "installsLastMonth": 29262,
+      "appId": "org.freecad.FreeCAD",
+      "name": "FreeCAD",
+      "installsLastMonth": 30691,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
       "rank": 54,
-      "appId": "io.github.peazip.PeaZip",
-      "name": "PeaZip",
-      "installsLastMonth": 28859,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.kde.Platform/x86_64/6.10"
-    },
-    {
-      "rank": 55,
-      "appId": "org.freecad.FreeCAD",
-      "name": "FreeCAD",
-      "installsLastMonth": 28780,
+      "appId": "org.torproject.torbrowser-launcher",
+      "name": "Tor Browser Launcher",
+      "installsLastMonth": 29677,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
+      "rank": 55,
+      "appId": "io.github.peazip.PeaZip",
+      "name": "PeaZip",
+      "installsLastMonth": 28894,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.10"
+    },
+    {
       "rank": 56,
-      "appId": "org.fcitx.Fcitx5",
-      "name": "Fcitx 5",
-      "installsLastMonth": 28771,
+      "appId": "org.keepassxc.KeePassXC",
+      "name": "KeePassXC",
+      "installsLastMonth": 28851,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
       "rank": 57,
-      "appId": "com.moonlight_stream.Moonlight",
-      "name": "Moonlight",
-      "installsLastMonth": 28375,
+      "appId": "org.mozilla.thunderbird",
+      "name": "Thunderbird",
+      "installsLastMonth": 28538,
       "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.kde.Platform/x86_64/6.11"
-    },
-    {
-      "rank": 58,
-      "appId": "com.microsoft.Edge",
-      "name": "Microsoft Edge",
-      "installsLastMonth": 27498,
-      "isFreeLicense": false,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/25.08"
     },
     {
-      "rank": 59,
-      "appId": "io.github.streetpea.Chiaki4deck",
-      "name": "chiaki-ng",
-      "installsLastMonth": 27109,
+      "rank": 58,
+      "appId": "com.github.wwmm.easyeffects",
+      "name": "Easy Effects",
+      "installsLastMonth": 27676,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
+      "rank": 59,
+      "appId": "org.gnome.baobab",
+      "name": "Disk Usage Analyzer",
+      "installsLastMonth": 27614,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
       "rank": 60,
-      "appId": "com.github.wwmm.easyeffects",
-      "name": "Easy Effects",
-      "installsLastMonth": 26740,
+      "appId": "org.fcitx.Fcitx5",
+      "name": "Fcitx 5",
+      "installsLastMonth": 27608,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
       "rank": 61,
-      "appId": "com.orcaslicer.OrcaSlicer",
-      "name": "OrcaSlicer",
-      "installsLastMonth": 25937,
+      "appId": "org.vinegarhq.Vinegar",
+      "name": "Vinegar",
+      "installsLastMonth": 27328,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/50"
     },
     {
       "rank": 62,
-      "appId": "org.keepassxc.KeePassXC",
-      "name": "KeePassXC",
-      "installsLastMonth": 25800,
+      "appId": "org.blender.Blender",
+      "name": "Blender",
+      "installsLastMonth": 27244,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.kde.Platform/x86_64/6.11"
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 63,
-      "appId": "org.blender.Blender",
-      "name": "Blender",
-      "installsLastMonth": 24868,
-      "isFreeLicense": true,
+      "appId": "com.microsoft.Edge",
+      "name": "Microsoft Edge",
+      "installsLastMonth": 26737,
+      "isFreeLicense": false,
       "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
     },
     {
       "rank": 64,
+      "appId": "com.orcaslicer.OrcaSlicer",
+      "name": "OrcaSlicer",
+      "installsLastMonth": 26592,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 65,
       "appId": "org.scummvm.ScummVM",
       "name": "ScummVM",
-      "installsLastMonth": 24814,
+      "installsLastMonth": 26159,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
-      "rank": 65,
-      "appId": "com.rtosta.zapzap",
-      "name": "ZapZap",
-      "installsLastMonth": 24780,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.kde.Platform/x86_64/6.11"
-    },
-    {
       "rank": 66,
-      "appId": "io.github.shiiion.primehack",
-      "name": "PrimeHack",
-      "installsLastMonth": 24727,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.kde.Platform/x86_64/6.10"
-    },
-    {
-      "rank": 67,
-      "appId": "org.gnome.baobab",
-      "name": "Disk Usage Analyzer",
-      "installsLastMonth": 24655,
+      "appId": "com.github.unrud.VideoDownloader",
+      "name": "Video Downloader",
+      "installsLastMonth": 25999,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
+      "rank": 67,
+      "appId": "io.github.shiiion.primehack",
+      "name": "PrimeHack",
+      "installsLastMonth": 25819,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.10"
+    },
+    {
       "rank": 68,
       "appId": "org.gnome.Loupe",
       "name": "Image Viewer",
-      "installsLastMonth": 24504,
+      "installsLastMonth": 25260,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 69,
-      "appId": "com.github.unrud.VideoDownloader",
-      "name": "Video Downloader",
-      "installsLastMonth": 24328,
+      "appId": "com.supermodel3.Supermodel",
+      "name": "Supermodel",
+      "installsLastMonth": 25100,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/51"
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 70,
-      "appId": "com.supermodel3.Supermodel",
-      "name": "Supermodel",
-      "installsLastMonth": 23945,
+      "appId": "com.rtosta.zapzap",
+      "name": "ZapZap",
+      "installsLastMonth": 24879,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+      "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
       "rank": 71,
-      "appId": "org.signal.Signal",
-      "name": "Signal Desktop",
-      "installsLastMonth": 23536,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/26.08"
-    },
-    {
-      "rank": 72,
       "appId": "org.winehq.Wine",
       "name": "Wine",
-      "installsLastMonth": 23464,
+      "installsLastMonth": 24629,
       "isFreeLicense": true,
       "type": "console-application",
       "runtime": "org.freedesktop.Platform/x86_64/25.08"
     },
     {
-      "rank": 73,
-      "appId": "org.vinegarhq.Vinegar",
-      "name": "Vinegar",
-      "installsLastMonth": 23349,
+      "rank": 72,
+      "appId": "io.mrarm.mcpelauncher",
+      "name": "Minecraft Bedrock Launcher",
+      "installsLastMonth": 24480,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/50"
+      "runtime": "org.kde.Platform/x86_64/6.10"
+    },
+    {
+      "rank": 73,
+      "appId": "fr.handbrake.ghb",
+      "name": "HandBrake",
+      "installsLastMonth": 24202,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 74,
-      "appId": "fr.handbrake.ghb",
-      "name": "HandBrake",
-      "installsLastMonth": 23021,
+      "appId": "org.signal.Signal",
+      "name": "Signal Desktop",
+      "installsLastMonth": 23805,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/49"
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
       "rank": 75,
-      "appId": "net.nokyan.Resources",
-      "name": "Resources",
-      "installsLastMonth": 22948,
+      "appId": "org.gnome.Calculator",
+      "name": "Calculator",
+      "installsLastMonth": 23477,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/50"
+      "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 76,
-      "appId": "us.zoom.Zoom",
-      "name": "Zoom",
-      "installsLastMonth": 22542,
-      "isFreeLicense": false,
+      "appId": "org.jellyfin.JellyfinDesktop",
+      "name": "Jellyfin Desktop",
+      "installsLastMonth": 23122,
+      "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+      "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
       "rank": 77,
       "appId": "org.gnome.Snapshot",
       "name": "Camera",
-      "installsLastMonth": 22213,
+      "installsLastMonth": 22926,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 78,
-      "appId": "org.gnome.Calculator",
-      "name": "Calculator",
-      "installsLastMonth": 22058,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/51"
-    },
-    {
-      "rank": 79,
-      "appId": "org.mozilla.thunderbird_esr",
-      "name": "Thunderbird ESR",
-      "installsLastMonth": 21925,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/25.08"
-    },
-    {
-      "rank": 80,
-      "appId": "org.jellyfin.JellyfinDesktop",
-      "name": "Jellyfin Desktop",
-      "installsLastMonth": 21791,
+      "appId": "org.audacityteam.Audacity",
+      "name": "Audacity",
+      "installsLastMonth": 22683,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
+      "rank": 79,
+      "appId": "app.ryujinx.Ryujinx",
+      "name": "Ryujinx (Ryubing)",
+      "installsLastMonth": 22614,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 80,
+      "appId": "com.github.PintaProject.Pinta",
+      "name": "Pinta",
+      "installsLastMonth": 22080,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
       "rank": 81,
-      "appId": "io.gitlab.adhami3310.Impression",
-      "name": "Impression",
-      "installsLastMonth": 21689,
+      "appId": "org.gnome.Showtime",
+      "name": "Video Player",
+      "installsLastMonth": 21876,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 82,
-      "appId": "com.fightcade.Fightcade",
-      "name": "Fightcade",
-      "installsLastMonth": 21554,
-      "isFreeLicense": false,
+      "appId": "org.gnome.Papers",
+      "name": "Document Viewer",
+      "installsLastMonth": 21731,
+      "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+      "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 83,
-      "appId": "com.github.PintaProject.Pinta",
-      "name": "Pinta",
-      "installsLastMonth": 21455,
+      "appId": "io.gitlab.adhami3310.Impression",
+      "name": "Impression",
+      "installsLastMonth": 21013,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 84,
-      "appId": "io.mrarm.mcpelauncher",
-      "name": "Minecraft Bedrock Launcher",
-      "installsLastMonth": 21186,
-      "isFreeLicense": true,
+      "appId": "us.zoom.Zoom",
+      "name": "Zoom",
+      "installsLastMonth": 21000,
+      "isFreeLicense": false,
       "type": "desktop-application",
-      "runtime": "org.kde.Platform/x86_64/6.10"
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
     },
     {
       "rank": 85,
-      "appId": "org.gnome.Papers",
-      "name": "Document Viewer",
-      "installsLastMonth": 20922,
+      "appId": "io.github.linx_systems.ClamUI",
+      "name": "ClamUI",
+      "installsLastMonth": 20970,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 86,
-      "appId": "org.gnome.Showtime",
-      "name": "Video Player",
-      "installsLastMonth": 20735,
+      "appId": "org.mozilla.thunderbird_esr",
+      "name": "Thunderbird ESR",
+      "installsLastMonth": 20889,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/51"
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
     },
     {
       "rank": 87,
-      "appId": "net.pcsx2.PCSX2",
-      "name": "PCSX2",
-      "installsLastMonth": 20650,
+      "appId": "net.nokyan.Resources",
+      "name": "Resources",
+      "installsLastMonth": 20660,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.kde.Platform/x86_64/6.10"
+      "runtime": "org.gnome.Platform/x86_64/50"
     },
     {
       "rank": 88,
-      "appId": "org.audacityteam.Audacity",
-      "name": "Audacity",
-      "installsLastMonth": 20571,
+      "appId": "org.inkscape.Inkscape",
+      "name": "Inkscape",
+      "installsLastMonth": 20612,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.kde.Platform/x86_64/6.11"
+      "runtime": "org.gnome.Platform/x86_64/50"
     },
     {
       "rank": 89,
       "appId": "dev.lizardbyte.app.Sunshine",
       "name": "Sunshine",
-      "installsLastMonth": 19813,
+      "installsLastMonth": 20586,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.kde.Platform/x86_64/6.11"
     },
     {
       "rank": 90,
-      "appId": "io.github.flattool.Warehouse",
-      "name": "Warehouse",
-      "installsLastMonth": 19812,
+      "appId": "net.pcsx2.PCSX2",
+      "name": "PCSX2",
+      "installsLastMonth": 20472,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.10"
+    },
+    {
+      "rank": 91,
+      "appId": "de.haeckerfelix.Shortwave",
+      "name": "Shortwave",
+      "installsLastMonth": 20440,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
-      "rank": 91,
-      "appId": "org.inkscape.Inkscape",
-      "name": "Inkscape",
-      "installsLastMonth": 19809,
-      "isFreeLicense": true,
+      "rank": 92,
+      "appId": "com.mojang.Minecraft",
+      "name": "Minecraft Launcher",
+      "installsLastMonth": 20047,
+      "isFreeLicense": false,
       "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/50"
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
     },
     {
-      "rank": 92,
+      "rank": 93,
       "appId": "com.vscodium.codium",
       "name": "VSCodium",
-      "installsLastMonth": 19081,
+      "installsLastMonth": 19569,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Sdk/x86_64/26.08"
     },
     {
-      "rank": 93,
-      "appId": "de.haeckerfelix.Shortwave",
-      "name": "Shortwave",
-      "installsLastMonth": 18841,
+      "rank": 94,
+      "appId": "io.github.flattool.Warehouse",
+      "name": "Warehouse",
+      "installsLastMonth": 19476,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
-      "rank": 94,
-      "appId": "ru.linux_gaming.PortProton",
-      "name": "PortProton",
-      "installsLastMonth": 18503,
-      "isFreeLicense": true,
-      "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/25.08"
-    },
-    {
       "rank": 95,
-      "appId": "io.github.jeffshee.Hidamari",
-      "name": "Hidamari",
-      "installsLastMonth": 18486,
+      "appId": "com.github.jeromerobert.pdfarranger",
+      "name": "PDF Arranger",
+      "installsLastMonth": 19378,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/50"
     },
     {
       "rank": 96,
-      "appId": "com.mojang.Minecraft",
-      "name": "Minecraft Launcher",
-      "installsLastMonth": 18175,
-      "isFreeLicense": false,
+      "appId": "io.github.ilya_zlobintsev.LACT",
+      "name": "LACT",
+      "installsLastMonth": 19054,
+      "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+      "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
       "rank": 97,
-      "appId": "app.rufin.rufin",
-      "name": "Rufin",
-      "installsLastMonth": 18157,
+      "appId": "ru.linux_gaming.PortProton",
+      "name": "PortProton",
+      "installsLastMonth": 18967,
       "isFreeLicense": true,
       "type": "desktop-application",
-      "runtime": "org.gnome.Platform/x86_64/51"
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
     },
     {
       "rank": 98,
-      "appId": "io.github.ilya_zlobintsev.LACT",
-      "name": "LACT",
-      "installsLastMonth": 17750,
+      "appId": "io.github.streetpea.Chiaki4deck",
+      "name": "chiaki-ng",
+      "installsLastMonth": 18742,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 99,
+      "appId": "io.github.Faugus.faugus-launcher",
+      "name": "Faugus",
+      "installsLastMonth": 18473,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/51"
     },
     {
-      "rank": 99,
-      "appId": "com.github.jeromerobert.pdfarranger",
-      "name": "PDF Arranger",
-      "installsLastMonth": 17748,
+      "rank": 100,
+      "appId": "io.github.jeffshee.Hidamari",
+      "name": "Hidamari",
+      "installsLastMonth": 18122,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.gnome.Platform/x86_64/50"
     },
     {
-      "rank": 100,
+      "rank": 101,
       "appId": "io.github.ungoogled_software.ungoogled_chromium",
       "name": "Ungoogled Chromium",
-      "installsLastMonth": 17737,
+      "installsLastMonth": 17904,
       "isFreeLicense": true,
       "type": "desktop-application",
       "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 102,
+      "appId": "com.modrinth.ModrinthApp",
+      "name": "Modrinth App",
+      "installsLastMonth": 17708,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 103,
+      "appId": "com.fightcade.Fightcade",
+      "name": "Fightcade",
+      "installsLastMonth": 17695,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 104,
+      "appId": "tv.kodi.Kodi",
+      "name": "Kodi",
+      "installsLastMonth": 17567,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 105,
+      "appId": "com.wps.Office",
+      "name": "WPS Office",
+      "installsLastMonth": 17549,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 106,
+      "appId": "com.dec05eba.gpu_screen_recorder",
+      "name": "GPU Screen Recorder",
+      "installsLastMonth": 17548,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 107,
+      "appId": "org.nickvision.tubeconverter",
+      "name": "Parabolic",
+      "installsLastMonth": 17286,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 108,
+      "appId": "org.gnome.TextEditor",
+      "name": "Text Editor",
+      "installsLastMonth": 16544,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 109,
+      "appId": "org.remmina.Remmina",
+      "name": "Remmina",
+      "installsLastMonth": 16543,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 110,
+      "appId": "rocks.shy.VacuumTube",
+      "name": "VacuumTube",
+      "installsLastMonth": 15584,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 111,
+      "appId": "org.gnome.Boxes",
+      "name": "Boxes",
+      "installsLastMonth": 15566,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 112,
+      "appId": "org.jdownloader.JDownloader",
+      "name": "JDownloader",
+      "installsLastMonth": 15537,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 113,
+      "appId": "org.kde.okular",
+      "name": "Okular",
+      "installsLastMonth": 15492,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 114,
+      "appId": "org.gnome.Firmware",
+      "name": "Firmware",
+      "installsLastMonth": 15392,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 115,
+      "appId": "org.shotcut.Shotcut",
+      "name": "Shotcut",
+      "installsLastMonth": 15347,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 116,
+      "appId": "com.vivaldi.Vivaldi",
+      "name": "Vivaldi",
+      "installsLastMonth": 15267,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 117,
+      "appId": "org.gnome.Weather",
+      "name": "Weather",
+      "installsLastMonth": 15110,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 118,
+      "appId": "org.gnome.clocks",
+      "name": "Clocks",
+      "installsLastMonth": 15087,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 119,
+      "appId": "com.opera.opera-gx",
+      "name": "Opera GX",
+      "installsLastMonth": 15052,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 120,
+      "appId": "com.logseq.Logseq",
+      "name": "Logseq",
+      "installsLastMonth": 14961,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 121,
+      "appId": "com.github.IsmaelMartinez.teams_for_linux",
+      "name": "Portal for Teams",
+      "installsLastMonth": 14743,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 122,
+      "appId": "com.ranfdev.DistroShelf",
+      "name": "DistroShelf",
+      "installsLastMonth": 14501,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 123,
+      "appId": "com.github.johnfactotum.Foliate",
+      "name": "Foliate",
+      "installsLastMonth": 14431,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 124,
+      "appId": "org.openrgb.OpenRGB",
+      "name": "OpenRGB",
+      "installsLastMonth": 14254,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.10"
+    },
+    {
+      "rank": 125,
+      "appId": "com.prusa3d.PrusaSlicer",
+      "name": "PrusaSlicer",
+      "installsLastMonth": 13873,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 126,
+      "appId": "org.kde.konsole",
+      "name": "Konsole",
+      "installsLastMonth": 13854,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 127,
+      "appId": "io.github.alainm23.planify",
+      "name": "Planify",
+      "installsLastMonth": 13772,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 128,
+      "appId": "com.anydesk.Anydesk",
+      "name": "AnyDesk",
+      "installsLastMonth": 13691,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 129,
+      "appId": "org.gnome.Maps",
+      "name": "Maps",
+      "installsLastMonth": 13626,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 130,
+      "appId": "com.jeffser.Alpaca",
+      "name": "Alpaca",
+      "installsLastMonth": 13401,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 131,
+      "appId": "com.opera.Opera",
+      "name": "Opera",
+      "installsLastMonth": 13311,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 132,
+      "appId": "net.retrodeck.retrodeck",
+      "name": "RetroDECK",
+      "installsLastMonth": 13033,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 133,
+      "appId": "org.gnome.Calendar",
+      "name": "Calendar",
+      "installsLastMonth": 13023,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 134,
+      "appId": "org.kde.isoimagewriter",
+      "name": "ISO Image Writer",
+      "installsLastMonth": 13021,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 135,
+      "appId": "com.overwolf.curseforge",
+      "name": "CurseForge",
+      "installsLastMonth": 12951,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 136,
+      "appId": "org.kde.dolphin",
+      "name": "Dolphin",
+      "installsLastMonth": 12874,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 137,
+      "appId": "app.rufin.rufin",
+      "name": "Rufin",
+      "installsLastMonth": 12770,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 138,
+      "appId": "ai.lmstudio.lm-studio",
+      "name": "LM Studio",
+      "installsLastMonth": 12523,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 139,
+      "appId": "org.gnome.NetworkDisplays",
+      "name": "GNOME Network Displays",
+      "installsLastMonth": 12354,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 140,
+      "appId": "be.alexandervanhee.gradia",
+      "name": "Gradia",
+      "installsLastMonth": 12228,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 141,
+      "appId": "org.deskflow.deskflow",
+      "name": "Deskflow",
+      "installsLastMonth": 12091,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 142,
+      "appId": "io.mpv.Mpv",
+      "name": "mpv",
+      "installsLastMonth": 11882,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 143,
+      "appId": "org.gnome.font-viewer",
+      "name": "Fonts",
+      "installsLastMonth": 11819,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 144,
+      "appId": "net.waterfox.waterfox",
+      "name": "Waterfox",
+      "installsLastMonth": 11581,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 145,
+      "appId": "org.gnome.SimpleScan",
+      "name": "Document Scanner",
+      "installsLastMonth": 11438,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 146,
+      "appId": "com.calibre_ebook.calibre",
+      "name": "calibre",
+      "installsLastMonth": 11221,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 147,
+      "appId": "org.flameshot.Flameshot",
+      "name": "Flameshot",
+      "installsLastMonth": 11219,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 148,
+      "appId": "net.ankiweb.Anki",
+      "name": "Anki",
+      "installsLastMonth": 11202,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 149,
+      "appId": "io.github.aandrew_me.ytdn",
+      "name": "ytDownloader",
+      "installsLastMonth": 11174,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 150,
+      "appId": "io.github.cosmic_utils.camera",
+      "name": "Camera",
+      "installsLastMonth": 11150,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 151,
+      "appId": "me.proton.Mail",
+      "name": "Proton Mail",
+      "installsLastMonth": 11054,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 152,
+      "appId": "org.gnome.Decibels",
+      "name": "Audio Player",
+      "installsLastMonth": 11033,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 153,
+      "appId": "com.github.xournalpp.xournalpp",
+      "name": "Xournal++",
+      "installsLastMonth": 10989,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 154,
+      "appId": "org.gnome.Logs",
+      "name": "Logs",
+      "installsLastMonth": 10887,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 155,
+      "appId": "org.gnome.Characters",
+      "name": "Characters",
+      "installsLastMonth": 10858,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 156,
+      "appId": "com.makemkv.MakeMKV",
+      "name": "MakeMKV",
+      "installsLastMonth": 10852,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/5.15-25.08"
+    },
+    {
+      "rank": 157,
+      "appId": "space.bigrat.mocktail",
+      "name": "Mocktail",
+      "installsLastMonth": 10701,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 158,
+      "appId": "org.kde.haruna",
+      "name": "Haruna",
+      "installsLastMonth": 10626,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 159,
+      "appId": "ai.opencode.opencode",
+      "name": "OpenCode",
+      "installsLastMonth": 10601,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 160,
+      "appId": "org.freedownloadmanager.Manager",
+      "name": "Free Download Manager",
+      "installsLastMonth": 10475,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 161,
+      "appId": "io.github.thetumultuousunicornofdarkness.cpu-x",
+      "name": "CPU-X",
+      "installsLastMonth": 10400,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 162,
+      "appId": "com.google.AndroidStudio",
+      "name": "Android Studio",
+      "installsLastMonth": 10290,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Sdk/x86_64/26.08"
+    },
+    {
+      "rank": 163,
+      "appId": "eu.betterbird.Betterbird",
+      "name": "Betterbird",
+      "installsLastMonth": 10189,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 164,
+      "appId": "org.filezillaproject.Filezilla",
+      "name": "FileZilla",
+      "installsLastMonth": 10181,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 165,
+      "appId": "io.dbeaver.DBeaverCommunity",
+      "name": "DBeaver Community",
+      "installsLastMonth": 10138,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 166,
+      "appId": "cc.arduino.IDE2",
+      "name": "Arduino IDE v2",
+      "installsLastMonth": 10099,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 167,
+      "appId": "org.azahar_emu.Azahar",
+      "name": "Azahar",
+      "installsLastMonth": 10092,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 168,
+      "appId": "org.gnome.DejaDup",
+      "name": "Déjà Dup Backups",
+      "installsLastMonth": 10042,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 169,
+      "appId": "org.gnome.Contacts",
+      "name": "Contacts",
+      "installsLastMonth": 9743,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 170,
+      "appId": "io.github.giantpinkrobots.bootqt",
+      "name": "Bootqt",
+      "installsLastMonth": 9673,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.9"
+    },
+    {
+      "rank": 171,
+      "appId": "com.ktechpit.ultimate-media-downloader",
+      "name": "Ultimate Media Downloader",
+      "installsLastMonth": 9552,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 172,
+      "appId": "io.podman_desktop.PodmanDesktop",
+      "name": "Podman Desktop",
+      "installsLastMonth": 9462,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 173,
+      "appId": "org.strawberrymusicplayer.strawberry",
+      "name": "Strawberry Music Player",
+      "installsLastMonth": 9386,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 174,
+      "appId": "org.godotengine.Godot",
+      "name": "Godot Engine",
+      "installsLastMonth": 9381,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Sdk/x86_64/26.08"
+    },
+    {
+      "rank": 175,
+      "appId": "dev.zed.Zed",
+      "name": "Zed",
+      "installsLastMonth": 9338,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Sdk/x86_64/26.08"
+    },
+    {
+      "rank": 176,
+      "appId": "xyz.xclicker.xclicker",
+      "name": "XClicker",
+      "installsLastMonth": 9241,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 177,
+      "appId": "org.virt_manager.virt-manager",
+      "name": "Virtual Machine Manager",
+      "installsLastMonth": 9207,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 178,
+      "appId": "org.quadrahq.Quadra",
+      "name": "Quadra",
+      "installsLastMonth": 9094,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 179,
+      "appId": "org.gnome.FileRoller",
+      "name": "File Roller",
+      "installsLastMonth": 9070,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 180,
+      "appId": "ai.jan.Jan",
+      "name": "Jan",
+      "installsLastMonth": 9030,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 181,
+      "appId": "com.valvesoftware.SteamLink",
+      "name": "Steam Link",
+      "installsLastMonth": 9008,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 182,
+      "appId": "org.duckstation.DuckStation",
+      "name": "DuckStation",
+      "installsLastMonth": 8983,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 183,
+      "appId": "com.nextcloud.desktopclient.nextcloud",
+      "name": "Nextcloud Desktop Client",
+      "installsLastMonth": 8903,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 184,
+      "appId": "com.warlordsoftwares.youtube-downloader-4ktube",
+      "name": "4KTUBE",
+      "installsLastMonth": 8833,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/5.15-25.08"
+    },
+    {
+      "rank": 185,
+      "appId": "org.gnome.Connections",
+      "name": "Connections",
+      "installsLastMonth": 8776,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 186,
+      "appId": "net.mkiol.SpeechNote",
+      "name": "Speech Note",
+      "installsLastMonth": 8755,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 187,
+      "appId": "com.belmoussaoui.Authenticator",
+      "name": "Authenticator",
+      "installsLastMonth": 8715,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 188,
+      "appId": "net.rpcs3.RPCS3",
+      "name": "RPCS3",
+      "installsLastMonth": 8631,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 189,
+      "appId": "io.github.flattool.Ignition",
+      "name": "Ignition",
+      "installsLastMonth": 8587,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 190,
+      "appId": "me.proton.Pass",
+      "name": "Proton Pass",
+      "installsLastMonth": 8503,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 191,
+      "appId": "tv.plex.PlexDesktop",
+      "name": "Plex",
+      "installsLastMonth": 8291,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 192,
+      "appId": "org.kde.gwenview",
+      "name": "Gwenview",
+      "installsLastMonth": 8281,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 193,
+      "appId": "com.github.k4zmu2a.spacecadetpinball",
+      "name": "Space Cadet Pinball",
+      "installsLastMonth": 8159,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 194,
+      "appId": "com.surfshark.Surfshark",
+      "name": "Surfshark",
+      "installsLastMonth": 8146,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 195,
+      "appId": "com.xnview.XnViewMP",
+      "name": "XnView MP",
+      "installsLastMonth": 8068,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 196,
+      "appId": "net.mullvad.MullvadBrowser",
+      "name": "Mullvad Browser",
+      "installsLastMonth": 7997,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 197,
+      "appId": "org.kde.filelight",
+      "name": "Filelight",
+      "installsLastMonth": 7980,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 198,
+      "appId": "net.supertuxkart.SuperTuxKart",
+      "name": "SuperTuxKart",
+      "installsLastMonth": 7937,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 199,
+      "appId": "org.upscayl.Upscayl",
+      "name": "Upscayl",
+      "installsLastMonth": 7889,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 200,
+      "appId": "com.github.Rosalie241.RMG",
+      "name": "Rosalie's Mupen GUI",
+      "installsLastMonth": 7837,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.12"
+    },
+    {
+      "rank": 201,
+      "appId": "com.slack.Slack",
+      "name": "Slack",
+      "installsLastMonth": 7720,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 202,
+      "appId": "org.gnome.World.PikaBackup",
+      "name": "Pika Backup",
+      "installsLastMonth": 7681,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 203,
+      "appId": "org.jellyfin.JellyfinServer",
+      "name": "Jellyfin Server",
+      "installsLastMonth": 7633,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 204,
+      "appId": "io.github.seadve.Kooha",
+      "name": "Kooha",
+      "installsLastMonth": 7624,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 205,
+      "appId": "net.cozic.joplin_desktop",
+      "name": "Joplin",
+      "installsLastMonth": 7598,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 206,
+      "appId": "org.kde.kate",
+      "name": "Kate",
+      "installsLastMonth": 7572,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 207,
+      "appId": "app.fluxer.Fluxer",
+      "name": "Fluxer",
+      "installsLastMonth": 7532,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 208,
+      "appId": "sh.ppy.osu",
+      "name": "osu!",
+      "installsLastMonth": 7509,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 209,
+      "appId": "io.github.celluloid_player.Celluloid",
+      "name": "Celluloid",
+      "installsLastMonth": 7453,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 210,
+      "appId": "one.ablaze.floorp",
+      "name": "Floorp",
+      "installsLastMonth": 7440,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 211,
+      "appId": "org.darktable.Darktable",
+      "name": "darktable",
+      "installsLastMonth": 7393,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 212,
+      "appId": "org.flycast.Flycast",
+      "name": "Flycast",
+      "installsLastMonth": 7349,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 213,
+      "appId": "io.github.benjamimgois.goverlay",
+      "name": "Goverlay",
+      "installsLastMonth": 7269,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 214,
+      "appId": "com.ktechpit.red",
+      "name": "Red",
+      "installsLastMonth": 7259,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 215,
+      "appId": "no.mifi.losslesscut",
+      "name": "LosslessCut",
+      "installsLastMonth": 7257,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 216,
+      "appId": "dev.deedles.Trayscale",
+      "name": "Trayscale",
+      "installsLastMonth": 7233,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 217,
+      "appId": "io.github.wivrn.wivrn",
+      "name": "WiVRn server",
+      "installsLastMonth": 7104,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 218,
+      "appId": "dev.eden_emu.eden",
+      "name": "Eden",
+      "installsLastMonth": 7061,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 219,
+      "appId": "io.gitlab.secu_design.usb-imager",
+      "name": "USB Imager",
+      "installsLastMonth": 7026,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 220,
+      "appId": "com.transmissionbt.Transmission",
+      "name": "Transmission",
+      "installsLastMonth": 7021,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 221,
+      "appId": "ru.yandex.Browser",
+      "name": "Yandex Browser",
+      "installsLastMonth": 6982,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 222,
+      "appId": "org.desktop_plus.desktop-plus",
+      "name": "Desktop Plus",
+      "installsLastMonth": 6969,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 223,
+      "appId": "page.tesk.Refine",
+      "name": "Refine",
+      "installsLastMonth": 6924,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 224,
+      "appId": "org.raspberrypi.rpi-imager",
+      "name": "Raspberry Pi Imager",
+      "installsLastMonth": 6893,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 225,
+      "appId": "io.github.unknownskl.greenlight",
+      "name": "Greenlight",
+      "installsLastMonth": 6866,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 226,
+      "appId": "im.riot.Riot",
+      "name": "Element",
+      "installsLastMonth": 6864,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 227,
+      "appId": "org.waywallen.waywallen",
+      "name": "waywallen",
+      "installsLastMonth": 6862,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 228,
+      "appId": "com.play0ad.zeroad",
+      "name": "0 A.D.",
+      "installsLastMonth": 6837,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 229,
+      "appId": "ch.tlaun.TL",
+      "name": "Legacy Launcher",
+      "installsLastMonth": 6819,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 230,
+      "appId": "com.jgraph.drawio.desktop",
+      "name": "draw.io",
+      "installsLastMonth": 6799,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 231,
+      "appId": "org.kde.kcalc",
+      "name": "KCalc",
+      "installsLastMonth": 6794,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 232,
+      "appId": "com.naps2.Naps2",
+      "name": "NAPS2",
+      "installsLastMonth": 6713,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 233,
+      "appId": "io.github.diegopvlk.Cine",
+      "name": "Cine",
+      "installsLastMonth": 6709,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 234,
+      "appId": "com.geeks3d.furmark",
+      "name": "FurMark",
+      "installsLastMonth": 6676,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 235,
+      "appId": "de.schmidhuberj.DieBahn",
+      "name": "Railway",
+      "installsLastMonth": 6651,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 236,
+      "appId": "com.system76.Popsicle",
+      "name": "Popsicle",
+      "installsLastMonth": 6528,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/24.08"
+    },
+    {
+      "rank": 237,
+      "appId": "org.gnome.gitlab.somas.Apostrophe",
+      "name": "Apostrophe",
+      "installsLastMonth": 6521,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 238,
+      "appId": "com.getpostman.Postman",
+      "name": "Postman",
+      "installsLastMonth": 6520,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 239,
+      "appId": "com.adobe.Reader",
+      "name": "Adobe Reader",
+      "installsLastMonth": 6495,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 240,
+      "appId": "org.luanti.luanti",
+      "name": "Luanti",
+      "installsLastMonth": 6450,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 241,
+      "appId": "com.rafaelmardojai.Blanket",
+      "name": "Blanket",
+      "installsLastMonth": 6435,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 242,
+      "appId": "org.kde.kolourpaint",
+      "name": "KolourPaint",
+      "installsLastMonth": 6382,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 243,
+      "appId": "info.cemu.Cemu",
+      "name": "Cemu",
+      "installsLastMonth": 6316,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 244,
+      "appId": "io.github.pwr_solaar.solaar",
+      "name": "Solaar",
+      "installsLastMonth": 6309,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 245,
+      "appId": "com.github.qarmin.czkawka",
+      "name": "Czkawka",
+      "installsLastMonth": 6300,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 246,
+      "appId": "io.github.catpieleaf.Stud",
+      "name": "Stud",
+      "installsLastMonth": 6298,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 247,
+      "appId": "me.timschneeberger.jdsp4linux",
+      "name": "JamesDSP",
+      "installsLastMonth": 6273,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.10"
+    },
+    {
+      "rank": 248,
+      "appId": "org.mozilla.vpn",
+      "name": "Mozilla VPN",
+      "installsLastMonth": 6265,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.10"
+    },
+    {
+      "rank": 249,
+      "appId": "io.github.db_mobile.resonance",
+      "name": "Resonance",
+      "installsLastMonth": 6256,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 250,
+      "appId": "io.gitlab.liferooter.TextPieces",
+      "name": "Text Pieces",
+      "installsLastMonth": 6208,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 251,
+      "appId": "io.mgba.mGBA",
+      "name": "mGBA",
+      "installsLastMonth": 6054,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 252,
+      "appId": "dev.edfloreshz.CosmicTweaks",
+      "name": "Tweaks",
+      "installsLastMonth": 6047,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 253,
+      "appId": "org.openshot.OpenShot",
+      "name": "OpenShot Video Editor",
+      "installsLastMonth": 6009,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/5.15-25.08"
+    },
+    {
+      "rank": 254,
+      "appId": "org.gnome.Extensions",
+      "name": "Extensions",
+      "installsLastMonth": 5978,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 255,
+      "appId": "org.bleachbit.BleachBit",
+      "name": "BleachBit",
+      "installsLastMonth": 5977,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 256,
+      "appId": "org.geogebra.GeoGebra",
+      "name": "GeoGebra",
+      "installsLastMonth": 5894,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 257,
+      "appId": "com.viber.Viber",
+      "name": "Viber",
+      "installsLastMonth": 5847,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 258,
+      "appId": "ch.threema.threema-desktop",
+      "name": "Threema Beta",
+      "installsLastMonth": 5842,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 259,
+      "appId": "com.github.maoschanz.drawing",
+      "name": "Drawing",
+      "installsLastMonth": 5837,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 260,
+      "appId": "com.parsecgaming.parsec",
+      "name": "Parsec",
+      "installsLastMonth": 5832,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 261,
+      "appId": "org.zotero.Zotero",
+      "name": "Zotero",
+      "installsLastMonth": 5786,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 262,
+      "appId": "org.cryptomator.Cryptomator",
+      "name": "Cryptomator",
+      "installsLastMonth": 5786,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 263,
+      "appId": "org.dupot.easyflatpak",
+      "name": "Easyflatpak",
+      "installsLastMonth": 5773,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 264,
+      "appId": "org.kde.gcompris",
+      "name": "GCompris",
+      "installsLastMonth": 5769,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 265,
+      "appId": "org.turbowarp.TurboWarp",
+      "name": "TurboWarp",
+      "installsLastMonth": 5760,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 266,
+      "appId": "org.kde.kpat",
+      "name": "KPatience",
+      "installsLastMonth": 5735,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 267,
+      "appId": "org.freac.freac",
+      "name": "fre:ac",
+      "installsLastMonth": 5709,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 268,
+      "appId": "io.github.wiiznokes.fan-control",
+      "name": "Fan Control",
+      "installsLastMonth": 5679,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/25.08"
+    },
+    {
+      "rank": 269,
+      "appId": "io.github.tobagin.karere",
+      "name": "Karere",
+      "installsLastMonth": 5590,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 270,
+      "appId": "org.cosmic_utils.enroll",
+      "name": "Enroll",
+      "installsLastMonth": 5585,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 271,
+      "appId": "io.github.amit9838.mousam",
+      "name": "Mousam",
+      "installsLastMonth": 5575,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 272,
+      "appId": "io.gitlab.theevilskeleton.Upscaler",
+      "name": "Upscaler",
+      "installsLastMonth": 5509,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 273,
+      "appId": "com.github.dail8859.NotepadNext",
+      "name": "Notepad Next",
+      "installsLastMonth": 5507,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 274,
+      "appId": "hu.irl.cameractrls",
+      "name": "Cameractrls",
+      "installsLastMonth": 5502,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 275,
+      "appId": "org.fkoehler.KTailctl",
+      "name": "KTailctl",
+      "installsLastMonth": 5489,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 276,
+      "appId": "dev.fredol.open-tv",
+      "name": "Fred TV",
+      "installsLastMonth": 5472,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 277,
+      "appId": "com.jetbrains.PyCharm-Community",
+      "name": "PyCharm OSS",
+      "installsLastMonth": 5442,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Sdk/x86_64/26.08"
+    },
+    {
+      "rank": 278,
+      "appId": "org.x.Warpinator",
+      "name": "Warpinator",
+      "installsLastMonth": 5422,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/49"
+    },
+    {
+      "rank": 279,
+      "appId": "org.kde.digikam",
+      "name": "digiKam",
+      "installsLastMonth": 5369,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 280,
+      "appId": "com.vixalien.sticky",
+      "name": "Sticky Notes",
+      "installsLastMonth": 5368,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 281,
+      "appId": "org.gnome.gitlab.YaLTeR.VideoTrimmer",
+      "name": "Video Trimmer",
+      "installsLastMonth": 5320,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 282,
+      "appId": "io.bassi.Amberol",
+      "name": "Amberol",
+      "installsLastMonth": 5283,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 283,
+      "appId": "org.musicbrainz.Picard",
+      "name": "MusicBrainz Picard",
+      "installsLastMonth": 5270,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 284,
+      "appId": "io.github.radiolamp.mangojuice",
+      "name": "Mango Juice",
+      "installsLastMonth": 5263,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 285,
+      "appId": "org.kde.ark",
+      "name": "Ark",
+      "installsLastMonth": 5247,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 286,
+      "appId": "org.gnome.Evolution",
+      "name": "Evolution",
+      "installsLastMonth": 5225,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 287,
+      "appId": "com.github.taiko2k.tauonmb",
+      "name": "Tauon",
+      "installsLastMonth": 5165,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 288,
+      "appId": "org.mixxx.Mixxx",
+      "name": "Mixxx DJ Software",
+      "installsLastMonth": 5151,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 289,
+      "appId": "xyz.z3ntu.razergenie",
+      "name": "RazerGenie",
+      "installsLastMonth": 5138,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 290,
+      "appId": "org.gnome.Solanum",
+      "name": "Solanum",
+      "installsLastMonth": 5111,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 291,
+      "appId": "com.bilingify.readest",
+      "name": "Readest",
+      "installsLastMonth": 5107,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
+    },
+    {
+      "rank": 292,
+      "appId": "io.gitlab.news_flash.NewsFlash",
+      "name": "Newsflash",
+      "installsLastMonth": 5087,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 293,
+      "appId": "io.github.heathcliff26.turbo-clicker",
+      "name": "Turbo Clicker",
+      "installsLastMonth": 5055,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 294,
+      "appId": "org.mamedev.MAME",
+      "name": "MAME",
+      "installsLastMonth": 5043,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 295,
+      "appId": "com.collaboraoffice.Office",
+      "name": "Collabora Office",
+      "installsLastMonth": 5032,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.kde.Platform/x86_64/6.11"
+    },
+    {
+      "rank": 296,
+      "appId": "org.gnome.Aisleriot",
+      "name": "Aisleriot Solitaire",
+      "installsLastMonth": 5026,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/51"
+    },
+    {
+      "rank": 297,
+      "appId": "io.gdevelop.ide",
+      "name": "GDevelop",
+      "installsLastMonth": 4979,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 298,
+      "appId": "com.snes9x.Snes9x",
+      "name": "Snes9x",
+      "installsLastMonth": 4953,
+      "isFreeLicense": false,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 299,
+      "appId": "org.ardour.Ardour",
+      "name": "Ardour",
+      "installsLastMonth": 4952,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.freedesktop.Platform/x86_64/26.08"
+    },
+    {
+      "rank": 300,
+      "appId": "org.gnome.Brasero",
+      "name": "Brasero",
+      "installsLastMonth": 4941,
+      "isFreeLicense": true,
+      "type": "desktop-application",
+      "runtime": "org.gnome.Platform/x86_64/50"
     }
   ]
 }
