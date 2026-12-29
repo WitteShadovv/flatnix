@@ -65,15 +65,15 @@ current numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 33 | about 18,000 |
+| Launcher | 35 | about 18,600 |
 | D-Bus proxy | 3 | about 1,800 |
-| Spawn and shim | 17 | about 4,800 |
+| Spawn and shim | 17 | about 4,900 |
 | Seccomp | 3 | about 900 |
 | Builder | 14 | about 11,300 |
 | Curated data | 6 | about 900 |
 | Module guards | 8 | about 6,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 87 | about 45,500 |
+| **Total** | 89 | about 46,100 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -124,6 +124,8 @@ Invariants: I1 to I7 and C1 to C5. Two more apply:
 | `launcher/src/run/fonts.rs` | which host font directories (the system's at `/run/host/fonts`, the user's Nix profiles' `share/fonts`) are mounted read-only (I5) |
 | `launcher/src/run/etcfiles.rs` | read-only binds below `/etc` in CLI sandboxes: which files, and that only root can change them |
 | `launcher/src/run/mountpoints.rs` | the mount points in the private home and in other writable host directories: which files the launcher creates, and which of them it removes later |
+| `launcher/src/run/places.rs` | which mounts lie in a host directory, and that each is what the launcher opened before the app runs |
+| `launcher/src/run/gate.rs` | that `bwrap` starts no app before the launcher has compared the mounts (`places.rs`) and connected the network (`netns.rs`) |
 | `launcher/src/run/storelinks.rs` | read-only binds of host paths whose symbolic links lead into the store |
 | `launcher/src/run/fhs.rs` | the root of a `buildFHSEnv` package, without the host directories its own script would bind |
 | `launcher/src/run/cli.rs` | a CLI sandbox's project root (C1), private home (C3), read-only paths (C4) and user binds |

@@ -72,7 +72,8 @@ fn wanted(mounts: &[MountArg]) -> Vec<Wanted> {
     let mut out = Vec::new();
     for m in mounts {
         let dest = util::canonicalize_filename(m.dest);
-        if m.opt == "--symlink" || links.iter().any(|l| util::has_path_prefix(&dest, l)) {
+        if matches!(m.src, MountSrc::Link(_) | MountSrc::Node) || links.iter().any(|l| util::has_path_prefix(&dest, l))
+        {
             continue;
         }
         if m.opt == "--remount-ro" {
@@ -83,7 +84,7 @@ fn wanted(mounts: &[MountArg]) -> Vec<Wanted> {
         }
         // (a directory?, its path on the host)
         let (dir, host) = match m.src {
-            MountSrc::None => (true, None),
+            MountSrc::None | MountSrc::Link(_) | MountSrc::Node => (true, None),
             MountSrc::Data => (false, None),
             MountSrc::Path(p) => match util::stat(p) {
                 Some(st) => (util::is_type(&st, libc::S_IFDIR), util::realpath(p).map(|r| (r, None))),

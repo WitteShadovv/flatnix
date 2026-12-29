@@ -60,6 +60,8 @@ fn which(n: &str) -> String {
 
 struct Env {
     root: PathBuf,
+    /// `$XDG_RUNTIME_DIR`. The path of a socket in it must not be long.
+    rt: PathBuf,
     /// The program of the profile. The scripts in place of bwrap never run it.
     exe: String,
     /// Its store path.
@@ -81,6 +83,7 @@ impl Drop for Env {
             let _ = c.wait();
         }
         let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_dir_all(&self.rt);
     }
 }
 
@@ -88,16 +91,23 @@ impl Env {
     fn new(name: &str) -> Option<Env> {
         let filters = common::seccomp_filters("a launch")?;
         common::nss_wrapper("a launch")?;
-        let root = std::env::temp_dir().join(format!("flatnix-supervise-{}-{}", name, std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for d in ["home", "rt"] {
-            std::fs::create_dir_all(root.join(d)).unwrap();
+        // /tmp in the sandbox is a directory of the host, so the launcher would
+        // wait for a real bwrap to mount something in it (gate.rs)
+        let tmp = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
+        assert!(!tmp.starts_with("/tmp"), "these tests cannot run in a checkout in /tmp");
+        let root = tmp.join(format!("flatnix-supervise-{}-{}", name, std::process::id()));
+        let rt = std::env::temp_dir().join(format!("flatnix-rt-{}-{}", name, std::process::id()));
+        for d in [&root, &rt] {
+            let _ = std::fs::remove_dir_all(d);
         }
-        std::fs::set_permissions(root.join("rt"), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let root = root.canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::create_dir_all(&rt).unwrap();
+        std::fs::set_permissions(&rt, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (root, rt) = (root.canonicalize().unwrap(), rt.canonicalize().unwrap());
         let (store, exe) = store_exe();
         let e = Env {
             root,
+            rt,
             exe,
             store,
             filters,
@@ -146,6 +156,15 @@ impl Env {
         std::fs::create_dir_all(self.p("home/proj/.git")).unwrap();
     }
 
+    /// Makes the launcher wait until bwrap has mounted everything (gate.rs).
+    fn nested_grants(&self) {
+        let p = self.p("profile.json");
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/in"]);
+        std::fs::write(&p, v.to_string()).unwrap();
+        std::fs::create_dir_all(self.p("home/proj/in")).unwrap();
+    }
+
     /// bwrap and the sandbox's first process: a PID namespace in bwrap's
     /// process group whose first process runs `inside` and then waits. bwrap
     /// goes on with `outside` once `inside` is done.
@@ -190,6 +209,7 @@ impl Env {
     }
 
     fn p(&self, rel: &str) -> String {
+        assert!(!rel.starts_with("rt/"), "use `rt`");
         self.root.join(rel).to_str().unwrap().to_string()
     }
 
@@ -229,7 +249,7 @@ impl Env {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.p("home"))
-            .env("XDG_RUNTIME_DIR", self.p("rt"))
+            .env("XDG_RUNTIME_DIR", &self.rt)
             .env("FLATPAK_USER_DIR", self.p("fp-user"))
             .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"))
             .stdin(Stdio::null());
@@ -590,6 +610,46 @@ fn an_app_in_a_pid_namespace_gets_the_terminal() {
     }
 }
 
+/// A signal ends a start whose bwrap does not get done with its mounts.
+#[test]
+fn a_start_can_be_ended() {
+    let Some(mut e) = Env::new("end-start") else { return };
+    e.nested_grants();
+    e.bwrap(&e.wait_go());
+    let c = e.launch().spawn().unwrap();
+    let pid = c.id() as libc::pid_t;
+    e.children.push(c);
+    wait_until("bwrap did not start", || exists(&e.p("started")));
+    // SAFETY: the launcher that this test has started.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    assert_eq!(e.code_within(0, 20), None, "not ended by the signal");
+}
+
+/// ^Z while the launcher still waits for bwrap to mount everything (gate.rs).
+#[test]
+fn a_start_can_be_stopped() {
+    let Some(mut e) = Env::new("stop-start") else { return };
+    e.nested_grants();
+    e.bwrap(&e.wait_go());
+    let script = format!(
+        "set -m; $RUN; echo $? >{}; read a; fg; echo $? >{}; read z",
+        e.p("stopped"),
+        e.p("code")
+    );
+    let (m, leader) = e.on_tty(&script);
+    wait_until("bwrap did not start", || {
+        exists(&e.p("started")) && foreground(&m) != leader
+    });
+    type_in(&m, "\x1a");
+    let stopped = (128 + libc::SIGSTOP).to_string() + "\n";
+    wait_until("^Z did not stop the job", || has(&e.p("stopped"), &stopped));
+    type_in(&m, "a\n");
+    wait_until("fg did not give bwrap the terminal", || foreground(&m) != leader);
+    std::fs::write(e.p("go"), "").unwrap();
+    wait_until("bwrap did not go on", || has(&e.p("code"), "0\n"));
+    type_in(&m, "end\n");
+}
+
 /// ^C ends bwrap, also if the app handles it and goes on. ^Z has to give the
 /// terminal back after that too.
 #[test]
@@ -927,7 +987,7 @@ fn a_slow_start_keeps_its_instance_directory() {
     let c = e.launch().stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     e.children.push(c);
     wait_until("bwrap did not start", || exists(&e.p("started")));
-    let base = e.p("rt/.flatpak");
+    let base = format!("{}/.flatpak", e.rt.display());
     let id = std::fs::read_dir(&base)
         .unwrap()
         .flatten()
@@ -1011,7 +1071,7 @@ fn resolv_conf_is_a_link_to_a_copy() {
         .find(|w| w[0] == "--ro-bind" && w[2] == "/run/host/monitor")
         .expect("no monitor directory")[1];
     assert!(
-        dir.starts_with(&e.p("rt/.flatpak/")) && dir.ends_with("-private/monitor"),
+        dir.starts_with(&format!("{}/.flatpak/", e.rt.display())) && dir.ends_with("-private/monitor"),
         "{}",
         dir
     );
@@ -1027,7 +1087,7 @@ fn resolv_conf_is_a_link_to_a_copy() {
 fn the_display_hint_knows_the_display() {
     let Some(e) = Env::new("display-hint") else { return };
     e.bwrap("exit 1");
-    let _compositor = std::os::unix::net::UnixListener::bind(e.p("rt/wayland-0")).unwrap();
+    let _compositor = std::os::unix::net::UnixListener::bind(e.rt.join("wayland-0")).unwrap();
     let start = |sockets: Value| {
         let mut v: Value = serde_json::from_slice(&std::fs::read(e.p("profile.json")).unwrap()).unwrap();
         v["permissions"]["context"]["shared"] = json!(["network"]);

@@ -71,7 +71,7 @@ fn store() -> Option<Store> {
     // the store roots of the programs this test can see
     let mut cands: Vec<String> = Vec::new();
     let path = std::env::var("PATH").unwrap_or_default();
-    for p in std::iter::once("/bin/sh").chain(path.split(':')) {
+    for p in path.split(':') {
         let Ok(real) = std::fs::canonicalize(p) else { continue };
         if let Some(r) = real.to_str().and_then(store_root) {
             if !cands.contains(&r) && r != filters {
@@ -79,7 +79,10 @@ fn store() -> Option<Store> {
             }
         }
     }
-    let mut roots = cands.into_iter().filter_map(|r| exe_in(&r).map(|e| (r, e)));
+    let mut roots: Vec<_> = cands.into_iter().filter_map(|r| exe_in(&r).map(|e| (r, e))).collect();
+    // `a_exe` runs scripts (`real_bwrap`)
+    roots.sort_by_key(|(_, exe)| !exe.ends_with("/sh"));
+    let mut roots = roots.into_iter();
     let (a, a_exe) = roots.next().expect("no store path with programs in PATH");
     let (b, b_exe) = roots.next().expect("no second store path with programs in PATH");
     Some(Store {
@@ -97,8 +100,16 @@ struct Env {
 }
 
 impl Drop for Env {
+    /// No process of a start outlives its test.
     fn drop(&mut self) {
+        let left = || processes_with(self.root.to_str().unwrap());
+        let ended = std::thread::panicking() || soon(|| left().is_empty());
+        for p in left() {
+            // SAFETY: processes of this test.
+            unsafe { libc::kill(p, libc::SIGKILL) };
+        }
         let _ = std::fs::remove_dir_all(&self.root);
+        assert!(ended, "a process of a start is left");
     }
 }
 
@@ -337,7 +348,7 @@ fn extra_bind_over_resolv_conf() {
         });
         let a = e.args(&[]);
         assert!(find(&a, &link).is_none(), "{:?}", a);
-        assert!(find(&a, &["--ro-bind", &src, dest]).is_some(), "{:?}", a);
+        assert!(find(&a, &["--ro-bind", &src, "/etc/resolv.conf"]).is_some(), "{:?}", a);
     }
     // an optional entry without its source binds nothing
     let src = e.p("home/none");
@@ -2199,7 +2210,10 @@ fn a_directory_above_a_hidden_one_is_mounted_as_it_was_checked() {
             check(&g, &above, "/var/data/s", "--bind-fd");
             check(&g, &above, &above, "--bind-fd");
             if grants == json!(["host-root"]) {
-                check(&g, &above, &format!("/run/host/root{}", above), "--bind-fd");
+                // all data of apps is hidden there
+                let there = format!("/run/host/root{}", above);
+                let dir = format!("/run/host/root{}", e.p("home/.var/app"));
+                assert_eq!(seen(&g.args, &there), ("--tmpfs", dir.as_str()), "{:?}", g.args);
             }
         }
         std::fs::remove_file(&at).unwrap();
@@ -2261,6 +2275,7 @@ fn real_bwrap(e: &Env) -> Option<String> {
         common::skip("FLATNIX_TEST_BWRAP not set");
         return None;
     };
+    assert!(e.s.a_exe.ends_with("/sh"), "no shell from the store in PATH");
     let o = Command::new("nix-store").args(["-qR", &e.s.a]).output().unwrap();
     assert!(o.status.success(), "{}", stderr(&o));
     std::fs::write(e.p("closure"), &o.stdout).unwrap();
@@ -2303,6 +2318,16 @@ fn a_link_that_appears_above_a_hidden_directory_is_not_followed() {
         assert!(!std::path::Path::new(&e.p("keys/share/new")).exists());
         unchanged();
     }
+    // bwrap takes the source of this one by its path
+    e.profile(|v| {
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/.local", "dest": "/dev/l", "mode": "dev" }]);
+    });
+    let script = "read -r l < /dev/l/share/id; echo \"$l\"";
+    let o = app(script, &[]);
+    assert_eq!(stdout(&o), "mine\n", "{}", stderr(&o));
+    let o = app(script, &[&e.p("home/.local")]);
+    refused(&o, 126, "/dev/l changed while the app was starting", "dev");
+    unchanged();
     // in the app's own data: it does not start
     let above = e.p(&format!("home/.var/app/{}/data/s", APP));
     std::fs::create_dir_all(format!("{}/d", above)).unwrap();
@@ -2317,6 +2342,406 @@ fn a_link_that_appears_above_a_hidden_directory_is_not_followed() {
     assert_eq!(stdout(&o), "", "{}", stderr(&o));
     assert!(!o.status.success());
     unchanged();
+}
+
+/// bwrap looks up the place of a mount by its path. Another program that can
+/// write the directory above may change where that leads while bwrap runs. The
+/// app does not start then. Here one mount after the other gets another place
+/// on bwrap's command line instead.
+#[test]
+fn a_mount_that_lands_elsewhere_ends_the_start() {
+    let Some(e) = Env::new("elsewhere") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let (inner, other) = (e.p("home/proj/in"), e.p("home/proj/other"));
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let wrapper = e.p("other-place");
+    let app = |to: &str, nth: usize| {
+        common::bwrap_with(&wrapper, &bwrap, "", (&inner, to, nth));
+        let args = ["--", e.s.a_exe.as_str(), "-c", "echo started"];
+        launch_swapped(&e, &[], Some(&wrapper), &args, &e.p("home/proj"))
+    };
+    let check = |what: &str| {
+        let got = app(&inner, 1);
+        assert_eq!(stdout(&got.out), "started\n", "{}: {}", what, stderr(&got.out));
+        let times = got.args.iter().filter(|a| **a == inner).count();
+        assert!(times > 0, "{}: {:?}", what, got.args);
+        for nth in 1..=times {
+            let o = app(&other, nth).out;
+            refused(&o, 126, &format!("{} changed while the app was starting", inner), what);
+            assert!(stderr(&o).contains("Start the app again"), "{}", stderr(&o));
+        }
+    };
+    let grants = json!(["~/proj", "~/proj/in:ro"]);
+    let binds = json!([
+        { "src": "~/proj", "mode": "rw" },
+        { "src": "~/proj/other", "dest": "~/proj/in", "mode": "rw" },
+    ]);
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = grants.clone());
+    check("two grants");
+    e.profile(|v| v["permissions"]["extraBinds"] = binds.clone());
+    check("extraBinds");
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = grants;
+        v["permissions"]["extraBinds"] = json!([binds[1]]);
+    });
+    check("extraBinds over a grant");
+    // the directory of the link's target is there only for the mounts in it
+    std::os::unix::fs::symlink("proj", e.p("home/link")).unwrap();
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["~/link/in"]);
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/proj/other", "dest": "~/link/in", "mode": "rw" }]);
+    });
+    let o = app(&inner, 1).out;
+    assert_eq!(stdout(&o), "started\n", "over a grant behind a link: {}", stderr(&o));
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["~/link/in"]);
+        v["permissions"]["extraBinds"] = json!([{ "src": "~/proj/other", "dest": "~/link", "mode": "rw" }]);
+    });
+    let o = app(&inner, 1).out;
+    assert_eq!(stdout(&o), "", "on a link");
+    assert!(stderr(&o).contains("on symlink destination"), "{}", stderr(&o));
+    e.cli_profile(|v| v["cli"]["project"]["readOnly"] = json!(["in"]));
+    check("a read-only path of the project");
+}
+
+/// bwrap's last mount, if it waits for the launcher after that (gate.rs).
+const GATE: [&str; 3] = ["--file", "{fd:gate}", "/.flatnix-ready"];
+
+/// bwrap waits when it has nothing left to mount.
+#[test]
+fn bwrap_waits_after_its_last_mount() {
+    let Some(e) = Env::new("waits") else { return };
+    std::fs::create_dir_all(e.p("home/proj/in")).unwrap();
+    e.cli_profile(|v| {
+        v["cli"]["project"]["readOnly"] = json!(["in"]);
+        v["options"]["readOnlyRoot"] = json!(true);
+    });
+    let prof = e.p("profile.json");
+    let mut c = e.cmd(&["--profile", &prof, "--print-bwrap-args=json"]);
+    let a = bwrap_args(&c.current_dir(e.p("home/proj")).output().unwrap());
+    let at = find(&a, &[&GATE[..], &["--remount-ro", "/"]].concat()).expect("bwrap does not wait");
+    assert!(
+        !a[at..].iter().any(|x| x.starts_with("--tmpfs") || x.contains("-bind")),
+        "{:?}",
+        a
+    );
+}
+
+/// The processes whose command line or working directory has `text`.
+fn processes_with(text: &str) -> Vec<libc::pid_t> {
+    let pid = |p: std::fs::DirEntry| p.file_name().to_str()?.parse().ok();
+    let pids = std::fs::read_dir("/proc").unwrap().flatten().filter_map(pid);
+    let has = |pid: &libc::pid_t| {
+        let args = std::fs::read(format!("/proc/{}/cmdline", pid)).unwrap_or_default();
+        let dir = std::fs::read_link(format!("/proc/{}/cwd", pid)).unwrap_or_default();
+        String::from_utf8_lossy(&args).contains(text) || dir.to_string_lossy().contains(text)
+    };
+    pids.filter(has).collect()
+}
+
+/// Whether it becomes true within 20 seconds.
+fn soon(f: impl Fn() -> bool) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    // no second look: what was seen need not stay so
+    while !f() {
+        if std::time::Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    true
+}
+
+/// A launch that has to wait for its mounts, and a bwrap that writes its PID to
+/// the second path and does not begin before the third one exists. The first is
+/// for the app.
+fn waiting(e: &Env, bwrap: &str) -> (String, String, String) {
+    std::fs::create_dir_all(e.p("home/proj/in")).unwrap();
+    let (wrapper, ran, here, go) = (e.p("waiting"), e.p("home/proj/ran"), e.p("here"), e.p("go"));
+    let wait = format!("echo $$ > {}\nwhile [ ! -e {} ]; do sleep 0.01; done", here, go);
+    common::bwrap_with(&wrapper, bwrap, &wait, ("", "", 1));
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/in"]);
+        v["tools"]["bwrap"] = json!(wrapper);
+    });
+    (ran, here, go)
+}
+
+/// A signal ends a start that waits, but not one that the caller ignores.
+#[test]
+fn nohup_holds_for_a_start_that_waits() {
+    use std::os::unix::process::CommandExt;
+    let Some(e) = Env::new("nohup") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let (ran, here, go) = waiting(&e, &bwrap);
+    let script = format!("echo > {}", ran);
+    let mut c = e.cmd(&["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", &script]);
+    // SAFETY: async-signal-safe call only.
+    unsafe {
+        c.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut c = c.spawn().unwrap();
+    assert!(soon(|| exists(&here)), "bwrap did not begin");
+    // SAFETY: the launcher that this test has started.
+    unsafe { libc::kill(c.id() as libc::pid_t, libc::SIGHUP) };
+    // the launcher looks about 100 times in the meantime
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(c.wait().unwrap().code(), Some(0));
+    assert!(exists(&ran), "the app did not run");
+}
+
+/// The app runs only after the launcher has looked at the mounts. So it does
+/// not run if the launcher is killed before that, alone or with its process
+/// group, and bwrap ends too.
+#[test]
+fn no_app_without_the_launcher_that_checks_it() {
+    use std::os::unix::process::CommandExt;
+    let Some(e) = Env::new("killed") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let (ran, here, go) = waiting(&e, &bwrap);
+    for (early, group) in [(true, true), (true, false), (false, true), (false, false)] {
+        let what = format!("before bwrap has begun: {}, the group: {}", early, group);
+        let script = format!("echo > {}", ran);
+        let args = ["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", &script];
+        let mut c = e.cmd(&args).process_group(0).spawn().unwrap();
+        let pid = c.id() as libc::pid_t;
+        let bwrap = || std::fs::read_to_string(&here).ok()?.trim().parse::<u32>().ok();
+        assert!(soon(|| bwrap().is_some()), "{}: bwrap did not begin", what);
+        // a process has no command line while it starts another program, so the
+        // end of bwrap is seen by its PID. A zombie has no working directory.
+        let dir = format!("/proc/{}/cwd", bwrap().unwrap());
+        let over = || std::fs::read_link(&dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if !early {
+            // the launcher does not go on, so bwrap waits for it
+            // SAFETY: the launcher that this test has started.
+            unsafe { libc::kill(pid, libc::SIGSTOP) };
+            std::fs::write(&go, "").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            assert!(!exists(&ran), "{}: bwrap did not wait", what);
+        }
+        // SAFETY: as above, alone in its group.
+        unsafe { libc::kill(if group { -pid } else { pid }, libc::SIGKILL) };
+        c.wait().unwrap();
+        std::fs::write(&go, "").unwrap();
+        let ended = soon(|| over() && processes_with(&ran).is_empty());
+        for p in processes_with(&ran) {
+            // SAFETY: bwrap processes of this test.
+            unsafe { libc::kill(p, libc::SIGKILL) };
+        }
+        assert!(!exists(&ran), "{}: the app ran", what);
+        assert!(ended, "{}: bwrap still waits", what);
+        std::fs::remove_file(&here).unwrap();
+        std::fs::remove_file(&go).unwrap();
+    }
+}
+
+fn exists(p: &str) -> bool {
+    std::path::Path::new(p).exists()
+}
+
+/// The directories that the caller of `relaunch` exposes, one per line.
+const EXPOSES: &str = "FLATNIX_TEST_EXPOSES";
+
+/// Not a test on its own: a relaunch of `profile.json` in the working
+/// directory, as a separate process (`relaunch`).
+#[test]
+#[ignore]
+fn relaunch_helper() {
+    use flatnix::run::{self, relaunch, sub::PidMode, Outcome};
+    use flatnix::spawn::{expose::Exposed, sys};
+    let Ok(exposes) = std::env::var(EXPOSES) else {
+        // skip-ok: a helper process, run only by the test that spawns it
+        return;
+    };
+    // the launcher waits for signals, which another thread of the test's process
+    // could get
+    // SAFETY: that thread only waits. The status is a valid out-parameter.
+    unsafe {
+        let pid = libc::fork();
+        if pid != 0 {
+            let mut st = 0;
+            libc::waitpid(pid, &mut st, 0);
+            libc::_exit(libc::WEXITSTATUS(st));
+        }
+    }
+    let open = |p: &str| std::os::fd::OwnedFd::from(std::fs::File::open(p).unwrap());
+    let r = relaunch::Relaunch {
+        caller_id: "1",
+        caller_root_id: "1",
+        caller_proc_root: &open("/"),
+        caller_pid: std::process::id() as libc::pid_t,
+        caller_pidfd: &sys::pidfd_open(std::process::id() as libc::pid_t).unwrap(),
+        clear_env: false,
+        env: Vec::new(),
+        unset_env: Vec::new(),
+        no_network: false,
+        exposes: exposes
+            .lines()
+            .map(|d| Exposed {
+                fd: open(d),
+                dest: d.into(),
+                writable: true,
+            })
+            .collect(),
+        pid_mode: PidMode::New,
+        cwd: None,
+        command: b"/bin/sh".to_vec(),
+        args: vec![b"-c".to_vec(), b"echo started >&2".to_vec()],
+        notify_fd: None,
+        usr: None,
+        app: relaunch::App::None,
+    };
+    let e = match run::prepare_relaunch("../profile.json", false, r) {
+        Ok((Outcome::Exec(l), _)) => run::supervise::run(*l),
+        Ok(_) => panic!("a dry run"),
+        Err(e) => e,
+    };
+    // skip-ok: a helper process whose caller reads it
+    eprintln!("{}", e);
+    std::process::exit(e.code);
+}
+
+/// A launch of `relaunch_helper`.
+fn relaunch(e: &Env, exposes: &[&str]) -> Command {
+    let launcher = e.cmd(&[]);
+    let mut c = Command::new(std::env::current_exe().unwrap());
+    c.args(["--exact", "relaunch_helper", "--ignored", "--nocapture"])
+        .env_clear()
+        .envs(launcher.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .env(EXPOSES, exposes.join("\n"))
+        .current_dir(e.home());
+    c
+}
+
+/// The same for a sandbox that an app starts with directories of its choice.
+#[test]
+fn a_relaunch_compares_its_mounts_as_well() {
+    let Some(e) = Env::new("relaunch") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let (outer, inner, other) = (e.p("home/proj"), e.p("home/proj/in"), e.p("home/proj/other"));
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let wrapper = e.p("other-place");
+    e.profile(|v| v["tools"]["bwrap"] = json!(wrapper));
+    let relaunch = |exposes: &[&str], to: &str, nth: usize| {
+        common::bwrap_with(&wrapper, &bwrap, "", (&inner, to, nth));
+        relaunch(&e, exposes).output().unwrap()
+    };
+    let binds = |at: &str| {
+        let args = std::fs::read_to_string(format!("{}.args", wrapper)).unwrap();
+        let args: Vec<&str> = args.split('\0').collect();
+        args.windows(3).filter(|w| w[0] == "--bind-fd" && w[2] == at).count()
+    };
+    let o = relaunch(&[&outer, &inner], &inner, 1);
+    assert!(stderr(&o).contains("started"), "{}", stderr(&o));
+    let o = relaunch(&[&outer, &inner], &other, 1);
+    assert!(!stderr(&o).contains("started"), "{}", stderr(&o));
+    let why = format!("{} changed while the app was starting", inner);
+    assert!(stderr(&o).contains(&why), "{}", stderr(&o));
+    assert_eq!(o.status.code(), Some(126));
+    // each place gets one mount, whatever the caller asks for
+    relaunch(&[&outer, &inner, &inner], &inner, 1);
+    assert_eq!((binds(&outer), binds(&inner)), (1, 1));
+    relaunch(&[&inner, &outer], &inner, 1);
+    assert_eq!((binds(&outer), binds(&inner)), (1, 0));
+}
+
+/// A grant inside another one can have a mount of its own on the host. The
+/// outer grant brings that one along, so the right directory can be in the
+/// right place although bwrap has mounted something else elsewhere.
+#[test]
+fn a_mount_of_the_host_is_not_taken_for_one_of_bwrap() {
+    let Some(e) = Env::new("host-mount") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    for d in ["home/proj/a/in", "home/proj/b/in", "home/proj/other", "disk"] {
+        std::fs::create_dir_all(e.p(d)).unwrap();
+    }
+    let (inner, other) = (e.p("home/proj/a/in"), e.p("home/proj/other"));
+    let (wrapper, prof) = (e.p("other-place"), e.p("profile.json"));
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/a/in"]);
+        v["tools"]["bwrap"] = json!(wrapper);
+    });
+    // `mounts`: what the host has there. `first` runs right before bwrap.
+    let app = |mounts: &[(&str, &str)], first: &str, to: &str, nth: usize| {
+        common::bwrap_with(&wrapper, &bwrap, first, (&inner, to, nth));
+        let inside = e.cmd(&["--profile", &prof, "--", &e.s.a_exe, "-c", "echo started"]);
+        let mut c = Command::new(&bwrap);
+        c.arg("--unshare-pid");
+        for d in ["/nix", "/usr", "/bin", "/lib", "/lib64", "/etc"] {
+            c.args(["--ro-bind-try", d, d]);
+        }
+        c.args([
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--ro-bind",
+            BIN,
+            BIN,
+        ]);
+        c.args(["--bind", &e.p(""), &e.p("")]);
+        for (from, to) in mounts {
+            c.args(["--bind", &e.p(from), &e.p(to)]);
+        }
+        c.args(["--chdir", &e.home(), "--"]).arg(BIN).args(inside.get_args());
+        c.env_clear().envs(inside.get_envs().filter_map(|(k, v)| Some((k, v?))));
+        c.output().unwrap()
+    };
+    let swap = "cd \"$HOME/proj\"\nmv a c\nmv b a\nmv c b";
+    let its_own: &[_] = &[("disk", "home/proj/a/in")];
+    let elsewhere: &[_] = &[("home/proj/a/in", "home/proj/b/in")];
+    for (what, mounts, first) in [
+        ("a mount of its own", its_own, ""),
+        ("mounted twice", &[its_own[0], its_own[0]], ""),
+        ("mounted elsewhere too, under the same name", elsewhere, swap),
+    ] {
+        let o = app(mounts, "", &inner, 1);
+        assert_eq!(stdout(&o), "started\n", "{}: {}", what, stderr(&o));
+        // the second mount there is the grant. 0: its layer is elsewhere as well
+        for nth in [2, 0] {
+            let o = app(mounts, &format!("HOME={}\n{}", e.home(), first), &other, nth);
+            refused(&o, 126, &format!("{} changed while the app was starting", inner), what);
+        }
+    }
+    // a file is not told from a mount of the host on a /dev/null. Another start
+    // does not help, so the message says what does.
+    let (file, on_null) = (e.p("home/proj/a/file"), e.p("home/proj/on null"));
+    for f in [&file, &on_null] {
+        std::fs::write(f, "").unwrap();
+    }
+    let mounts = &[
+        ("/dev/null", "home/proj/on null"),
+        ("home/proj/a/file", "home/proj/on null"),
+    ];
+    let o = app(mounts, "", &inner, 1);
+    assert_eq!(stdout(&o), "started\n", "a directory: {}", stderr(&o));
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/a/file"]);
+        v["tools"]["bwrap"] = json!(wrapper);
+    });
+    let o = app(&[], "", &inner, 1);
+    assert_eq!(stdout(&o), "started\n", "a file: {}", stderr(&o));
+    let o = app(mounts, "", &inner, 1);
+    refused(
+        &o,
+        126,
+        &format!("mounted on a mount of /dev/null at {}. Unmount", on_null),
+        "a file",
+    );
+    assert!(
+        stderr(&o).contains(&format!("{} is in another", file)),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!stderr(&o).contains("Start the app again"), "{}", stderr(&o));
 }
 
 /// Where the app sees its own directory, and the part of it that is there.
@@ -3640,8 +4065,8 @@ fn audit_mode_without_a_session_bus_proxy_says_so() {
 }
 
 /// [+] `options.network` (docs/configuration.md, "Network control"): with
-/// the network, a private namespace that bwrap holds (`--block-fd`) until
-/// pasta has connected it, and the synthesised resolv.conf; pasta's argv
+/// the network, a private namespace that bwrap holds until pasta has
+/// connected it (gate.rs), and the synthesised resolv.conf; pasta's argv
 /// in the dry run's `network`. Without the network, or without the option,
 /// the launch is as before: no pasta, no extra bwrap options.
 #[test]
@@ -3671,20 +4096,12 @@ fn network_option_private_namespace() {
     let host = run(json!(["network"]), None);
     let a = strs(&host["bwrap"]);
     assert!(host["network"].is_null());
-    for opt in ["--unshare-net", "--block-fd", "--json-status-fd"] {
-        assert!(!a.contains(&opt.to_string()), "default: {}", opt);
-    }
+    assert!(!a.contains(&"--unshare-net".to_string()));
     for mode in ["no-loopback", "no-lan"] {
         let d = run(json!(["network"]), Some(mode));
         let a = strs(&d["bwrap"]);
         assert!(a.contains(&"--unshare-net".to_string()), "{}", mode);
-        assert!(
-            find(&a, &["--block-fd", "{fd:net-block}"]).is_some(),
-            "{}: {:?}",
-            mode,
-            a
-        );
-        assert!(find(&a, &["--json-status-fd", "{fd:net-status}"]).is_some(), "{}", mode);
+        assert!(find(&a, &GATE).is_some(), "{}: {:?}", mode, a);
         assert!(
             find(&a, &["--ro-bind-data", "{fd:resolv-conf}", "/etc/resolv.conf"]).is_some(),
             "{}: {:?}",
@@ -3720,7 +4137,6 @@ fn network_option_private_namespace() {
     let a = strs(&d["bwrap"]);
     assert!(d["network"].is_null());
     assert!(a.contains(&"--unshare-net".to_string()));
-    assert!(!a.contains(&"--block-fd".to_string()));
 }
 
 /// [+] `cli.<name>.networkMode` (docs/cli-sandbox.md 5.7): a cli profile
@@ -3765,13 +4181,7 @@ fn cli_network_mode_private_namespace() {
         let d = run(Some(mode));
         let a = strs(&d["bwrap"]);
         assert!(a.contains(&"--unshare-net".to_string()), "{}", mode);
-        assert!(
-            find(&a, &["--block-fd", "{fd:net-block}"]).is_some(),
-            "{}: {:?}",
-            mode,
-            a
-        );
-        assert!(find(&a, &["--json-status-fd", "{fd:net-status}"]).is_some(), "{}", mode);
+        assert!(find(&a, &GATE).is_some(), "{}: {:?}", mode, a);
         assert!(
             find(&a, &["--ro-bind-data", "{fd:resolv-conf}", "/etc/resolv.conf"]).is_some(),
             "{}: {:?}",
@@ -4141,21 +4551,25 @@ fn many_protected_paths_leave_the_app_its_file_limit() {
     )
     .unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    e.cli_profile(|v| {
-        v["options"]["systemdScope"] = json!(false);
-        v["tools"]["bwrap"] = json!(stub);
-        v["cli"]["binds"] = ["/srv/x", "/srv/y", "/srv/z"]
-            .iter()
-            .map(|d| json!({ "src": "~/src", "dest": d, "mode": "rw" }))
-            .collect();
-    });
-    let mut c = e.cmd(&["--profile", &e.p("profile.json")]);
-    c.current_dir(e.p("home/src"));
-    limit_files(&mut c, 128, false);
-    let o = c.output().unwrap();
-    assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
-    let limits = String::from_utf8_lossy(&o.stdout).into_owned();
-    let line = limits.lines().find(|l| l.starts_with("Max open files"));
-    let soft = line.and_then(|l| l.split_whitespace().nth(3));
-    assert_eq!(soft, Some("128"), "{}", limits);
+    // the real one runs an app that shows them
+    for bwrap in std::iter::once(stub).chain(real_bwrap(&e)) {
+        e.cli_profile(|v| {
+            v["options"]["systemdScope"] = json!(false);
+            v["tools"]["bwrap"] = json!(bwrap);
+            v["cli"]["binds"] = ["/srv/x", "/srv/y", "/srv/z"]
+                .iter()
+                .map(|d| json!({ "src": "~/src", "dest": d, "mode": "rw" }))
+                .collect();
+        });
+        let limits = "while read -r l; do echo \"$l\"; done < /proc/self/limits";
+        let mut c = e.cmd(&["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", limits]);
+        c.current_dir(e.p("home/src"));
+        limit_files(&mut c, 128, false);
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{}: {:?}: {}", bwrap, o.status, stderr(&o));
+        let limits = stdout(&o);
+        let line = limits.lines().find(|l| l.starts_with("Max open files"));
+        let soft = line.and_then(|l| l.split_whitespace().nth(3));
+        assert_eq!(soft, Some("128"), "{}: {}", bwrap, limits);
+    }
 }
