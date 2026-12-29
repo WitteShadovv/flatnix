@@ -49,6 +49,8 @@ pub struct Pending {
     gate: UnixStream,
     /// What bwrap writes for `--info-fd`.
     info: std::fs::File,
+    /// The launcher's mount table from before the start.
+    mounts: Vec<u8>,
 }
 
 impl Pending {
@@ -75,6 +77,7 @@ impl Pending {
             net,
             gate,
             info,
+            mounts: places::table("self").map_err(Error::setup)?,
         })))
     }
 
@@ -96,7 +99,7 @@ impl Pending {
         let Some((child, root)) = self.wait(bwrap, stopped)? else {
             return Ok(());
         };
-        places::check(child, &root, &self.places)?;
+        places::check(child, &root, &self.places, &self.mounts)?;
         if let Some((mode, pasta)) = &self.net {
             netns::connect(*mode, pasta, child)
                 .map_err(|e| format!("options.network: {} (docs/troubleshooting.md, \"Network control\")", e))?;
@@ -327,6 +330,7 @@ mod tests {
             net: None,
             gate,
             info,
+            mounts: Vec::new(),
         };
         let start = Instant::now();
         let slow = std::thread::spawn(move || {

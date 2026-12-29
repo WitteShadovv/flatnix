@@ -17,12 +17,14 @@
 //! * bwrap makes no mount that a later one covers (`settle`), so none of them
 //!   is out of sight.
 //! * Each of these mounts gets an empty mount of its own right below it, the
-//!   layer. A bind can bring mounts of the host along. Among those, one lies
-//!   right on another only if the host has the same two.
+//!   layer. A bind can bring mounts of the host along, also two that lie on
+//!   each other. A layer is told from those by what no app can change
+//!   (`Host`).
 //!
 //! So a mount with a layer is one of bwrap. Each counts for one place only,
 //! and bwrap makes one for each place. If all places are right, none of the
-//! binds shows a directory of the host elsewhere.
+//! binds shows a directory of the host elsewhere. A program that renames
+//! directories during the look can only make it fail.
 //!
 //! Without a source on the host there is nothing to get wrong but the place.
 //! Every sandbox that could move a hidden directory has it hidden as well,
@@ -100,6 +102,7 @@ pub fn settle(bw: &mut Bwrap) -> Vec<Place> {
         if dir {
             bw.add(&["--tmpfs", &dest]);
         } else {
+            // bwrap cannot mount on what it makes of `--ro-bind-data`
             bw.add(&["--ro-bind", "/dev/null", &dest]);
         }
         bw.move_back(from, to);
@@ -179,28 +182,30 @@ fn inside(path: &str, links: &[(String, &str)]) -> String {
     path
 }
 
+/// The mount table of the process `pid`.
+pub fn table(pid: &str) -> Result<Vec<u8>, String> {
+    let path = format!("/proc/{}/mountinfo", pid);
+    std::fs::read(&path).map_err(|e| format!("{}: {}", path, e))
+}
+
 /// Compare the places below `root`, the root directory of the sandbox of
-/// bwrap's child `child`, once bwrap has mounted everything.
-pub fn check(child: libc::pid_t, root: &OwnedFd, places: &[Place]) -> Result<(), String> {
+/// bwrap's child `child`, once bwrap has mounted everything. `before` is the
+/// launcher's mount table from before bwrap started.
+pub fn check(child: libc::pid_t, root: &OwnedFd, places: &[Place], before: &[u8]) -> Result<(), String> {
     if places.is_empty() {
         return Ok(());
     }
-    let table = |pid: &str| {
-        let path = format!("/proc/{}/mountinfo", pid);
-        std::fs::read(&path).map_err(|e| format!("{}: {}", path, e))
-    };
-    // the launcher's second, so that it has whatever the sandbox got from it
-    let (theirs, ours) = (table(&child.to_string())?, table("self")?);
-    let (theirs, ours) = (mounts(&theirs), mounts(&ours));
-    // what the host itself has below another mount. A bind can bring that along
-    let host = ours.values().filter_map(|m| below(&ours, m));
-    let host: BTreeSet<_> = host.map(|l| (l.device, l.root)).collect();
+    let (theirs, now) = (table(&child.to_string())?, table("self")?);
+    let null =
+        util::open_fd("/dev/null", libc::O_PATH | libc::O_CLOEXEC, 0).map_err(|e| format!("/dev/null: {}", e))?;
+    let null = mount_of(null.as_raw_fd()).map_or(0, |(id, _)| id);
+    let (theirs, before, now) = (mounts(&theirs), mounts(before), mounts(&now));
+    let host = Host::new([&before, &now], null);
     // one mount can stand for one place only
     let mut seen = BTreeSet::new();
     let mut right = |p: &Place| {
         let id = p.look(root)?;
-        let layer = below(&theirs, theirs.get(id.to_string().as_bytes())?)?;
-        (!host.contains(&(layer.device, layer.root)) && seen.insert(id)).then_some(())
+        (host.made_by_bwrap(&theirs, id) && seen.insert(id)).then_some(())
     };
     for p in places {
         if right(p).is_none() {
@@ -240,9 +245,57 @@ fn mounts(table: &[u8]) -> Mounts<'_> {
     table.split(|b| *b == b'\n').filter_map(line).collect()
 }
 
-/// The mount right below `m`, at the same place.
-fn below<'t, 'a>(all: &'t Mounts<'a>, m: &Mount) -> Option<&'t Mount<'a>> {
-    all.get(m.parent).filter(|l| l.at == m.at)
+fn by_id<'t, 'a>(all: &'t Mounts<'a>, id: u64) -> Option<&'t Mount<'a>> {
+    all.get(id.to_string().as_bytes())
+}
+
+/// What tells a layer from the mounts of the host. The name of a directory
+/// does not: an app can rename it.
+///
+/// * The layer of a directory is a tmpfs of its own, so the host has nothing
+///   with its device. A mount of the host has the device of the host, whatever
+///   it shows.
+/// * The layer of a file shows `/dev/null`, which no app can rename. It counts
+///   only if the host has no mount on a `/dev/null` anywhere.
+struct Host<'a> {
+    devices: BTreeSet<&'a [u8]>,
+    /// The device of `/dev/null`, and its name there.
+    null: Option<(&'a [u8], String)>,
+}
+
+impl<'a> Host<'a> {
+    /// From the launcher's mounts before the start and now: a mount can have
+    /// gone away or come since then, and be in the sandbox. `null` is the ID of
+    /// the mount that shows `/dev/null` now.
+    fn new(tables: [&Mounts<'a>; 2], null: u64) -> Host<'a> {
+        let devices = tables.iter().flat_map(|t| t.values().map(|m| m.device)).collect();
+        let null = by_id(tables[1], null).and_then(|m| {
+            // it can be a mount itself, as in a container
+            let name = "/dev/null".strip_prefix(std::str::from_utf8(m.at).ok()?)?;
+            let root = std::str::from_utf8(m.root).ok()?;
+            Some((m.device, util::canonicalize_filename(&format!("{}/{}", root, name))))
+        });
+        let mut host = Host { devices, null };
+        let on_null = |t: &&Mounts| t.values().filter_map(|m| t.get(m.parent)).any(|l| host.is_null(l));
+        if tables.iter().any(on_null) {
+            host.null = None;
+        }
+        host
+    }
+
+    fn is_null(&self, m: &Mount) -> bool {
+        let null = self.null.as_ref();
+        null.is_some_and(|(device, name)| m.device == *device && m.root == name.as_bytes())
+    }
+
+    /// Whether the mount `id` of the sandbox lies right on a layer. The places
+    /// in the table are paths, so an app that renames a directory between two
+    /// lines can make them differ or agree. The device decides: what lies in a
+    /// tmpfs of bwrap is a mount of bwrap too.
+    fn made_by_bwrap(&self, theirs: &Mounts, id: u64) -> bool {
+        let layer = by_id(theirs, id).and_then(|m| theirs.get(m.parent).filter(|l| l.at == m.at));
+        layer.is_some_and(|l| !self.devices.contains(l.device) || self.is_null(l))
+    }
 }
 
 impl Place {
@@ -252,17 +305,21 @@ impl Place {
         let fd = sys::openat2(root.as_raw_fd(), &self.dest, flags, libc::RESOLVE_IN_ROOT).ok()?;
         let right = self.shows.map_or(true, |s| s == id(util::fstat(fd.as_raw_fd())));
         let ro = !self.ro || sys::fd_on_readonly_mount(fd.as_raw_fd()).unwrap_or(false);
-        mount_of(fd.as_raw_fd()).filter(|_| right && ro)
+        // a directory in a mount is not enough: the mount would show more than it
+        mount_of(fd.as_raw_fd()).and_then(|(id, whole)| (whole && right && ro).then_some(id))
     }
 }
 
-/// The ID of the mount whose root is `fd`.
-fn mount_of(fd: RawFd) -> Option<u64> {
+/// The ID of the mount of `fd`, and whether `fd` is all that it shows.
+fn mount_of(fd: RawFd) -> Option<(u64, bool)> {
     // SAFETY: zeroed statx is a valid out-parameter.
     let mut st: libc::statx = unsafe { std::mem::zeroed() };
     // SAFETY: an open file, an empty path and a valid buffer.
     let r = unsafe { libc::statx(fd, c"".as_ptr(), libc::AT_EMPTY_PATH, libc::STATX_MNT_ID, &mut st) };
-    (r == 0 && st.stx_attributes & libc::STATX_ATTR_MOUNT_ROOT as u64 != 0).then_some(st.stx_mnt_id)
+    (r == 0).then_some((
+        st.stx_mnt_id,
+        st.stx_attributes & libc::STATX_ATTR_MOUNT_ROOT as u64 != 0,
+    ))
 }
 
 #[cfg(test)]
@@ -469,6 +526,31 @@ mod tests {
         // bwrap fails: the launcher leaves the message to it
         let missing = set("/o/in", 1, 1, "/no/such/dir");
         assert_eq!(run(&missing).unwrap(), "");
+        let refuses = |place: &str, add: Args, change: Change| {
+            let e = start(&bwrap, None, add, change, "echo started").unwrap_err();
+            assert!(e.starts_with(&format!("{} changed", place)), "{}", e);
+        };
+        // two mounts at one of two places, which show the same
+        let add = |bw: &mut Bwrap| {
+            bw.add(&["--bind", &out, "/o", "--bind", &sub, "/o/last/sub"]);
+            bw.add(&["--bind", &sub, "/o/other/sub"]);
+        };
+        refuses("/o/other/sub", &add, &|args| {
+            for a in args.iter_mut().filter(|a| *a == "/o/last/sub") {
+                *a = "/o/other/sub".into();
+            }
+        });
+        // a mount above its place, which shows the right directory and more
+        let add = |bw: &mut Bwrap| bw.add(&["--bind", &out, "/o", "--bind", &sub, "/o/in/sub"]);
+        refuses("/o/in/sub", &add, &|args| {
+            for a in args.iter_mut() {
+                match a.as_str() {
+                    "/o/in/sub" => *a = "/o/in".into(),
+                    s if s == sub => *a = inner.clone(),
+                    _ => {}
+                }
+            }
+        });
         // a link in the place of a directory, or above it
         for (dest, to) in [("/o/last", "/o/other"), ("/o/link/sub", "/o/other/sub")] {
             let add = |bw: &mut Bwrap| {
@@ -479,8 +561,50 @@ mod tests {
                     *a = to.into();
                 }
             };
-            let e = start(&bwrap, None, &add, &change, "echo started").unwrap_err();
-            assert!(e.starts_with(&format!("{} changed", dest)), "{}", e);
+            refuses(dest, &add, &change);
         }
+    }
+
+    /// Two mounts of the host at one place are not taken for a mount of bwrap
+    /// and its layer, whatever happens to them during the start.
+    #[test]
+    fn a_layer_is_told_from_the_mounts_of_the_host() {
+        // the ID, the parent, the device, the root and the place of each mount
+        let sandbox = "10 9 8:1 /out /o
+            11 10 0:60 / /o/dir\n12 11 8:1 /x /o/dir
+            13 10 0:5 /null /o/file\n14 13 8:1 /f /o/file
+            15 10 8:1 /new /o/in\n16 15 8:2 / /o/in
+            17 10 0:50 / /o/tmp\n18 17 8:2 / /o/tmp
+            19 10 0:5 /zero /o/zero\n20 19 8:1 /f /o/zero
+            21 11 8:1 /x /o/dir/sub";
+        let table = |t: &str| t.replace("            ", "").into_bytes();
+        let sandbox = table(sandbox);
+        // which of the upper ones count, with these tables of the host
+        let made = |before: &str, now: &str, null: u64| {
+            let (before, now) = (table(before), table(now));
+            let (before, now, sandbox) = (mounts(&before), mounts(&now), mounts(&sandbox));
+            let host = Host::new([&before, &now], null);
+            let upper = [12, 14, 16, 18, 20, 21].into_iter();
+            upper
+                .filter(|id| host.made_by_bwrap(&sandbox, *id))
+                .collect::<Vec<u64>>()
+        };
+        let host = "1 0 8:1 / /\n2 1 0:5 / /dev\n3 1 8:2 / /disk\n";
+        let tmp = "6 1 0:50 / /out/tmp\n7 6 8:2 / /out/tmp\n";
+        let all = format!("{}{}", host, tmp);
+        // the lower one at /o/in had another name in both tables
+        assert_eq!(made(&all, &all, 2), [12, 14]);
+        // one that went away, and one that came
+        assert_eq!(made(&all, host, 2), [12, 14]);
+        assert_eq!(made(host, &all, 2), [12, 14]);
+        // /dev/null is a mount, or in a /dev without one
+        let bound = all.replace("2 1 0:5 / /dev", "2 1 0:57 / /dev\n4 2 0:5 /null /dev/null");
+        assert_eq!(made(&bound, &bound, 4), [12, 14]);
+        let plain = all.replace("2 1 0:5 / /dev", "2 1 0:5 / /");
+        assert_eq!(made(&plain, &plain, 2), [12]);
+        // the host has a mount on it, in a directory that was just renamed
+        let on_null = format!("{}8 1 0:5 /null /out/a\n9 8 8:1 /f /out/b\n", all);
+        assert_eq!(made(&on_null, &all, 2), [12]);
+        assert_eq!(made(&all, &on_null, 2), [12]);
     }
 }

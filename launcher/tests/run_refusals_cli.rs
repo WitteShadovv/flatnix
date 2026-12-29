@@ -2647,9 +2647,11 @@ fn a_mount_of_the_host_is_not_taken_for_one_of_bwrap() {
     ] {
         let o = app(mounts, "", &inner, 1);
         assert_eq!(stdout(&o), "started\n", "{}: {}", what, stderr(&o));
-        // the second mount there is the grant
-        let o = app(mounts, &format!("HOME={}\n{}", e.home(), first), &other, 2);
-        refused(&o, 126, &format!("{} changed while the app was starting", inner), what);
+        // the second mount there is the grant. 0: its layer is elsewhere as well
+        for nth in [2, 0] {
+            let o = app(mounts, &format!("HOME={}\n{}", e.home(), first), &other, nth);
+            refused(&o, 126, &format!("{} changed while the app was starting", inner), what);
+        }
     }
 }
 
