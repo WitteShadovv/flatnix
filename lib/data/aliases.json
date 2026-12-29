@@ -150,7 +150,7 @@
     "snes9x": "com.snes9x.Snes9x",
     "snes9x-gtk": "com.snes9x.Snes9x",
     "spotify": "com.spotify.Client",
-    "spotube": "com.github.KRTirtho.Spotube",
+    "spotube": "org.spotube.spotube",
     "sqlitebrowser": "org.sqlitebrowser.sqlitebrowser",
     "srb2": "org.srb2.SRB2",
     "steam": "com.valvesoftware.Steam",
