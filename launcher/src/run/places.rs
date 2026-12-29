@@ -35,6 +35,7 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
 use super::bwrap::{Bwrap, MountArg, MountSrc};
+use super::linktrust::unescape;
 use crate::spawn::sys;
 use crate::util;
 
@@ -203,17 +204,19 @@ pub fn check(child: libc::pid_t, root: &OwnedFd, places: &[Place], before: &[u8]
     let host = Host::new([&before, &now], null);
     // one mount can stand for one place only
     let mut seen = BTreeSet::new();
-    let mut right = |p: &Place| {
-        let id = p.look(root)?;
-        (host.made_by_bwrap(&theirs, id) && seen.insert(id)).then_some(())
-    };
     for p in places {
-        if right(p).is_none() {
-            return Err(format!(
-                "{} changed while the app was starting. Start the app again",
-                p.dest
-            ));
+        let id = p.look(root);
+        if id.is_some_and(|id| host.made_by_bwrap(&theirs, id) && seen.insert(id)) {
+            continue;
         }
+        return Err(match id.and_then(|id| host.in_the_way(&theirs, id)) {
+            Some(at) => format!(
+                "{} is in another shared directory and cannot be checked, because something is mounted on a mount \
+                 of /dev/null at {}. Unmount that, or remove the grant or bind for {}",
+                p.dest, at, p.dest
+            ),
+            None => format!("{} changed while the app was starting. Start the app again", p.dest),
+        });
     }
     crate::debug(&format!("mounts in host directories compared: {}", places.len()));
     Ok(())
@@ -249,6 +252,12 @@ fn by_id<'t, 'a>(all: &'t Mounts<'a>, id: u64) -> Option<&'t Mount<'a>> {
     all.get(id.to_string().as_bytes())
 }
 
+/// The mount right below the mount `id`, at the same place.
+fn below<'t, 'a>(all: &'t Mounts<'a>, id: u64) -> Option<&'t Mount<'a>> {
+    let m = by_id(all, id)?;
+    all.get(m.parent).filter(|l| l.at == m.at)
+}
+
 /// What tells a layer from the mounts of the host. The name of a directory
 /// does not: an app can rename it.
 ///
@@ -261,6 +270,8 @@ struct Host<'a> {
     devices: BTreeSet<&'a [u8]>,
     /// The device of `/dev/null`, and its name there.
     null: Option<(&'a [u8], String)>,
+    /// Where the host has a mount on a `/dev/null`, before the start and now.
+    on_null: [Option<&'a [u8]>; 2],
 }
 
 impl<'a> Host<'a> {
@@ -275,11 +286,16 @@ impl<'a> Host<'a> {
             let root = std::str::from_utf8(m.root).ok()?;
             Some((m.device, util::canonicalize_filename(&format!("{}/{}", root, name))))
         });
-        let mut host = Host { devices, null };
-        let on_null = |t: &&Mounts| t.values().filter_map(|m| t.get(m.parent)).any(|l| host.is_null(l));
-        if tables.iter().any(on_null) {
-            host.null = None;
-        }
+        let mut host = Host {
+            devices,
+            null,
+            on_null: [None; 2],
+        };
+        host.on_null = tables.map(|t| {
+            let mut all = t.values();
+            all.find(|m| t.get(m.parent).is_some_and(|l| host.is_null(l)))
+                .map(|m| m.at)
+        });
         host
     }
 
@@ -293,8 +309,15 @@ impl<'a> Host<'a> {
     /// lines can make them differ or agree. The device decides: what lies in a
     /// tmpfs of bwrap is a mount of bwrap too.
     fn made_by_bwrap(&self, theirs: &Mounts, id: u64) -> bool {
-        let layer = by_id(theirs, id).and_then(|m| theirs.get(m.parent).filter(|l| l.at == m.at));
-        layer.is_some_and(|l| !self.devices.contains(l.device) || self.is_null(l))
+        let null = |l| self.is_null(l) && self.on_null == [None; 2];
+        below(theirs, id).is_some_and(|l| !self.devices.contains(l.device) || null(l))
+    }
+
+    /// The mount of the host that keeps the file at the mount `id` from being
+    /// told apart. It is still there, so another start would end the same way.
+    fn in_the_way(&self, theirs: &Mounts, id: u64) -> Option<String> {
+        let at = self.on_null[1].filter(|_| below(theirs, id).is_some_and(|l| self.is_null(l)))?;
+        Some(unescape(&String::from_utf8_lossy(at)))
     }
 }
 
@@ -606,5 +629,15 @@ mod tests {
         let on_null = format!("{}8 1 0:5 /null /out/a\n9 8 8:1 /f /out/b\n", all);
         assert_eq!(made(&on_null, &all, 2), [12]);
         assert_eq!(made(&all, &on_null, 2), [12]);
+        // the message names it for a file, if it is still there
+        let in_the_way = |before: &str, now: &str, id: u64| {
+            let (before, now) = (table(before), table(now));
+            let (before, now) = (mounts(&before), mounts(&now));
+            Host::new([&before, &now], 2).in_the_way(&mounts(&sandbox), id)
+        };
+        let on_null = on_null.replace("/out/b", "/out/a\\040b");
+        assert_eq!(in_the_way(&all, &on_null, 14).as_deref(), Some("/out/a b"));
+        assert_eq!(in_the_way(&on_null, &all, 14), None);
+        assert_eq!(in_the_way(&on_null, &on_null, 16), None);
     }
 }

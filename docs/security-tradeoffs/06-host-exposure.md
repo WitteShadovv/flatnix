@@ -1097,7 +1097,10 @@ fields of each entry.
   there could replace a directory during the start. So the launcher compares
   these mounts as well before the app runs ([architecture.md
   §6.3](../architecture.md#63-bwrap-argv-canonical-order)). If one is not in its
-  place, the app does not start.
+  place, the app does not start. On a system that mounts and unmounts file systems
+  all the time this can happen by chance, and starting the app again helps. A file
+  cannot be checked while the host has a mount on top of a mount of `/dev/null`.
+  Then no start works, and the message names the mount to remove.
 
   If another program replaces a granted file or directory while the app starts,
   the launch can fail. Start the app again.
