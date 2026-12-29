@@ -600,6 +600,34 @@ fn an_app_in_a_pid_namespace_gets_the_terminal() {
     }
 }
 
+/// ^Z while the launcher still waits for bwrap to mount everything (gate.rs).
+#[test]
+fn a_start_can_be_stopped() {
+    let Some(mut e) = Env::new("stop-start") else { return };
+    let mut v: Value = serde_json::from_slice(&std::fs::read(e.p("profile.json")).unwrap()).unwrap();
+    v["permissions"]["context"]["filesystems"] = json!(["~/proj", "~/proj/in"]);
+    std::fs::write(e.p("profile.json"), v.to_string()).unwrap();
+    std::fs::create_dir_all(e.p("home/proj/in")).unwrap();
+    e.bwrap(&e.wait_go());
+    let script = format!(
+        "set -m; $RUN; echo $? >{}; read a; fg; echo $? >{}; read z",
+        e.p("stopped"),
+        e.p("code")
+    );
+    let (m, leader) = e.on_tty(&script);
+    wait_until("bwrap did not start", || {
+        exists(&e.p("started")) && foreground(&m) != leader
+    });
+    type_in(&m, "\x1a");
+    let stopped = (128 + libc::SIGSTOP).to_string() + "\n";
+    wait_until("^Z did not stop the job", || has(&e.p("stopped"), &stopped));
+    type_in(&m, "a\n");
+    wait_until("fg did not give bwrap the terminal", || foreground(&m) != leader);
+    std::fs::write(e.p("go"), "").unwrap();
+    wait_until("bwrap did not go on", || has(&e.p("code"), "0\n"));
+    type_in(&m, "end\n");
+}
+
 /// ^C ends bwrap, also if the app handles it and goes on. ^Z has to give the
 /// terminal back after that too.
 #[test]

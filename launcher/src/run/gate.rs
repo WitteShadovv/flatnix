@@ -80,9 +80,10 @@ impl Pending {
 
     /// Do it, for the sandbox of `bwrap`, which leads its process group. `Ok`
     /// also if bwrap has failed: it says why itself. After an error nothing
-    /// of the sandbox is left.
-    pub fn finish(mut self, bwrap: libc::pid_t) -> Result<(), String> {
-        let r = self.pass(bwrap);
+    /// of the sandbox is left. `stopped` is called with the signal that has
+    /// stopped bwrap.
+    pub fn finish(mut self, bwrap: libc::pid_t, stopped: &dyn Fn(libc::c_int)) -> Result<(), String> {
+        let r = self.pass(bwrap, stopped);
         if r.is_err() {
             // bwrap would end by itself, but with a message of its own
             // SAFETY: plain syscall.
@@ -91,8 +92,8 @@ impl Pending {
         r
     }
 
-    fn pass(&mut self, bwrap: libc::pid_t) -> Result<(), String> {
-        let Some((child, root)) = self.wait(bwrap)? else {
+    fn pass(&mut self, bwrap: libc::pid_t, stopped: &dyn Fn(libc::c_int)) -> Result<(), String> {
+        let Some((child, root)) = self.wait(bwrap, stopped)? else {
             return Ok(());
         };
         places::check(child, &root, &self.places)?;
@@ -108,7 +109,11 @@ impl Pending {
 
     /// Wait until bwrap has made its last mount: its child, and the root
     /// directory of the sandbox. `None` if bwrap has ended.
-    fn wait(&self, bwrap: libc::pid_t) -> Result<Option<(libc::pid_t, OwnedFd)>, String> {
+    fn wait(
+        &self,
+        bwrap: libc::pid_t,
+        stopped: &dyn Fn(libc::c_int),
+    ) -> Result<Option<(libc::pid_t, OwnedFd)>, String> {
         let pidfd = sys::pidfd_open(bwrap).map_err(|e| format!("pidfd_open: {}", e))?;
         let start = Instant::now();
         let mut refused: Option<Instant> = None;
@@ -135,6 +140,21 @@ impl Pending {
             // SAFETY: one valid pollfd and timespec.
             if unsafe { libc::ppoll(&mut p, 1, &t, std::ptr::null()) } > 0 {
                 return Ok(None);
+            }
+            // SAFETY: zeroed siginfo is a valid out-parameter, bwrap is our
+            // child. Its end is left for the supervisor.
+            let (pid, sig) = unsafe {
+                let mut stop: libc::siginfo_t = std::mem::zeroed();
+                libc::waitid(
+                    libc::P_PID,
+                    bwrap as libc::id_t,
+                    &mut stop,
+                    libc::WSTOPPED | libc::WNOHANG,
+                );
+                (stop.si_pid(), stop.si_status())
+            };
+            if pid == bwrap {
+                stopped(sig);
             }
         }
     }
@@ -221,7 +241,7 @@ pub mod tests_support {
         }
         let child = cmd.spawn().unwrap();
         drop(fin);
-        let r = pending.finish(child.id() as libc::pid_t);
+        let r = pending.finish(child.id() as libc::pid_t, &|_| {});
         let out = child.wait_with_output().unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
         if let Err(e) = &r {
@@ -315,7 +335,7 @@ mod tests {
                 .write_all_at(format!("{{ \"child-pid\": {} }}", bwrap).as_bytes(), 0)
                 .unwrap();
         });
-        let e = p.wait(bwrap).unwrap_err();
+        let e = p.wait(bwrap, &|_| {}).unwrap_err();
         let time = start.elapsed();
         slow.join().unwrap();
         // SAFETY: our child.
