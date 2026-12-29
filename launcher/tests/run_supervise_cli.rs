@@ -234,6 +234,18 @@ impl Env {
             .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"))
             .stdin(Stdio::null());
         common::passwd_home(&mut c, &self.root, &self.p("home"));
+        // A shell starts `cargo test &` with SIGINT and SIGQUIT ignored, and
+        // `nohup` ignores SIGHUP. That goes on to every program below: ^C then
+        // does nothing, and the launcher takes `app <file` for a background job.
+        // SAFETY: async-signal-safe calls only.
+        unsafe {
+            c.pre_exec(|| {
+                for sig in 1..32 {
+                    libc::signal(sig, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
         c
     }
 
