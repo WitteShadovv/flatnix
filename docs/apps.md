@@ -890,7 +890,19 @@ set:
 security.flatnix.apps.<name>.x11 = "flatpak";
 ```
 
-This applies to:
+If the app's own permissions have `fallback-x11` instead of `x11`, Flatpak
+does not give it X11 on Wayland either. The nixpkgs package can still need it.
+Some AppImages select X11 in their start script, for example. Then grant it as
+well:
+
+```nix
+security.flatnix.apps.<name> = {
+  x11 = "flatpak";
+  permissions = [ "--socket=x11" "--nosocket=fallback-x11" ];
+};
+```
+
+The first setting applies to:
 
 - Apps whose X11 use the detection can't see or tell apart. These are Python
   apps with Tk or another X11-only toolkit, the Steam client (an FHS script
