@@ -3710,7 +3710,8 @@ fn prepare_full(
     // [+] relaunch: /app and the verified exposes (docs/spawn.md 5.3, 5.7)
     let mut expose_entries: Vec<(String, i32)> = Vec::new();
     if let Some(r) = rl.as_mut() {
-        relaunch::add_app_args(&mut bw, std::mem::replace(&mut r.app, relaunch::App::None));
+        let app = std::mem::replace(&mut r.app, relaunch::App::None);
+        relaunch::add_app_args(&mut bw, app, r.cwd.as_deref());
         for (i, e) in std::mem::take(&mut r.exposes).into_iter().enumerate() {
             let opt = if e.writable { "--bind-fd" } else { "--ro-bind-fd" };
             expose_entries.push((

@@ -590,10 +590,22 @@ pub fn add_parent_args(
     Ok(())
 }
 
+/// The app directory of every Flatpak sandbox.
+pub const APP_DIR: &str = "/app";
+
+/// Every Flatpak sandbox has `/app`, so callers ask for it as the working
+/// directory without looking (Chromium's own Flatpak sandbox code does).
+/// flatnix apps have none, and bwrap would fail: an empty one is made.
+pub fn add_app_cwd(bw: &mut Bwrap, cwd: Option<&str>) {
+    if cwd == Some(APP_DIR) {
+        bw.add(&["--dir", APP_DIR]);
+    }
+}
+
 /// /app and /run/parent/app (flatnix apps have no /app of their own).
-pub fn add_app_args(bw: &mut Bwrap, app: App) {
+pub fn add_app_args(bw: &mut Bwrap, app: App, cwd: Option<&str>) {
     match app {
-        App::None => {}
+        App::None => add_app_cwd(bw, cwd),
         App::Empty => {
             bw.add(&["--dir", "/app", "--dir", "/run/parent/app"]);
         }
@@ -658,6 +670,20 @@ mod tests {
             assert!(usr_etc_reserved(n), "{}", n);
         }
         assert!(!usr_etc_reserved("os-release-x") && !usr_etc_reserved("vulkan"));
+    }
+
+    #[test]
+    fn a_working_directory_of_app_exists() {
+        for (cwd, dir) in [
+            (Some(APP_DIR), true),
+            (Some("/"), false),
+            (Some("/app/x"), false),
+            (None, false),
+        ] {
+            let mut bw = Bwrap::new(true);
+            add_app_args(&mut bw, App::None, cwd);
+            assert_eq!(bw.render_dry() == ["--dir", APP_DIR], dir, "{:?}", cwd);
+        }
     }
 
     #[test]
