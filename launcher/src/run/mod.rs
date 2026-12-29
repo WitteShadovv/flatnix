@@ -1824,7 +1824,7 @@ pub struct Launch {
     pub argv: Vec<Vec<u8>>,
     pub inherit: Vec<OwnedFd>,
     pub noinherit: Vec<OwnedFd>,
-    /// [+] Tells when the sandbox's pid 1 is gone (`Bwrap::add_sync_pipe`), for
+    /// [+] Tells when the sandbox's pid 1 is gone (`Bwrap::watch_pid1`), for
     /// a sandbox in a PID namespace below the caller's. That pid 1 is the child
     /// of another process there, and bwrap does not hear of its end.
     pub pid1: Option<OwnedFd>,

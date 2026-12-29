@@ -2551,6 +2551,8 @@ const EXPOSES: &str = "FLATNIX_TEST_EXPOSES";
 const ABOVE: &str = "FLATNIX_TEST_ABOVE";
 /// The directory to begin in.
 const CWD: &str = "FLATNIX_TEST_CWD";
+/// Only print the arguments of bwrap and of the proxy.
+const DRY: &str = "FLATNIX_TEST_DRY";
 
 /// Not a test on its own: a relaunch of `profile.json` in the working
 /// directory, as a separate process (`relaunch`).
@@ -2604,9 +2606,13 @@ fn relaunch_helper() {
         usr: None,
         app: relaunch::App::None,
     };
-    let e = match run::prepare_relaunch("../profile.json", false, r) {
+    let e = match run::prepare_relaunch("../profile.json", std::env::var(DRY).is_ok(), r) {
         Ok((Outcome::Exec(l), _)) => run::supervise::run(*l),
-        Ok(_) => panic!("a dry run"),
+        Ok((Outcome::Printed(d), _)) => {
+            // skip-ok: as below
+            eprintln!("{}", json!([d.bwrap, d.proxy]));
+            std::process::exit(0);
+        }
         Err(e) => e,
     };
     // skip-ok: a helper process whose caller reads it
@@ -2724,6 +2730,28 @@ fn a_sandbox_below_the_app_leaves_no_launcher() {
     unsafe { libc::kill(above.parse().unwrap(), libc::SIGKILL) };
     app.wait().unwrap();
     end(c, "the app was killed");
+}
+
+/// Before 0.13.1 bubblewrap uses only the last `--sync-fd` and leaves the other
+/// pipes to the app. So the proxy and the launcher have one together.
+#[test]
+fn a_sandbox_below_the_app_has_one_sync_pipe() {
+    let Some(e) = Env::new("sync") else { return };
+    e.profile(|_| {});
+    let rt = ShortDir::new(&e.rt());
+    let mut c = relaunch(&e, &[]);
+    c.env(ABOVE, std::process::id().to_string()).env(DRY, "1");
+    c.env("XDG_RUNTIME_DIR", &rt.0);
+    c.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", rt.0.display()));
+    let o = c.output().unwrap();
+    let err = stderr(&o);
+    let args = err
+        .lines()
+        .find_map(|l| serde_json::from_str::<Value>(l).ok())
+        .expect(&err);
+    let count = |i: usize, arg: &str| args[i].as_array().unwrap().iter().filter(|a| *a == arg).count();
+    assert!(count(1, "--") > 0, "no proxy: {}", err);
+    assert_eq!((count(0, "--pidns"), count(0, "--sync-fd")), (1, 1), "{}", err);
 }
 
 /// The sandbox's first process waits for bwrap before it mounts anything. If a

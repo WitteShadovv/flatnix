@@ -631,9 +631,7 @@ fn supervise(
                     inner = None;
                 }
                 return match outer {
-                    // bwrap was killed here. How the app ended is not known.
-                    Some(_) if stuck.killed && pid1_gone => (End::Exited(1), forwarded),
-                    Some(o) => (final_status(o, inner), forwarded),
+                    Some(o) => (final_status(o, inner, stuck.killed && pid1_gone), forwarded),
                     None => {
                         crate::warn("lost track of the sandbox process");
                         (End::Exited(1), true)
@@ -1204,12 +1202,14 @@ fn is_job_stop(sig: libc::c_int) -> bool {
 
 /// bwrap's own exit code; if it was killed, the exit code of the sandbox's
 /// pid 1 (which bwrap would have reported), else the same signal (which
-/// the launcher then dies of, die_of).
-fn final_status(outer: libc::c_int, inner: Option<libc::c_int>) -> End {
+/// the launcher then dies of, die_of). `stuck`: the launcher has killed bwrap,
+/// which did not hear how the sandbox ended.
+fn final_status(outer: libc::c_int, inner: Option<libc::c_int>, stuck: bool) -> End {
     if libc::WIFEXITED(outer) {
         return End::Exited(libc::WEXITSTATUS(outer));
     }
     match inner {
+        _ if stuck => End::Exited(1),
         Some(i) if libc::WIFEXITED(i) => End::Exited(libc::WEXITSTATUS(i)),
         Some(i) if libc::WIFSIGNALED(i) => End::Signaled(libc::WTERMSIG(i)),
         _ if libc::WIFSIGNALED(outer) => End::Signaled(libc::WTERMSIG(outer)),
@@ -1284,8 +1284,15 @@ mod tests {
 
     #[test]
     fn status_of_bwrap_wins_when_it_exited() {
-        assert_eq!(final_status(exited(3), None), End::Exited(3));
-        assert_eq!(final_status(exited(0), Some(exited(9))), End::Exited(0));
+        assert_eq!(final_status(exited(3), None, false), End::Exited(3));
+        assert_eq!(final_status(exited(0), Some(exited(9)), false), End::Exited(0));
+    }
+
+    #[test]
+    fn status_of_a_stuck_bwrap() {
+        assert_eq!(final_status(libc::SIGKILL, None, true), End::Exited(1));
+        // it ended by itself just before the kill
+        assert_eq!(final_status(exited(3), None, true), End::Exited(3));
     }
 
     #[test]
@@ -1453,16 +1460,16 @@ mod tests {
     #[test]
     fn status_of_reparented_pid1_when_bwrap_was_killed() {
         // bwrap killed by SIGTERM (status = signal number), pid 1 exited 115
-        assert_eq!(final_status(libc::SIGTERM, Some(exited(115))), End::Exited(115));
+        assert_eq!(final_status(libc::SIGTERM, Some(exited(115)), false), End::Exited(115));
     }
 
     #[test]
     fn signal_deaths_are_reported_not_raised() {
         // pid 1 died of SIGSYS after bwrap was killed; bwrap killed alone
         assert_eq!(
-            final_status(libc::SIGKILL, Some(libc::SIGSYS)),
+            final_status(libc::SIGKILL, Some(libc::SIGSYS), false),
             End::Signaled(libc::SIGSYS)
         );
-        assert_eq!(final_status(libc::SIGKILL, None), End::Signaled(libc::SIGKILL));
+        assert_eq!(final_status(libc::SIGKILL, None, false), End::Signaled(libc::SIGKILL));
     }
 }
