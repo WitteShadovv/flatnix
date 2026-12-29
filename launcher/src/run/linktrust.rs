@@ -31,7 +31,7 @@ struct Place {
     path: String,
 }
 
-fn unescape(f: &str) -> String {
+pub fn unescape(f: &str) -> String {
     let b = f.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

@@ -80,6 +80,9 @@ pkgs.mkShell {
   # passwd_home): the runtime override directory is below that home.
   FLATNIX_TEST_NSS_WRAPPER = "${pkgs.nss_wrapper}/lib/libnss_wrapper.so";
 
+  # Some launcher tests start a real sandbox (`just unit`).
+  FLATNIX_TEST_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+
   # A fresh clone has no git hooks: install them on first entry. Not in CI
   # (GitHub Actions sets CI=true): installing them clones and pip-installs the
   # hook environments, which the lint job does not need.

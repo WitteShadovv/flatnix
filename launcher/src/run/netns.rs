@@ -48,22 +48,20 @@
 //! capability there, nor through a user namespace nested in it, so it
 //! cannot remove them.
 //!
-//! Sequence (supervise.rs): bwrap gets `--block-fd` and `--json-status-fd`.
-//! Once bwrap reports its child's pid, the launcher starts a guard that
-//! kills the sandbox should the launcher die during the set-up, opens the
-//! child's network namespace, finds the user namespace that owns it
-//! (`NS_GET_USERNS`; with `--disable-userns` the sandbox runs in a nested
-//! one by the time the app starts), adds the DNS rules (which change
-//! nothing on their own and show whether the kernel takes IPv6 rules: if it
-//! has IPv6 but refuses them, pasta leaves IPv6 unconnected) and the packet
-//! filter, runs pasta, which configures the interface and stays in the
-//! background, adds the prohibit rules, and only then lets bwrap go on to
-//! start the app. The namespace is never connected without the filter. Any
-//! failure kills the sandbox before bwrap's block pipe closes, so the app
-//! never runs: an app that was asked to be kept off the LAN never starts
-//! with it. pasta exits by itself within about a second of the sandbox's
-//! pid 1 (it follows `/proc/<pid>/ns/net`; a pid reused within that second
-//! would keep it until the next check, connected to nothing).
+//! Sequence (`connect`): while bwrap waits for the launcher (gate.rs), the
+//! launcher opens the network namespace of bwrap's child, finds the user
+//! namespace that owns it (`NS_GET_USERNS`; with `--disable-userns` the
+//! sandbox runs in a nested one by the time the app starts), adds the DNS
+//! rules (which change nothing on their own and show whether the kernel
+//! takes IPv6 rules: if it has IPv6 but refuses them, pasta leaves IPv6
+//! unconnected) and the packet filter, runs pasta, which configures the
+//! interface and stays in the background, adds the prohibit rules, and only
+//! then lets bwrap go on to start the app. The namespace is never connected
+//! without the filter. After any failure the app never runs: an app that was
+//! asked to be kept off the LAN never starts with it. pasta exits by itself
+//! within about a second of the sandbox's pid 1 (it follows
+//! `/proc/<pid>/ns/net`; a pid reused within that second would keep it until
+//! the next check, connected to nothing).
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
@@ -203,54 +201,11 @@ pub fn pasta_args(userns: &str, netns: &str, ipv4_only: bool) -> Vec<String> {
     v
 }
 
-/// What the launcher keeps for a launch with a private network namespace:
-/// the write end of bwrap's `--block-fd` and the read end of its
-/// `--json-status-fd`.
-pub struct Pending {
-    pub mode: Mode,
-    pub pasta: String,
-    pub block: OwnedFd,
-    pub status: OwnedFd,
-}
-
 /// pasta's argv for a dry run (namespace paths as placeholders).
 pub fn dry_argv(pasta: &str) -> Vec<String> {
     let mut v = vec![pasta.to_string()];
     v.extend(pasta_args("{userns-of-netns}", "/proc/{child-pid}/ns/net", false));
     v
-}
-
-/// The `child-pid` of bwrap's first `--json-status-fd` line.
-pub fn parse_child_pid(line: &[u8]) -> Option<libc::pid_t> {
-    let v: serde_json::Value = serde_json::from_slice(line).ok()?;
-    let p = v.get("child-pid")?.as_i64()?;
-    (p > 1 && p <= libc::pid_t::MAX as i64).then_some(p as libc::pid_t)
-}
-
-/// Read bwrap's first status line (up to the newline).
-fn read_status_line(fd: RawFd) -> Result<Vec<u8>, String> {
-    let mut line = Vec::new();
-    let mut b = [0u8; 1];
-    loop {
-        // SAFETY: one byte into a valid buffer.
-        let n = unsafe { libc::read(fd, b.as_mut_ptr() as *mut libc::c_void, 1) };
-        if n < 0 {
-            if util::errno() == libc::EINTR {
-                continue;
-            }
-            return Err(format!("reading bwrap's status: {}", std::io::Error::last_os_error()));
-        }
-        if n == 0 {
-            return Err("bwrap exited before it reported the sandbox's pid".into());
-        }
-        if b[0] == b'\n' {
-            return Ok(line);
-        }
-        line.push(b[0]);
-        if line.len() > 4096 {
-            return Err("bwrap's status line is too long".into());
-        }
-    }
 }
 
 fn open_ro(path: &str) -> Result<OwnedFd, String> {
@@ -445,47 +400,8 @@ pub fn host_addrs() -> Result<Host, String> {
     Ok(Host::from_addrs(&v))
 }
 
-/// Connect the sandbox to the outside, then let bwrap start the app.
-/// Called by the supervisor right after it started bwrap in process group
-/// `pgid`. Returns the status pipe, which the caller keeps open while the
-/// sandbox runs: bwrap writes its exit status there as well, and a closed
-/// pipe would kill it with SIGPIPE.
-///
-/// On an error the sandbox is killed before the `--block-fd` pipe closes:
-/// bwrap reads that pipe right before it execs the app and goes on at EOF,
-/// so closing it first would release the app without its network set-up.
-/// A launcher that dies during the set-up closes the pipe as well; a guard
-/// process kills the sandbox first then (`Guard`).
-pub fn attach(p: Pending, pgid: libc::pid_t) -> Result<OwnedFd, String> {
-    let mut child = None;
-    match connect(&p, pgid, &mut child) {
-        Ok(()) => {
-            let Pending { status, block, .. } = p;
-            drop(block);
-            Ok(status)
-        }
-        Err(e) => {
-            // SAFETY: plain syscalls; SIGKILL cannot be caught, so no process
-            // of the sandbox returns to user space (and to execve) after this.
-            unsafe {
-                if let Some(c) = child {
-                    libc::kill(c, libc::SIGKILL);
-                }
-                libc::kill(-pgid, libc::SIGKILL);
-            }
-            drop(p);
-            Err(e)
-        }
-    }
-}
-
-fn connect(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) -> Result<(), String> {
-    let line = read_status_line(p.status.as_raw_fd())?;
-    let child = parse_child_pid(&line)
-        .ok_or_else(|| format!("bwrap's status has no child pid: {}", String::from_utf8_lossy(&line)))?;
-    *child_out = Some(child);
-    // stopped (dropped) once the set-up is over, either way
-    let _guard = Guard::start(pgid, child)?;
+/// Connect the sandbox of bwrap's child `child` to the outside.
+pub fn connect(mode: Mode, pasta: &str, child: libc::pid_t) -> Result<(), String> {
     let netns_path = format!("/proc/{}/ns/net", child);
     let netns = open_ro(&netns_path)?;
     // bwrap made a new one (--unshare-net); never configure our own
@@ -506,11 +422,11 @@ fn connect(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) 
     // The prohibit rules can only follow pasta: the kernel checks the
     // gateway of each route pasta adds with a lookup that they would refuse.
     let host = host_addrs()?;
-    let (before, after) = rule_messages(p.mode, &host);
+    let (before, after) = rule_messages(mode, &host);
     let v6 = add_rules(&userns, &netns, &before)?;
     // the filter as well: pasta needs nothing it refuses. Without IPv6 rules
     // there is no IPv6, or pasta leaves it unconnected.
-    add_filter(&userns, &netns, &filter_batches(p.mode, &host, v6 == V6::Ruled))?;
+    add_filter(&userns, &netns, &filter_batches(mode, &host, v6 == V6::Ruled))?;
     // pasta closes inherited fds before it opens the paths, so the user
     // namespace is named through this process, which keeps the fd open
     // until pasta has finished its set-up and gone to the background
@@ -519,19 +435,19 @@ fn connect(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) 
     let args = pasta_args(&userns_path, &netns_path, v6 == V6::Ipv4Only);
     crate::debug(&format!(
         "network {} ({:?}): {} {}",
-        p.mode.name(),
+        mode.name(),
         v6,
-        p.pasta,
+        pasta,
         args.iter().map(|a| util::quote(a)).collect::<Vec<_>>().join(" ")
     ));
     // pasta forks into the background; the launcher (a subreaper) inherits
     // it and leaves it a zombie once it quits, until the launcher exits
-    let st = std::process::Command::new(&p.pasta)
+    let st = std::process::Command::new(pasta)
         .args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .status()
-        .map_err(|e| format!("{}: {}", p.pasta, e))?;
+        .map_err(|e| format!("{}: {}", pasta, e))?;
     if !st.success() {
         return Err(format!(
             "pasta could not connect the sandbox's network namespace ({})",
@@ -543,13 +459,6 @@ fn connect(p: &Pending, pgid: libc::pid_t, child_out: &mut Option<libc::pid_t>) 
         if v6 == V6::Ruled && v6_after != V6::Ruled {
             return Err("adding the routing rules failed: the kernel refused the IPv6 ones".into());
         }
-    }
-    drop(userns);
-    drop(netns);
-    // SAFETY: one byte from a valid buffer to our pipe.
-    let n = unsafe { libc::write(p.block.as_raw_fd(), b"n".as_ptr() as *const libc::c_void, 1) };
-    if n != 1 {
-        return Err(format!("releasing bwrap: {}", std::io::Error::last_os_error()));
     }
     Ok(())
 }
@@ -947,54 +856,6 @@ pub fn filter_batches(mode: Mode, host: &Host, v6: bool) -> Vec<Batch> {
 /// Netlink requests, each with its address family.
 pub type RuleSet = Vec<(i32, Vec<u8>)>;
 
-/// Kills the sandbox if the launcher dies during the set-up: a child of the
-/// launcher that holds copies of its fds (bwrap's --block-fd among them, so
-/// the pipe does not reach EOF before the kill) and gets a signal when the
-/// launcher dies (PR_SET_PDEATHSIG). Dropping it ends it without a kill.
-pub struct Guard(libc::pid_t);
-
-impl Guard {
-    /// Only syscalls between fork and _exit (async-signal-safe).
-    pub fn start(pgid: libc::pid_t, child: libc::pid_t) -> Result<Guard, String> {
-        // SAFETY: plain syscalls on a sigset prepared before the fork.
-        unsafe {
-            let parent = libc::getpid();
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::sigaddset(&mut set, libc::SIGTERM);
-            libc::sigaddset(&mut set, libc::SIGUSR1);
-            let pid = libc::fork();
-            if pid < 0 {
-                return Err(format!("fork: {}", std::io::Error::last_os_error()));
-            }
-            if pid == 0 {
-                libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGUSR1 as libc::c_ulong, 0, 0, 0);
-                let mut sig = if libc::getppid() != parent { libc::SIGUSR1 } else { 0 };
-                while sig != libc::SIGUSR1 && sig != libc::SIGTERM {
-                    sig = libc::sigwaitinfo(&set, std::ptr::null_mut());
-                }
-                if sig == libc::SIGUSR1 {
-                    libc::kill(child, libc::SIGKILL);
-                    libc::kill(-pgid, libc::SIGKILL);
-                }
-                libc::_exit(0);
-            }
-            Ok(Guard(pid))
-        }
-    }
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        // SAFETY: plain syscalls on our child.
-        unsafe {
-            libc::kill(self.0, libc::SIGTERM);
-            while libc::waitpid(self.0, std::ptr::null_mut(), 0) < 0 && util::errno() == libc::EINTR {}
-        }
-    }
-}
-
 /// What becomes of IPv6 in the namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V6 {
@@ -1335,17 +1196,6 @@ mod tests {
         }
         assert_eq!(Mode::parse("host"), None);
         assert_eq!(Mode::parse(""), None);
-    }
-
-    #[test]
-    fn child_pid_from_bwrap_status() {
-        assert_eq!(
-            parse_child_pid(br#"{ "child-pid": 4242, "cgroup-namespace": 1 }"#),
-            Some(4242)
-        );
-        assert_eq!(parse_child_pid(br#"{ "child-pid": 1 }"#), None);
-        assert_eq!(parse_child_pid(br#"{ "exit-code": 0 }"#), None);
-        assert_eq!(parse_child_pid(b"garbage"), None);
     }
 
     fn in4(a: [u8; 4]) -> bool {
@@ -2195,212 +2045,6 @@ mod tests {
             78 => crate::test_skip("netlink refused in an unprivileged user namespace"),
             79 => crate::test_skip("no dummy network driver"),
             c => panic!("child failed at step {}", c),
-        }
-    }
-
-    /// A launcher that dies during the set-up never lets the sandbox run
-    /// its payload: the guard kills the sandbox before the --block-fd pipe
-    /// reaches EOF. A forked stand-in for the launcher starts a stand-in
-    /// sandbox (waits on the block pipe, then "runs" by writing to a pipe)
-    /// and the guard, then dies without releasing it.
-    #[test]
-    fn a_dying_launcher_never_releases_the_sandbox() {
-        let (block_r, block_w) = util::pipe_cloexec().unwrap();
-        let (ran_r, ran_w) = util::pipe_cloexec().unwrap();
-        let (br, bw, rw) = (block_r.as_raw_fd(), block_w.as_raw_fd(), ran_w.as_raw_fd());
-        // SAFETY: the children only make syscalls, then _exit.
-        let launcher = unsafe { libc::fork() };
-        assert!(launcher >= 0);
-        if launcher == 0 {
-            unsafe {
-                let sandbox = libc::fork();
-                if sandbox == 0 {
-                    // as bwrap's child: no copy of the block pipe's write end
-                    libc::close(bw);
-                    libc::setpgid(0, 0);
-                    let mut b = [0u8; 1];
-                    libc::read(br, b.as_mut_ptr() as *mut libc::c_void, 1);
-                    libc::write(rw, b"R".as_ptr() as *const libc::c_void, 1);
-                    libc::_exit(0);
-                }
-                libc::setpgid(sandbox, sandbox);
-                match Guard::start(sandbox, sandbox) {
-                    // the launcher dies mid-set-up, the guard still running
-                    Ok(g) => {
-                        std::mem::forget(g);
-                        libc::_exit(0)
-                    }
-                    Err(_) => libc::_exit(1),
-                }
-            }
-        }
-        drop((block_r, block_w, ran_w));
-        let mut st = 0;
-        unsafe { libc::waitpid(launcher, &mut st, 0) };
-        assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "{:#x}", st);
-        // EOF once the sandbox, the launcher and the guard are gone
-        let mut b = [0u8; 1];
-        let n = unsafe { libc::read(ran_r.as_raw_fd(), b.as_mut_ptr() as *mut libc::c_void, 1) };
-        assert_eq!(n, 0, "the sandbox ran after its launcher died");
-    }
-
-    /// A failed set-up never lets the sandbox run its payload: the sandbox
-    /// is killed before bwrap's --block-fd closes (bwrap goes on at EOF).
-    /// A stand-in for bwrap's child: it makes its own user and network
-    /// namespaces, waits on the block pipe as bwrap does, then would "run"
-    /// by writing to a pipe. pasta is missing or fails, or (on a runner
-    /// that refuses netlink there) the rules step fails.
-    #[test]
-    fn a_failed_attach_never_releases_the_sandbox() {
-        for (mode, pasta) in [
-            (Mode::NoLoopback, "/nonexistent/flatnix-test-pasta"),
-            (Mode::NoLan, "/nonexistent/flatnix-test-pasta"),
-            (Mode::NoLoopback, "false"),
-            (Mode::NoLan, "false"),
-        ] {
-            let (block_r, block_w) = util::pipe_cloexec().unwrap();
-            let (status_r, status_w) = util::pipe_cloexec().unwrap();
-            let (sync_r, sync_w) = util::pipe_cloexec().unwrap();
-            let (ran_r, ran_w) = util::pipe_cloexec().unwrap();
-            let (br, bw, sw, rw) = (
-                block_r.as_raw_fd(),
-                block_w.as_raw_fd(),
-                sync_w.as_raw_fd(),
-                ran_w.as_raw_fd(),
-            );
-            // SAFETY: the child only makes syscalls, then _exits.
-            let pid = unsafe { libc::fork() };
-            assert!(pid >= 0);
-            if pid == 0 {
-                unsafe {
-                    libc::close(bw);
-                    libc::setpgid(0, 0);
-                    if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) != 0 {
-                        libc::write(sw, b"x".as_ptr() as *const libc::c_void, 1);
-                        libc::_exit(77);
-                    }
-                    libc::write(sw, b"k".as_ptr() as *const libc::c_void, 1);
-                    let mut b = [0u8; 1];
-                    libc::read(br, b.as_mut_ptr() as *mut libc::c_void, 1);
-                    libc::write(rw, b"R".as_ptr() as *const libc::c_void, 1);
-                    libc::_exit(0);
-                }
-            }
-            unsafe { libc::setpgid(pid, pid) };
-            drop((block_r, sync_w, ran_w));
-            let mut b = [0u8; 1];
-            let n = unsafe { libc::read(sync_r.as_raw_fd(), b.as_mut_ptr() as *mut libc::c_void, 1) };
-            if n != 1 || b[0] != b'k' {
-                unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
-                crate::test_skip("no unprivileged user namespaces");
-                return;
-            }
-            util::write_all(
-                status_w.as_raw_fd(),
-                format!("{{ \"child-pid\": {} }}\n", pid).as_bytes(),
-            )
-            .unwrap();
-            let r = attach(
-                Pending {
-                    mode,
-                    pasta: pasta.into(),
-                    block: block_w,
-                    status: status_r,
-                },
-                pid,
-            );
-            assert!(r.is_err(), "{} {}: attach succeeded", mode.name(), pasta);
-            let mut st = 0;
-            unsafe { libc::waitpid(pid, &mut st, 0) };
-            let n = unsafe { libc::read(ran_r.as_raw_fd(), b.as_mut_ptr() as *mut libc::c_void, 1) };
-            assert_eq!(n, 0, "{} {}: the sandbox ran after a failed set-up", mode.name(), pasta);
-            assert!(
-                libc::WIFSIGNALED(st) && libc::WTERMSIG(st) == libc::SIGKILL,
-                "{} {}: {:#x}",
-                mode.name(),
-                pasta,
-                st
-            );
-            drop(status_w);
-        }
-    }
-
-    /// End to end with a real bwrap and pasta, as the supervisor does it
-    /// (no app, no display: a shell that prints the namespace's interfaces
-    /// and rules). Runs only when FLATNIX_TEST_BWRAP and FLATNIX_TEST_PASTA
-    /// name the programs, e.g.
-    /// `FLATNIX_TEST_BWRAP=$(command -v bwrap) FLATNIX_TEST_PASTA=$(command -v pasta) cargo test attach_`.
-    #[test]
-    fn attach_connects_a_bwrap_sandbox() {
-        use std::os::unix::process::CommandExt;
-        let (Ok(bwrap), Ok(pasta)) = (std::env::var("FLATNIX_TEST_BWRAP"), std::env::var("FLATNIX_TEST_PASTA")) else {
-            crate::test_skip("FLATNIX_TEST_BWRAP / FLATNIX_TEST_PASTA not set");
-            return;
-        };
-        for mode in [Mode::NoLoopback, Mode::NoLan] {
-            let (block_r, block_w) = util::pipe_cloexec().unwrap();
-            let (status_r, status_w) = util::pipe_cloexec().unwrap();
-            let (br, sw) = (block_r.as_raw_fd(), status_w.as_raw_fd());
-            let script = "cat /proc/net/dev; command -v ip >/dev/null && ip rule";
-            let mut cmd = std::process::Command::new(&bwrap);
-            cmd.process_group(0)
-                .args(["--unshare-user", "--disable-userns", "--unshare-net", "--unshare-pid"])
-                .args([
-                    "--ro-bind",
-                    "/",
-                    "/",
-                    "--dev",
-                    "/dev",
-                    "--proc",
-                    "/proc",
-                    "--die-with-parent",
-                ])
-                .args(["--block-fd", &br.to_string(), "--json-status-fd", &sw.to_string()])
-                .args(["--", "sh", "-c", script])
-                .stdout(std::process::Stdio::piped());
-            // SAFETY: fcntl on fds that exist in the child.
-            unsafe {
-                cmd.pre_exec(move || {
-                    for fd in [br, sw] {
-                        libc::fcntl(fd, libc::F_SETFD, 0);
-                    }
-                    Ok(())
-                });
-            }
-            let child = cmd.spawn().expect("bwrap");
-            drop(block_r);
-            drop(status_w);
-            let keep = attach(
-                Pending {
-                    mode,
-                    pasta: pasta.clone(),
-                    block: block_w,
-                    status: status_r,
-                },
-                child.id() as libc::pid_t,
-            )
-            .unwrap_or_else(|e| panic!("{}: {}", mode.name(), e));
-            let out = child.wait_with_output().unwrap();
-            drop(keep);
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success(), "{}: {}", mode.name(), text);
-            let ifaces: Vec<&str> = text
-                .lines()
-                .filter_map(|l| l.split_once(':').map(|(n, _)| n.trim()))
-                .filter(|n| !n.is_empty() && !n.contains('|') && *n != "lo")
-                .collect();
-            assert!(!ifaces.is_empty(), "{}: no interface but lo:\n{}", mode.name(), text);
-            if text.contains("lookup local") {
-                // the host's addresses are refused in both modes, the LAN
-                // ranges only under no-lan
-                assert_eq!(
-                    text.contains("to 10.0.0.0/8 prohibit"),
-                    mode == Mode::NoLan,
-                    "{}: rules:\n{}",
-                    mode.name(),
-                    text
-                );
-            }
         }
     }
 }

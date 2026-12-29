@@ -228,11 +228,16 @@ that would go into the `--args` memfd, in order, then `--` and the command.
   with `{userns-of-netns}` and `/proc/{child-pid}/ns/net` for the
   namespaces it joins.
 
+If `bwrap` waits for the launcher after its last mount, the arguments have
+`--file {fd:gate} /.flatnix-ready` ([architecture.md
+§6.3](architecture.md#63-bwrap-argv-canonical-order)). That file is in the sandbox
+then, and empty.
+
 Values that change between runs are replaced by stable tokens:
 
 | token | stands for |
 |---|---|
-| `{fd:<role>}` | an fd number, named by what it carries, for example `seccomp`, `sync`, `info`, `flatpak-info-file`, `flatpak-info-data`, `flatpak-info-proxy`, `passwd`, `group`, `hostname`, `nsswitch`, `timezone`, `container-manager`, `pkcs11-conf`, `p11-kit-trust`, `xauthority`, `pulse-config`, `font-dirs`, `fonts-conf`, `user-dirs`, `persist:<path>`, `var-cache`, `var-data`, `var-config`, `var-tmp`, `bind-<n>`, `project-ro-<n>`, `theme:<path>`, `host-theming:<name>`, `fhs-ld-so-conf`, `fhs-ld-cache`, `net-block`, `net-status`, `resolv-conf` |
+| `{fd:<role>}` | an fd number, named by what it carries, for example `seccomp`, `sync`, `info`, `flatpak-info-file`, `flatpak-info-data`, `flatpak-info-proxy`, `passwd`, `group`, `hostname`, `nsswitch`, `timezone`, `container-manager`, `pkcs11-conf`, `p11-kit-trust`, `xauthority`, `pulse-config`, `font-dirs`, `fonts-conf`, `user-dirs`, `persist:<path>`, `var-cache`, `var-data`, `var-config`, `var-tmp`, `bind-<n>`, `project-ro-<n>`, `theme:<path>`, `host-theming:<name>`, `fhs-ld-so-conf`, `fhs-ld-cache`, `gate`, `resolv-conf` |
 | `{instance-id}` | the allocated numeric instance ID |
 | `{wayland-socket}` | `$XDG_RUNTIME_DIR/.flatpak/wl/wayland-XXXXXX` |
 | `{proxy:session}`, `{proxy:system}`, `{proxy:a11y}` | proxy socket paths |

@@ -174,6 +174,50 @@ impl Tty {
             }
         }
     }
+
+    /// Continue the sandbox of group `pid`, with the terminal if `give` and it
+    /// is ours.
+    fn resume(&self, pid: libc::pid_t, give: bool) {
+        if give && self.ours() {
+            self.give(pid);
+        }
+        // SAFETY: plain syscall.
+        unsafe { libc::kill(-pid, libc::SIGCONT) };
+    }
+
+    /// Stop like the job we belong to. The launcher continues here.
+    fn stop(&self, pid: libc::pid_t) {
+        self.take_back(pid);
+        // SAFETY: plain syscalls.
+        unsafe { libc::kill(libc::getpid(), libc::SIGSTOP) };
+        self.resume(pid, self.at_once);
+    }
+
+    /// `sig` has stopped bwrap, which leads the group `pid`.
+    fn stopped(&self, pid: libc::pid_t, sig: libc::c_int) {
+        // Mirror job-control stops only. A SIGSTOP of the sandbox's
+        // group (a debugger, a freezer script) is not a stop of our
+        // caller's job: stopping ourselves then would leave the
+        // launcher stopped when that tool continues only the sandbox.
+        if !is_job_stop(sig) {
+            return;
+        }
+        crate::debug(&format!("sandbox stopped (signal {})", sig));
+        if sig != libc::SIGTSTP {
+            // the app uses the terminal (rule 2)
+            for _ in 0..SELF_STOP_TRIES {
+                std::thread::sleep(SELF_STOP);
+                if !members(pid).any(|p| may_stop(p, sig)) {
+                    break;
+                }
+            }
+            if self.ours() {
+                self.resume(pid, true);
+                return;
+            }
+        }
+        self.stop(pid);
+    }
 }
 
 /// The type bits (S_IFMT) of an open file, 0 if it is closed.
@@ -224,6 +268,18 @@ const STOP: &[libc::c_int] = &[
     libc::SIGUSR2,
     libc::SIGALRM,
 ];
+
+/// Whether one of them waits to be forwarded. A blocked signal waits also if it
+/// is ignored, as SIGHUP is with nohup. That one does not count.
+pub fn asked_to_stop() -> bool {
+    // SAFETY: a zeroed set is a valid out-parameter.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigpending(&mut set);
+        STOP.iter()
+            .any(|s| libc::sigismember(&set, *s) == 1 && !sig_ignored(*s))
+    }
+}
 
 /// Runs once the sandbox has exited, on both ways out (an exit code, or
 /// the signal that killed it, die_of).
@@ -437,35 +493,22 @@ pub fn run(l: Launch) -> Error {
         });
     }
     let mut l = l;
-    // [+] options.network (netns.rs): bwrap waits on its --block-fd until
-    // the sandbox's network namespace is connected. A failure ends the
-    // sandbox before the app has run.
-    // held until the launcher exits (netns::attach)
-    let mut _net_status: Option<OwnedFd> = None;
-    if let Some(net) = l.network.take() {
-        // our copies of what bwrap inherited: its status pipe must reach EOF
-        // if bwrap exits before it reports the sandbox's pid
-        drop(std::mem::take(&mut l.inherit));
-        match super::netns::attach(*net, pid) {
-            Ok(fd) => _net_status = Some(fd),
-            Err(e) => {
-                // attach killed the sandbox before it closed --block-fd
-                loop {
-                    // SAFETY: plain syscall.
-                    let r = unsafe { libc::waitpid(-pid, std::ptr::null_mut(), 0) };
-                    if r < 0 && util::errno() != libc::EINTR {
-                        break;
-                    }
+    // [+] bwrap waits until the launcher has compared the mounts and connected
+    // the network (gate.rs). After a failure the app has not run.
+    if let Some(pending) = l.pending.take() {
+        if let Err(e) = pending.finish(pid, &|sig| tty.stopped(pid, sig)) {
+            loop {
+                // SAFETY: plain syscall.
+                let r = unsafe { libc::waitpid(-pid, std::ptr::null_mut(), 0) };
+                if r < 0 && util::errno() != libc::EINTR {
+                    break;
                 }
-                for p in &l.cleanup {
-                    remove_path(p);
-                }
-                tty.take_back(pid);
-                return Error::setup(format!(
-                    "Unable to start app: options.network: {} (docs/troubleshooting.md, \"Network control\")",
-                    e
-                ));
             }
+            for p in &l.cleanup {
+                remove_path(p);
+            }
+            tty.take_back(pid);
+            return Error::setup(format!("Unable to start app: {}", e));
         }
     }
     // [+] NOTIFY_START (docs/spawn.md 5.9): the instance id after the pid
@@ -550,15 +593,8 @@ fn supervise(
     let mut outer: Option<libc::c_int> = None;
     let mut inner: Option<libc::c_int> = None;
     let mut forwarded = false;
-
-    // Continue the sandbox, with the terminal if `give` and it is ours.
-    let resume = |give: bool| {
-        if give && tty.ours() {
-            tty.give(pid);
-        }
-        // SAFETY: plain syscall.
-        unsafe { libc::kill(-pid, libc::SIGCONT) };
-    };
+    let mut tool = Tool::default();
+    let mut asked_to_stop = false;
 
     loop {
         // Reap members of the sandbox's process group only: the outer bwrap
@@ -597,31 +633,8 @@ fn supervise(
                 };
             }
             if libc::WIFSTOPPED(st) {
-                // Mirror job-control stops only. A SIGSTOP of the sandbox's
-                // group (a debugger, a freezer script) is not a stop of our
-                // caller's job: stopping ourselves then would leave the
-                // launcher stopped when that tool continues only the sandbox.
-                if r == pid && is_job_stop(libc::WSTOPSIG(st)) {
-                    let sig = libc::WSTOPSIG(st);
-                    crate::debug(&format!("sandbox stopped (signal {})", sig));
-                    if sig != libc::SIGTSTP {
-                        // the app uses the terminal (rule 2)
-                        for _ in 0..SELF_STOP_TRIES {
-                            std::thread::sleep(SELF_STOP);
-                            if !members(pid).any(|p| may_stop(p, sig)) {
-                                break;
-                            }
-                        }
-                        if tty.ours() {
-                            resume(true);
-                            continue;
-                        }
-                    }
-                    tty.take_back(pid);
-                    // Stop like the job we belong to; we continue here.
-                    // SAFETY: plain syscalls.
-                    unsafe { libc::kill(libc::getpid(), libc::SIGSTOP) };
-                    resume(tty.at_once);
+                if r == pid {
+                    tty.stopped(pid, libc::WSTOPSIG(st));
                 }
                 continue;
             }
@@ -633,9 +646,25 @@ fn supervise(
             }
         }
 
+        // `bwrap` exits when the tool does. If a signal killed it, the tool may
+        // handle that signal and go on. A stop of the tool is not reported then.
+        let killed = outer.is_some_and(|o| !libc::WIFEXITED(o));
+        let alone = killed && (leftovers.is_some() || tty.fd.is_some()) && tool.runs(pid);
+        // Without a terminal nobody would continue the launcher.
+        if alone && tty.fd.is_some() && tool.stopped() {
+            if tty.ours() && !asked_to_stop {
+                // the app uses the terminal (rule 2)
+                tty.resume(pid, true);
+            } else {
+                tty.stop(pid);
+            }
+            asked_to_stop = false;
+            continue;
+        }
         // [+] cli mode: the terminal does not wait for what the tool left
-        let look = match (&mut leftovers, outer) {
-            (Some(l), Some(o)) => Some(l.step(pid, o, tty)),
+        let look = match &mut leftovers {
+            _ if alone => Some(TOOL_POLL),
+            Some(l) if outer.is_some() => Some(l.step(pid, tty)),
             _ => None,
         };
 
@@ -678,10 +707,11 @@ fn supervise(
         };
         match sig {
             libc::SIGCHLD | libc::SIGTTIN | libc::SIGTTOU => {}
-            libc::SIGCONT => resume(tty.at_once),
+            libc::SIGCONT => tty.resume(pid, tty.at_once),
             s if forward.contains(&s) => {
                 crate::debug(&format!("forwarding signal {} to the sandbox", s));
                 forwarded |= STOP.contains(&s);
+                asked_to_stop |= s == libc::SIGTSTP;
                 if STOP.contains(&s) {
                     if let Some(l) = &mut leftovers {
                         l.hurry();
@@ -824,6 +854,36 @@ fn ppid(p: libc::pid_t) -> Option<libc::pid_t> {
     stat_field(&stat_line(p)?, 1)
 }
 
+/// The tool or app itself, once `bwrap` was killed. It is searched for once:
+/// that reads all of `/proc`, and a tool that handled a ^C may go on for hours.
+#[derive(Default)]
+struct Tool {
+    found: Option<(libc::pid_t, OwnedFd)>,
+    gone: bool,
+}
+
+impl Tool {
+    fn runs(&mut self, pgid: libc::pid_t) -> bool {
+        if let Some((_, fd)) = &self.found {
+            return crate::spawn::sys::pidfd_alive(fd);
+        }
+        let p = if self.gone { None } else { tool(pgid) };
+        let Some(p) = p else {
+            self.gone = true;
+            return false;
+        };
+        // the number may be another process's by the time the pidfd is open
+        let fd = crate::spawn::sys::pidfd_open(p).ok().filter(|_| tool(pgid) == Some(p));
+        self.found = fd.map(|fd| (p, fd));
+        true
+    }
+
+    fn stopped(&self) -> bool {
+        let stat = self.found.as_ref().and_then(|(p, _)| stat_line(*p));
+        stat.and_then(|s| stat_state(&s)) == Some('T')
+    }
+}
+
 /// What still runs in the sandbox of a cli tool that has exited: servers and
 /// shells it started in the background, often in sessions of their own. The
 /// launcher waits for the sandbox's pid 1, which waits for all of them, and a
@@ -831,8 +891,6 @@ fn ppid(p: libc::pid_t) -> Option<libc::pid_t> {
 /// to exit and at last killed (architecture.md 6.12).
 #[derive(Default)]
 struct Leftovers {
-    /// The tool, if it was seen to outlive `bwrap`.
-    tool: Option<OwnedFd>,
     /// When the tool was seen to have exited.
     since: Option<Instant>,
     /// The last look at what the processes do.
@@ -855,17 +913,12 @@ impl Leftovers {
         self.hurry = self.since.is_some();
     }
 
-    /// The next step for the sandbox of group `pgid` whose `bwrap` ended
-    /// with status `outer`. Returns when to look again.
-    fn step(&mut self, pgid: libc::pid_t, outer: libc::c_int, tty: &Tty) -> Duration {
+    /// The next step for the sandbox of group `pgid` whose tool has exited.
+    /// Returns when to look again.
+    fn step(&mut self, pgid: libc::pid_t, tty: &Tty) -> Duration {
         let since = match self.since {
             Some(t) => t,
             None => {
-                // `bwrap` exits when the tool does. If a signal killed it,
-                // the tool may handle that signal and go on.
-                if !libc::WIFEXITED(outer) && self.tool_runs(pgid) {
-                    return TOOL_POLL;
-                }
                 // ^C is the caller's again
                 tty.take_back(pgid);
                 *self.since.insert(Instant::now())
@@ -904,18 +957,6 @@ impl Leftovers {
             unsafe { libc::kill(p, libc::SIGKILL) };
         }
         LEFTOVER_GRACE
-    }
-
-    /// Whether the tool still runs. It is searched for once: that reads all of
-    /// `/proc`, and a tool that handled a ^C may go on for hours.
-    fn tool_runs(&mut self, pgid: libc::pid_t) -> bool {
-        if let Some(fd) = &self.tool {
-            return crate::spawn::sys::pidfd_alive(fd);
-        }
-        let Some(p) = tool(pgid) else { return false };
-        // the number may be another process's by the time the pidfd is open
-        self.tool = crate::spawn::sys::pidfd_open(p).ok().filter(|_| tool(pgid) == Some(p));
-        true
     }
 
     /// When to look again at processes that still work and have time left.

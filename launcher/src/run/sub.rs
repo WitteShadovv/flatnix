@@ -616,6 +616,11 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         ]);
     }
 
+    super::relaunch::add_app_cwd(&mut bw, s.cwd.as_deref());
+
+    // [+] sub-sandboxes are refused with a setuid bwrap (above)
+    let places = places::settle(&mut bw);
+    let pending = gate::Pending::new(&mut bw, places, None)?;
     if profile.options.read_only_root {
         bw.add(&["--remount-ro", "/"]);
     }
@@ -693,7 +698,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             spare_outer: true,
             stop_leftovers: false,
             landlock,
-            network: None,
+            pending,
             nix_proxy: None,
             bus_proxy: None,
             audit: None,
@@ -885,6 +890,24 @@ mod tests {
     /// The bwrap arguments of a sub-sandbox of an app with
     /// `options.ioUring = io_uring`.
     fn dry_args(base: &std::path::Path, exe: &str, io_uring: &str) -> Result<Vec<String>> {
+        dry_args_at(base, exe, io_uring, None)
+    }
+
+    fn dry_args_at(base: &std::path::Path, exe: &str, io_uring: &str, cwd: Option<String>) -> Result<Vec<String>> {
+        build(base, exe, io_uring, cwd, None).map(|o| match o {
+            Outcome::Printed(d) => d.bwrap,
+            Outcome::Exec(_) => panic!("a dry run started a sandbox"),
+        })
+    }
+
+    /// The same, or with `exposes` the launch itself.
+    fn build(
+        base: &std::path::Path,
+        exe: &str,
+        io_uring: &str,
+        cwd: Option<String>,
+        exposes: Option<Vec<Exposed>>,
+    ) -> Result<Outcome> {
         let b = |rel: &str| base.join(rel).to_str().unwrap().to_string();
         let mut v: serde_json::Value = serde_json::from_str(EX1).unwrap();
         v["options"]["ioUring"] = serde_json::json!(io_uring);
@@ -897,7 +920,7 @@ mod tests {
         // a store path in the profile; a test directory here
         p.seccomp.filters_dir = b("filters");
         let root = dir_fd(base);
-        let pidfd = dir_fd(base);
+        let pidfd = crate::spawn::sys::pidfd_open(std::process::id() as libc::pid_t).unwrap();
         // SAFETY: trivial syscalls.
         let (uid, gid, pid) = unsafe { (libc::getuid(), libc::getgid(), libc::getpid()) };
         let h = Host {
@@ -914,7 +937,7 @@ mod tests {
             data_home: b("home/.local/share"),
         };
         let s = SubSandbox {
-            dry: true,
+            dry: exposes.is_none(),
             profile: &p,
             caller_id: "1",
             caller_root_id: "1",
@@ -925,17 +948,80 @@ mod tests {
             clear_env: true,
             env: Vec::new(),
             unset_env: Vec::new(),
-            exposes: Vec::new(),
+            exposes: exposes.unwrap_or_default(),
             pid_mode: PidMode::New,
-            cwd: None,
+            cwd,
             command: b"/bin/sh".to_vec(),
             args: Vec::new(),
             notify_fd: None,
         };
-        build_sandbox(s, h).map(|(o, _)| match o {
-            Outcome::Printed(d) => d.bwrap,
-            Outcome::Exec(_) => panic!("a dry run started a sandbox"),
-        })
+        build_sandbox(s, h).map(|(o, _)| o)
+    }
+
+    /// The caller can write to what it exposes. So bwrap waits until the
+    /// launcher has checked an expose inside another one (places.rs). One that
+    /// a later one covers does not get a mount at all.
+    #[test]
+    fn an_expose_inside_another_one_is_checked() {
+        let Some((base, exe)) = dry_fixture("exposes") else {
+            return;
+        };
+        std::fs::create_dir_all(base.join("home/docs/in")).unwrap();
+        crate::spawn::identity::tests_support::chmod(&base.join("rt"), 0o700);
+        let (outer, inner) = ("home/docs", "home/docs/in");
+        for (dirs, mounted, waits) in [
+            (&[outer][..], &[outer][..], false),
+            (&[outer, inner], &[outer, inner], true),
+            (&[outer, inner, inner], &[outer, inner], true),
+            (&[outer, inner, outer], &[outer], false),
+            (&[inner, outer], &[outer], false),
+        ] {
+            let at = |d: &&str| base.join(d).to_str().unwrap().to_string();
+            let exposes = dirs.iter().map(|d| Exposed {
+                fd: dir_fd(&base.join(d)),
+                dest: at(d),
+                writable: true,
+            });
+            let l = match build(&base, &exe, "allow", None, Some(exposes.collect())).map_err(|e| e.msg) {
+                Ok(Outcome::Exec(l)) => l,
+                Ok(_) => panic!("a dry run"),
+                Err(e) => panic!("{}", e),
+            };
+            assert_eq!(l.pending.is_some(), waits, "{:?}", dirs);
+            let args = std::fs::read(format!("/proc/self/fd/{}", String::from_utf8_lossy(&l.argv[2]))).unwrap();
+            let args: Vec<&[u8]> = args.split(|b| *b == 0).collect();
+            let binds = args.windows(3).filter(|w| w[0] == b"--bind-fd").map(|w| w[2]);
+            let mounted: Vec<String> = mounted.iter().map(at).collect();
+            assert_eq!(
+                binds.collect::<Vec<_>>(),
+                mounted.iter().map(|d| d.as_bytes()).collect::<Vec<_>>()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Every Flatpak sandbox has `/app`, so a caller may ask for it as the
+    /// working directory without looking (Chromium's own Flatpak sandbox
+    /// code does). flatnix apps have none: the sub-sandbox gets an empty one.
+    #[test]
+    fn a_working_directory_of_app_exists() {
+        let Some((base, exe)) = dry_fixture("app-cwd") else {
+            return;
+        };
+        let args = |cwd: Option<&str>| {
+            dry_args_at(&base, &exe, "allow", cwd.map(Into::into))
+                .map_err(|e| e.msg)
+                .unwrap()
+        };
+        let at = |a: &[String], want: [&str; 2]| a.windows(2).position(|w| w == want);
+        let a = args(Some("/app"));
+        let dir = at(&a, ["--dir", "/app"]);
+        assert!(dir.is_some() && dir < at(&a, ["--remount-ro", "/"]), "{:?}", a);
+        assert!(dir < at(&a, ["--chdir", "/app"]), "{:?}", a);
+        for other in [None, Some("/"), Some("/app/x")] {
+            assert_eq!(at(&args(other), ["--dir", "/app"]), None, "{:?}", other);
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A sub-sandbox gets the user's fonts too, without what a link to a
