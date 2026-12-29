@@ -1255,7 +1255,7 @@ listener (TCP on `127.0.0.1` and an abstract socket).
 
 - `net` (the default, `landlock = "off"`): reaches the host listener, its
   abstract socket, the LAN and the internet address. Its dry run has no
-  pasta and no `--block-fd`.
+  pasta.
 - `nolo` (`network = "no-loopback"`, `landlock = "off"`): the host listener
   and its abstract socket give `ECONNREFUSED` (only the netns keeps them
   out). The LAN and the internet address work, `inet.test` resolves through

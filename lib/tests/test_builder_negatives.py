@@ -141,7 +141,7 @@ class ExecEscaping(unittest.TestCase):
     def test_rewrite_desktop_keeps_one_exec(self):
         with tempfile.TemporaryDirectory() as tmp:
             p, g, it = self.plan(tmp)
-            text = p.rewrite_desktop(g, it, set()).to_text()
+            text = p.rewrite_desktop(g, it, {}).to_text()
         groups = self.check_one_exec(text)
         main = K.parse_exec(K.unescape(groups["Desktop Entry"]["Exec"]))
         self.assertEqual(main[:2], ["/run/flatnix-run", "--profile"])

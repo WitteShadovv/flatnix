@@ -39,6 +39,7 @@ Nix packages read. Some places can't read it and keep a copy:
 - the launcher's `Cargo.toml` and the two `Cargo.lock` files that record it
 - the `VERSION` constant of the two Python tools, which also run from the
   source tree
+- the example in `configuration.md` that names the latest release
 
 [`scripts/version.py`](../scripts/version.py) lists the copies. `just
 hygiene` fails when one differs from `VERSION`, and the flake check

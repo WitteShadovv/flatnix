@@ -15,8 +15,8 @@
 # socket, common.nix).
 #   * net (the default, shared=network, landlock off): reaches the host
 #     loopback listener, its abstract socket, the LAN and the "internet"
-#     (control: the host's namespace, as in Flatpak); no pasta, no
-#     --block-fd in the dry run;
+#     (control: the host's namespace, as in Flatpak); no pasta in the
+#     dry run;
 #   * nolo (network = "no-loopback", landlock off): its own namespace:
 #     the host's loopback listener and abstract socket are refused
 #     (ECONNREFUSED: nothing listens there in its namespace), the LAN and
@@ -248,15 +248,13 @@ in
               d = {n: dry(n) for n in NAMES}
               for n in ("net", "nonet"):
                   check(d[n]["network"] is None, f"{n}: pasta in the dry run: {d[n]['network']}")
-                  for opt in ("--block-fd", "--json-status-fd"):
-                      check(opt not in d[n]["bwrap"], f"{n}: {opt} in the dry run")
               check("--unshare-net" not in d["net"]["bwrap"], "net: --unshare-net")
               check("--unshare-net" in d["nonet"]["bwrap"], "nonet: no --unshare-net")
               for n in ("nolo", "nolan"):
                   a, p = d[n]["bwrap"], d[n]["network"]
                   check(p is not None and p[0].endswith("/bin/pasta"), f"{n}: no pasta: {p}")
-                  for opt in ("--unshare-net", "--block-fd", "--json-status-fd"):
-                      check(opt in a, f"{n}: no {opt}")
+                  for arg in ("--unshare-net", "/.flatnix-ready"):
+                      check(arg in a, f"{n}: no {arg}")
                   pairs = {(p[i], p[i + 1]) for i in range(len(p) - 1)}
                   for k in ("--map-host-loopback", "--tcp-ports", "--udp-ports", "--tcp-ns", "--udp-ns"):
                       check((k, "none") in pairs, f"{n}: {k} none missing: {p}")

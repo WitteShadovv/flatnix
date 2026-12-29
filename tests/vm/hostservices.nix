@@ -233,7 +233,9 @@ in
 
       def bind_source(n: str, dest: str, env: str = "") -> str | None:
           """Real path of the host socket bound at dest in app n's dry run
-          (`--ro-bind-fd {fd:socket:SRC} dest`), or None."""
+          (`--ro-bind-fd {fd:socket:SRC} dest`), or None. The launcher
+          writes where dest is in the sandbox, whose /var/run is a link."""
+          dest = dest.replace("/var/run/", "/run/")
           run, prof, _ = wrapper_script(app(n))
           argv = json.loads(alice(f"{env} {run} --profile {prof} --print-bwrap-args=json -- true"))["bwrap"]
           for i in range(len(argv) - 2):

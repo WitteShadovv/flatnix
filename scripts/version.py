@@ -32,6 +32,8 @@ COPIES = [
     # the Python packages also run from the source tree (their unit tests)
     ("lib/mkprofile/flatnix_mkprofile/__init__.py", r'\nVERSION = "([^"\n]*)"\n'),
     ("migrate/flatnix_migrate.py", r'\nVERSION = "([^"\n]*)"\n'),
+    # an example to copy that names the latest release
+    ("docs/configuration.md", r'/flatnix/archive/v([^"/\n]*)\.tar\.gz"'),
 ]
 
 

@@ -22,6 +22,7 @@ pub mod exports;
 pub mod fallback_x11;
 pub mod fhs;
 pub mod fonts;
+pub mod gate;
 pub mod host;
 pub mod info;
 pub mod instance;
@@ -34,6 +35,7 @@ pub mod netns;
 pub mod nixdaemon;
 pub mod notice;
 pub mod notify;
+pub mod places;
 pub mod portal;
 pub mod proxy;
 pub mod qttheme;
@@ -1845,9 +1847,8 @@ pub struct Launch {
     pub stop_leftovers: bool,
     /// Landlock ruleset the child applies before it execs bwrap.
     pub landlock: Option<landlock::Ruleset>,
-    /// [+] `options.network`: connect the sandbox's network namespace
-    /// before bwrap starts the app (netns.rs).
-    pub network: Option<Box<netns::Pending>>,
+    /// [+] What to do before bwrap starts the app (gate.rs).
+    pub pending: Option<Box<gate::Pending>>,
     /// The untrusted Nix daemon proxy (`allowNixDaemon`): killed when the
     /// launcher exits.
     pub nix_proxy: Option<Box<nixdaemon::Proxy>>,
@@ -2916,10 +2917,9 @@ fn prepare_full(
     if shares & SHARED_NETWORK == 0 || private_net {
         bw.add(&["--unshare-net"]);
     }
-    // [+] options.network (netns.rs): bwrap waits on --block-fd until the
-    // launcher has connected its namespace (supervise.rs), and reports its
-    // child's pid on --json-status-fd
-    let net_pending = if private_net {
+    // [+] options.network (netns.rs): bwrap waits until the launcher has
+    // connected its namespace (gate.rs)
+    let net = if private_net {
         let mode = profile
             .options
             .network
@@ -2940,22 +2940,9 @@ fn prepare_full(
             return Err(Error::setup(format!("pasta {} not found (options.network)", pasta)));
         }
         if dry {
-            bw.add_fd_arg("--block-fd", "net-block", FdSource::Dry, None);
-            bw.add_fd_arg("--json-status-fd", "net-status", FdSource::Dry, None);
             net_dry = Some(netns::dry_argv(&pasta));
-            None
-        } else {
-            let (block_r, block_w) = util::pipe_cloexec().map_err(|e| Error::setup(format!("pipe: {}", e)))?;
-            let (status_r, status_w) = util::pipe_cloexec().map_err(|e| Error::setup(format!("pipe: {}", e)))?;
-            bw.add_fd_arg("--block-fd", "net-block", FdSource::Owned(block_r), None);
-            bw.add_fd_arg("--json-status-fd", "net-status", FdSource::Owned(status_w), None);
-            Some(Box::new(netns::Pending {
-                mode,
-                pasta,
-                block: block_w,
-                status: status_r,
-            }))
         }
+        Some((mode, pasta))
     } else {
         None
     };
@@ -3498,7 +3485,7 @@ fn prepare_full(
         } else {
             let write = bw.take_sync_write().ok_or_else(|| Error::setup("no sync pipe"))?;
             let _ = sync;
-            let read = bw.sync_read_fd().ok_or_else(|| Error::setup("no sync pipe"))?;
+            let read = bw.fd_of("sync").ok_or_else(|| Error::setup("no sync pipe"))?;
             let (log_read, log_write) = if notify_dbus {
                 let (r, w) = notify::log_pipe()?;
                 (Some(r), Some(w))
@@ -3527,7 +3514,7 @@ fn prepare_full(
                 &profile.tools.xdg_dbus_proxy,
                 &px,
                 write,
-                read,
+                read.as_raw_fd(),
                 log_write,
             ) {
                 Ok(pidfd) => {
@@ -3710,7 +3697,8 @@ fn prepare_full(
     // [+] relaunch: /app and the verified exposes (docs/spawn.md 5.3, 5.7)
     let mut expose_entries: Vec<(String, i32)> = Vec::new();
     if let Some(r) = rl.as_mut() {
-        relaunch::add_app_args(&mut bw, std::mem::replace(&mut r.app, relaunch::App::None));
+        let app = std::mem::replace(&mut r.app, relaunch::App::None);
+        relaunch::add_app_args(&mut bw, app, r.cwd.as_deref());
         for (i, e) in std::mem::take(&mut r.exposes).into_iter().enumerate() {
             let opt = if e.writable { "--bind-fd" } else { "--ro-bind-fd" };
             expose_entries.push((
@@ -4024,6 +4012,16 @@ fn prepare_full(
         }
     }
 
+    // [+] what bwrap mounts is complete: it waits here if the launcher has to
+    // look at some of it, or to connect the network
+    let places = places::settle(&mut bw);
+    let pending = if bwrap_unprivileged {
+        gate::Pending::new(&mut bw, places, net)?
+    } else {
+        // of a setuid bwrap the launcher sees nothing in /proc
+        None
+    };
+
     // ---- O ----
     if opts_p.read_only_root {
         bw.add(&["--remount-ro", "/"]);
@@ -4034,6 +4032,8 @@ fn prepare_full(
 
     // ---- P ----
     let env_snapshot = bw.env.clone();
+    // for advice.rs. envp_to_args empties bw.env.
+    let (wayland, x11) = env::displays(&bw.env, wayland_socket);
     bw.envp_to_args();
 
     // [+] A host file named on the command line that the sandbox will not
@@ -4154,8 +4154,7 @@ fn prepare_full(
         None => None,
     };
     let locks: Vec<OwnedFd> = owned_inst_lock.into_iter().chain(per_app.map(|pa| pa.lock)).collect();
-    // [+] for the advice after a failed start (advice.rs): the displays
-    // the sandbox has, as match_session_type sees them
+    // [+] for the advice after a failed start (advice.rs)
     let advice_facts = advice::Facts {
         app_id: app_id.clone(),
         real_rt: h.real_rt.clone(),
@@ -4163,11 +4162,12 @@ fn prepare_full(
         chosen_command,
         fhs: fhs_mode,
         multiarch: features & FEATURE_MULTIARCH != 0,
-        x11: bw.env.get("DISPLAY").is_some_and(|v| !v.is_empty()),
-        wayland: (wayland_socket && bw.env.get("WAYLAND_DISPLAY").map_or(true, |v| !v.is_empty()))
-            || bw.env.get("WAYLAND_SOCKET").is_some_and(|v| !v.is_empty()),
+        x11,
+        wayland,
         x11_policy: profile.options.x11.clone(),
         fallback_x11: ctx.sockets.allows_unconditionally("fallback-x11"),
+        own_fallback_x11: profile.permissions.context.sockets.iter().any(|s| s == "fallback-x11")
+            && !profile.match_.layers.iter().any(|l| l.starts_with("policy:x11=")),
         host_display: ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
             .iter()
             .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
@@ -4242,7 +4242,7 @@ fn prepare_full(
                 // the relaunch gets the profile's own decision, as a normal
                 // launch of it would (sub.rs does the same)
                 landlock,
-                network: net_pending,
+                pending,
                 nix_proxy,
                 bus_proxy,
                 audit: None,
@@ -4276,7 +4276,7 @@ fn prepare_full(
             spare_outer: false,
             stop_leftovers: profile.cli.is_some(),
             landlock,
-            network: net_pending,
+            pending,
             nix_proxy,
             bus_proxy,
             audit: audit_pending,
