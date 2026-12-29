@@ -991,7 +991,11 @@ required. They are mounted read-only.
   sub-sandbox's pid namespace is a child of the caller's. The caller sees
   its pids, and the sub-sandbox cannot see the caller's. The fds are opened
   from the pidfd-verified child pid. This works only with an unprivileged
-  bwrap, and flatnix refuses a setuid bwrap anyway.
+  bwrap, and flatnix refuses a setuid bwrap anyway. The sub-sandbox's pid 1 is
+  a child of the caller's pid 1, so `bwrap` does not hear of its end and would
+  wait for ever if the start fails or that pid 1 is killed. [+] The launcher sees
+  that end through a `--sync-fd` pipe of its own. It then ends `bwrap` and
+  exits with 1.
 * `SHARE_PIDS` (pressure-vessel) is the same without `--unshare-pid`.
 * Sub-instances always get `--die-with-parent`, unlike a normal launch
   (architecture.md §6.12). The portal tracks the launcher's pid, and

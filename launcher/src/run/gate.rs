@@ -112,8 +112,8 @@ impl Pending {
     }
 
     /// Wait until bwrap has made its last mount: its child, and the root
-    /// directory of the sandbox. `None` if bwrap has ended, or if a signal asks
-    /// for that. The supervisor passes it on.
+    /// directory of the sandbox. `None` if bwrap or that child has ended, or
+    /// if a signal asks for that. The supervisor sees to it.
     fn wait(
         &self,
         bwrap: libc::pid_t,
@@ -126,6 +126,8 @@ impl Pending {
             match self.sandbox() {
                 Ok(s) => return Ok(Some(s)),
                 Err(e) if e.kind() == ErrorKind::NotFound => refused = None,
+                // the sandbox has ended
+                Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
                 Err(e) if refused.get_or_insert_with(Instant::now).elapsed() > DENIED => {
                     return Err(format!("the launcher cannot look into the sandbox: {}", e));
                 }
