@@ -3475,7 +3475,9 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    children it inherited from its caller across exec. An ignored SIGCHLD would
    make the kernel discard their status, so it is reset in the launcher and
    restored for `bwrap`. Sandbox processes that double-fork stay inside the pid
-   namespace and die with its pid 1.
+   namespace and die with its pid 1. [+] A signal can also kill the outer
+   `bwrap` before it lets that pid 1 begin. The pid 1 would then wait for ever,
+   so the launcher ends it.
 
    [+] A cli tool often leaves something running, such as a server it started
    in the background. The pid 1 waits for that too, so the terminal would stay

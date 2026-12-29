@@ -86,6 +86,8 @@ const LEFTOVER_GRACE: Duration = Duration::from_secs(2);
 const LEFTOVER_LAST: Duration = Duration::from_millis(500);
 /// How often a tool that outlived `bwrap` is looked for.
 const TOOL_POLL: Duration = Duration::from_millis(200);
+/// How long `bwrap` may sleep alone (`Stuck`), and the time between two looks.
+const STUCK: Duration = Duration::from_millis(50);
 
 fn sig_ignored(sig: libc::c_int) -> bool {
     // SAFETY: query only (act == NULL).
@@ -392,6 +394,13 @@ pub fn run(l: Launch) -> Error {
         // reparented to us, so we can wait for them.
         libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
     }
+    // SAFETY: valid set.
+    let sfd = unsafe { libc::signalfd(-1, &set, libc::SFD_CLOEXEC) };
+    if sfd < 0 {
+        return Error::setup(format!("signalfd: {}", std::io::Error::last_os_error()));
+    }
+    // SAFETY: a fresh fd we own.
+    let sfd = unsafe { OwnedFd::from_raw_fd(sfd) };
 
     let tty = Tty::open();
     let ours = tty.ours();
@@ -516,6 +525,7 @@ pub fn run(l: Launch) -> Error {
     let spare_outer = l.spare_outer;
     let leftovers = l.stop_leftovers.then(Leftovers::default);
     let bus_proxy = l.bus_proxy.take();
+    let pid1 = l.pid1.take();
     if let Some((fd, id)) = l.notify.take() {
         if let Err(e) = util::write_all(fd.as_raw_fd(), id.as_bytes()) {
             crate::warn(&format!("Failed to write to instance id fd: {}", e));
@@ -546,13 +556,13 @@ pub fn run(l: Launch) -> Error {
     // Held until the launcher exits: bwrap takes its own locks after its
     // mounts, and until then another launch would collect the instance.
     let _locks = std::mem::take(&mut l.locks);
-    // bwrap runs: drop our copies of everything passed to it (the proxy's
-    // sync fd must close when the sandbox exits).
+    // bwrap runs: drop our copies of everything passed to it (the sync fds
+    // must close when the sandbox exits).
     drop(l);
     drop(cargv);
 
     let started = Instant::now();
-    let (end, forwarded) = supervise(pid, &tty, &forward, &set, spare_outer, bus_proxy, leftovers);
+    let (end, forwarded) = supervise(pid, &tty, &forward, &sfd, spare_outer, bus_proxy, pid1, leftovers);
     // [+] a failed start: the likely cause and the launcher's log
     // (advice.rs)
     if let Some(f) = &advice {
@@ -572,29 +582,25 @@ pub fn run(l: Launch) -> Error {
 
 /// Wait for the sandbox, forwarding signals. Returns how it ended (see
 /// final_status) and whether a stop signal was forwarded to it.
+#[allow(clippy::too_many_arguments)]
 fn supervise(
     pid: libc::pid_t,
     tty: &Tty,
     forward: &[libc::c_int],
-    set: &libc::sigset_t,
+    sfd: &OwnedFd,
     spare_outer: bool,
-    bus_proxy: Option<Box<super::proxy::Watch>>,
+    mut bus_proxy: Option<Box<super::proxy::Watch>>,
+    mut pid1: Option<OwnedFd>,
     mut leftovers: Option<Leftovers>,
 ) -> (End, bool) {
-    // With a D-Bus proxy to watch, the signals come from a signalfd, polled
-    // together with the proxy's pidfd; without one, from sigwaitinfo.
-    // SAFETY: valid set; a fresh fd we own.
-    let sfd = bus_proxy.as_ref().and_then(|_| {
-        let fd = unsafe { libc::signalfd(-1, set, libc::SFD_CLOEXEC) };
-        (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
-    });
-    let mut bus_proxy = bus_proxy.filter(|_| sfd.is_some());
     let mut proxy_exited: Option<Instant> = None;
     let mut outer: Option<libc::c_int> = None;
     let mut inner: Option<libc::c_int> = None;
     let mut forwarded = false;
     let mut tool = Tool::default();
     let mut asked_to_stop = false;
+    let mut pid1_gone = false;
+    let mut stuck = Stuck::default();
 
     loop {
         // Reap members of the sandbox's process group only: the outer bwrap
@@ -621,10 +627,12 @@ fn supervise(
                 if let Some(l) = bus_proxy.as_mut().and_then(|w| w.log.as_mut()) {
                     l.on_readable();
                 }
-                if leftovers.as_ref().is_some_and(|l| l.killed) {
+                if stuck.killed || leftovers.as_ref().is_some_and(|l| l.killed) {
                     inner = None;
                 }
                 return match outer {
+                    // bwrap was killed here. How the app ended is not known.
+                    Some(_) if stuck.killed && pid1_gone => (End::Exited(1), forwarded),
                     Some(o) => (final_status(o, inner), forwarded),
                     None => {
                         crate::warn("lost track of the sandbox process");
@@ -668,42 +676,32 @@ fn supervise(
             _ => None,
         };
 
-        let sig = match (&mut bus_proxy, &sfd) {
-            (Some(w), Some(sfd)) => match wait_signal_or_proxy(sfd, w, proxy_exited, look) {
-                Wake::Signal(s) => s,
-                Wake::ProxyExited => {
-                    // reap the sandbox first if that is what ended the proxy
-                    proxy_exited = Some(Instant::now());
-                    continue;
-                }
-                Wake::GraceOver => {
-                    // the sandbox outlived its proxy by PROXY_EXIT_GRACE
-                    if let Some(w) = bus_proxy.take() {
-                        proxy_died(&w);
-                    }
-                    continue;
-                }
-                Wake::Again => continue,
-            },
-            _ => {
-                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-                // SAFETY: valid set and info.
-                let sig = match look {
-                    None => unsafe { libc::sigwaitinfo(set, &mut info) },
-                    Some(d) => {
-                        let ts = libc::timespec {
-                            tv_sec: d.as_secs() as libc::time_t,
-                            tv_nsec: d.subsec_nanos() as libc::c_long,
-                        };
-                        // SAFETY: valid set, info and timeout.
-                        unsafe { libc::sigtimedwait(set, &mut info, &ts) }
-                    }
-                };
-                if sig < 0 {
-                    continue;
-                }
-                sig
+        let look = match pid1_gone || (killed && !stuck.app) {
+            true => Some(stuck.step(pid)).into_iter().chain(look).min(),
+            false => look,
+        };
+
+        let sig = match wait(sfd, pid1.as_ref(), bus_proxy.as_deref_mut(), proxy_exited, look) {
+            Wake::Signal(s) => s,
+            Wake::Pid1Gone => {
+                pid1 = None;
+                pid1_gone = true;
+                continue;
             }
+            Wake::ProxyExited => {
+                // reap the sandbox first if that is what ended the proxy
+                proxy_exited = Some(Instant::now());
+                continue;
+            }
+            Wake::GraceOver => {
+                // the sandbox outlived its proxy by PROXY_EXIT_GRACE
+                proxy_exited = None;
+                if let Some(w) = bus_proxy.take() {
+                    proxy_died(&w);
+                }
+                continue;
+            }
+            Wake::Again => continue,
         };
         match sig {
             libc::SIGCHLD | libc::SIGTTIN | libc::SIGTTOU => {}
@@ -740,6 +738,8 @@ fn supervise(
 
 enum Wake {
     Signal(libc::c_int),
+    /// The sandbox's pid 1 has ended (`Launch::pid1`).
+    Pid1Gone,
     /// The proxy's `bwrap` has exited.
     ProxyExited,
     /// PROXY_EXIT_GRACE has passed since then and the sandbox still runs.
@@ -747,13 +747,14 @@ enum Wake {
     Again,
 }
 
-/// The next signal from `sfd`, or the proxy's exit (once: after that, only
-/// the grace period is waited for). [+] Lines of the proxy's log
-/// (`notifyBlocked`) are handled on the way; the log ends with the proxy.
-/// Returns `Again` after `look`.
-fn wait_signal_or_proxy(
+/// The next signal from `sfd`, the end of the sandbox's pid 1, or the proxy's
+/// exit (once: after that, only the grace period is waited for). [+] Lines of
+/// the proxy's log (`notifyBlocked`) are handled on the way; the log ends with
+/// the proxy. Returns `Again` after `look`.
+fn wait(
     sfd: &OwnedFd,
-    w: &mut super::proxy::Watch,
+    pid1: Option<&OwnedFd>,
+    mut w: Option<&mut super::proxy::Watch>,
     exited: Option<Instant>,
     look: Option<Duration>,
 ) -> Wake {
@@ -762,26 +763,16 @@ fn wait_signal_or_proxy(
         None => -1,
         Some(d) => d.as_millis() as libc::c_int,
     };
-    let mut fds = [
-        libc::pollfd {
-            fd: sfd.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-        libc::pollfd {
-            // a negative fd is skipped by poll
-            fd: if exited.is_none() { w.pidfd.as_raw_fd() } else { -1 },
-            events: libc::POLLIN,
-            revents: 0,
-        },
-        libc::pollfd {
-            fd: w.log.as_ref().map_or(-1, |l| l.raw_fd()),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-    ];
-    // SAFETY: valid array of three pollfds.
-    let r = unsafe { libc::poll(fds.as_mut_ptr(), 3, timeout) };
+    let log = w.as_ref().and_then(|w| w.log.as_ref()).map(|l| l.raw_fd());
+    let proxy = w.as_ref().filter(|_| exited.is_none()).map(|w| w.pidfd.as_raw_fd());
+    // a negative fd is skipped by poll
+    let mut fds = [Some(sfd.as_raw_fd()), proxy, log, pid1.map(|f| f.as_raw_fd())].map(|fd| libc::pollfd {
+        fd: fd.unwrap_or(-1),
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    // SAFETY: valid array of pollfds.
+    let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
     if r < 0 {
         return Wake::Again;
     }
@@ -792,13 +783,10 @@ fn wait_signal_or_proxy(
         };
     }
     if fds[2].revents != 0 {
-        if let Some(l) = w.log.as_mut() {
-            if !l.on_readable() {
+        if let Some(w) = w.as_mut() {
+            if !w.log.as_mut().is_some_and(|l| l.on_readable()) {
                 w.log = None;
             }
-        }
-        if fds[0].revents == 0 && fds[1].revents == 0 {
-            return Wake::Again;
         }
     }
     if fds[0].revents & libc::POLLIN != 0 {
@@ -812,6 +800,9 @@ fn wait_signal_or_proxy(
         } else {
             Wake::Again
         };
+    }
+    if fds[3].revents != 0 {
+        return Wake::Pid1Gone;
     }
     if fds[1].revents != 0 {
         return Wake::ProxyExited;
@@ -832,10 +823,15 @@ fn proxy_died(w: &super::proxy::Watch) {
     w.remove_stale_sockets();
 }
 
-/// Every process in process group `pgid` except the group leader (the outer
-/// bwrap): the sandbox's processes as seen from the host.
+/// Every process in process group `pgid`.
+fn group(pgid: libc::pid_t) -> impl Iterator<Item = libc::pid_t> {
+    processes().filter(move |p| stat_line(*p).is_some_and(|s| stat_pgrp(&s) == Some(pgid)))
+}
+
+/// The same except the group leader (the outer bwrap): the sandbox's processes
+/// as seen from the host.
 fn members(pgid: libc::pid_t) -> impl Iterator<Item = libc::pid_t> {
-    processes().filter(move |p| *p != pgid && stat_line(*p).is_some_and(|s| stat_pgrp(&s) == Some(pgid)))
+    group(pgid).filter(move |p| *p != pgid)
 }
 
 /// Every process of the host that `/proc` shows.
@@ -852,6 +848,40 @@ fn stat_line(p: libc::pid_t) -> Option<String> {
 
 fn ppid(p: libc::pid_t) -> Option<libc::pid_t> {
     stat_field(&stat_line(p)?, 1)
+}
+
+/// In two cases bwrap waits for ever for a process that is gone:
+///
+/// * the outer one, if the sandbox's pid 1 was another's child
+///   (`Launch::pid1`) and did not live to tell how the app ended
+/// * that pid 1, if a signal ended the outer one before it let its child go
+///
+/// Then one process is left. It sleeps and has no child.
+#[derive(Default)]
+struct Stuck {
+    since: Option<Instant>,
+    /// There is more than that: an app that goes on, or a sandbox that ends.
+    app: bool,
+    killed: bool,
+}
+
+impl Stuck {
+    /// Look at what is left of the sandbox of group `pgid`, and end it if it is
+    /// stuck. Returns when to look again.
+    fn step(&mut self, pgid: libc::pid_t) -> Duration {
+        let left: Vec<libc::pid_t> = group(pgid).collect();
+        self.app = left.len() > 1 || processes().any(|p| ppid(p).is_some_and(|pp| left.contains(&pp)));
+        let sleeps = |p: &libc::pid_t| stat_line(*p).and_then(|s| stat_state(&s)) == Some('S');
+        if self.app || !left.iter().any(sleeps) {
+            self.since = None;
+        } else if self.since.get_or_insert_with(Instant::now).elapsed() >= STUCK {
+            crate::debug("bwrap waits for a process that is gone");
+            self.killed = true;
+            // SAFETY: plain syscall. The group is not reaped yet.
+            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        }
+        STUCK
+    }
 }
 
 /// The tool or app itself, once `bwrap` was killed. It is searched for once:
@@ -1343,7 +1373,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let look = Some(Duration::from_millis(50));
-            tx.send(matches!(wait_signal_or_proxy(&sfd, &mut w, None, look), Wake::Again))
+            tx.send(matches!(wait(&sfd, None, Some(&mut w), None, look), Wake::Again))
         });
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
     }
