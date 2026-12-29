@@ -315,6 +315,11 @@ unit-launcher:
     #!/usr/bin/env bash
     set -euo pipefail
     export FLATNIX_TEST_SECCOMP_FILTERS="${FLATNIX_TEST_SECCOMP_FILTERS:-$(nix build --no-link --print-out-paths .#packages.{{ system }}.seccomp-filters)}"
+    # Not below /tmp, as in CI: the sandbox has a /tmp of its own, and what a
+    # test finds there can hide a mistake.
+    TMPDIR=$(mktemp -d /var/tmp/flatnix-unit.XXXXXX)
+    export TMPDIR
+    trap 'rm -rf "$TMPDIR"' EXIT
     cargo test --manifest-path launcher/Cargo.toml
     cargo test --manifest-path launcher/Cargo.toml --features probe-hook
     cargo test --manifest-path launcher/fuzz/Cargo.toml --features glib --test replay

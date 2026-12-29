@@ -71,7 +71,7 @@ fn store() -> Option<Store> {
     // the store roots of the programs this test can see
     let mut cands: Vec<String> = Vec::new();
     let path = std::env::var("PATH").unwrap_or_default();
-    for p in std::iter::once("/bin/sh").chain(path.split(':')) {
+    for p in path.split(':') {
         let Ok(real) = std::fs::canonicalize(p) else { continue };
         if let Some(r) = real.to_str().and_then(store_root) {
             if !cands.contains(&r) && r != filters {
@@ -79,7 +79,10 @@ fn store() -> Option<Store> {
             }
         }
     }
-    let mut roots = cands.into_iter().filter_map(|r| exe_in(&r).map(|e| (r, e)));
+    let mut roots: Vec<_> = cands.into_iter().filter_map(|r| exe_in(&r).map(|e| (r, e))).collect();
+    // `a_exe` runs scripts (`real_bwrap`)
+    roots.sort_by_key(|(_, exe)| !exe.ends_with("/sh"));
+    let mut roots = roots.into_iter();
     let (a, a_exe) = roots.next().expect("no store path with programs in PATH");
     let (b, b_exe) = roots.next().expect("no second store path with programs in PATH");
     Some(Store {
@@ -2272,6 +2275,7 @@ fn real_bwrap(e: &Env) -> Option<String> {
         common::skip("FLATNIX_TEST_BWRAP not set");
         return None;
     };
+    assert!(e.s.a_exe.ends_with("/sh"), "no shell from the store in PATH");
     let o = Command::new("nix-store").args(["-qR", &e.s.a]).output().unwrap();
     assert!(o.status.success(), "{}", stderr(&o));
     std::fs::write(e.p("closure"), &o.stdout).unwrap();
@@ -2672,7 +2676,17 @@ fn a_mount_of_the_host_is_not_taken_for_one_of_bwrap() {
         for d in ["/nix", "/usr", "/bin", "/lib", "/lib64", "/etc"] {
             c.args(["--ro-bind-try", d, d]);
         }
-        c.args(["--dev", "/dev", "--proc", "/proc", "--ro-bind", BIN, BIN]);
+        c.args([
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--ro-bind",
+            BIN,
+            BIN,
+        ]);
         c.args(["--bind", &e.p(""), &e.p("")]);
         for (from, to) in mounts {
             c.args(["--bind", &e.p(from), &e.p(to)]);
