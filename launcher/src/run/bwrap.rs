@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
 use crate::util::{self, Error, Result};
 
@@ -168,10 +168,15 @@ impl Bwrap {
         }));
     }
 
-    /// The open file that `role` names.
-    pub fn fd_of(&self, role: &str) -> Option<RawFd> {
+    /// The open file that `role` names. It is borrowed because `finish` can
+    /// change its number.
+    pub fn fd_of(&self, role: &str) -> Option<BorrowedFd<'_>> {
         self.args.iter().find_map(|a| match a {
-            Arg::Fd(s) if s.role == role => s.raw(),
+            Arg::Fd(FdSlot {
+                role: r,
+                src: FdSource::Owned(f),
+                ..
+            }) if r == role => Some(f.as_fd()),
             _ => None,
         })
     }

@@ -2490,8 +2490,7 @@ a socket pair. In the launcher's end lies a byte that nobody has read:
 
 * If the launcher closes its end or is killed, the kernel resets the connection.
   `bwrap` cannot read then and ends. So no app runs without the comparison, and
-  this does not depend on another process. A small process next to `bwrap` holds
-  the same end. It kills whatever is left of `bwrap` then.
+  this does not depend on another process.
 * To start the app the launcher reads the byte and then closes its end. `bwrap`
   gets an empty file and goes on. The file stays in the sandbox.
 

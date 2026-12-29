@@ -21,7 +21,7 @@
 //! namespace (--block-fd comes after that).
 
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -47,8 +47,6 @@ pub struct Pending {
     net: Option<(Mode, String)>,
     /// The launcher's end of the socket pair, with the byte in it.
     gate: UnixStream,
-    /// bwrap's end.
-    pub theirs: RawFd,
     /// What bwrap writes for `--info-fd`.
     info: std::fs::File,
 }
@@ -63,18 +61,19 @@ impl Pending {
         let failed = |e| Error::setup(format!("socketpair: {}", e));
         let (gate, mut theirs) = UnixStream::pair().map_err(failed)?;
         theirs.write_all(b"n").map_err(failed)?;
-        let raw = theirs.as_raw_fd();
         bw.add_fd_arg("--file", "gate", FdSource::Owned(theirs.into()), Some(READY));
         if bw.dry {
             return Ok(None);
         }
         let info = bw.fd_of("info").ok_or_else(|| Error::setup("bwrap has no --info-fd"))?;
-        let info = sys::dup_cloexec(info).map_err(|e| Error::setup(e.to_string()))?.into();
+        let info = info
+            .try_clone_to_owned()
+            .map_err(|e| Error::setup(e.to_string()))?
+            .into();
         Ok(Some(Box::new(Pending {
             places,
             net,
             gate,
-            theirs: raw,
             info,
         })))
     }
@@ -156,38 +155,6 @@ impl Pending {
         sys::openat2(root.as_raw_fd(), READY, libc::O_PATH, libc::RESOLVE_IN_ROOT)?;
         Ok((child, root))
     }
-}
-
-/// Start a process that ends all of bwrap when the launcher closes its end
-/// before it has read the byte. `theirs` is the other end. Called right before
-/// the forked child becomes bwrap.
-///
-/// Without it the app does not run either. But `--die-with-parent` kills bwrap
-/// as soon as the launcher dies, and if bwrap has just started its child then,
-/// the child waits for it for ever.
-///
-/// # Safety
-/// In a forked child that leads its process group. Only async-signal-safe
-/// calls.
-pub unsafe fn end_with_launcher(theirs: RawFd) {
-    let bwrap = libc::getpid();
-    if libc::fork() != 0 {
-        return;
-    }
-    // not in a group that is killed, and with no other file
-    libc::setsid();
-    let fd = libc::dup2(theirs, 0);
-    libc::syscall(libc::SYS_close_range, 1u32, u32::MAX, 0u32);
-    let mut p = libc::pollfd {
-        fd,
-        events: 0,
-        revents: 0,
-    };
-    while libc::poll(&mut p, 1, -1) < 0 {}
-    if p.revents & libc::POLLERR != 0 {
-        libc::kill(-bwrap, libc::SIGKILL);
-    }
-    libc::_exit(0);
 }
 
 /// Starts of a real bwrap, for the tests here and in places.rs.
@@ -307,7 +274,7 @@ mod tests {
         bw.add_fd_arg("--info-fd", "info", FdSource::Owned(info.into()), None);
         let p = Pending::new(&mut bw, Vec::new(), net).unwrap().unwrap();
         // what bwrap has
-        let theirs = sys::dup_cloexec(bw.fd_of("gate").unwrap()).unwrap();
+        let theirs = bw.fd_of("gate").unwrap().try_clone_to_owned().unwrap();
         let mut theirs = UnixStream::from(theirs);
         theirs.set_nonblocking(true).unwrap();
         let e = theirs.read(&mut [0; 8]).unwrap_err();
@@ -339,7 +306,6 @@ mod tests {
             places: Vec::new(),
             net: None,
             gate,
-            theirs: -1,
             info,
         };
         let start = Instant::now();
