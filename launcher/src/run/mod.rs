@@ -3514,7 +3514,7 @@ fn prepare_full(
                 &profile.tools.xdg_dbus_proxy,
                 &px,
                 write,
-                read,
+                read.as_raw_fd(),
                 log_write,
             ) {
                 Ok(pidfd) => {

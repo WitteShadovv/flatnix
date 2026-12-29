@@ -297,7 +297,6 @@ pub fn run(l: Launch) -> Error {
     // flags, applied by the child only, so the launcher stays outside the
     // domain and can keep forwarding signals into it.
     let landlock: Option<(RawFd, u32)> = l.landlock.as_ref().map(|r| (r.raw(), r.flags));
-    let gate = l.pending.as_ref().map(|p| p.theirs);
 
     // Signals the caller ignored stay ignored (and are inherited by bwrap
     // and the app across fork + execve, as with a plain exec).
@@ -378,9 +377,6 @@ pub fn run(l: Launch) -> Error {
                 libc::lseek(*fd, 0, libc::SEEK_SET);
                 let fl = libc::fcntl(*fd, libc::F_GETFD);
                 libc::fcntl(*fd, libc::F_SETFD, fl & !libc::FD_CLOEXEC);
-            }
-            if let Some(fd) = gate {
-                super::gate::end_with_launcher(fd);
             }
             // Last, so that nothing above runs restricted: no_new_privs,
             // then the Landlock domain that bwrap and the app inherit.

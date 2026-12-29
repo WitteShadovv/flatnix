@@ -2127,7 +2127,9 @@ Where the code differs from, or narrows, the design above:
   children that way) leave their instance directory and record behind. The
   garbage collection that `flatnix-run` and `flatnix-spawn` run before each
   start removes both, with the same rule as Flatpak's instance
-  directories.
+  directories. A process of `bwrap` can stay as well if the kill comes right
+  after `bwrap` has started its child. That child has mounted nothing and runs
+  no app.
 * Signal forwarding for sub-instances (§5.8): the supervisor signals every
   process of the sandbox's process group except the outer bwrap. With
   `--die-with-parent`, a forwarded SIGTERM that killed the outer bwrap

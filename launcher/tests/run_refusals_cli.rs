@@ -97,8 +97,16 @@ struct Env {
 }
 
 impl Drop for Env {
+    /// No process of a start outlives its test.
     fn drop(&mut self) {
+        let left = || processes_with(self.root.to_str().unwrap());
+        let ended = std::thread::panicking() || soon(|| left().is_empty());
+        for p in left() {
+            // SAFETY: processes of this test.
+            unsafe { libc::kill(p, libc::SIGKILL) };
+        }
         let _ = std::fs::remove_dir_all(&self.root);
+        assert!(ended, "a process of a start is left");
     }
 }
 
@@ -2416,13 +2424,14 @@ fn bwrap_waits_after_its_last_mount() {
     );
 }
 
-/// The processes whose command line has `text`.
+/// The processes whose command line or working directory has `text`.
 fn processes_with(text: &str) -> Vec<libc::pid_t> {
     let pid = |p: std::fs::DirEntry| p.file_name().to_str()?.parse().ok();
     let pids = std::fs::read_dir("/proc").unwrap().flatten().filter_map(pid);
     let has = |pid: &libc::pid_t| {
         let args = std::fs::read(format!("/proc/{}/cmdline", pid)).unwrap_or_default();
-        String::from_utf8_lossy(&args).contains(text)
+        let dir = std::fs::read_link(format!("/proc/{}/cwd", pid)).unwrap_or_default();
+        String::from_utf8_lossy(&args).contains(text) || dir.to_string_lossy().contains(text)
     };
     pids.filter(has).collect()
 }
@@ -2592,42 +2601,6 @@ fn a_relaunch_compares_its_mounts_as_well() {
     assert_eq!((binds(&outer), binds(&inner)), (1, 1));
     relaunch(&[&inner, &outer], &inner, 1);
     assert_eq!((binds(&outer), binds(&inner)), (1, 0));
-}
-
-/// Such a sandbox ends with its launcher. Nothing of bwrap stays behind, even
-/// if bwrap has started its child and not yet told it to go on. Here bwrap
-/// stops at that point, because nobody reads what it writes for `--info-fd`.
-#[test]
-fn bwrap_ends_with_the_launcher_of_a_relaunch() {
-    use std::os::unix::process::CommandExt;
-    let Some(e) = Env::new("orphan") else { return };
-    let Some(bwrap) = real_bwrap(&e) else { return };
-    let (outer, inner, stub) = (e.p("home/proj"), e.p("home/proj/in"), e.p("stopped"));
-    std::fs::create_dir_all(&inner).unwrap();
-    let script = format!(
-        "#!/bin/sh\nPATH={}\nmkfifo {stub}.info\nexec 9<>{stub}.info\nhead -c 65536 /dev/zero >&9\n\
-         awk 'BEGIN {{ RS = ORS = \"\\0\" }} last == \"--info-fd\" {{ $0 = 9 }} {{ last = $0 }} 1' \
-         /proc/self/fd/$2 > {stub}.args\nshift 2\nexec {} --setenv STOPPED {stub}.app --args 0 \"$@\" < {stub}.args\n",
-        std::env::var("PATH").unwrap(),
-        bwrap,
-    );
-    std::fs::write(&stub, script).unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    e.profile(|v| v["tools"]["bwrap"] = json!(stub));
-    let mut c = relaunch(&e, &[&outer, &inner]).process_group(0).spawn().unwrap();
-    // bwrap and its child
-    let of_bwrap = || processes_with(&format!("{}.app", stub));
-    let both = soon(|| of_bwrap().len() == 2);
-    // SAFETY: the process group that this test has started.
-    unsafe { libc::kill(-(c.id() as libc::pid_t), libc::SIGKILL) };
-    c.wait().unwrap();
-    let ended = soon(|| of_bwrap().is_empty());
-    for p in of_bwrap() {
-        // SAFETY: bwrap processes of this test.
-        unsafe { libc::kill(p, libc::SIGKILL) };
-    }
-    assert!(both, "bwrap did not start its child");
-    assert!(ended, "the child of bwrap still waits");
 }
 
 /// A grant inside another one can have a mount of its own on the host. The
@@ -4487,21 +4460,25 @@ fn many_protected_paths_leave_the_app_its_file_limit() {
     )
     .unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    e.cli_profile(|v| {
-        v["options"]["systemdScope"] = json!(false);
-        v["tools"]["bwrap"] = json!(stub);
-        v["cli"]["binds"] = ["/srv/x", "/srv/y", "/srv/z"]
-            .iter()
-            .map(|d| json!({ "src": "~/src", "dest": d, "mode": "rw" }))
-            .collect();
-    });
-    let mut c = e.cmd(&["--profile", &e.p("profile.json")]);
-    c.current_dir(e.p("home/src"));
-    limit_files(&mut c, 128, false);
-    let o = c.output().unwrap();
-    assert!(o.status.success(), "{:?}: {}", o.status, stderr(&o));
-    let limits = String::from_utf8_lossy(&o.stdout).into_owned();
-    let line = limits.lines().find(|l| l.starts_with("Max open files"));
-    let soft = line.and_then(|l| l.split_whitespace().nth(3));
-    assert_eq!(soft, Some("128"), "{}", limits);
+    // the real one runs an app that shows them
+    for bwrap in std::iter::once(stub).chain(real_bwrap(&e)) {
+        e.cli_profile(|v| {
+            v["options"]["systemdScope"] = json!(false);
+            v["tools"]["bwrap"] = json!(bwrap);
+            v["cli"]["binds"] = ["/srv/x", "/srv/y", "/srv/z"]
+                .iter()
+                .map(|d| json!({ "src": "~/src", "dest": d, "mode": "rw" }))
+                .collect();
+        });
+        let limits = "while read -r l; do echo \"$l\"; done < /proc/self/limits";
+        let mut c = e.cmd(&["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", limits]);
+        c.current_dir(e.p("home/src"));
+        limit_files(&mut c, 128, false);
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{}: {:?}: {}", bwrap, o.status, stderr(&o));
+        let limits = stdout(&o);
+        let line = limits.lines().find(|l| l.starts_with("Max open files"));
+        let soft = line.and_then(|l| l.split_whitespace().nth(3));
+        assert_eq!(soft, Some("128"), "{}: {}", bwrap, limits);
+    }
 }
