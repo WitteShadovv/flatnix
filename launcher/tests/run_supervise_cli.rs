@@ -234,6 +234,18 @@ impl Env {
             .env("FLATPAK_SYSTEM_DIR", self.p("fp-sys"))
             .stdin(Stdio::null());
         common::passwd_home(&mut c, &self.root, &self.p("home"));
+        // A shell starts `cargo test &` with SIGINT and SIGQUIT ignored, and
+        // `nohup` ignores SIGHUP. That goes on to every program below: ^C then
+        // does nothing, and the launcher takes `app <file` for a background job.
+        // SAFETY: async-signal-safe calls only.
+        unsafe {
+            c.pre_exec(|| {
+                for sig in 1..32 {
+                    libc::signal(sig, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
         c
     }
 
@@ -1007,4 +1019,32 @@ fn resolv_conf_is_a_link_to_a_copy() {
         std::fs::read(format!("{}/resolv.conf", dir)).ok(),
         std::fs::read("/etc/resolv.conf").ok()
     );
+}
+
+/// The hint after a failed start knows which display the sandbox had, and
+/// names a setting that gives the app another one.
+#[test]
+fn the_display_hint_knows_the_display() {
+    let Some(e) = Env::new("display-hint") else { return };
+    e.bwrap("exit 1");
+    let _compositor = std::os::unix::net::UnixListener::bind(e.p("rt/wayland-0")).unwrap();
+    let start = |sockets: Value| {
+        let mut v: Value = serde_json::from_slice(&std::fs::read(e.p("profile.json")).unwrap()).unwrap();
+        v["permissions"]["context"]["shared"] = json!(["network"]);
+        v["permissions"]["context"]["sockets"] = sockets;
+        v["options"]["waylandSecurityContext"] = json!("off");
+        v["match"]["layers"] = json!(["strict"]);
+        std::fs::write(e.p("profile.json"), v.to_string()).unwrap();
+        let mut c = e.launch();
+        c.env("DISPLAY", ":77").env("WAYLAND_DISPLAY", "wayland-0");
+        let err = String::from_utf8_lossy(&c.output().unwrap().stderr).into_owned();
+        assert!(err.contains("exited with status 1"), "{}", err);
+        err
+    };
+    // it had the X11 display it is granted
+    let err = start(json!(["x11"]));
+    assert!(!err.contains("no display"), "{}", err);
+    // the grant is the app's own: `x11 = "flatpak"` alone changes nothing
+    let err = start(json!(["fallback-x11", "wayland"]));
+    assert!(err.contains("--nosocket=fallback-x11"), "{}", err);
 }

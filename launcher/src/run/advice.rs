@@ -121,6 +121,9 @@ pub struct Facts {
     /// The app holds an unconditional `fallback-x11` grant after the X11
     /// policy: it asked for X11 and gets it only without Wayland.
     pub fallback_x11: bool,
+    /// The app's own permissions have `fallback-x11`: the X11 policy took
+    /// nothing away, so its `flatpak` setting alone changes nothing.
+    pub own_fallback_x11: bool,
     /// The launch environment names a display (`WAYLAND_DISPLAY`,
     /// `WAYLAND_SOCKET` or `DISPLAY`).
     pub host_display: bool,
@@ -305,10 +308,10 @@ pub fn classify(end: End, f: &Facts, program: &Program) -> Option<Advice> {
             format!("{} = [ \"--allow=multiarch\" ] if that program must run", perms),
         );
     }
-    if end.signal().is_some() {
-        return None;
-    }
-    if !f.fhs {
+    // a crash says nothing about the program's file, but toolkits also
+    // crash when they find no display
+    let crashed = end.signal().is_some();
+    if !f.fhs && !crashed {
         match program {
             Program::ForeignLoader(l) => {
                 return a(
@@ -394,13 +397,23 @@ pub fn classify(end: End, f: &Facts, program: &Program) -> Option<Advice> {
             "check its socket grants in `flatnix report` (docs/apps.md, \"Apps that need X11\")".into(),
         );
     }
-    // only when the policy turned the app's X11 grant into fallback-x11:
-    // a Wayland-only app lost nothing, and `deny` is the user's choice
+    // a Wayland-only app lost nothing, and `deny` is the user's choice (it
+    // removes fallback-x11 too)
+    if !f.x11 && f.fallback_x11 && f.own_fallback_x11 {
+        return a(
+            "if it printed \"cannot open display\" or \"Missing X server\", it needs X11, which its \
+             fallback-x11 grant gives it only in a session without Wayland"
+                .into(),
+            "apps.<name>.x11 = \"flatpak\" and apps.<name>.permissions = [ \"--socket=x11\" \
+             \"--nosocket=fallback-x11\" ] (docs/apps.md, \"Apps that need X11\")"
+                .into(),
+        );
+    }
     if !f.x11 && f.fallback_x11 && f.x11_policy != "flatpak" {
         return a(
             format!(
-                "if it printed \"cannot open display\", it needs X11, which the X11 policy ({}) does \
-                 not give it",
+                "if it printed \"cannot open display\" or \"Missing X server\", it needs X11, which the \
+                 X11 policy ({}) does not give it",
                 f.x11_policy
             ),
             "apps.<name>.x11 = \"flatpak\" (docs/apps.md, \"Apps that need X11\")".into(),
@@ -823,6 +836,44 @@ mod tests {
             ..facts()
         };
         assert_eq!(classify(End::Exited(1), &f, &Program::Other), None);
+    }
+
+    /// [+] Toolkits that abort without a display (Electron's X11 backend
+    /// ends with SIGSEGV after "Missing X server") get the display hints a
+    /// plain non-zero status gets, and only those: a crash says nothing
+    /// about the program's file or a missing command.
+    #[test]
+    fn a_crash_without_a_display_gets_the_display_hint() {
+        let x = Facts {
+            fallback_x11: true,
+            ..facts()
+        };
+        let foreign = Program::ForeignInterpreter("/usr/bin/python3".into());
+        for end in [
+            End::Signaled(libc::SIGSEGV),
+            End::Exited(139),
+            End::Exited(128 + libc::SIGTRAP),
+        ] {
+            let a = classify(end, &x, &foreign).unwrap();
+            assert!(a.cause.contains("Missing X server"), "{:?}", a);
+            assert!(a.try_.contains("x11 = \"flatpak\""), "{:?}", a);
+            // the app has the display it was granted: a crash of its own
+            assert_eq!(classify(end, &facts(), &foreign), None);
+        }
+        let f = Facts {
+            wayland: false,
+            host_display: false,
+            ..facts()
+        };
+        let a = classify(End::Exited(134), &f, &Program::Other).unwrap();
+        assert!(a.try_.contains("graphical session"), "{:?}", a);
+        // the policy took nothing away: its setting alone would not help
+        let own = Facts {
+            own_fallback_x11: true,
+            ..x
+        };
+        let a = classify(End::Exited(139), &own, &foreign).unwrap();
+        assert!(a.try_.contains("--socket=x11"), "{:?}", a);
     }
 
     /// [+] A failed Wayland security context (auto) is the cause named,
