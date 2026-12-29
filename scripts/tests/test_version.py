@@ -44,6 +44,7 @@ TREE = {
     "launcher/fuzz/Cargo.lock": LOCK + '\n[[package]]\nname = "flatnix-fuzz"\nversion = "0.0.0"\n',
     "lib/mkprofile/flatnix_mkprofile/__init__.py": '"""doc"""\n\nVERSION = "{v}"\n',
     "migrate/flatnix_migrate.py": 'import os\n\nVERSION = "{v}"\nGLIB_VERSION = "2.0"\n',
+    "docs/configuration.md": 'url = "https://github.com/o/flatnix/archive/v{v}.tar.gz";\n',
 }
 
 
