@@ -1287,17 +1287,7 @@ mod tests {
         let dead = d.join("system-bus-proxy-dead").to_string_lossy().into_owned();
         let listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
         // a socket whose listener is gone, as a killed proxy leaves it
-        drop(std::os::unix::net::UnixListener::bind(&dead).unwrap());
-        // a process that another test starts right now holds a copy of the
-        // listener until it runs its program
-        let wait_closed = |path: &str| {
-            let end = Instant::now() + Duration::from_secs(10);
-            while std::os::unix::net::UnixStream::connect(path).is_ok() {
-                assert!(Instant::now() < end, "{} still listens", path);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        wait_closed(&dead);
+        crate::test_dead_socket(&dead);
         let pidfd = || {
             // SAFETY: plain syscall; a fresh fd we own.
             let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) };
@@ -1313,8 +1303,7 @@ mod tests {
         both.remove_stale_sockets();
         assert!(std::path::Path::new(&live).exists(), "removed a listening socket");
         assert!(!std::path::Path::new(&dead).exists(), "left a stale socket");
-        drop(listener);
-        wait_closed(&live);
+        crate::test_stop_listening(listener, live.as_ref());
         let gone = Watch {
             pidfd: pidfd(),
             sockets: vec![live.clone()],
