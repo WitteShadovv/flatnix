@@ -153,9 +153,17 @@ plain window manager often doesn't. The app can then still create a
   };
   ```
 
+  While `~/.config/user-dirs.conf` has `enabled=False`, `xdg-user-dirs-update`
+  changes nothing unless you use `--set`.
+
 - If the directory does not exist, create it. Do that before you run
   `xdg-user-dirs-update`, because the tool turns off a directory that it does not
   find.
+- If flatnix does not share the directory, a start prints a second warning,
+  `Not sharing`, that says why. Often the app may write `user-dirs.dirs` itself,
+  and then flatnix only accepts the standard name, such as `~/Downloads`. If you
+  chose the directory, grant it by its path as that warning says and choose it in
+  the app.
 
 Then start the app again.
 
@@ -163,7 +171,8 @@ The warning is on stderr at every start. Once per login a desktop notification
 names the app and the permission. `flatnix info <appId>` prints the warning too,
 and `flatnix doctor` lists the apps. It does not come when nothing is lost:
 
-- The grant is read-only.
+- The grant is read-only, or the app gets an error because it cannot create the
+  directory.
 - The app sees the directory through another permission, such as `home`, or keeps
   it in `~/.var/app/<appId>` (`--persist`).
 - It is a CLI sandbox. Its home is kept.
@@ -171,6 +180,9 @@ and `flatnix doctor` lists the apps. It does not come when nothing is lost:
   `XDG_DOWNLOAD_DIR="$HOME/"`. `xdg-user-dirs-update` also writes this line after
   you deleted the directory. To turn it on again, create the directory and run
   `xdg-user-dirs-update --set DOWNLOAD ~/Downloads`.
+- You keep `user-dirs.dirs` by hand, with `enabled=False` in
+  `~/.config/user-dirs.conf`, and it does not mention the directory. Home Manager
+  writes both files, so `xdg.userDirs.templates = null` turns that directory off.
 
 ### An app fails when it asks for a bus name
 

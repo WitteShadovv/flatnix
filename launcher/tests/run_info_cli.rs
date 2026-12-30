@@ -921,3 +921,17 @@ fn show_permissions_names_ephemeral_and_limits() {
         assert!(l.starts_with('#'), "not a comment: {}", l);
     }
 }
+
+/// Looking for lost files reads the override files a second time and says
+/// nothing about them.
+#[test]
+fn override_files_are_warned_about_once() {
+    let e = Env::new("override-warnings");
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = serde_json::json!(["xdg-download"]));
+    e.put("fp-user/overrides/global", "[Context]\nfilesystems=teleport;\n");
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert_eq!(err.matches("ignoring unknown entry").count(), 1, "{}", err);
+    assert_eq!(err.matches("is lost when it closes").count(), 1, "{}", err);
+}

@@ -109,7 +109,7 @@ fn one_line_per_item_and_fails_without_a_session_bus() {
 }
 
 /// The user directories of the installed apps: an app may have written the file
-/// that names them.
+/// that names them, and the warnings of a launch stay out.
 #[test]
 fn a_lost_user_directory_is_shown_as_text() {
     let d = tmp("user-dirs");
@@ -128,17 +128,24 @@ fn a_lost_user_directory_is_shown_as_text() {
     let text = serde_json::json!({ "schemaVersion": 1, "apps": apps, "users": {} });
     std::fs::write(&index, text.to_string()).unwrap();
     std::os::unix::fs::symlink(&index, d.0.join("apps.json")).unwrap();
-    for (file, text) in [(
-        ".config/user-dirs.dirs",
-        "XDG_DOWNLOAD_DIR=\"/none. Run \x1b]0;x\x07\"\n",
-    )] {
+    for (file, text) in [
+        (
+            ".config/user-dirs.dirs",
+            "XDG_DOWNLOAD_DIR=\"/none. Run \x1b]0;x\x07\"\n",
+        ),
+        (
+            ".local/share/flatpak/overrides/global",
+            "[Context]\nfilesystems=teleport;\n",
+        ),
+    ] {
         let p = d.0.join(file);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
     }
     let o = doctor(&d, &[]);
-    let out = String::from_utf8_lossy(&o.stdout);
+    let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let want = "WARN  user directories: files saved in xdg-download are lost when the app closes \
                 (org.example.A, org.example.B): there is no \"/none. Run \\u{1b}]0;x\\u{7}\"\n";
     assert!(out.contains(want), "{}", out);
+    assert!(!err.contains("teleport"), "{}", err);
 }

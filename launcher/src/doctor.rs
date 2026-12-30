@@ -1468,7 +1468,7 @@ pub fn user_dirs(h: &dyn Host) -> Item {
         return item(
             Status::Pass,
             USER_DIRS,
-            "no installed app loses the files that it saves in one",
+            "no installed app loses the files that it saves in one that is turned on",
             None,
         );
     }

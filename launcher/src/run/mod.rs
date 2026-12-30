@@ -3035,7 +3035,7 @@ fn prepare_full(
     );
     // a relaunch is part of a launch that has said it
     let lost = match &rl {
-        None => userdirs::lost(&ctx, &profile, &h, &special, dry),
+        None => userdirs::lost(&ctx, &profile, &h, &special, &ex, home_access, dry),
         Some(_) => Vec::new(),
     };
     if let Some(m) = userdirs::message(&lost) {
@@ -5984,12 +5984,13 @@ fn export_context(
                              up, undo it",
                             user_dirs, real
                         ),
-                        real,
+                        real.clone(),
                         suggest,
                     ))
                 };
                 if let Err(e) = refused {
                     log(mode, &subpath, &e);
+                    ex.refused_user_dirs.insert(subpath, real);
                     continue;
                 }
             }

@@ -23,54 +23,92 @@ pub enum Why {
     Missing(String),
     /// This file does not name a directory for the grant.
     Unnamed(String),
+    /// The launch does not share this directory and warns about it.
+    Refused(String),
 }
 
-/// The grants whose files are lost. Not among them: a directory that the user
-/// has turned off (`$HOME` in user-dirs.dirs), one that the app sees through
-/// another permission, and one that it keeps with its own data (`--persist`,
-/// the home of a cli tool). `dry`: the launch has not created anything.
+/// user-dirs.dirs, if the user keeps it without `xdg-user-dirs-update`
+/// (`enabled=False` in user-dirs.conf, which Home Manager writes too). A
+/// directory that it does not mention is then turned off: nothing adds it.
+fn kept_by_hand(h: &Host) -> Option<String> {
+    let conf = util::read_to_string(&util::build_filename(&h.config_home, "user-dirs.conf"))?;
+    // read as the tool reads it: the last line counts
+    let enabled = conf.lines().filter_map(|l| l.strip_prefix("enabled=")).next_back()?;
+    let on = ["1", "true", "True"]
+        .iter()
+        .any(|t| enabled.trim_start().starts_with(t));
+    (!on).then(|| util::read_to_string(&user_dirs_file(h)))?
+}
+
+/// The grants whose files are lost: where the app looks for the directory, the
+/// sandbox (`ex`, after export_context) has a place of its own that it deletes.
+/// Not among them: a directory that the user has turned off (`$HOME` in
+/// user-dirs.dirs, kept_by_hand). `dry`: the launch has not created anything.
 pub(super) fn lost(
     ctx: &Context,
     profile: &Profile,
     h: &Host,
     special: &BTreeMap<String, String>,
+    ex: &Exports,
+    home_access: bool,
     dry: bool,
 ) -> Vec<Lost> {
+    // the home of a cli tool is kept
     if profile.cli.is_some() {
         return Vec::new();
     }
-    let granted = ctx
-        .filesystems
-        .iter()
-        // host-root is not where the app looks for its home
-        .filter(|(fs, m)| *m > FsMode::None && fs != "host-root")
-        .filter_map(|(fs, _)| grant_path(fs, h, special, true))
-        .filter(|p| util::exists(p));
+    let by_hand = kept_by_hand(h);
+    // what the launch mounts next to the exports: a bind unless it is optional
+    // and has no source, and --persist without home access
     let binds = profile.permissions.extra_binds.iter();
-    let bound = binds.map(|b| expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), h, true));
-    let kept = ctx.persistent.iter().map(|p| util::build_filename(&h.home, p));
-    let real = |p: &str| realpath_existing_prefix(&util::canonicalize_filename(p));
-    let seen: Vec<String> = granted.chain(bound).chain(kept).map(|p| real(&p)).collect();
+    let binds = binds
+        .filter(|b| !b.optional || b.create || util::exists(&expand_bind_path(&b.src, h, false)))
+        .map(|b| expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), h, true));
+    let persist = ctx.persistent.iter().filter(|_| !home_access);
+    let persist = persist.map(|p| util::build_filename(&h.home, p));
+    // and the exports that a dry run lacks
+    let created = ctx.filesystems.iter().filter(|(_, m)| dry && *m == FsMode::Create);
+    let created = created.filter_map(|(fs, _)| grant_path(fs, h, special, true));
+    let mounts: Vec<String> = binds
+        .chain(persist)
+        .chain(created)
+        .map(|p| ex.follow_inside(&p))
+        .collect();
+    let home = ex.follow_inside(&h.home);
+    let is_lost = |dir: &str| {
+        let at = ex.follow_inside(dir);
+        // with readOnlyRoot the app gets an error outside its home
+        (util::has_path_prefix(&at, &home) || !profile.options.read_only_root)
+            && !mounts.iter().any(|m| util::has_path_prefix(&at, m))
+            && !ex.path_is_visible(&existing_parent(dir))
+    };
     let writable = ctx.filesystems.iter().filter(|(_, m)| *m >= FsMode::ReadWrite);
     writable
         .filter_map(|(fs, mode)| {
             let (prefix, rest) = xdg_user_dir_prefix(fs)?;
             let (named, key) = xdg_base(prefix, h, special);
             let key = key?;
-            let dir = named.clone().unwrap_or_else(|| default_user_dir(key, h));
-            let path = util::build_filename(&dir, rest);
-            let created = dry && *mode == FsMode::Create;
-            let shared = named.is_some() && (created || util::exists(&path) || is_disabled_user_dir(&dir, h));
-            if shared || seen.iter().any(|s| util::has_path_prefix(&real(&path), s)) {
+            if by_hand.as_ref().is_some_and(|f| !f.contains(key))
+                || named.as_ref().is_some_and(|d| is_disabled_user_dir(d, h))
+            {
                 return None;
             }
-            Some(Lost {
-                grant: fs.clone(),
-                why: match named {
-                    Some(_) => Why::Missing(path),
-                    None => Why::Unnamed(user_dirs_file(h)),
+            let standard = util::build_filename(&default_user_dir(key, h), rest);
+            // the app reads the user's own user-dirs.dirs with home access, and
+            // else one that names only what is shared
+            let told = |dir: &str| if home_access { dir.to_string() } else { standard.clone() };
+            let (why, at) = match named.map(|d| util::build_filename(&d, rest)) {
+                None => (Why::Unnamed(user_dirs_file(h)), standard),
+                Some(dir) => match ex.refused_user_dirs.get(&dir) {
+                    // the user has granted it by its path
+                    Some(real) if ex.shows_all(real, *mode) => return None,
+                    Some(_) => (Why::Refused(dir.clone()), told(&dir)),
+                    None if util::exists(&dir) => (Why::Refused(dir.clone()), dir),
+                    None if dry && *mode == FsMode::Create => return None,
+                    None => (Why::Missing(dir.clone()), told(&dir)),
                 },
-            })
+            };
+            is_lost(&at).then(|| Lost { grant: fs.clone(), why })
         })
         .collect()
 }
@@ -92,10 +130,11 @@ pub fn grants(lost: &[Lost]) -> String {
 /// the directories, so they are quoted. Missing ones come first:
 /// `xdg-user-dirs-update` turns off what it does not find.
 pub fn explain(lost: &[Lost]) -> (String, String) {
-    let (mut missing, mut unnamed, mut file) = (Vec::new(), Vec::new(), "");
+    let (mut missing, mut unnamed, mut refused, mut file) = (Vec::new(), Vec::new(), Vec::new(), "");
     for l in lost {
         match &l.why {
             Why::Missing(dir) => missing.push(format!("{:?}", dir)),
+            Why::Refused(dir) => refused.push(format!("{:?}", dir)),
             Why::Unnamed(f) => {
                 unnamed.push(l.grant.as_str());
                 file = f;
@@ -113,6 +152,10 @@ pub fn explain(lost: &[Lost]) -> (String, String) {
             "run `xdg-user-dirs-update` (package xdg-user-dirs) or enable xdg.userDirs with \
              createDirectories in Home Manager",
         );
+    }
+    if !refused.is_empty() {
+        why.push(format!("flatnix does not share {}", refused.join(" and ")));
+        fix.push("follow the \"Not sharing\" warning that a start prints and choose the directory in the app");
     }
     (why.join(", and "), fix.join(", then "))
 }

