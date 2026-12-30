@@ -683,13 +683,26 @@ fn not_found_names_no_directories_unless_debugging() {
     let e = Env::new("notfound");
     let share = e.p("share");
     let share = share.to_str().unwrap();
-    let o = e.run(&["--show-permissions", "org.example.Missing"]);
-    assert_eq!(o.status.code(), Some(125));
-    assert_eq!(
-        stderr(&o),
-        "flatnix-run: no flatnix app org.example.Missing is installed. List the installed apps with \
-         flatnix-migrate --list, or pass --profile <profile.json>\n"
-    );
+    // the modules' command is named only where it is installed
+    std::fs::create_dir(e.p("bin")).unwrap();
+    for (installed, hint) in [
+        (false, "Pass"),
+        (true, "List the installed apps with `flatnix list`, or pass"),
+    ] {
+        if installed {
+            std::os::unix::fs::symlink(BIN, e.p("bin/flatnix")).unwrap();
+        }
+        let mut c = e.cmd(&["--show-permissions", "org.example.Missing"]);
+        let o = forking(|| c.env("PATH", e.p("bin")).output().unwrap());
+        assert_eq!(o.status.code(), Some(125));
+        assert_eq!(
+            stderr(&o),
+            format!(
+                "flatnix-run: no flatnix app org.example.Missing is installed. {} --profile <profile.json>\n",
+                hint
+            )
+        );
+    }
     // any value but empty, 0, false, no or off turns debug output on; it lists
     // the search path
     for (v, on) in [

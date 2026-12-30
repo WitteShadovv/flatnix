@@ -7,12 +7,13 @@
 //!   for this start, so the app begins with empty settings. It says so
 //!   once on stderr and, when a notification service answers, as a
 //!   desktop notification, and names `flatnix-migrate`, which copies the
-//!   app's existing settings. The notification is sent from a thread after
-//!   the sandbox has started: it never delays the start.
+//!   app's existing settings, if it is installed. The notification is sent
+//!   from a thread after the sandbox has started: it never delays the start.
 //! * Failed start (advice.rs `is_failure`) of an app started without a
 //!   terminal on stderr (from a menu or a launcher): the advice only
 //!   reaches the journal there, so a desktop notification says that the
-//!   app did not start in the sandbox and names `flatnix doctor`.
+//!   app did not start in the sandbox and names `flatnix doctor`, if it is
+//!   installed.
 //! * Lost files (userdirs.rs): the app does not get a user directory that it
 //!   may write to. stderr has it at every start, a desktop notification
 //!   once per login.
@@ -29,6 +30,7 @@
 use std::os::fd::AsRawFd;
 use std::time::Duration;
 
+use super::messages::module_command;
 use super::notify::Sink;
 use crate::util;
 
@@ -66,30 +68,49 @@ impl Kind {
     }
 }
 
+/// The command that copies the settings of an app, if the user has it.
+fn migrate(app_id: &str) -> Option<String> {
+    module_command(&format!("flatnix-migrate {}", app_id))
+}
+
+/// What a first start says without it.
+const NOT_MOVED: &str = "Your existing settings are unchanged, but the app does not see them";
+
 /// The stderr line of a first start.
-pub fn first_start_line(app_id: &str) -> String {
+pub fn first_start_line(app_id: &str, migrate: Option<&str>) -> String {
     format!(
         "first start of {} in the sandbox: its settings and data live in ~/.var/app/{} and start \
-         empty. `flatnix-migrate {}` copies your existing settings there (docs/migrating.md)",
-        app_id, app_id, app_id
+         empty. {} (docs/migrating.md)",
+        app_id,
+        app_id,
+        migrate.map_or(NOT_MOVED.into(), |c| format!(
+            "`{}` copies your existing settings there",
+            c
+        ))
     )
 }
 
 /// The notification of a first start: (summary, body).
-pub fn first_start_text(app_id: &str) -> (String, String) {
+pub fn first_start_text(app_id: &str, migrate: Option<&str>) -> (String, String) {
     (
         format!("{} starts with empty settings", app_id),
         format!(
-            "flatnix sandboxes it and keeps its data in ~/.var/app/{}. To keep your existing \
-             settings, close it and run flatnix-migrate {} in a terminal.",
-            app_id, app_id
+            "flatnix sandboxes it and keeps its data in ~/.var/app/{}. {}.",
+            app_id,
+            migrate.map_or(NOT_MOVED.into(), |c| format!(
+                "To keep your existing settings, close it and run {} in a terminal",
+                c
+            ))
         ),
     )
 }
 
-/// The notification of a failed start: (summary, body).
-pub fn failed_start_text(app_id: &str, log: Option<&str>) -> (String, String) {
-    let mut body = "Run flatnix doctor in a terminal for the likely cause and the fix".to_string();
+/// The notification of a failed start: (summary, body). `doctor`: the
+/// command, if the user has it.
+pub fn failed_start_text(app_id: &str, log: Option<&str>, doctor: Option<&str>) -> (String, String) {
+    let mut body = doctor.map_or("`journalctl -t flatnix-run` shows the likely cause".into(), |c| {
+        format!("Run {} in a terminal for the likely cause and the fix", c)
+    });
     match log {
         Some(l) => body.push_str(&format!(". The launcher's log is {}.", l)),
         None => body.push('.'),
@@ -164,8 +185,9 @@ pub fn first_start(real_rt: &str, app_id: &str, now: u64, warn: &mut dyn FnMut(&
     if !allow(real_rt, Kind::FirstStart, app_id, now) {
         return;
     }
-    warn(&first_start_line(app_id));
-    let (summary, body) = first_start_text(app_id);
+    let migrate = migrate(app_id);
+    warn(&first_start_line(app_id, migrate.as_deref()));
+    let (summary, body) = first_start_text(app_id, migrate.as_deref());
     if !sink.send(&summary, &body) {
         crate::debug("notice: no notification service took the first-start notice");
     }
@@ -184,7 +206,7 @@ pub fn failed_start(
     if stderr_tty || !allow(real_rt, Kind::FailedStart, app_id, now) {
         return false;
     }
-    let (summary, body) = failed_start_text(app_id, log);
+    let (summary, body) = failed_start_text(app_id, log, module_command("flatnix doctor").as_deref());
     sink.send(&summary, &body)
 }
 
@@ -195,8 +217,9 @@ pub fn spawn_first_start(real_rt: String, app_id: String) {
     if !allow(&real_rt, Kind::FirstStart, &app_id, now()) {
         return;
     }
-    crate::warn(&first_start_line(&app_id));
-    send_later(first_start_text(&app_id));
+    let migrate = migrate(&app_id);
+    crate::warn(&first_start_line(&app_id, migrate.as_deref()));
+    send_later(first_start_text(&app_id, migrate.as_deref()));
 }
 
 /// The notification of a launch that loses files (userdirs.rs `message`).
@@ -275,7 +298,7 @@ mod tests {
     const APP: &str = "org.example.App";
 
     #[test]
-    fn first_start_says_where_the_settings_are_and_names_migrate() {
+    fn first_start_says_where_the_settings_are() {
         let r = rt("first");
         let mut lines = vec![];
         let mut sink = Fake {
@@ -284,10 +307,8 @@ mod tests {
         };
         first_start(&r.0, APP, 1000, &mut |l| lines.push(l.to_string()), &mut sink);
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains("flatnix-migrate org.example.App"), "{}", lines[0]);
         assert!(lines[0].contains("~/.var/app/org.example.App"), "{}", lines[0]);
         assert_eq!(sink.sent.len(), 1);
-        assert!(sink.sent[0].1.contains("flatnix-migrate"), "{:?}", sink.sent);
         // once: a second first start soon after says nothing
         first_start(&r.0, APP, 1001, &mut |l| lines.push(l.to_string()), &mut sink);
         assert_eq!((lines.len(), sink.sent.len()), (1, 1));
@@ -300,6 +321,20 @@ mod tests {
             &mut sink,
         );
         assert_eq!((lines.len(), sink.sent.len()), (2, 2));
+    }
+
+    #[test]
+    fn commands_are_named_only_if_they_are_installed() {
+        let migrate = Some("flatnix-migrate org.example.App");
+        for c in [migrate, None] {
+            for t in [first_start_line(APP, c), first_start_text(APP, c).1] {
+                assert_eq!(t.contains("flatnix-migrate org.example.App"), c.is_some(), "{}", t);
+                assert_eq!(t.contains("settings are unchanged"), c.is_none(), "{}", t);
+            }
+        }
+        let failed = |doctor| failed_start_text(APP, None, doctor).1;
+        assert!(failed(Some("flatnix doctor")).contains("Run flatnix doctor in a terminal"));
+        assert_eq!(failed(None), "`journalctl -t flatnix-run` shows the likely cause.");
     }
 
     #[test]
@@ -326,7 +361,7 @@ mod tests {
         assert!(failed_start(&r.0, APP, Some("/run/x.log"), false, 1000, &mut sink));
         let (s, b) = &sink.sent[0];
         assert_eq!(s, "org.example.App did not start in the sandbox");
-        assert!(b.contains("flatnix doctor") && b.contains("/run/x.log"), "{}", b);
+        assert!(b.contains("/run/x.log"), "{}", b);
         // a crash loop: one notification per INTERVAL
         assert!(!failed_start(&r.0, APP, None, false, 1000 + 60, &mut sink));
         assert_eq!(sink.sent.len(), 1);

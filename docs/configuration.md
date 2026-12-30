@@ -1754,6 +1754,11 @@ flatnix.lib.wrapPackage { inherit pkgs; package = pkgs.gnome-calculator; }
 }
 ```
 
+The library does not install `flatnix` and `flatnix-migrate`. Only the modules
+do. To give an app its old settings, close it and copy them by hand, from
+`~/.config/<dir>` to `~/.var/app/<appId>/config/<dir>` and from
+`~/.local/share/<dir>` to `~/.var/app/<appId>/data/<dir>`.
+
 `overlays.default` adds `flatnix-run`, `flatnix-mkprofile`,
 `flatnix-seccomp-filters`, `flatnix-flathub-db` and `flatnixLib` to a
 package set. The modules do not need the overlay. The library's arguments

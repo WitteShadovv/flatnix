@@ -1108,3 +1108,29 @@ fn the_display_hint_knows_the_display() {
     let err = start(json!(["fallback-x11", "wayland"]));
     assert!(err.contains("--nosocket=fallback-x11"), "{}", err);
 }
+
+/// The library alone does not install `flatnix-migrate`, so the first start
+/// names it only where the user has it.
+#[test]
+fn the_first_start_names_only_commands_that_exist() {
+    let Some(e) = Env::new("first-start") else { return };
+    e.bwrap("");
+    let bin = e.root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let said = || {
+        for d in [e.root.join("home/.var"), e.rt.join(".flatnix")] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        let o = e.launch().env("PATH", &bin).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let err = said();
+    assert!(err.contains("live in ~/.var/app/org.gnome.TextEditor"), "{}", err);
+    assert!(!err.contains("flatnix-migrate"), "{}", err);
+    std::fs::write(bin.join("flatnix-migrate"), "").unwrap();
+    assert!(!said().contains("flatnix-migrate"), "it is not executable");
+    std::fs::set_permissions(bin.join("flatnix-migrate"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = said();
+    assert!(err.contains("`flatnix-migrate org.gnome.TextEditor`"), "{}", err);
+}

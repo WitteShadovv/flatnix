@@ -113,10 +113,13 @@ pub fn find_profile(app_id: &str, dirs: &[String], in_store: &dyn Fn(&str) -> bo
     }
     // the directories name the user's home: only in debug output
     crate::debug(&format!("no flatnix/{}.profile.json in {}", app_id, dirs.join(":")));
+    let hint = match messages::module_command("flatnix list") {
+        Some(c) => format!("List the installed apps with `{}`, or pass", c),
+        None => "Pass".into(),
+    };
     Err(Error::usage(format!(
-        "no flatnix app {} is installed. List the installed apps with flatnix-migrate --list, \
-         or pass --profile <profile.json>",
-        app_id
+        "no flatnix app {} is installed. {} --profile <profile.json>",
+        app_id, hint
     )))
 }
 
@@ -596,7 +599,7 @@ mod tests {
             "{}",
             e.msg
         );
-        assert!(e.msg.contains("flatnix-migrate --list"), "{}", e.msg);
+        assert!(e.msg.contains("--profile <profile.json>"), "{}", e.msg);
         // the searched directories (they name the home directory) are left out
         assert!(!e.msg.contains(&d), "{}", e.msg);
         let e = find_profile("../../etc/passwd", &dirs, &|_| true).unwrap_err();

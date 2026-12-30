@@ -620,13 +620,17 @@ Three notices help when you start apps from a menu, where nobody reads stderr:
   `~/.config`. The launcher says so once on stderr and, if a notification
   service runs, as a desktop notification. It names
   `flatnix-migrate <appId>`, which copies the existing settings
-  ([Migrating](migrating.md)). The notification is sent after the sandbox
-  has started and never delays the app.
+  ([Migrating](migrating.md)). Without the modules there is no such command, and
+  it says that the old settings are unchanged
+  ([Using the library without the modules](configuration.md#using-the-library-without-the-modules)).
+  The notification is sent after the sandbox has started and never delays the
+  app.
 - **Failed start.** When an app fails at start and stderr is not a terminal, a
-  desktop notification says "<appId> did not start in the sandbox". It points
-  at `flatnix doctor`, which shows the advice. The advice line also goes to the
-  journal, where `journalctl -t flatnix-run` finds it. From a terminal you see
-  the advice on stderr and get no notification. CLI sandboxes get none.
+  desktop notification says "<appId> did not start in the sandbox". If
+  `flatnix doctor` is installed it points there, because the command shows the
+  advice. The advice line also goes to the journal, where
+  `journalctl -t flatnix-run` finds it. From a terminal you see the advice on
+  stderr and get no notification. CLI sandboxes get none.
 - **Lost files.** The app may write to a user directory such as `xdg-download`
   and does not get it ([Saved files are gone](#saved-files-are-gone)). This
   notification comes once per app and login.
