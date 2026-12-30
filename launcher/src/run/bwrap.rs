@@ -338,6 +338,15 @@ impl Bwrap {
         Ok(Some(raw))
     }
 
+    /// [+] `Launch::info`.
+    pub fn info(&self) -> Result<std::fs::File> {
+        let info = self
+            .fd_of("info")
+            .ok_or_else(|| Error::setup("bwrap has no --info-fd"))?;
+        let info = info.try_clone_to_owned().map_err(|e| Error::setup(e.to_string()))?;
+        Ok(info.into())
+    }
+
     /// [+] `Launch::pid1`: a write end of that pipe for the launcher (None in
     /// dry runs). Only the sandbox's pid 1 keeps the read end, so a poll reports
     /// an error once it is gone. The proxy and the compositor use the same pipe:
