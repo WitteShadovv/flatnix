@@ -19,7 +19,8 @@ launcher/                         Cargo package, crate "flatnix"
   src/context/                    port of flatpak-context.c: parse, merge, evaluate, serialise; finish-args parser
   src/run/                        instance, bwrap argv, host closures, exports, proxy, Wayland, X11, sockets, portal, env
   src/run/sub.rs                  sandbox-mode sub-instances (spawn.md 5.2)
-  src/run/notice.rs               the first-start and failed-start notices, rate-limited (troubleshooting.md)
+  src/run/notice.rs               the first-start, failed-start and lost-files notices, rate-limited (troubleshooting.md)
+  src/run/userdirs.rs             which user directories an app may write to and does not get (troubleshooting.md)
   src/spawn/                      flatnix-spawn: request grammar, env-fd, identity, narrowing, exposes, instance records
   src/overrides.rs                runtime permission overrides (roadmap-v2.md section 5)
   src/shim.rs  src/gshell.rs      the `flatpak` shim and its port of g_shell_parse_argv (architecture.md §6.15)

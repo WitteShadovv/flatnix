@@ -314,7 +314,9 @@ one string `--<option>=<value>`:
 - `--share`, `--socket`, `--device`, `--allow`, their negations
   (`--unshare`, `--nosocket`, `--nodevice`, `--disallow`) and their `-if`
   forms (`--share-if`, `--socket-if`, `--device-if`, `--allow-if`).
-- `--filesystem`, `--nofilesystem` and `--persist`.
+- `--filesystem`, `--nofilesystem` and `--persist`. `xdg-download` and the other
+  user directories need your `~/.config/user-dirs.dirs`
+  ([Saved files are gone](troubleshooting.md#saved-files-are-gone)).
 - `--env` and `--unset-env`.
 - `--own-name`, `--talk-name` and `--no-talk-name`, plus the `--system-*`
   and `--a11y-own-name` forms.

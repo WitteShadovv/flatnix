@@ -13,14 +13,18 @@
 //!   terminal on stderr (from a menu or a launcher): the advice only
 //!   reaches the journal there, so a desktop notification says that the
 //!   app did not start in the sandbox and names `flatnix doctor`.
+//! * Lost files (userdirs.rs): the app does not get a user directory that it
+//!   may write to. stderr has it at every start, a desktop notification
+//!   once per login.
 //!
-//! Both run in the launcher on the host, never in the sandbox, and grant
-//! the app nothing: the text is fixed apart from the app ID (validated) and
-//! the launcher's own log path. Each kind is sent at most once per app
-//! within `INTERVAL`, recorded in `$XDG_RUNTIME_DIR/.flatnix/notices`
-//! (0700, which the sandbox never sees: profile::REFUSED_XDG_RUN), so a
-//! crash loop or an autostart retry does not flood the desktop. Everything
-//! here is best effort: a failure is a debug line, never an error.
+//! All run in the launcher on the host, never in the sandbox, and grant
+//! the app nothing: the text is fixed apart from the app ID (validated),
+//! the launcher's own log path and the names of the user directories. Each
+//! kind is sent at most once per app within `Kind::interval`, recorded in
+//! `$XDG_RUNTIME_DIR/.flatnix/notices` (0700, which the sandbox never sees:
+//! profile::REFUSED_XDG_RUN), so a crash loop or an autostart retry does not
+//! flood the desktop. Everything here is best effort: a failure is a debug
+//! line, never an error.
 
 use std::os::fd::AsRawFd;
 use std::time::Duration;
@@ -31,7 +35,8 @@ use crate::util;
 /// Below `$XDG_RUNTIME_DIR` (real path), each 0700.
 pub const STAMP_DIR: [&str; 2] = [".flatnix", "notices"];
 
-/// The shortest time between two notices of one kind for one app.
+/// The shortest time between two notices of one kind for one app, of those
+/// that report an event.
 pub const INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// What a notice is about.
@@ -39,13 +44,24 @@ pub const INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub enum Kind {
     FirstStart,
     FailedStart,
+    LostFiles,
 }
 
 impl Kind {
+    /// In seconds. The configuration that loses files stays as it is, so one
+    /// notice lasts until the logout, which empties the runtime directory.
+    fn interval(self) -> u64 {
+        match self {
+            Kind::LostFiles => u64::MAX,
+            _ => INTERVAL.as_secs(),
+        }
+    }
+
     fn stamp(self) -> &'static str {
         match self {
             Kind::FirstStart => "first-start",
             Kind::FailedStart => "failed-start",
+            Kind::LostFiles => "lost-files",
         }
     }
 }
@@ -117,7 +133,7 @@ pub fn allow(real_rt: &str, kind: Kind, app_id: &str, now: u64) -> bool {
             .then(|| std::str::from_utf8(&buf[..n as usize]).ok())
             .flatten()
             .and_then(|s| s.trim().parse::<u64>().ok());
-        if last.is_some_and(|t| now.saturating_sub(t) < INTERVAL.as_secs() && t <= now) {
+        if last.is_some_and(|t| now.saturating_sub(t) < kind.interval() && t <= now) {
             return false;
         }
     }
@@ -180,17 +196,39 @@ pub fn spawn_first_start(real_rt: String, app_id: String) {
         return;
     }
     crate::warn(&first_start_line(&app_id));
+    send_later(first_start_text(&app_id));
+}
+
+/// The notification of a launch that loses files (userdirs.rs `message`).
+pub fn lost_files(real_rt: &str, app_id: &str, message: &str) {
+    if allow(real_rt, Kind::LostFiles, app_id, now()) {
+        let summary = format!("{} loses the files that it saves", app_id);
+        send_later((summary, super::notify::escape_markup(message)));
+    }
+}
+
+/// Sends (summary, body) from a thread. Every signal is blocked in it: the
+/// supervisor waits for them (supervise.rs), and one that came to the thread
+/// first would end the launcher.
+fn send_later((summary, body): (String, String)) {
+    // SAFETY: valid signal sets, plain calls.
+    let old = unsafe {
+        let (mut all, mut old): (libc::sigset_t, libc::sigset_t) = (std::mem::zeroed(), std::mem::zeroed());
+        libc::sigfillset(&mut all);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut old);
+        old
+    };
     let r = std::thread::Builder::new()
         .name("flatnix-notice".into())
         .spawn(move || {
-            let (summary, body) = first_start_text(&app_id);
-            let mut sink = super::notify::Desktop::default();
-            if !sink.send(&summary, &body) {
-                crate::debug("notice: no notification service took the first-start notice");
+            if !super::notify::Desktop::default().send(&summary, &body) {
+                crate::debug(&format!("notice: no notification service took {:?}", summary));
             }
         });
+    // SAFETY: the mask from above.
+    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
     if let Err(e) = r {
-        crate::debug(&format!("notice: no thread for the first-start notice: {}", e));
+        crate::debug(&format!("notice: no thread: {}", e));
     }
 }
 
@@ -320,6 +358,14 @@ mod tests {
         // a record from the future (clock set back): not trusted to block
         assert!(allow(&r.0, Kind::FailedStart, APP, 100));
         assert!(!allow(&r.0, Kind::FailedStart, APP, 101));
+    }
+
+    #[test]
+    fn lost_files_are_notified_once_per_login() {
+        let r = rt("lost");
+        assert!(allow(&r.0, Kind::LostFiles, APP, 1000));
+        assert!(!allow(&r.0, Kind::LostFiles, APP, 1000 + 100 * INTERVAL.as_secs()));
+        assert!(allow(&r.0, Kind::LostFiles, "org.example.Other", 1001));
     }
 
     #[test]

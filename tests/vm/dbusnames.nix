@@ -23,6 +23,9 @@
 #     name the app cannot see gets one with the --talk-name line; with
 #     FLATNIX_LOG_DBUS set, a refusal gets none; the app without the option
 #     gets none.
+#   * a user directory that an app may write to and does not get
+#     (docs/troubleshooting.md, "Saved files are gone"): said on stderr, in
+#     one notification and by flatnix doctor until xdg-user-dirs-update ran.
 {
   flatnixModule,
   common,
@@ -77,6 +80,7 @@ in
             "--talk-name=org.kde.StatusNotifierWatcher"
             "--own-name=org.kde.StatusNotifierItem-proton.vpn.app.*"
             "--own-name=org.kde.StatusNotifierItem-2-1"
+            "--filesystem=xdg-download"
           ];
           notifyBlocked = true;
         };
@@ -140,11 +144,12 @@ in
               return [json.loads(x) for x in out.splitlines() if x.strip()]
 
           FIRST_START = " starts with empty settings"
+          LOST_FILES = " loses the files that it saves"
 
           def notifications():
-              # notifyBlocked's; the launcher's one-time first-start notice
-              # (run/notice.rs) is checked on its own
-              return [n for n in all_notifications() if not n["summary"].endswith(FIRST_START)]
+              # notifyBlocked's; the launcher's notices (run/notice.rs) are
+              # checked on their own
+              return [n for n in all_notifications() if not n["summary"].endswith((FIRST_START, LOST_FILES))]
 
       if not CFG["preconditionsOnly"]:
           with subtest("a tray item name outside the Flathub grants is refused, as in Flatpak"):
@@ -291,5 +296,27 @@ in
               # the launcher would have sent it by now; give it a few seconds
               machine.sleep(5)  # sleep-ok: an absence check, nothing to wait on
               check(len(notifications()) == 3, f"notifications with FLATNIX_LOG_DBUS: {notifications()[3:]}")
+
+          with subtest("a user directory that the app does not get is named until it is there"):
+              WARNING = "What the app saves in xdg-download is lost when it closes"
+              for f in ("traygrant", "traygrant2", "traygrant3"):
+                  err = sh(f"cat /tmp/{f}.err")
+                  check(err.count(WARNING) == 1, f"{f}: {err[-3000:]}")
+              lost = [n for n in all_notifications() if n["summary"].endswith(LOST_FILES)]
+              check(
+                  len(lost) == 1 and lost[0]["summary"] == app_id + LOST_FILES and WARNING in lost[0]["body"],
+                  f"lost-files notices: {lost}",
+              )
+              out = machine.execute(as_alice("flatnix doctor"))[1]
+              check(f"files saved in xdg-download are lost when the app closes ({app_id})" in out, out)
+              # what the message says to do
+              alice("${pkgs.xdg-user-dirs}/bin/xdg-user-dirs-update")
+              alice_run("flatnix-vmtest-traygrant org.kde.KWin", "/tmp/traygrant5.err")
+              err = sh("cat /tmp/traygrant5.err")
+              check("is lost" not in err, f"with user-dirs.dirs: {err[-3000:]}")
+              out = alice(f"flatnix info {app_id} --file-access ~/Downloads 2>&1")
+              check(out.strip() == "read-write", f"~/Downloads: {out}")
+              out = machine.execute(as_alice("flatnix doctor"))[1]
+              check("PASS  user directories: " in out, out)
     '';
 }

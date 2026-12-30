@@ -833,6 +833,145 @@ fn a_grant_that_does_not_share_the_home_keeps_nothing_writable() {
     assert_eq!(access, "read-only", "{}", err);
 }
 
+/// What `o` says about files that are lost in a user directory.
+fn lost_files(o: &Output) -> Vec<String> {
+    assert!(o.status.success(), "{}", stderr(o));
+    let err = stderr(o);
+    err.lines()
+        .filter(|l| l.contains("is lost when it closes"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every user directory that an app may write to is shared with it, is turned
+/// off, or the launch says that files in it are lost.
+#[test]
+fn a_user_directory_that_is_not_shared_is_named() {
+    let Some(e) = Env::new("user-dirs") else { return };
+    let run = |grant: &str| {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = json!([grant]));
+        lost_files(&e.dry(&[])).join("\n")
+    };
+    for (grant, key, name) in [
+        ("xdg-desktop", "DESKTOP", "Desktop"),
+        ("xdg-documents", "DOCUMENTS", "Documents"),
+        ("xdg-download", "DOWNLOAD", "Downloads"),
+        ("xdg-music", "MUSIC", "Music"),
+        ("xdg-pictures", "PICTURES", "Pictures"),
+        ("xdg-public-share", "PUBLICSHARE", "Public"),
+        ("xdg-templates", "TEMPLATES", "Templates"),
+        ("xdg-videos", "VIDEOS", "Videos"),
+    ] {
+        let dir = e.p(&format!("home/{}", name));
+        let file = e.p("home/.config/user-dirs.dirs");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(&dir).unwrap();
+        // GLib knows the desktop without the file
+        let said = run(grant);
+        assert_eq!(e.access(&dir) == "read-write", grant == "xdg-desktop", "{}", grant);
+        assert_eq!(said.is_empty(), grant == "xdg-desktop", "{}: {}", grant, said);
+        if !said.is_empty() {
+            assert!(said.contains(&format!("{} does not name {}.", file, grant)), "{}", said);
+            assert!(said.contains("xdg-user-dirs-update"), "{}", said);
+        }
+        e.put(
+            "home/.config/user-dirs.dirs",
+            &format!("XDG_{}_DIR=\"$HOME/{}\"\n", key, name),
+        );
+        assert_eq!(run(grant), "");
+        assert_eq!(e.access(&dir), "read-write");
+        // xdg-user-dirs-update would turn a missing directory off
+        std::fs::remove_dir(&dir).unwrap();
+        let said = run(grant);
+        assert!(
+            said.contains(&format!("there is no {}. To fix this, create it,", dir)),
+            "{}",
+            said
+        );
+        assert!(!said.contains("xdg-user-dirs-update"), "{}", said);
+        e.put("home/.config/user-dirs.dirs", &format!("XDG_{}_DIR=\"$HOME/\"\n", key));
+        assert_eq!(run(grant), "", "turned off");
+    }
+}
+
+/// No message where the app loses nothing, and one for all grants.
+#[test]
+fn only_lost_files_are_named() {
+    let Some(e) = Env::new("lost-files") else { return };
+    let downloads = e.p("home/Downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let run = |grants: &[&str], f: Change| {
+        e.profile(|v| {
+            v["permissions"]["context"]["filesystems"] = json!(grants);
+            f(v);
+        });
+        lost_files(&e.dry(&[]))
+    };
+    let nothing: &[&str] = &[];
+    // it cannot write, or it writes to the host's directory
+    for grants in [
+        &["xdg-download:ro"][..],
+        &["xdg-download", "home"],
+        &["xdg-download", "host"],
+        &["xdg-download/Sub", "~/Downloads"],
+        &["xdg-download", &downloads],
+    ] {
+        assert_eq!(run(grants, &|_| {}), nothing, "{:?}", grants);
+    }
+    for persist in [".", "Downloads"] {
+        let kept: Change = &|v| v["permissions"]["context"]["persistent"] = json!([persist]);
+        assert_eq!(run(&["xdg-download"], kept), nothing, "{}", persist);
+    }
+    let bind: Change = &|v| v["permissions"]["extraBinds"] = json!([{ "src": "~/Downloads", "mode": "rw" }]);
+    assert_eq!(run(&["xdg-download"], bind), nothing);
+    // these share something else
+    let other: Change = &|v| v["permissions"]["context"]["persistent"] = json!([".app"]);
+    for grants in [
+        &["xdg-download:create"][..],
+        &["xdg-download/Sub"],
+        &["xdg-download", "~/Downloads/Sub", "~/Music"],
+        &["xdg-download", "host-root"],
+    ] {
+        assert_eq!(run(grants, other).len(), 1, "{:?}", grants);
+    }
+
+    e.put(
+        "home/.config/user-dirs.dirs",
+        "XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\nXDG_MUSIC_DIR=\"$HOME/Music\"\n",
+    );
+    // the launch creates it
+    assert_eq!(run(&["xdg-download/Sub:create"], &|_| {}), nothing);
+    let said = run(
+        &["xdg-videos", "xdg-download/Sub", "xdg-music", "xdg-pictures:ro"],
+        &|_| {},
+    );
+    assert_eq!(said.len(), 1, "{:?}", said);
+    let want = format!(
+        "What the app saves in xdg-videos, xdg-download/Sub, xdg-music is lost when it closes: there is no \
+         {}/Sub and no {}, and {} does not name xdg-videos. To fix this, create them, then run ",
+        downloads,
+        e.p("home/Music"),
+        e.p("home/.config/user-dirs.dirs")
+    );
+    assert!(said[0].contains(&want), "{}", said[0]);
+    // the same without a launch
+    let o = e
+        .cmd(&["--profile", &e.p("profile.json"), "--show-permissions"])
+        .output()
+        .unwrap();
+    assert_eq!(lost_files(&o), said);
+
+    // the home of a tool is kept
+    e.cli_profile(|v| v["permissions"]["context"]["filesystems"] = json!(["xdg-videos"]));
+    std::fs::create_dir_all(e.p("home/proj/.git")).unwrap();
+    let o = e
+        .cmd(&["--profile", &e.p("profile.json"), "--print-bwrap-args"])
+        .current_dir(e.p("home/proj"))
+        .output()
+        .unwrap();
+    assert_eq!(lost_files(&o), nothing);
+}
+
 /// On a read-only mount the owner of a directory cannot make it writable, so
 /// nothing there has to be limited.
 #[test]

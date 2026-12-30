@@ -687,6 +687,10 @@ tray icon does.
   `--own-name=org.kde.StatusNotifierItem-2-1`, through
   `apps.<name>.permissions`) gets those names and no other under
   `org.kde`.
+- The same app may write to `xdg-download`. While alice has no
+  `user-dirs.dirs`, every start warns on stderr that saved files are lost,
+  one notification says so, and `flatnix doctor` lists the app. After
+  `xdg-user-dirs-update` nothing is said and `~/Downloads` is shared.
 
 The `proxy-parity` flake check compares the same proxy rules with Flatpak's
 for every Flathub app without a VM.
@@ -1549,14 +1553,14 @@ in the store and has the system app for everyone and alice's own app only
 for her (root gets 127). Every non-run call exits 127 with "no real
 flatpak".
 
-`flatnix doctor` in alice's session prints one line for each of its 14
+`flatnix doctor` in alice's session prints one line for each of its 15
 items: user namespaces, the security modules (no SELinux in the VM),
 xdg-desktop-portal, the portal backend (`gtk`), sway's Wayland security
 context, no X server on TCP, Spawn, no desktop components, no unsandboxed
-copies and no runtime override files in the old place pass. Landlock, the
-sound sockets and the database's age may pass or warn (the VM's own kernel,
-sound stack and date). Nothing fails and it exits 0. With `withFlatpak` the
-Spawn line is the configured `spawn.enable = false`.
+copies, no runtime override files in the old place and no lost user directory
+pass. Landlock, the sound sockets and the database's age may pass or warn (the
+VM's own kernel, sound stack and date). Nothing fails and it exits 0. With
+`withFlatpak` the Spawn line is the configured `spawn.enable = false`.
 
 A sandboxed app (`bgapp.py`) calls `RequestBackground` with autostart:
 `~/.config/autostart/<appId>.desktop` has

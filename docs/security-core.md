@@ -421,7 +421,8 @@ bug in them does not widen a sandbox by itself.
 | `launcher/src/run/audit.rs` | audit mode: reads the proxy's log. The proxy's rules are the same with or without it. |
 | `launcher/src/run/info.rs` | `--show-permissions` and `--file-access`: prints what a launch would apply |
 | `launcher/src/run/notify.rs` | notifications of blocked actions, from the proxy's log |
-| `launcher/src/run/notice.rs` | first-start and failed-start notices on the host, grants nothing |
+| `launcher/src/run/notice.rs` | first-start, failed-start and lost-files notices on the host, grants nothing |
+| `launcher/src/run/userdirs.rs` | finds the user directories that an app may write to and does not get, for messages only |
 | `lib/default.nix` | the library's entry point, passes options to `wrapPackage.nix` and `wrapCli.nix`. It also exports `strictContext`, the documented strict context (IPC, Wayland with fallback X11, DRI), as a plain value. Nothing in flatnix applies it, but a configuration that passes it on grants what it lists. |
 | `lib/buildcheck/flatnix_build_check.py` | checks a finished wrapper ([§3.10](#310-the-check-of-a-finished-wrapper)). It reports and changes nothing. |
 | `lib/buildcheck/checked-wrap.sh` | runs that check after the builder. If the check itself fails, the build goes on with a warning. |

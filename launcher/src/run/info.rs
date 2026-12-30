@@ -136,7 +136,7 @@ fn effective(path: &str) -> Result<(Profile, Context, Host, Vec<String>)> {
 /// Flatpak's override files (`flatnix permissions`, permview.rs).
 pub fn launch_context(path: &str) -> Result<Context> {
     let (profile, ctx, h, _ignored) = effective(path)?;
-    warn_same_id_flatpak(&profile, &h);
+    warn_as_launch(&profile, &h);
     Ok(ctx)
 }
 
@@ -146,7 +146,7 @@ pub fn launch_context(path: &str) -> Result<Context> {
 pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<String> {
     let (profile, ctx, h, ignored) = effective(path)?;
     // on stderr: the keyfile on stdout stays flatpak's format
-    warn_same_id_flatpak(&profile, &h);
+    warn_as_launch(&profile, &h);
     let mut out = String::new();
     if show {
         out.push_str(&render_permissions(&ctx));
@@ -161,20 +161,38 @@ pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<
     Ok(out)
 }
 
-/// [+] The warning a launch prints when `profile`'s ID is also an installed
-/// Flatpak's (run/messages.rs same_id_flatpak_notice), on stderr.
-fn warn_same_id_flatpak(profile: &Profile, h: &Host) {
+/// [+] What a launch of `profile` warns about, on stderr: its ID is also an
+/// installed Flatpak's (run/messages.rs same_id_flatpak_notice), and files are
+/// lost (run/userdirs.rs).
+fn warn_as_launch(profile: &Profile, h: &Host) {
     if let Some(n) = messages::same_id_flatpak_notice(profile, &flatpak_installations(&h.data_home)) {
+        crate::warn(&n);
+    }
+    if let Some(n) = userdirs::message(&lost_user_dirs(profile)) {
         crate::warn(&n);
     }
 }
 
 /// The same for `flatnix info` and `flatpak info` without the permission
 /// parts (inspect.rs): best effort, nothing when the host cannot be told.
-pub fn warn_same_id_flatpak_of(profile: &Profile) {
+pub fn warn_as_launch_of(profile: &Profile) {
     if let Ok(h) = host_info() {
-        warn_same_id_flatpak(profile, &h);
+        warn_as_launch(profile, &h);
     }
+}
+
+/// [+] The user directories whose files a launch of `profile` loses. Best
+/// effort: an override file that would end the launch counts as none.
+pub fn lost_user_dirs(profile: &Profile) -> Vec<userdirs::Lost> {
+    let (Ok(mut ctx), Ok(h)) = (Context::from_profile(&profile.permissions), host_info()) else {
+        return Vec::new();
+    };
+    if profile.options.runtime_overrides {
+        let _ = crate::overrides::apply(&mut ctx, &profile.app_id, &user_override_dirs(&h), h.uid);
+    }
+    let _ = apply_flatpak_overrides(&mut ctx, &flatpak_override_files(&profile.app_id, &h.data_home));
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    userdirs::lost(&ctx, profile, &h, &special, true)
 }
 
 /// `flatpak info --show-permissions`: the effective context as a keyfile

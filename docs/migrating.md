@@ -152,6 +152,10 @@ For each app:
 | `no3d` | `--nodevice=dri` |
 | `x11 none` | `apps.<name>.x11 = "deny"` |
 
+`xdg-download` is the folder that your `~/.config/user-dirs.dirs` names. Without
+that file the app does not get it
+([Saved files are gone](troubleshooting.md#saved-files-are-gone)).
+
 [firejail(1)][fj-man] lists firejail's own options. No test covers how flatnix
 treats the package that `programs.firejail` generates for `wrappedBinaries`.
 Check the report if you keep firejail for other programs.
