@@ -663,11 +663,14 @@ fn supervise(
             }
             if r == pid {
                 outer = Some(st);
+                let sig = libc::WTERMSIG(st);
                 // --die-with-parent does not reach a pid 1 that is not bwrap's
-                // child, nor what the app has started with SHARE_PIDS
-                if spare_outer && libc::WIFSIGNALED(st) || !begun(info) {
+                // child, nor what the app has started with SHARE_PIDS. The app
+                // may have got a stop signal as well, and handle it.
+                let killed = libc::WIFSIGNALED(st) && !STOP.contains(&sig);
+                if spare_outer && killed || !begun(info) {
                     end_group(pid);
-                    ended = ended.or(Some(End::Signaled(libc::WTERMSIG(st))));
+                    ended = ended.or(Some(End::Signaled(sig)));
                 }
             } else {
                 crate::debug(&format!("reaped sandbox process {} status {:#x}", r, st));

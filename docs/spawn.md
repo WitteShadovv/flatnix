@@ -1006,7 +1006,8 @@ required. They are mounted read-only.
   the caller's, so it runs until it exits or the caller ends. With `SHARE_PIDS`
   the payload is killed, but processes that it has started can go on until the
   caller ends. [+] If only `bwrap` is killed, the launcher ends what is left
-  of the sub-sandbox's process group.
+  of the sub-sandbox's process group. With `EXPOSE_PIDS` it leaves a signal
+  that asks for the end to the payload, such as the SIGTERM of a `kill 0`.
 * The launcher keeps the supervision of architecture.md §6.12. bwrap runs
   in its own process group (flatpak-portal already made the launcher a
   session leader), signals are forwarded, and the exit status is passed
@@ -2142,11 +2143,12 @@ Where the code differs from, or narrows, the design above:
 * Signal forwarding for sub-instances (§5.8): the supervisor signals every
   process of the sandbox's process group except the outer bwrap. With
   `--die-with-parent`, a forwarded SIGTERM that killed the outer bwrap
-  would make the kernel SIGKILL the payload before its handler ran. The
-  sandbox's pid 1 ignores signals it has no handler for, so the payload
-  gets the signal and its exit status reaches `SpawnExited`. Before the
-  payload has started, a stop signal ends the sandbox at once. SIGKILL cannot
-  be forwarded. It kills `flatnix-spawn`. §5.8 says what that ends.
+  would make the kernel SIGKILL the payload before its handler ran. In a pid
+  namespace of its own the sandbox's pid 1 ignores signals it has no handler
+  for, so the payload gets the signal and its exit status reaches
+  `SpawnExited`. Before the payload has started, a stop signal ends the
+  sandbox at once. SIGKILL cannot be forwarded. It kills `flatnix-spawn`.
+  §5.8 says what that ends.
 * `flatnix-spawn --print-bwrap-args` prints the sub-sandbox's argv after
   the full identity checks. It is a debugging aid. `vm-spawn` uses it for
   the hostile-identity cases.

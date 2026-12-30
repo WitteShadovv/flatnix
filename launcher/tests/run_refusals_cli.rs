@@ -2614,7 +2614,9 @@ fn relaunch_helper() {
     let open = |p: &str| std::os::fd::OwnedFd::from(std::fs::File::open(p).unwrap());
     let above = std::env::var(ABOVE).ok().map(|p| p.parse::<libc::pid_t>().unwrap());
     let caller = above.unwrap_or(std::process::id() as libc::pid_t);
-    let script = above.map_or("echo started >&2", |_| "echo started >&2; read x");
+    let script = above.map_or("echo started >&2", |_| {
+        "trap 'read -t 0.3 y; echo saved >&2; exit 5' TERM; echo started >&2; read x"
+    });
     let r = relaunch::Relaunch {
         caller_id: "1",
         caller_root_id: "1",
@@ -2818,6 +2820,11 @@ fn a_sandbox_below_the_app_leaves_no_launcher() {
     let c = started();
     kill(child_of(launcher(&c)), libc::SIGKILL);
     end(c, "bwrap was killed", 128 + libc::SIGKILL);
+    // as when the app calls `kill 0`, or its scope is stopped
+    let c = started();
+    kill(-child_of(launcher(&c)), libc::SIGTERM);
+    let err = end(c, "a signal to all of it", 128 + libc::SIGTERM);
+    assert!(err.contains("saved"), "the app could not handle the signal: {}", err);
     let c = started();
     // all below it go too
     kill(above.parse().unwrap(), libc::SIGKILL);
