@@ -561,11 +561,21 @@ pub fn run(l: Launch) -> Error {
     let _locks = std::mem::take(&mut l.locks);
     // bwrap runs: drop our copies of everything passed to it (the sync fds
     // must close when the sandbox exits).
-    drop(l);
+    drop((l.inherit, l.noinherit, l.landlock));
     drop(cargv);
 
     let started = Instant::now();
-    let (end, forwarded) = supervise(pid, &tty, &forward, &sfd, spare_outer, bus_proxy, pid1, leftovers);
+    let (end, forwarded) = supervise(
+        pid,
+        &l.info,
+        &tty,
+        &forward,
+        &sfd,
+        spare_outer,
+        bus_proxy,
+        pid1,
+        leftovers,
+    );
     // [+] a failed start: the likely cause and the launcher's log
     // (advice.rs)
     if let Some(f) = &advice {
@@ -588,6 +598,7 @@ pub fn run(l: Launch) -> Error {
 #[allow(clippy::too_many_arguments)]
 fn supervise(
     pid: libc::pid_t,
+    info: &std::fs::File,
     tty: &Tty,
     forward: &[libc::c_int],
     sfd: &OwnedFd,
@@ -654,8 +665,7 @@ fn supervise(
                 outer = Some(st);
                 // --die-with-parent does not reach a pid 1 that is not bwrap's
                 // child, nor what the app has started with SHARE_PIDS
-                let app = begun(pid, exposed);
-                if app == Some(false) || (app.is_some() && spare_outer && libc::WIFSIGNALED(st)) {
+                if spare_outer && libc::WIFSIGNALED(st) || !begun(info) {
                     end_group(pid);
                     ended = ended.or(Some(End::Signaled(libc::WTERMSIG(st))));
                 }
@@ -737,14 +747,10 @@ fn supervise(
                         l.hurry();
                     }
                 }
-                let app = match outer {
-                    None if STOP.contains(&s) => begun(pid, exposed),
-                    _ => Some(true),
-                };
-                if app == Some(false) {
+                if STOP.contains(&s) && !begun(info) {
                     ended = Some(End::Signaled(s));
                     end_group(pid);
-                } else if spare_outer && app.is_some() {
+                } else if spare_outer {
                     // [+] Sub-instances run with --die-with-parent: a signal
                     // that kills the outer bwrap would SIGKILL the payload
                     // before its handler ran. Signal every other member of
@@ -878,26 +884,20 @@ fn state(p: libc::pid_t) -> Option<char> {
     stat_state(&stat_line(p)?)
 }
 
-/// Whether bwrap has started the app in the sandbox of group `pgid`, `None` if
-/// only bwrap itself is there. Before that a signal ends nothing: the sandbox's
-/// pid 1 ignores it, and goes on or waits for ever if the outer bwrap is gone.
-/// `exposed`: `Launch::pid1`.
-fn begun(pgid: libc::pid_t, exposed: bool) -> Option<bool> {
-    let all: Vec<libc::pid_t> = members(pgid).collect();
-    let first = all.iter().find(|p| {
-        let n = nspids(**p);
-        n.len() > sandbox_level() && n.last() == Some(&1)
-    });
-    Some(match first {
-        // the app is its child, or was: then its page faults are counted
-        Some(p) => {
-            let faults = stat_line(*p).and_then(|s| stat_field::<u64>(&s, 8));
-            faults.is_some_and(|n| n > 0) || processes().any(|c| ppid(c) == Some(*p))
-        }
-        None if all.is_empty() => return None,
-        // with the caller's PID namespace (SHARE_PIDS) there is no pid 1
-        None => !exposed,
-    })
+/// Whether bwrap has started the app. Before that a signal ends nothing: the
+/// sandbox's pid 1 ignores it, and goes on or waits for ever if the outer bwrap
+/// is gone. `info`: `Launch::info`. A look at all of `/proc` would take as long
+/// as the start itself.
+fn begun(info: &std::fs::File) -> bool {
+    let Ok(pid1) = super::gate::child_pid(info) else {
+        return false;
+    };
+    // The app is its child, or was: then its page faults are counted. They are
+    // read last, for an app that ends in between.
+    let children = std::fs::read(format!("/proc/{}/task/{}/children", pid1, pid1));
+    let faults = stat_line(pid1).and_then(|s| stat_field::<u64>(&s, 8));
+    // a pid 1 that is gone starts nothing
+    !(children.is_ok_and(|c| c.is_empty()) && faults == Some(0))
 }
 
 /// Kill all that is left of the sandbox of group `pgid`.

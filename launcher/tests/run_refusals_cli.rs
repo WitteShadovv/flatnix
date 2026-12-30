@@ -2540,6 +2540,36 @@ fn no_app_without_the_launcher_that_checks_it() {
     }
 }
 
+/// A signal can come when bwrap already waits for the launcher, which has not
+/// seen that yet. bwrap then ends without a message of its own.
+#[test]
+fn a_signal_before_the_check_of_the_mounts_ends_the_start() {
+    use std::os::unix::process::ExitStatusExt;
+    let Some(e) = Env::new("unchecked") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let (ran, here, go) = waiting(&e, &bwrap);
+    let script = format!("echo > {}", ran);
+    let mut c = e.cmd(&["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", &script]);
+    let mut c = c.stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let pid = c.id() as libc::pid_t;
+    assert!(soon(|| exists(&here)), "bwrap did not begin");
+    // the longer the launcher waits, the less it looks: it sleeps now
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    // SAFETY: the launcher that this test has started.
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    std::fs::write(&go, "").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    for s in [libc::SIGTERM, libc::SIGCONT] {
+        // SAFETY: as above.
+        unsafe { libc::kill(pid, s) };
+    }
+    assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+    let o = c.wait_with_output().unwrap();
+    assert_eq!(o.status.signal(), Some(libc::SIGTERM), "{}", stderr(&o));
+    assert!(!stderr(&o).contains("reset by peer"), "{}", stderr(&o));
+    assert!(!exists(&ran), "the app ran");
+}
+
 fn exists(p: &str) -> bool {
     std::path::Path::new(p).exists()
 }
@@ -2818,7 +2848,8 @@ fn a_sandbox_below_the_app_has_one_sync_pipe() {
 }
 
 /// The sandbox's first process waits for bwrap before it mounts anything. If a
-/// signal ends bwrap before that, the launcher ends too.
+/// signal ends bwrap before that, the launcher ends too. So it does if bwrap
+/// fails there.
 #[test]
 fn a_signal_right_after_bwrap_has_begun_ends_the_start() {
     use std::io::Write;
@@ -2847,19 +2878,20 @@ fn a_signal_right_after_bwrap_has_begun_ends_the_start() {
     unsafe { libc::kill(c.id() as libc::pid_t, libc::SIGTERM) };
     assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
     assert_eq!(c.wait().unwrap().signal(), Some(libc::SIGTERM));
+    common::bwrap_with(&wrapper, &slow, "exec 9>/dev/full", ("", "", 1));
+    let mut c = e.cmd(&args).spawn().unwrap();
+    assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+    assert_eq!(c.wait().unwrap().code(), Some(1));
 }
 
 /// The sandbox's first process ignores a signal. If only bwrap hears it, the app
-/// starts after that.
+/// starts after that. A ^C goes to the sandbox's group and not to the launcher.
 #[test]
 fn a_signal_right_before_the_app_starts_ends_the_start() {
     use std::io::Write;
     use std::os::unix::process::ExitStatusExt;
     let Some(e) = Env::new("late") else { return };
     let Some(bwrap) = real_bwrap(&e) else { return };
-    let wrapper = e.p("late");
-    let mut go = waiting_bwrap(&wrapper, &bwrap);
-    e.profile(|v| v["tools"]["bwrap"] = json!(wrapper));
     let args = [
         "--profile",
         &e.p("profile.json"),
@@ -2868,17 +2900,83 @@ fn a_signal_right_before_the_app_starts_ends_the_start() {
         "-c",
         "echo started",
     ];
-    let mut c = e.cmd(&args).stdout(std::process::Stdio::piped()).spawn().unwrap();
-    first_process(&e, "");
-    let pid = child_of(c.id() as libc::pid_t);
-    // SAFETY: the launcher that this test has started.
-    unsafe { libc::kill(c.id() as libc::pid_t, libc::SIGTERM) };
-    // SAFETY: signal 0 only asks whether the process exists.
-    assert!(soon(|| unsafe { libc::kill(pid, 0) } != 0), "bwrap goes on");
-    go.write_all(b"x").unwrap();
+    for group in [false, true] {
+        let wrapper = e.p(if group { "group" } else { "launcher" });
+        let mut go = waiting_bwrap(&wrapper, &bwrap);
+        e.profile(|v| v["tools"]["bwrap"] = json!(wrapper));
+        let mut c = e.cmd(&args).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        first_process(&e, "");
+        let pid = child_of(c.id() as libc::pid_t);
+        let to = if group { -pid } else { c.id() as libc::pid_t };
+        // SAFETY: the launcher that this test has started, or its sandbox.
+        unsafe { libc::kill(to, libc::SIGTERM) };
+        // SAFETY: signal 0 only asks whether the process exists.
+        assert!(soon(|| unsafe { libc::kill(pid, 0) } != 0), "bwrap goes on");
+        go.write_all(b"x").unwrap();
+        assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+        let o = c.wait_with_output().unwrap();
+        assert_eq!((o.status.signal(), &o.stdout[..]), (Some(libc::SIGTERM), &b""[..]));
+    }
+}
+
+/// An app that handles a signal keeps its exit status, however long it takes to
+/// end and however many processes there are.
+#[test]
+fn an_app_that_handles_a_signal_keeps_its_status() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let Some(e) = Env::new("handled") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    e.profile(|v| v["tools"]["bwrap"] = json!(bwrap));
+    let idle = || {
+        let mut c = Command::new("sleep");
+        c.arg("300").current_dir(&e.root).spawn().unwrap()
+    };
+    let many: Vec<_> = (0..400).map(|_| idle()).collect();
+    let mut codes = Vec::new();
+    for ms in 0..20 {
+        let script = format!("trap 'read -t 0.{:03} y; exit 7' TERM; echo up; read x", ms);
+        let mut c = e.cmd(&["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", &script]);
+        let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut out = BufReader::new(c.stdout.take().unwrap());
+        out.read_line(&mut String::new()).unwrap();
+        // as a ^C does
+        // SAFETY: the sandbox that this test has started.
+        unsafe { libc::kill(-child_of(c.id() as libc::pid_t), libc::SIGTERM) };
+        assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+        codes.push(c.wait().unwrap().code());
+    }
+    for mut p in many {
+        let _ = p.kill();
+        let _ = p.wait();
+    }
+    assert_eq!(codes, [Some(7); 20]);
+}
+
+/// bwrap can be killed when the app has ended and bwrap has not told that yet.
+#[test]
+fn an_app_that_ended_before_bwrap_was_killed_keeps_its_status() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let Some(e) = Env::new("ended") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    e.profile(|v| v["tools"]["bwrap"] = json!(bwrap));
+    let (profile, script) = (e.p("profile.json"), "echo up; read x; exit 7");
+    let mut c = e.cmd(&["--profile", &profile, "--", &e.s.a_exe, "-c", script]);
+    let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut out = BufReader::new(c.stdout.take().unwrap());
+    out.read_line(&mut String::new()).unwrap();
+    let stat = format!("/proc/{}/stat", first_process(&e, ""));
+    let bwrap = child_of(c.id() as libc::pid_t);
+    // SAFETY: the bwrap that this test has started.
+    unsafe { libc::kill(bwrap, libc::SIGSTOP) };
+    drop(c.stdin.take());
+    let ended = || std::fs::read_to_string(&stat).is_ok_and(|s| s.contains(") Z "));
+    assert!(soon(ended), "the app goes on");
+    // SAFETY: as above.
+    unsafe { libc::kill(bwrap, libc::SIGKILL) };
     assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
-    let o = c.wait_with_output().unwrap();
-    assert_eq!((o.status.signal(), &o.stdout[..]), (Some(libc::SIGTERM), &b""[..]));
+    assert_eq!(c.wait().unwrap().code(), Some(7));
 }
 
 /// A grant inside another one can have a mount of its own on the host. The

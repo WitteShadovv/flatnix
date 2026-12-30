@@ -1824,6 +1824,9 @@ pub struct Launch {
     pub argv: Vec<Vec<u8>>,
     pub inherit: Vec<OwnedFd>,
     pub noinherit: Vec<OwnedFd>,
+    /// [+] What bwrap writes for `--info-fd`: the sandbox's pid 1, which waits
+    /// until bwrap has done that.
+    pub info: std::fs::File,
     /// [+] Tells when the sandbox's pid 1 is gone (`Bwrap::watch_pid1`), for
     /// a sandbox in a PID namespace below the caller's. That pid 1 is the child
     /// of another process there, and bwrap does not hear of its end.
@@ -4195,6 +4198,7 @@ fn prepare_full(
         others_run: &others_run,
     };
     mountpoints::prepare(&bw.mount_args(), (!ephemeral).then_some(&own), &h.real_rt);
+    let info = bw.info()?;
     let fin = bw.finish(&bwrap_path, files)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
@@ -4236,6 +4240,7 @@ fn prepare_full(
                 argv,
                 inherit: fin.inherit,
                 noinherit: fin.noinherit,
+                info,
                 pid1,
                 locks,
                 monitor: resolv_monitor,
@@ -4274,6 +4279,7 @@ fn prepare_full(
             argv,
             inherit: fin.inherit,
             noinherit: fin.noinherit,
+            info,
             pid1: None,
             locks,
             monitor: resolv_monitor,
