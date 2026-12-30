@@ -75,18 +75,22 @@ fn migrate(app_id: &str) -> Option<String> {
 
 /// What a first start says without it.
 const NOT_MOVED: &str = "Your existing settings are unchanged, but the app does not see them";
+/// Where the stderr line sends the user, with the command and without.
+const MIGRATING: &str = "docs/migrating.md";
+const BY_HAND: &str = "docs/configuration.md, \"Using the library without the modules\"";
 
 /// The stderr line of a first start.
 pub fn first_start_line(app_id: &str, migrate: Option<&str>) -> String {
     format!(
         "first start of {} in the sandbox: its settings and data live in ~/.var/app/{} and start \
-         empty. {} (docs/migrating.md)",
+         empty. {} ({})",
         app_id,
         app_id,
         migrate.map_or(NOT_MOVED.into(), |c| format!(
             "`{}` copies your existing settings there",
             c
-        ))
+        )),
+        if migrate.is_some() { MIGRATING } else { BY_HAND }
     )
 }
 
@@ -327,6 +331,7 @@ mod tests {
     fn commands_are_named_only_if_they_are_installed() {
         let migrate = Some("flatnix-migrate org.example.App");
         for c in [migrate, None] {
+            assert_eq!(first_start_line(APP, c).contains(MIGRATING), c.is_some());
             for t in [first_start_line(APP, c), first_start_text(APP, c).1] {
                 assert_eq!(t.contains("flatnix-migrate org.example.App"), c.is_some(), "{}", t);
                 assert_eq!(t.contains("settings are unchanged"), c.is_none(), "{}", t);

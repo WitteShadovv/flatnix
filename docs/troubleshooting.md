@@ -621,7 +621,7 @@ Three notices help when you start apps from a menu, where nobody reads stderr:
   service runs, as a desktop notification. It names
   `flatnix-migrate <appId>`, which copies the existing settings
   ([Migrating](migrating.md)). Without the modules there is no such command, and
-  it says that the old settings are unchanged
+  it says that the old settings are unchanged and names the page with the steps
   ([Using the library without the modules](configuration.md#using-the-library-without-the-modules)).
   The notification is sent after the sandbox has started and never delays the
   app.

@@ -1128,6 +1128,12 @@ fn the_first_start_names_only_commands_that_exist() {
     let err = said();
     assert!(err.contains("live in ~/.var/app/org.gnome.TextEditor"), "{}", err);
     assert!(!err.contains("flatnix-migrate"), "{}", err);
+    // the page that says how to copy them by hand
+    assert!(
+        err.contains("(docs/configuration.md, \"Using the library without the modules\")"),
+        "{}",
+        err
+    );
     std::fs::write(bin.join("flatnix-migrate"), "").unwrap();
     assert!(!said().contains("flatnix-migrate"), "it is not executable");
     std::fs::set_permissions(bin.join("flatnix-migrate"), std::fs::Permissions::from_mode(0o755)).unwrap();
