@@ -884,7 +884,7 @@ fn a_user_directory_that_is_not_shared_is_named() {
         std::fs::remove_dir(&dir).unwrap();
         let said = run(grant);
         assert!(
-            said.contains(&format!("there is no {}. To fix this, create it,", dir)),
+            said.contains(&format!("there is no {:?}. To fix this, create it,", dir)),
             "{}",
             said
         );
@@ -948,8 +948,8 @@ fn only_lost_files_are_named() {
     assert_eq!(said.len(), 1, "{:?}", said);
     let want = format!(
         "What the app saves in xdg-videos, xdg-download/Sub, xdg-music is lost when it closes: there is no \
-         {}/Sub and no {}, and {} does not name xdg-videos. To fix this, create them, then run ",
-        downloads,
+         {:?} and no {:?}, and {} does not name xdg-videos. To fix this, create them, then run ",
+        e.p("home/Downloads/Sub"),
         e.p("home/Music"),
         e.p("home/.config/user-dirs.dirs")
     );

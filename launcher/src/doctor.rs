@@ -20,6 +20,7 @@ use std::net::SocketAddr;
 use serde_json::Value;
 
 use crate::run::{landlock, messages, userdirs, wayland, x11tcp};
+use crate::util::one_line;
 
 /// The outcome of one item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,15 +134,16 @@ pub fn run(h: &dyn Host) -> Vec<Item> {
 }
 
 /// The text of the items: one status line each, the fix indented below
-/// it, and a count.
+/// it, and a count. A path in it may be an app's choice (util::one_line).
 pub fn format(items: &[Item]) -> String {
     let mut out = String::new();
     let mut n: BTreeMap<Status, usize> = BTreeMap::new();
     for i in items {
         *n.entry(i.status).or_default() += 1;
-        out.push_str(&format!("{}  {}: {}\n", i.status.label(), i.name, i.detail));
+        let detail = one_line(&i.detail);
+        out.push_str(&format!("{}  {}: {}\n", i.status.label(), i.name, detail));
         if let Some(f) = &i.fix {
-            out.push_str(&format!("      fix: {}\n", f));
+            out.push_str(&format!("      fix: {}\n", one_line(f)));
         }
     }
     let c = |s| n.get(&s).copied().unwrap_or(0);

@@ -75,19 +75,27 @@ pub(super) fn lost(
         .collect()
 }
 
+/// The permissions as Flatpak names them (`xdg-download`), without the
+/// subdirectories: fixed words, for the notification.
+pub fn names(lost: &[Lost]) -> String {
+    let v: BTreeSet<&str> = lost.iter().filter_map(|l| l.grant.split('/').next()).collect();
+    v.into_iter().collect::<Vec<_>>().join(", ")
+}
+
 /// The grants, for a message.
 pub fn grants(lost: &[Lost]) -> String {
     let v: Vec<&str> = lost.iter().map(|l| l.grant.as_str()).collect();
     v.join(", ")
 }
 
-/// Why they share nothing, and what to do. Missing directories come first:
+/// Why they share nothing, and what to do. An app may have chosen the names of
+/// the directories, so they are quoted. Missing ones come first:
 /// `xdg-user-dirs-update` turns off what it does not find.
 pub fn explain(lost: &[Lost]) -> (String, String) {
     let (mut missing, mut unnamed, mut file) = (Vec::new(), Vec::new(), "");
     for l in lost {
         match &l.why {
-            Why::Missing(dir) => missing.push(dir.as_str()),
+            Why::Missing(dir) => missing.push(format!("{:?}", dir)),
             Why::Unnamed(f) => {
                 unnamed.push(l.grant.as_str());
                 file = f;

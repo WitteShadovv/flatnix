@@ -159,9 +159,9 @@ plain window manager often doesn't. The app can then still create a
 
 Then start the app again.
 
-The warning is on stderr at every start and comes as a desktop notification once
-per login. `flatnix info <appId>` prints it too, and `flatnix doctor` lists the
-apps. It does not come when nothing is lost:
+The warning is on stderr at every start. Once per login a desktop notification
+names the app and the permission. `flatnix info <appId>` prints the warning too,
+and `flatnix doctor` lists the apps. It does not come when nothing is lost:
 
 - The grant is read-only.
 - The app sees the directory through another permission, such as `home`, or keeps
@@ -633,7 +633,8 @@ Three notices help when you start apps from a menu, where nobody reads stderr:
   stderr and get no notification. CLI sandboxes get none.
 - **Lost files.** The app may write to a user directory such as `xdg-download`
   and does not get it ([Saved files are gone](#saved-files-are-gone)). This
-  notification comes once per app and login.
+  notification comes once per app and login. If no notification service took it,
+  the next start sends it again.
 
 The other two come at most once per app and kind in 10 minutes. An app that
 keeps failing, or an autostart entry that retries it, does not flood the
@@ -642,7 +643,7 @@ desktop. The launcher keeps the time of the last notice in
 notification service nothing is shown and the start is not affected. The
 launcher sends the notices on the host, through its own session bus
 connection. They grant the app nothing, and their text holds only the app ID,
-the log's path and the paths of your user directories.
+the log's path and the names of permissions.
 
 ### Network control
 

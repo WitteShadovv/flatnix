@@ -3035,11 +3035,11 @@ fn prepare_full(
     );
     // a relaunch is part of a launch that has said it
     let lost = match &rl {
-        None => userdirs::message(&userdirs::lost(&ctx, &profile, &h, &special, dry)),
-        Some(_) => None,
+        None => userdirs::lost(&ctx, &profile, &h, &special, dry),
+        Some(_) => Vec::new(),
     };
-    if let Some(m) = &lost {
-        crate::warn(m);
+    if let Some(m) = userdirs::message(&lost) {
+        crate::warn(&m);
     }
     if let Some(e) = ex.not_pinned.take() {
         return Err(Error::usage(format!(
@@ -4272,8 +4272,8 @@ fn prepare_full(
         )),
     }
     crate::debug(&messages::exec_line(&argv));
-    if let Some(m) = &lost {
-        notice::lost_files(&h.real_rt, &app_id, m);
+    if !lost.is_empty() {
+        notice::lost_files(&h.real_rt, &app_id, &lost);
     }
     Ok((
         Outcome::Exec(Box::new(Launch {

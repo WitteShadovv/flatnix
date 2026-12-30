@@ -307,6 +307,8 @@ in
                   len(lost) == 1 and lost[0]["summary"] == app_id + LOST_FILES and WARNING in lost[0]["body"],
                   f"lost-files notices: {lost}",
               )
+              # another app may have written the file with the paths
+              check(f"flatnix info {app_id}" in lost[0]["body"] and "/" not in lost[0]["body"], f"{lost}")
               out = machine.execute(as_alice("flatnix doctor"))[1]
               check(f"files saved in xdg-download are lost when the app closes ({app_id})" in out, out)
               # what the message says to do

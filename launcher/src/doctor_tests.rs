@@ -138,7 +138,7 @@ fn lost_user_directories_warn_once_for_all_apps() {
     assert_eq!(
         i.detail,
         "files saved in xdg-download, xdg-music are lost when the app closes (org.example.A, org.example.B): \
-         there is no /home/u/Music, and /home/u/.config/user-dirs.dirs does not name xdg-download"
+         there is no \"/home/u/Music\", and /home/u/.config/user-dirs.dirs does not name xdg-download"
     );
     assert!(has_fix(&i, "create it, then run `xdg-user-dirs-update`"), "{:?}", i);
 }
