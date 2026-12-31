@@ -1140,6 +1140,32 @@ fn dev_shm_is_a_writable_place_wherever_a_launch_is_judged() {
     }
 }
 
+/// With readOnlyRoot an app still has a /tmp of its own to lose files in.
+/// Elsewhere it cannot create the missing directory.
+#[test]
+fn files_are_lost_in_tmp_also_with_a_read_only_root() {
+    let d = tmp("lost-in-tmp");
+    let h = host(&d.0);
+    let mut profile = example_profile(&d.0);
+    let mut ctx = Context::default();
+    for fs in ["home", "xdg-download"] {
+        ctx.filesystems.push((fs.into(), FsMode::ReadWrite));
+    }
+    for (dir, read_only_root, want) in [
+        ("/tmp/flatnix-none/dl", true, true),
+        ("/tmp/flatnix-none/dl", false, true),
+        ("/flatnix-none/dl", true, false),
+        ("/flatnix-none/dl", false, true),
+    ] {
+        profile.options.read_only_root = read_only_root;
+        let special = BTreeMap::from([("XDG_DOWNLOAD_DIR".to_string(), dir.to_string())]);
+        let mut ex = Exports::new(export_guard(&h));
+        export_context(&ctx, &mut ex, &h, &special, None, &[], false, false);
+        let lost = userdirs::lost(&ctx, &profile, &h, &special, &ex, true, true);
+        assert_eq!(!lost.is_empty(), want, "{} {}: {:?}", dir, read_only_root, lost);
+    }
+}
+
 /// A grant counts for the directory that it was found to hold. The app may
 /// have put another one at the path since, or the path may lead nowhere.
 #[test]
