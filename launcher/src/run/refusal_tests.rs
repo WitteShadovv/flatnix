@@ -1095,6 +1095,15 @@ fn example_profile(d: &str) -> Profile {
     Profile::load(&file).unwrap()
 }
 
+/// Only a /dev/shm that is a link to an unknown place is worth a warning.
+#[test]
+fn an_unexpected_dev_shm_link_is_named() {
+    let said = |link: Option<&str>| shm_link_warning(link.map(str::to_string));
+    assert_eq!(said(None), None);
+    assert_eq!(said(Some("/run/shm")), None);
+    assert!(said(Some("/srv/shm")).unwrap().contains("link to \"/srv/shm\" on"));
+}
+
 /// An app that can write the host's /dev/shm may have put a file there. What
 /// it names is judged alike in a launch, in `flatnix info` and in a trial.
 #[test]

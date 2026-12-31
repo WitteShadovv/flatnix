@@ -5369,6 +5369,16 @@ fn add_machine_id(bw: &mut Bwrap) {
     }
 }
 
+/// What to say about the host's /dev/shm if it is a `link` that add_devices does
+/// not know: with `--dev-bind /dev` the app gets the link alone. Flatpak warns too.
+fn shm_link_warning(link: Option<String>) -> Option<String> {
+    let to = link.filter(|to| to != "/run/shm")?;
+    Some(format!(
+        "/dev/shm is a link to {:?} on this host, not to /run/shm. This app may get no shared memory",
+        to
+    ))
+}
+
 /// `/dev` with the devices of the permissions `devices`
 /// (`flatpak_run_add_environment_args`), for a launch and a sub-sandbox.
 /// `per_app_shm` gives the directory for /dev/shm that the instances of an app
@@ -5376,6 +5386,9 @@ fn add_machine_id(bw: &mut Bwrap) {
 fn add_devices(bw: &mut Bwrap, devices: u32, per_app_shm: Option<&dyn Fn() -> Result<String>>) -> Result<()> {
     if devices & DEVICE_ALL != 0 {
         bw.add(&["--dev-bind", "/dev", "/dev"]);
+        if let Some(m) = shm_link_warning(util::readlink("/dev/shm")) {
+            crate::warn(&m);
+        }
         if util::lstat("/dev/shm")
             .map(|s| util::is_type(&s, libc::S_IFDIR))
             .unwrap_or(false)
