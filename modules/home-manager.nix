@@ -154,6 +154,7 @@ let
     candidates = candidates ++ glue.variantOrigins false config.home.packages;
     sources = rawSources;
   };
+  unlistedAppIds = glue.unlistedAppIds (builtins.attrNames cfg.apps) config.home.packages;
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude candidates rawSources;
   excludedApps = glue.builtinExcludedApps candidates;
   selfOptOuts = glue.selfOptOuts candidates;
@@ -196,7 +197,8 @@ let
     // lib.mapAttrs' homeFile (lib.filterAttrs (_: f: f.enable or true) (config.home.file or { }))
     // lib.mapAttrs' (k: v: lib.nameValuePair "home.sessionVariables.${k}" (exec v)) (
       config.home.sessionVariables or { }
-    );
+    )
+    // glue.launcherSources config.home.packages;
   # Inside NixOS the system packages and this user's users.users.<n>.packages
   # count as installed too.
   osPackages =
@@ -207,6 +209,19 @@ let
   rawRefs = glue.rawReferences (
     config.home.packages ++ lib.optionals insideNixOS osPackages
   ) rawSources;
+  # `onlyListedApps`: the apps listed here that NixOS installs too, as plain
+  # packages because its configuration does not list them. (One that it lists
+  # and leaves out has a warning there.)
+  plainCopies = lib.optionals (insideNixOS && cfg.onlyListedApps) (
+    lib.unique (
+      lib.filter (
+        n:
+        glue.listed n
+        && !(glue.excludedName n)
+        && !((osCfg.enable or false) && osCfg.apps.${n}.enable or false)
+      ) (map lib.getName (lib.filter (p: lib.isDerivation p && !(p.flatnixWrapped or false)) osPackages))
+    )
+  );
 
   # Files written by home.file (xdg.configFile, xdg.dataFile and most
   # `programs.*` end up there) into a sandboxed app's configuration
@@ -469,7 +484,7 @@ in
     home.packages = mkOption { apply = applyPackages; };
 
     home.flatnixReport = common.hmReportOption (
-      glue.reportWith (glue.unwrapped config.home.packages) cliGlue.reportSections
+      glue.reportWith config.home.packages cliGlue.reportSections
     );
   };
 
@@ -704,6 +719,14 @@ in
                 ) appKeys.unmatched}
               ${glue.unmatchedAppsAdvice "home.flatnixReport"}''
             ++ lib.optional (appKeys.launcherApps != [ ]) (glue.launcherAppsWarning appKeys.launcherApps)
+            ++ lib.optional (unlistedAppIds != [ ]) (glue.unlistedAppIdsWarning unlistedAppIds)
+            ++ lib.optional (plainCopies != [ ]) ''
+              security.flatnix: these apps are listed (`onlyListedApps`) for Home Manager,
+              but NixOS installs a copy of them that is not sandboxed:
+                ${lib.concatStringsSep ", " plainCopies}
+              That copy runs UNSANDBOXED. Sandbox them in the NixOS configuration too (its
+              `security.flatnix` settings apply to Home Manager as well), or remove it.
+            ''
             ++ lib.optional (unmatchedExcludes != [ ]) ''
               security.flatnix: these `exclude` entries match no package in
               `home.packages` (they are compared with `lib.getName`):

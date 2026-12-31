@@ -24,6 +24,10 @@ let
       false
     ]
     [
+      [ "onlyListedApps" ]
+      false
+    ]
+    [
       [
         "hardening"
         "readOnlyRoot"

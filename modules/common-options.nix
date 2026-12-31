@@ -1444,6 +1444,23 @@ in
       // dflt [ "enable" ] false null
     );
 
+    onlyListedApps = mkOption (
+      {
+        type = types.bool;
+        description = ''
+          Sandbox only the apps you list. An app is listed when it has an
+          entry `apps.<package name>`, such as `apps.firefox.enable = true;`,
+          or is in `extraPackagesToWrap`. Every other package stays the same
+          derivation as without flatnix and runs **unsandboxed**, also one you
+          install later. An app ID as the key of an entry lists nothing,
+          because evaluation does not know which package has it.
+          `wrapPackage` works for every package in this mode too. See
+          docs/configuration.md, "Sandbox only some apps".
+        '';
+      }
+      // dflt [ "onlyListedApps" ] false null
+    );
+
     package =
       pkgOpt "package" ../launcher/package.nix "launcher/package.nix"
         "flatnix launcher package (provides `bin/flatnix-run`).";

@@ -47,6 +47,8 @@
 #   eval-home-manager-inherit,    tests/eval/home-manager.nix: what the
 #   eval-home-manager-guards      injected module inherits from NixOS, the
 #                                 per-user setuid-bwrap guard and warnings.
+#   eval-only-listed              tests/eval/only-listed.nix: onlyListedApps
+#                                 leaves every other package as it is.
 #
 # The VM tests that run the wrapped apps are tests/vm/home-manager.nix.
 {
@@ -716,6 +718,15 @@ in
     '';
 }
 // import ./eval/home-manager.nix {
+  inherit
+    pkgs
+    self
+    nixpkgs
+    home-manager
+    evalCheck
+    ;
+}
+// import ./eval/only-listed.nix {
   inherit
     pkgs
     self
