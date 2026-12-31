@@ -363,6 +363,7 @@ fn handle_in(
         env,
         unset_env: req.unset_env.clone(),
         exposes,
+        caller_exports: &rec.exports,
         pid_mode,
         cwd,
         command,

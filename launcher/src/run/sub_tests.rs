@@ -3,11 +3,13 @@
 //! Tests of whole sub-sandboxes on a host of their own (host_tests.rs).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::super::host_tests::{
-    answer, app_host, difference, expected, full_host, input, options, profile, store, TestHost, ENV, UID,
+    answer, app_host, difference, expected, full_host, input, options, profile, store, test_user, TestHost, ENV, UID,
 };
 use super::*;
 
@@ -27,6 +29,10 @@ struct Case {
     exposes: bool,
     /// The PID namespace is below the caller's.
     expose_pids: bool,
+    /// `extraBinds` of the app: source, place, mode.
+    binds: Vec<(String, String, String)>,
+    /// What its own grants hide from it.
+    caller_exports: Vec<Export>,
     /// Not a dry run.
     start: bool,
 }
@@ -38,6 +44,9 @@ fn build(c: &Case) -> Built {
     let dir = |path: &str| util::open_fd(path, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0).unwrap();
     // SAFETY: trivial syscall.
     let pid = unsafe { libc::getpid() };
+    let mut p = profile(c.fhs);
+    let bind = |(src, dest, mode)| json!({ "src": src, "dest": dest, "mode": mode });
+    p["permissions"]["extraBinds"] = c.binds.iter().cloned().map(bind).collect();
     let exposed = |(dest, writable): (&str, bool)| Exposed {
         fd: dir(dest),
         dest: dest.into(),
@@ -46,7 +55,7 @@ fn build(c: &Case) -> Built {
     let exposes = [("/srv/ro", false), ("/srv/rw", true)];
     let s = SubSandbox {
         dry: !c.start,
-        profile: &Profile::from_json(&profile(c.fhs).to_string()).unwrap(),
+        profile: &Profile::from_json(&p.to_string()).unwrap(),
         caller_id: "1",
         caller_root_id: "2",
         caller_proc_root: &dir("/caller"),
@@ -62,6 +71,7 @@ fn build(c: &Case) -> Built {
         env: c.env.clone(),
         unset_env: vec!["UNWANTED".into()],
         exposes: exposes.into_iter().filter(|_| c.exposes).map(exposed).collect(),
+        caller_exports: &c.caller_exports,
         pid_mode: if c.expose_pids { PidMode::Expose } else { PidMode::New },
         cwd: c.exposes.then(|| relaunch::APP_DIR.into()),
         command: b"/bin/sh".to_vec(),
@@ -629,4 +639,191 @@ fn a_sub_sandbox_follows_the_host_as_a_launch_does() {
         ],
     );
     assert!(wrong.is_empty(), "{:#?}", wrong);
+}
+
+/// The place of an option of bwrap that shows something: a bind, a file with
+/// the launcher's text, or a link that does not lead into the store. A link
+/// that does shows only what both sandboxes have.
+fn shows(option: &str) -> Option<&str> {
+    let mut words = option.split(' ');
+    let (opt, from, at) = (words.next()?, words.next()?, words.next()?);
+    let shows = opt.contains("bind") || opt == "--symlink" && !from.starts_with('@');
+    (shows && words.next().is_none()).then_some(at)
+}
+
+/// Every place that `extraBinds` can cover, with each directory above it, is
+/// gone from the sub-sandbox then, and nothing else is. The places come from
+/// the options themselves, so a new one counts too.
+#[test]
+fn a_covered_place_is_not_in_the_sub_sandbox() {
+    let Some(h) = full_host("covered") else {
+        return; // skip-ok: TestHost::new reports the skip
+    };
+    let all = [
+        "network",
+        "ipc",
+        "wayland",
+        "x11",
+        "sound",
+        "dri",
+        "input",
+        "usb",
+        "kvm",
+        "shm",
+        "multiarch",
+    ];
+    for grants in [&all[..], &[&all[..], &["fhs"]].concat()] {
+        let base = case_of(grants);
+        let full = built_on(&h, std::slice::from_ref(&base)).remove(0).options;
+        let mut places = BTreeSet::new();
+        for at in full.iter().filter_map(|o| shows(o)) {
+            let at = at.replace('@', &store(""));
+            places.extend(Path::new(&at).ancestors().map(|a| a.to_str().unwrap().to_string()));
+        }
+        places.retain(|at| {
+            let closure = [store("app"), store("fhs")].into();
+            check_extra_bind("/srv/ro", at, "ro", &test_user(), &closure).is_ok()
+        });
+        for known in ["/etc", "/etc/machine-id", "/dev/ntsync", "/sys/class", "/etc/timezone"] {
+            assert!(places.contains(known), "{}: {:?}", known, places);
+        }
+        let cases = Vec::from_iter(places.iter().map(|at| Case {
+            binds: vec![("/srv/ro".into(), at.clone(), "ro".into())],
+            ..base.clone()
+        }));
+        let wrong = places.iter().zip(built_on(&h, &cases)).filter_map(|(at, got)| {
+            let at = at.replace(&store(""), "@");
+            let below = |o: &&String| shows(o).is_some_and(|p| util::has_path_prefix(p, &at));
+            let want = Vec::from_iter(full.iter().filter(|o| !below(o)).cloned());
+            Some(format!("{}: {}", at, difference(&got.options, &want)?))
+        });
+        let wrong = Vec::from_iter(wrong);
+        assert!(wrong.is_empty(), "{:#?}", wrong);
+    }
+}
+
+/// Source, place and mode of a bind, and the options that come and go with it.
+type CoverCase<'a> = (&'a str, &'a str, &'a str, &'a [String], &'a [&'a str]);
+
+/// What the settings cover inside a directory of the host is empty in the
+/// sub-sandbox. The host's own file of a place covers nothing, unless the app
+/// may do less with it.
+#[test]
+fn a_covered_place_in_a_directory_is_empty() {
+    let Some(h) = full_host("covered-inside") else {
+        return; // skip-ok: TestHost::new reports the skip
+    };
+    h.dir("/sys/class/net");
+    h.link("/sys/class/link", "net");
+    h.file("/dev/dri/card0", "");
+    let tmpfs = |at: &str| format!("--tmpfs {}", at);
+    let empty = |at: &str| format!("--ro-bind-data {{fd:covered:{}}} {}", at, at);
+    let app = store("app/bin/app");
+    let zurich = "/etc/zoneinfo/Europe/Zurich";
+    let other = "/srv/ro";
+    let fonts = "--ro-bind-fd {fd:theme:/home/user/.local/share/fonts} /run/host/user-fonts";
+    let zoneinfo = "--ro-bind @tzdata/share/zoneinfo /usr/share/zoneinfo";
+    let cases: &[CoverCase] = &[
+        (other, "/sys/class/net", "ro", &[tmpfs("/sys/class/net")], &[]),
+        (other, "/dev/dri/card0", "ro", &[empty("/dev/dri/card0")], &[]),
+        (
+            other,
+            "/etc/fonts/fonts.conf",
+            "ro",
+            &[empty("/etc/fonts/fonts.conf")],
+            &[],
+        ),
+        (other, &app, "ro", &[empty("@app/bin/app")], &[]),
+        // through a link of the launcher
+        (other, zurich, "ro", &[empty("/usr/share/zoneinfo/Europe/Zurich")], &[]),
+        // the host has nothing there
+        (other, "/sys/class/none", "ro", &[], &[]),
+        // nothing can lie on a link, or in a directory known only as an open file
+        (
+            other,
+            "/sys/class/link",
+            "ro",
+            &[],
+            &["--ro-bind /sys/class /sys/class"],
+        ),
+        (other, "/run/host/user-fonts/mono.ttf", "ro", &[], &[fonts]),
+        // the host's own
+        ("/etc", "/etc", "ro", &[], &[]),
+        ("/etc/hosts", "/etc//hosts", "ro", &[], &[]),
+        // this one is not the host's
+        ("/usr", "/usr", "ro", &[], &[zoneinfo]),
+        ("/dev/dri", "/dev/dri", "dev", &[], &[]),
+        ("/dev/dri/card0", "/dev/dri/card0", "dev", &[], &[]),
+        ("/dev/dri", "/dev/dri", "ro", &[], &["--dev-bind /dev/dri /dev/dri"]),
+        (
+            "/dev/dri/card0",
+            "/dev/dri/card0",
+            "rw",
+            &[empty("/dev/dri/card0")],
+            &[],
+        ),
+        ("/dev/shm", "/dev/shm", "rw", &[], &[]),
+        ("/dev/shm", "/dev/shm", "ro", &[], &["--bind /dev/shm /dev/shm"]),
+    ];
+    let base = case_of(&["network", "sound", "dri", "shm"]);
+    let mut input = vec![base.clone()];
+    input.extend(cases.iter().map(|(src, dest, mode, ..)| Case {
+        binds: vec![(src.to_string(), dest.to_string(), mode.to_string())],
+        ..base.clone()
+    }));
+    // a grant with an exception
+    input.push(Case {
+        caller_exports: [("/sys", record::MODE_RO), ("/sys/class/net", record::MODE_HIDDEN)]
+            .map(|(path, mode)| Export {
+                path: path.into(),
+                mode: mode.into(),
+            })
+            .into(),
+        ..base.clone()
+    });
+    let mut got = built_on(&h, &input).into_iter().map(|g| g.options);
+    let full = got.next().unwrap();
+    let hidden = [tmpfs("/sys/class/net")];
+    let want = cases
+        .iter()
+        .map(|(_, dest, mode, new, gone)| (format!("{} {}", mode, dest), *new, *gone));
+    let want = want.chain([("hidden".to_string(), &hidden[..], &[][..])]);
+    let wrong = want.zip(got).filter_map(|((what, new, gone), got)| {
+        let mut want = full.clone();
+        want.retain(|o| !gone.contains(&o.as_str()));
+        let end = want.iter().position(|o| o == "--remount-ro /").unwrap();
+        want.splice(end..end, new.iter().cloned());
+        Some(format!("{}: {}", what, difference(&got, &want)?))
+    });
+    let wrong = Vec::from_iter(wrong);
+    assert!(wrong.is_empty(), "{:#?}", wrong);
+}
+
+/// Without the host's /dev there is still one. What the caller exposes stays.
+#[test]
+fn a_covered_dev_leaves_the_plain_one() {
+    let Some(h) = full_host("covered-dev") else {
+        return; // skip-ok: TestHost::new reports the skip
+    };
+    let cover = |src: &str, at: &str, mode: &str| Case {
+        binds: vec![(src.into(), at.into(), mode.into())],
+        ..case_of(&["all", "shm", "exposes"])
+    };
+    let cases = [
+        cover("/srv/ro", "/dev", "ro"),
+        cover("/dev", "/dev", "rw"),
+        cover("/dev", "/dev", "dev"),
+        cover("/srv/ro", "/srv/rw", "ro"),
+    ];
+    let got = built_on(&h, &cases);
+    let has = |g: &Got, o: &str| g.options.iter().any(|x| x == o);
+    for plain in &got[..2] {
+        assert!(has(plain, "--dev /dev"), "{:?}", plain.options);
+        let bound = |o: &String| o.contains("bind") && o.ends_with(" /dev");
+        assert!(!plain.options.iter().any(bound), "{:?}", plain.options);
+    }
+    for full in &got[2..] {
+        assert!(has(full, "--dev-bind /dev /dev"), "{:?}", full.options);
+        assert!(has(full, "--bind-fd {fd:expose:1} /srv/rw"), "{:?}", full.options);
+    }
 }

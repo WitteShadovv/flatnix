@@ -68,6 +68,8 @@ pub struct SubSandbox<'a> {
     pub env: Vec<(String, String)>,
     pub unset_env: Vec<String>,
     pub exposes: Vec<Exposed>,
+    /// The caller's record: what its own grants show and hide.
+    pub caller_exports: &'a [Export],
     pub pid_mode: PidMode,
     pub cwd: Option<String>,
     pub command: Vec<u8>,
@@ -175,6 +177,11 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     // the host's (the caller's record withholds the network already)
     if profile.private_network() {
         g.shares &= !SHARED_NETWORK;
+    }
+    let covers = covered::covers(profile, s.caller_exports, &h);
+    // without the host's /dev it needs bwrap's own
+    if covers.iter().any(|c| c.takes("/dev", "--dev-bind")) {
+        g.devices &= !DEVICE_ALL;
     }
     let (shares, sockets, devices, features) = (g.shares, g.sockets, g.devices, g.features);
     crate::debug(&format!(
@@ -466,6 +473,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     }
 
     super::relaunch::add_app_cwd(&mut bw, s.cwd.as_deref());
+    covered::leave_out(&mut bw, &covers, &exports);
 
     // [+] sub-sandboxes are refused with a setuid bwrap (above)
     let places = places::settle(&mut bw);
@@ -777,6 +785,7 @@ mod tests {
             env: Vec::new(),
             unset_env: Vec::new(),
             exposes: exposes.unwrap_or_default(),
+            caller_exports: &[],
             pid_mode: PidMode::New,
             cwd,
             command: b"/bin/sh".to_vec(),
@@ -987,6 +996,7 @@ mod tests {
                 env: Vec::new(),
                 unset_env: Vec::new(),
                 exposes: Vec::new(),
+                caller_exports: &[],
                 pid_mode: PidMode::New,
                 cwd: None,
                 command: b"/bin/sh".to_vec(),

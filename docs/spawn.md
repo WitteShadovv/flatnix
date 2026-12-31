@@ -754,6 +754,7 @@ record has it":
 | store | the caller's `storeClosure`, never more. Host closures come only as the grants need them: GPU (and 32-bit GPU) if `dri` is granted, ALSA if sound is granted. Fonts always come (read-only data, like Flatpak's runtime fonts) |
 | FHS root | for a caller in FHS mode (§7), the same root as the caller's, from its closure, in place of the `/bin/sh` and `/usr/bin/env` shims. That is the root's top-level entries and `/etc` entries, `/etc/ld.so.conf`, the `<glibc>/etc` links and the time zone at `/etc/zoneinfo` (architecture.md §6.14). The caller's ld.so cache comes as read-only data (as in an FHS relaunch, §5.3), because the command runs without the init script that builds one. Without the root the caller's unpatched programs cannot run. An AppImage's Electron binary started as the zygote fails with ENOENT because its loader `/lib64/ld-linux-*.so.2` is missing |
 | `/etc` | flatnix's synthesised set (architecture.md §6.3 B) |
+| covered places | nothing. What `extraBinds` or a `!path` grant covers in the caller is missing here, or empty if it lies inside a bound directory (§5.4) |
 | Wayland | if granted, a new security context (engine `org.flatpak`, the app ID, the new instance ID) |
 | X11 | if granted, the filtered Xauthority, as in a normal launch |
 | exposes | §5.7 |
@@ -835,6 +836,25 @@ For a sandbox-mode sub-instance S of caller C, for every dimension D of
 `mounts(S) ⊆ mounts(C) ∪ {tmpfs, synthesised read-only data, objects C can
 reach (exposes, §5.7)}`. Nested sub-sandboxes narrow from their own record,
 so the property is transitive. §10 lists the tests.
+
+`extraBinds` and `!path` grants can cover a path that every sandbox has, such
+as `/etc/machine-id` or a device. S then leaves this path out
+(`launcher/src/run/covered.rs`). If the path lies inside a directory that S
+binds from the host, S has an empty file or directory there. The rule compares
+everything S would mount with the caller's profile and record. It has no list
+of paths.
+
+* S does not show what the user put there instead. S has none of the user's
+  files, and the replacement is one of them. So a program in S that needs the
+  file has to do without it. An app with a CA bundle of its own has none in S.
+  If such a program fails, remove the bind or give the app the file at another
+  path.
+* A bind of the host's own path to the same place covers nothing if it allows
+  as much as S would get. With `mode = "ro"` on a device S does not get the
+  device.
+* An `optional` bind always counts, also when its source is missing.
+* Without the host's `/dev` S gets the minimal one of bwrap.
+* Exposes stay (§5.7), because the caller sees them itself.
 
 ### 5.5 argv and cwd
 
@@ -1858,6 +1878,9 @@ and the test enables `allowUnfreePredicate` for it.
 * Narrowing (`spawn::policy`): a property test over 5000 random callers
   and requests. The result is a subset of the caller in every dimension,
   and its seccomp variant is no wider than the caller's.
+* Covered places (`run::sub`): each path that a sub-sandbox binds, and each
+  directory above it, is covered once with `extraBinds`. Exactly this part is
+  gone from the sub-sandbox then. A new path is in the test by itself.
 * env-fd parser: limits, malformed entries, random input.
 * Expose checks with a fake caller root: symlinks, `..`, sockets, FIFOs,
   reserved destinations, rw outside rw exports, directories with hidden
@@ -1949,6 +1972,9 @@ Further cases:
 * Host escape: host binaries and store paths outside the closure do not
   run.
 * A sub-sandbox's record has `spawn = none`.
+* Covered places (§5.4): a file in `/etc` and two directories below `/sys` that
+  the caller's `extraBinds` or a `!path` grant covers are not in its
+  sub-sandbox. A relaunch has what the binds show.
 
 ### 10.3 `vm-zypak`
 
@@ -2081,8 +2107,9 @@ The code is in:
 * `launcher/src/spawn/`: `request.rs` (grammar), `envfd.rs`, `identity.rs`,
   `policy.rs` (narrowing), `expose.rs`, `record.rs`, `sys.rs` (openat2 and
   pidfd helpers), `mod.rs` (routing and request handling)
-* `launcher/src/run/sub.rs` (the sub-sandbox's bwrap argv) and
-  `launcher/src/run/base.rs` (what it has in common with a launch)
+* `launcher/src/run/sub.rs` (the sub-sandbox's bwrap argv),
+  `launcher/src/run/base.rs` (what it has in common with a launch) and
+  `launcher/src/run/covered.rs` (what the caller's settings cover)
 * `launcher/src/bin/flatnix-spawn.rs`
 * `modules/spawn.nix` and the Spawn parts of
   `modules/{nixos,home-manager,common-options}.nix`
