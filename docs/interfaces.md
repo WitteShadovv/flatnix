@@ -399,6 +399,9 @@ zypak and FHS mode add.
                                        // the reference graph, so the classification without one lists none
       "escapeGrantsDropped": [],       // host-escape grants of the Flathub entry not applied (architecture.md 5.3)
       "escapeTrayNamesKept": [],       // tray names kept from a dropped wildcard, as NAME=POLICY (architecture.md 5.3)
+      "escapeGrantsKept": [],          // writable grants of the Flathub entry kept after the overrides that reach
+                                       // files other programs may run code from (report NOTE,
+                                       // security-tradeoffs.md 4.3)
       "broadGrants": ["host"],         // broad filesystems of the Flathub entry kept (home, host, host-os,
                                        // host-root, whole xdg-config, xdg-data, ~/.local)
                                        // after the overrides (informational, architecture.md 5.3)

@@ -37,6 +37,7 @@ from .context import (
     bus_policy,
     canonical_host_path,
     entry_for_arch,
+    escape_grants_kept,
     flathub_base_context,
     home_filesystem,
     is_valid_app_id,
@@ -1344,6 +1345,8 @@ class Group:
         self.narrowing = None
         # host/host-root grants that survive every layer (report CHECK)
         self.host_grants = []
+        # context.escape_grants_kept of the Flathub entry (report NOTE)
+        self.escape_grants_kept = []
         # layers that turned the multiarch seccomp filter on (report CHECK)
         self.multiarch_from = []
         self.user_home_grants = []
@@ -3577,6 +3580,7 @@ class Plan:
         replace = any(e.get("replacePermissions") for _k, e in entries)
         dconf = {}
         flathub_broad = set()
+        flathub_kept = []
         # (layer, its own multiarch setting): who turned the multiarch
         # seccomp filter on, for the report (multiarch_granted_by)
         multiarch = []
@@ -3600,6 +3604,7 @@ class Plan:
             flathub_broad = {k for k, m in ctx.filesystems.items() if m != MODE_NONE} & set(
                 BROAD_FILESYSTEMS
             )
+            flathub_kept = escape_grants_kept(ctx, g.app_id)
         else:
             ctx = strict_context()
             source, layers = "strict", ["strict"]
@@ -3856,6 +3861,9 @@ class Plan:
             for fs, opt in user_home.items()
             if fs in still
         ] + [{"grant": src, "option": opt} for src, opt in user_home_binds]
+        g.escape_grants_kept = [
+            unparse_filesystem_flags(fs, still[fs]) for fs in flathub_kept if fs in still
+        ]
         still = runtime_dir_grants(ctx)
         g.runtime_dir_grants = [
             {"grant": unparse_filesystem_flags(fs, still[fs]), "option": opt}
@@ -6607,6 +6615,9 @@ class Plan:
                         for k in d.get("kept", [])
                     )
                 ),
+                # writable Flathub grants of files that other programs may
+                # run code from (report NOTE; security-tradeoffs.md 4.3)
+                "escapeGrantsKept": list(g.escape_grants_kept),
                 # meta.sourceProvenance and how the report shows it
                 # (security-tradeoffs.md 4.13): source, binary or unknown
                 "sourceProvenance": src_prov,
