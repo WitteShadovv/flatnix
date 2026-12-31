@@ -2743,9 +2743,54 @@ fn waiting_bwrap(path: &str, bwrap: &str) -> std::fs::File {
     let o = Command::new("mkfifo").arg(&fifo).output().unwrap();
     assert!(o.status.success(), "{}", stderr(&o));
     let f = std::fs::OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
-    let slow = format!("{} --block-fd 9", bwrap);
-    common::bwrap_with(path, &slow, &format!("exec 9<>{}", fifo), ("", "", 1));
+    let slow = format!("{} --block-fd $fd", bwrap);
+    common::bwrap_with(path, &slow, &format!("exec {{fd}}<>{}", fifo), ("", "", 1));
     f
+}
+
+/// It waits and keeps the launcher's files, whatever numbers these have.
+#[test]
+fn a_bwrap_that_waits_keeps_the_files_of_the_launcher() {
+    use std::io::Write;
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let Some(e) = Env::new("waits") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let mut go = waiting_bwrap(&e.p("bwrap"), &bwrap);
+    let mounts = ["--ro-bind", "/nix", "/nix", "--unshare-pid"].map(String::from);
+    let dirs = (3..10).flat_map(|n| ["--bind-fd".to_string(), n.to_string(), format!("/{}", n)]);
+    let args: String = mounts.into_iter().chain(dirs).map(|a| a + "\0").collect();
+    std::fs::write(e.p("args"), args).unwrap();
+    let args = std::fs::File::open(e.p("args")).unwrap();
+    let dir = std::fs::File::open(&e.root).unwrap();
+    let script = "for n in 3 4 5 6 7 8 9; do [ -d /$n ] || exit $n; done; echo started";
+    let mut c = Command::new(e.p("bwrap"));
+    c.args(["--args", "200", "--", &e.s.a_exe, "-c", script]);
+    let (args, dir) = (args.as_raw_fd(), dir.as_raw_fd());
+    // SAFETY: only system calls, on numbers that are the child's own. 3 to 9
+    // come last, the two files may have one of them.
+    unsafe {
+        c.pre_exec(move || {
+            libc::dup2(args, 200);
+            libc::dup2(dir, 201);
+            for n in 3..10 {
+                libc::dup2(201, n);
+            }
+            libc::close(201);
+            Ok(())
+        });
+    }
+    let c = c.stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut ready = libc::pollfd {
+        fd: c.stdout.as_ref().unwrap().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    assert_eq!(unsafe { libc::poll(&mut ready, 1, 0) }, 0, "bwrap did not wait");
+    go.write_all(b"x").unwrap();
+    let o = c.wait_with_output().unwrap();
+    assert_eq!((o.status.code(), &o.stdout[..]), (Some(0), &b"started\n"[..]));
 }
 
 /// bwrap hears nothing of the end of a sandbox in a PID namespace below the
@@ -2884,8 +2929,8 @@ fn a_signal_right_after_bwrap_has_begun_ends_the_start() {
         .open(&fifo)
         .unwrap();
     while full.write(&[0; 4096]).is_ok() {}
-    let slow = format!("{} --json-status-fd 9", bwrap);
-    common::bwrap_with(&wrapper, &slow, &format!("exec 9<>{}", fifo), ("", "", 1));
+    let slow = format!("{} --json-status-fd $fd", bwrap);
+    common::bwrap_with(&wrapper, &slow, &format!("exec {{fd}}<>{}", fifo), ("", "", 1));
     e.profile(|v| v["tools"]["bwrap"] = json!(wrapper));
     let args = ["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", ":"];
     let mut c = e.cmd(&args).spawn().unwrap();
@@ -2894,7 +2939,7 @@ fn a_signal_right_after_bwrap_has_begun_ends_the_start() {
     unsafe { libc::kill(c.id() as libc::pid_t, libc::SIGTERM) };
     assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
     assert_eq!(c.wait().unwrap().signal(), Some(libc::SIGTERM));
-    common::bwrap_with(&wrapper, &slow, "exec 9>/dev/full", ("", "", 1));
+    common::bwrap_with(&wrapper, &slow, "exec {fd}>/dev/full", ("", "", 1));
     let mut c = e.cmd(&args).spawn().unwrap();
     assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
     assert_eq!(c.wait().unwrap().code(), Some(1));
