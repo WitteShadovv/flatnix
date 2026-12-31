@@ -15,6 +15,7 @@
     "flathubDb": {"type": ["string", "null"]},
     "allowBuild": {"enum": ["none", "repack", "all"]},
     "strictness": {"enum": ["narrowed"], "description": "security.flatnix.strictness of the wrappers (scripts/app-matrix --strictness); absent: flathub, the default"},
+    "quarter": {"type": "integer", "minimum": 1, "maximum": 4, "description": "the quarter of the apps below the top 300 this run tests; absent: none"},
     "popular": {
       "type": "object",
       "properties": {

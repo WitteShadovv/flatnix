@@ -139,11 +139,19 @@ def cmd_update(a: argparse.Namespace, nx: Any, fetch: Callable[[str], Any] | Non
 # -------------------------------------------------------------------- plan
 
 
+def quarter(text: str) -> int:
+    """--quarter: `week` is this week's, `none` (0) only the weekly apps."""
+    if text == "week":
+        return flathub.quarter_of_week(time.time())
+    return 0 if text == "none" else int(text)
+
+
 def select(
-    popular: dict[str, Any], apps: dict[str, Any], names: list[str] | None
+    popular: dict[str, Any], apps: dict[str, Any], names: list[str] | None, quarter: int = 0
 ) -> list[dict[str, Any]]:
-    """popular.json entries joined with their apps.json rows, by rank; only
-    those named (Flathub ID or attribute) if `names`."""
+    """popular.json entries joined with their apps.json rows, by rank: those
+    named (Flathub ID or attribute) if `names`, else the weekly ones and
+    this quarter of the others (0: none)."""
     rows = apps.get("apps") or {}
     out = [{**p, **rows.get(p["appId"], {})} for p in popular["apps"]]
     if names:
@@ -155,19 +163,25 @@ def select(
                 f"app-matrix: not in tests/apps/popular.json and apps.json: "
                 f"{', '.join(sorted(missing))}"
             )
-    return out
+        return out
+    return [
+        e for e in out if e["rank"] <= flathub.WEEKLY or flathub.quarter_of(e["appId"]) == quarter
+    ]
 
 
 def baseline_doc(path: str | None) -> dict[str, Any] | None:
-    """results.json of an earlier run (a file or the directory holding it)."""
+    """results.json of an earlier run, or of every run in a directory: the
+    latest result of each app, because a run tests one quarter of the apps
+    below the weekly ones."""
     if not path:
         return None
-    if os.path.isdir(path):
-        path = os.path.join(path, "results.json")
-    if not os.path.exists(path):
+    files = glob.glob(f"{path}/**/results.json", recursive=True) if os.path.isdir(path) else [path]
+    docs = [load_json(f) for f in files if os.path.exists(f)]
+    if not docs:
         log(f"no baseline at {path}")
         return None
-    return load_json(path)
+    docs.sort(key=lambda d: d["run"].get("finished") or "")
+    return report.merge([r for d in docs for r in d["apps"]], docs[-1]["run"])
 
 
 def _plan_skip(
@@ -214,9 +228,10 @@ def make_plan(
     nx: Any,
     flake: str,
     parallel: int = 8,
+    quarter: int = 0,
 ) -> dict[str, Any]:
     """plan.json (plan.schema.json): per app test or skip, and the shards."""
-    entries = select(popular, apps, names)
+    entries = select(popular, apps, names, quarter)
     base = {r["appId"]: r for r in (baseline or {}).get("apps") or []}
     testable = [e["appId"] for e in entries if e.get("attr") and not e.get("skip")]
     log(f"evaluating {len(testable)} apps")
@@ -311,6 +326,8 @@ def make_plan(
     # default plan is as before
     if info.get("strictness"):
         doc["strictness"] = info["strictness"]
+    if quarter and not names:
+        doc["quarter"] = quarter
     return doc
 
 
@@ -332,6 +349,7 @@ def cmd_plan(a: argparse.Namespace, nx: Any) -> int:
         baseline=baseline_doc(a.baseline),
         nx=nx,
         flake=a.flake,
+        quarter=a.quarter,
     )
     write_json(a.out, plan)
     counts: dict[str, int] = {}
@@ -700,6 +718,7 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
             else {}
         ),
         "popular": popular or {},
+        "quarter": plan.get("quarter"),
         "started": plan.get("created"),
         "finished": now(),
     }
@@ -717,7 +736,8 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
     # --expected): their failures are listed, not regressions
     table = a.expected or a.expected_table
     want = X.load(table) if table and os.path.exists(table) else {}
-    diff = report.compare(baseline_doc(a.baseline), doc, X.flaky_apps(want))
+    new = X.new_apps(want, doc)
+    diff = report.compare(baseline_doc(a.baseline), doc, X.flaky_apps(want), new)
     write_json(os.path.join(out, "results.json"), doc)
     write_json(os.path.join(out, "diff.json"), diff)
     ediff, extra = None, None
@@ -744,7 +764,11 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
     log(f"{out}/matrix.html: {doc['run']['counts']}")
     for r in diff["excused"]:
         gh_notice("app matrix: fails, not flatnix's", f"{r['appId']}: {r['excuse']}: {r['reason']}")
-    why = report.exit_status(diff, doc, a.fail_on, a.max_error_share, X.not_working(want))
+    # a new app that ended in ERROR still counts: that is the infrastructure
+    known = X.not_working(want) | {
+        r["appId"] for r in doc["apps"] if r["appId"] in new and r["status"] != "error"
+    }
+    why = report.exit_status(diff, doc, a.fail_on, a.max_error_share, known)
     if ediff is not None:
         for d in ediff["worse"]:
             note = f" ({d['excuse']})" if d["excuse"] else ""
@@ -756,6 +780,11 @@ def cmd_report(a: argparse.Namespace, fetch: Callable[[str], Any] | None) -> int
                 gh_error("app matrix: worse than expected", msg)
         for d in ediff["flaky"]:
             log(f"worse than expected, known flaky: {d['appId']}: now {d['actual']} ({d['link']})")
+        for d in ediff["added"]:
+            if d["actual"].startswith("fail") and not d["excuse"]:
+                msg = f"{d['appId']}: {d['actual']}: {d['reason']}"
+                log(f"a new app fails: {msg}")
+                gh_notice("app matrix: a new app fails", msg)
         for d in ediff["better"]:
             log(f"better than expected: {d['appId']}: expected {d['expected']}, now {d['actual']}")
             gh_notice("app matrix: better than expected", f"{d['appId']}: now {d['actual']}")
@@ -929,7 +958,7 @@ def parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("update", help="refresh popular.json, propose rows in apps.json")
-    p.add_argument("--count", type=int, default=300)
+    p.add_argument("--count", type=int, default=1000)
 
     def plan_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--apps", help="Flathub IDs or attributes, comma- or space-separated")
@@ -939,6 +968,14 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("plan", help="evaluate, apply the build gate, pack the shards")
     plan_args(p)
     p.add_argument("--shards", type=shard_count, default=8, help="1 to 16 VM jobs")
+    p.add_argument(
+        "--quarter",
+        type=quarter,
+        choices=range(flathub.QUARTERS + 1),
+        default=0,
+        help="also test this quarter of the apps below the top 300"
+        " (`week`: this week's, `none`: the default)",
+    )
     p.add_argument("--out", default="plan.json")
     p.add_argument("--github-output", help="append shards=[...] to this file")
     p.add_argument("--check", action="store_true", help="only lint apps.json against popular.json")

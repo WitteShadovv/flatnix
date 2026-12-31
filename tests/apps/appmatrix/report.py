@@ -10,6 +10,7 @@ from typing import Any
 
 from .common import SCHEMA_VERSION, STATUS_ORDER, STATUSES
 from .expected import UNCOMPARED_SKIPS
+from .flathub import WEEKLY
 from .result import excuse, had_full_disk
 
 GOOD = ("pass", "warn")
@@ -69,15 +70,24 @@ PARITY_NOTE = (
 )
 
 
+def _revisions(r: dict[str, Any], doc: dict[str, Any]) -> list[str | None]:
+    """flatnix and nixpkgs of the run a result comes from: the baseline has
+    the results of several runs."""
+    run = r.get("env") or doc.get("run") or {}
+    return [run.get(k) for k in ("flatnix", "nixpkgs")]
+
+
 def compare(
     baseline: dict[str, Any] | None,
     current: dict[str, Any],
     flaky: frozenset[str] | set[str] = frozenset(),
+    untried: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any]:
     """What changed per app since the baseline run. `flaky`: the apps that
     expected.json marks as known flaky; a regression of one is listed as
     such, not as a regression (a new sandbox violation or an app no longer
-    sandboxed still is one)."""
+    sandboxed still is one). `untried`: the apps without an entry there; one
+    that the baseline did not test either is new, whatever its result."""
     out: dict[str, list[dict[str, Any]]] = {
         k: []
         for k in (
@@ -96,14 +106,9 @@ def compare(
         return out
     old = {r["appId"]: r for r in baseline.get("apps") or []}
     new = {r["appId"]: r for r in current.get("apps") or []}
-    # a regression with flatnix unchanged points at nixpkgs, and the reverse
-    revisions = {
-        "before": [(baseline.get("run") or {}).get(k) for k in ("flatnix", "nixpkgs")],
-        "after": [(current.get("run") or {}).get(k) for k in ("flatnix", "nixpkgs")],
-    }
     for app_id, r in new.items():
         b = old.get(app_id)
-        if b is None:
+        if b is None or (app_id in untried and b["status"] in ("skip", "error")):
             out["added"].append({"appId": app_id, "status": r["status"]})
             continue
         row = {
@@ -111,7 +116,8 @@ def compare(
             "before": f"{b['status']} {b.get('category') or ''}".strip(),
             "after": f"{r['status']} {r.get('category') or ''}".strip(),
             "reason": "; ".join(r.get("reasons") or [])[:300],
-            "revisions": revisions,
+            # a regression with flatnix unchanged points at nixpkgs, and the reverse
+            "revisions": {"before": _revisions(b, baseline), "after": _revisions(r, current)},
         }
         sec_now = r["status"] == "fail" and r.get("category") == "security"
         sec_before = b["status"] == "fail" and b.get("category") == "security"
@@ -241,13 +247,15 @@ def _header(doc: dict[str, Any]) -> list[str]:
     run = doc["run"]
     c = run["counts"]
     pop = run.get("popular") or {}
+    part = f" (the top {WEEKLY} and quarter {run['quarter']})" if run.get("quarter") else ""
     return [
         "# flatnix app matrix",
         "",
         f"flatnix `{(run.get('flatnix') or '?')[:12]}`, "
         f"nixpkgs `{(run.get('nixpkgs') or '?')[:12]}`, "
         f"Flathub database {run.get('flathubDb') or '?'}.",
-        f"Apps: Flathub's {pop.get('count', '?')} most installed in the previous 30 days, "
+        f"Apps: {sum(c.values())} of Flathub's {pop.get('count', '?')} most installed in the "
+        f"previous 30 days{part}, "
         f"from {pop.get('source', '?')} on {pop.get('fetchedAt', '?')}.",
         f"Build gate `{run.get('allowBuild') or '?'}`, {run.get('shards', '?')} shard(s), "
         f"started {run.get('started') or '?'}, finished {run.get('finished') or '?'}.",
