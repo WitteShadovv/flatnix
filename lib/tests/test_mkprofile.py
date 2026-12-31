@@ -13264,7 +13264,10 @@ class ReportText(unittest.TestCase):
     def test_only_listed_apps(self):
         from flatnix_mkprofile.cli import report_text
 
-        line = "Only listed apps are sandboxed (onlyListedApps): 412 other packages are left as"
+        line = (
+            "Only listed apps are sandboxed (onlyListedApps): 412 other packages are left as they"
+            " are, unsandboxed, and"
+        )
         rows = [r for r in self.rows() if r["reason"] != "no-gui-entry"]
         off = report_entries(report_text(rows))
         on = report_entries(report_text(rows, only_listed={"leftAlone": 412}))

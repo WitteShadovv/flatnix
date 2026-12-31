@@ -786,10 +786,9 @@ def only_listed_lines(only_listed):
     if not only_listed:
         return []
     return [
-        "Only listed apps are sandboxed (onlyListedApps): {} other packages are left as they are"
-        " and not shown here. To sandbox one, set apps.<package name>.enable = true".format(
-            only_listed["leftAlone"]
-        )
+        f"Only listed apps are sandboxed (onlyListedApps): {only_listed['leftAlone']} other"
+        " packages are left as they are, unsandboxed, and not shown here. To sandbox one, set"
+        " apps.<package name>.enable = true"
     ]
 
 

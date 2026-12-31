@@ -902,7 +902,7 @@ The report opens with these lines, then a blank line:
   A `need a look` count or `errors` appears only when it is not zero. A
   package needs a look when it has a `CHECK` line, an unsandboxed desktop
   component or an error. `NOTE` lines alone do not count.
-- `Only listed apps are sandboxed (onlyListedApps): <n> other packages are left as they are ...`
+- `Only listed apps are sandboxed (onlyListedApps): <n> other packages are left as they are, unsandboxed, ...`
   appears only [with that option](configuration.md#sandbox-only-some-apps). The
   report then has only the apps you listed and wrappers you made yourself.
 - `Likely not to start: <keys>`, or `Likely not to start: none`. This lists
