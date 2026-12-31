@@ -54,6 +54,8 @@ pub mod x11tcp;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod launch_tests;
+#[cfg(test)]
 mod refusal_tests;
 
 use std::collections::{BTreeMap, BTreeSet};

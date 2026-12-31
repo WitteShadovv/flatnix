@@ -5,98 +5,11 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
-use super::super::host_tests::{answer, input, store, TestHost, UID};
+use super::super::host_tests::{
+    answer, app_host, difference, expected, full_host, input, options, profile, store, TestHost, ENV, UID,
+};
 use super::*;
-
-const EXAMPLE: &str = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
-
-/// The environment of the launcher there.
-const ENV: [(&str, &str); 3] = [
-    ("DISPLAY", ":7"),
-    ("LANG", "de_CH.UTF-8"),
-    ("LOCALE_ARCHIVE", "/run/current-system/sw/lib/locale/locale-archive"),
-];
-
-/// A host with the two apps of `profile`.
-fn app_host(name: &str) -> Option<TestHost> {
-    let h = TestHost::new(name)?;
-    for f in ["app/bin/env", "app/bin/sh", "bwrap/bin/bwrap"] {
-        h.file(&store(f), "");
-    }
-    // one sock_filter each: open_seccomp_filter checks the size only
-    for f in ["base", "multiarch"] {
-        h.file(&store(&format!("filters/{}.bpf", f)), [0; 8]);
-    }
-    h.file(&store("closure/closure"), store("app"));
-    // one has an FHS root, with a cache of its libraries in the caller
-    h.dir(&store("fhs/usr/lib64"));
-    h.link(&store("fhs/lib64"), "/usr/lib64");
-    h.file(&store("fhs/etc/profile"), "");
-    h.file(&store("closure/fhs"), [store("app"), store("fhs")].join("\n"));
-    h.file("/caller/run/flatnix/fhs/ld.so.cache", "cache");
-    Some(h)
-}
-
-/// The same with everything that a sub-sandbox may get.
-fn full_host(name: &str) -> Option<TestHost> {
-    let h = app_host(name)?;
-    let rt = format!("/run/user/{}", UID);
-    for d in ["block", "bus", "class", "dev", "devices"] {
-        h.dir(&format!("/sys/{}", d));
-    }
-    for d in ["bus/usb", "dri", "input", "shm"] {
-        h.dir(&format!("/dev/{}", d));
-    }
-    for f in ["kvm", "nvidia0", "nvidiactl", "udmabuf"] {
-        h.file(&format!("/dev/{}", f), "");
-    }
-    for f in ["gai.conf", "host.conf", "hosts", "machine-id", "resolv.conf"] {
-        h.file(&format!("/etc/{}", f), f);
-    }
-    h.file("/etc/group", format!("people:x:{}:\n", UID));
-    h.file(
-        "/etc/passwd",
-        format!("user:x:{0}:{0}:A User:/home/user:/bin/sh\n", UID),
-    );
-    // the host's own store paths, and what leads to them
-    for f in ["driver/lib/libGL.so", "driver-32/lib/libGL.so", "fontconfig/fonts.conf"] {
-        h.file(&store(f), "");
-    }
-    for (path, target) in [
-        ("/etc/alsa/conf.d/50-pipewire.conf", "pipewire/alsa.conf"),
-        ("/etc/asound.conf", "alsa/asound.conf"),
-        ("/etc/ssl/certs/ca-bundle.crt", "cacert/ca.crt"),
-        ("/etc/ssl/certs/ca-certificates.crt", "cacert/ca.crt"),
-        (ENV[2].1, "locales/lib/locale/locale-archive"),
-    ] {
-        h.file(&store(target), "");
-        h.link(path, &store(target));
-    }
-    h.link("/etc/fonts", &store("fontconfig"));
-    h.link("/run/opengl-driver", &store("driver"));
-    h.link("/run/opengl-driver-32", &store("driver-32"));
-    h.file(&store("tzdata/share/zoneinfo/Europe/Zurich"), "");
-    h.link("/etc/zoneinfo", &store("tzdata/share/zoneinfo"));
-    h.link("/etc/localtime", "/etc/zoneinfo/Europe/Zurich");
-    h.dir(&store("mesa"));
-    h.file("/etc/flatnix/driver", [store("driver"), store("mesa")].join("\n"));
-    let index = json!({ "schemaVersion": 1, "closures": { store("driver"): "/etc/flatnix/driver" } });
-    h.file("/etc/flatnix/host.json", index.to_string());
-    // the user's fonts and sockets
-    h.file(&store("font/share/fonts/mono.ttf"), "");
-    h.link(
-        &store("profile/share/fonts/mono.ttf"),
-        &store("font/share/fonts/mono.ttf"),
-    );
-    h.link("/home/user/.nix-profile", &store("profile"));
-    h.dir("/home/user/.local/share/fonts");
-    h.socket("/tmp/.X11-unix/X7");
-    h.socket(&format!("{}/pulse/native", rt));
-    h.socket(&format!("{}/wayland-0", rt));
-    Some(h)
-}
 
 /// A sub-sandbox to build.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -105,47 +18,35 @@ struct Case {
     shares: u32,
     sockets: u32,
     devices: u32,
+    features: u32,
     /// The caller has an FHS root.
     fhs: bool,
     clear_env: bool,
     env: Vec<(String, String)>,
+    /// Exposes of /srv/ro and /srv/rw, and /app as the working directory.
+    exposes: bool,
+    /// The PID namespace is below the caller's.
+    expose_pids: bool,
     /// Not a dry run.
     start: bool,
 }
 
-fn profile(fhs: bool) -> Profile {
-    let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
-    v["command"] = json!({
-        "default": [store("app/bin/app")],
-        "path": [store("app/bin")],
-        "xdgDataDirs": [store("app/share")],
-        "xdgConfigDirs": [store("app/etc/xdg")],
-        "binaries": {},
-    });
-    v["storeClosure"] = json!(store(if fhs { "closure/fhs" } else { "closure/closure" }));
-    v["hostClosures"]["fallback"] = json!("none");
-    v["seccomp"]["filtersDir"] = json!(store("filters"));
-    v["tools"]["bwrap"] = json!(store("bwrap/bin/bwrap"));
-    v["fhs"] = json!({ "binSh": store("app/bin/sh"), "usrBinEnv": store("app/bin/env") });
-    if fhs {
-        v["fhs"]["rootfs"] = json!(store("fhs"));
-        v["fhs"]["init"] = json!(store("app/bin/sh"));
-    }
-    v["options"]["waylandSecurityContext"] = json!("off");
-    v["options"]["systemdScope"] = json!(false);
-    Profile::from_json(&v.to_string()).unwrap()
-}
-
 type Built = Result<(Outcome, Option<Record>)>;
 
-/// Builds `c` for an app with the profile `p`, in the process on the test host.
-fn build(c: &Case, p: &Profile) -> Built {
+/// Builds `c` for its app, in the process on the test host.
+fn build(c: &Case) -> Built {
     let dir = |path: &str| util::open_fd(path, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0).unwrap();
     // SAFETY: trivial syscall.
     let pid = unsafe { libc::getpid() };
+    let exposed = |(dest, writable): (&str, bool)| Exposed {
+        fd: dir(dest),
+        dest: dest.into(),
+        writable,
+    };
+    let exposes = [("/srv/ro", false), ("/srv/rw", true)];
     let s = SubSandbox {
         dry: !c.start,
-        profile: p,
+        profile: &Profile::from_json(&profile(c.fhs).to_string()).unwrap(),
         caller_id: "1",
         caller_root_id: "2",
         caller_proc_root: &dir("/caller"),
@@ -155,33 +56,19 @@ fn build(c: &Case, p: &Profile) -> Built {
             shares: c.shares,
             sockets: c.sockets,
             devices: c.devices,
-            features: 0,
+            features: c.features,
         },
         clear_env: c.clear_env,
         env: c.env.clone(),
         unset_env: vec!["UNWANTED".into()],
-        exposes: Vec::new(),
-        pid_mode: PidMode::New,
-        cwd: None,
+        exposes: exposes.into_iter().filter(|_| c.exposes).map(exposed).collect(),
+        pid_mode: if c.expose_pids { PidMode::Expose } else { PidMode::New },
+        cwd: c.exposes.then(|| relaunch::APP_DIR.into()),
         command: b"/bin/sh".to_vec(),
         args: vec![b"-c".to_vec(), b"true".to_vec()],
         notify_fd: c.start.then(|| dir("/")),
     };
     build_sandbox(s, host_info()?)
-}
-
-/// An option of bwrap with its values per line. The test's store paths are
-/// `@<name>`.
-fn options(args: Vec<String>) -> Vec<String> {
-    let mut each: Vec<String> = Vec::new();
-    for a in args {
-        let a = a.replace(&store(""), "@");
-        match each.last_mut().filter(|_| !a.starts_with("--")) {
-            Some(option) => *option += &format!(" {}", a),
-            None => each.push(a),
-        }
-    }
-    each.iter().map(|o| o.trim_end().to_string()).collect()
 }
 
 /// What a sub-sandbox gets.
@@ -305,7 +192,7 @@ fn built_there() {
         // skip-ok: a helper process, run only by the test that starts it
         return;
     };
-    let all = cases.iter().map(|c| got(build(c, &profile(c.fhs))).unwrap());
+    let all = cases.iter().map(|c| got(build(c)).unwrap());
     answer(&Vec::from_iter(all));
 }
 
@@ -316,19 +203,20 @@ fn built_on(h: &TestHost, cases: &[Case]) -> Vec<Got> {
 }
 
 /// The options of a sub-sandbox in their order, each with the grants that it
-/// needs. `!` is for a grant that it must not have.
+/// needs. The filter of multiarch has the same name in a dry run
+/// (`a_start_is_what_the_dry_run_shows`).
 const OPTIONS: &str = r"
 @bwrap/bin/bwrap
 --clearenv
 sound: --ro-bind @alsa @alsa
 --ro-bind @app @app
-dri: --ro-bind @driver @driver
-dri: --ro-bind @driver-32 @driver-32
+dri|all: --ro-bind @driver @driver
+dri|all: --ro-bind @driver-32 @driver-32
 fhs: --ro-bind @fhs @fhs
 --ro-bind @font/share/fonts @font/share/fonts
 --ro-bind @fontconfig @fontconfig
 !clear: --ro-bind @locales @locales
-dri: --ro-bind @mesa @mesa
+dri|all: --ro-bind @mesa @mesa
 sound: --ro-bind @pipewire @pipewire
 fhs: --symlink /usr/lib64 /lib64
 fhs: --ro-bind @fhs/usr /usr
@@ -340,8 +228,9 @@ fhs: --symlink /run/flatnix/fhs/ld.so.cache /etc/ld.so.cache
 fhs: --ro-bind-data {fd:fhs-ld-cache} /run/flatnix/fhs/ld.so.cache
 !fhs: --symlink @app/bin/sh /bin/sh
 !fhs: --symlink @app/bin/env /usr/bin/env
---unshare-user
---disable-userns
+!pids: --unshare-user
+!pids: --disable-userns
+pids: --assert-userns-disabled
 --proc /proc
 --unshare-pid
 --die-with-parent
@@ -392,25 +281,33 @@ network: --symlink /run/host/monitor/resolv.conf /etc/resolv.conf
 --tmpfs /run/user/65534
 !ipc: --unshare-ipc
 !network: --unshare-net
---dev /dev
---dev-bind-try /dev/ntsync /dev/ntsync
-usb: --dev-bind /dev/bus/usb /dev/bus/usb
-dri: --dev-bind /dev/dri /dev/dri
-dri: --dev-bind /dev/udmabuf /dev/udmabuf
-dri: --dev-bind /dev/nvidiactl /dev/nvidiactl
-dri: --dev-bind /dev/nvidia0 /dev/nvidia0
-input: --dev-bind /dev/input /dev/input
-kvm: --dev-bind /dev/kvm /dev/kvm
-shm: --bind /dev/shm /dev/shm
+all: --dev-bind /dev /dev
+all !shm: --tmpfs /dev/shm
+!all: --dev /dev
+!all: --dev-bind-try /dev/ntsync /dev/ntsync
+!all usb: --dev-bind /dev/bus/usb /dev/bus/usb
+!all dri: --dev-bind /dev/dri /dev/dri
+!all dri: --dev-bind /dev/udmabuf /dev/udmabuf
+!all dri: --dev-bind /dev/nvidiactl /dev/nvidiactl
+!all dri: --dev-bind /dev/nvidia0 /dev/nvidia0
+!all input: --dev-bind /dev/input /dev/input
+!all kvm: --dev-bind /dev/kvm /dev/kvm
+!all shm: --bind /dev/shm /dev/shm
 --tmpfs /home/user
 --tmpfs /tmp
 --tmpfs /var/tmp
+exposes: --ro-bind-fd {fd:expose:0} /srv/ro
+exposes: --bind-fd {fd:expose:1} /srv/rw
 wayland: --ro-bind /run/user/65534/wayland-0 /run/flatpak/wayland-0
 --tmpfs /tmp/.X11-unix
 x11: --ro-bind /tmp/.X11-unix/X7 /tmp/.X11-unix/X7
 x11: --ro-bind-data {fd:xauthority} /run/flatpak/Xauthority
 sound: --ro-bind-data {fd:pulse-config} /run/flatpak/pulse/config
 sound: --ro-bind-fd {fd:socket:/run/user/65534/pulse/native} /run/flatpak/pulse/native
+pids: --userns {fd:userns}
+pids: --userns2 {fd:userns2}
+pids: --pidns {fd:pidns}
+pids: --sync-fd {fd:sync}
 --tmpfs /run/host/fonts-cache
 --remount-ro /run/host/fonts-cache
 --ro-bind @profile/share/fonts /run/host/profile-fonts/0
@@ -419,13 +316,15 @@ sound: --ro-bind-fd {fd:socket:/run/user/65534/pulse/native} /run/flatpak/pulse/
 --remount-ro /run/host/user-fonts-cache
 --ro-bind-data {fd:font-dirs} /run/host/font-dirs.xml
 --ro-bind-data {fd:fonts-conf} /run/flatnix/fonts.conf
-dri: --symlink @driver /run/opengl-driver
-dri: --symlink @driver-32 /run/opengl-driver-32
+dri|all: --symlink @driver /run/opengl-driver
+dri|all: --symlink @driver-32 /run/opengl-driver-32
 --symlink ../../../.flatpak-info /run/user/65534/flatpak-info
 --symlink ../../flatpak/.flatpak /run/user/65534/.flatpak
 wayland: --symlink ../../flatpak/wayland-0 /run/user/65534/wayland-0
 sound: --symlink ../../flatpak/pulse /run/user/65534/pulse
+exposes: --dir /app
 --remount-ro /
+exposes: --chdir /app
 x11: --setenv DISPLAY :7
 --setenv FLATPAK_ID org.gnome.TextEditor
 --setenv FONTCONFIG_FILE /run/flatnix/fonts.conf
@@ -463,22 +362,15 @@ fn case_of(on: &[&str]) -> Case {
             "kvm" => c.devices |= DEVICE_KVM,
             "shm" => c.devices |= DEVICE_SHM,
             "fhs" => c.fhs = true,
+            "all" => c.devices |= DEVICE_ALL,
+            "multiarch" => c.features |= FEATURE_MULTIARCH,
+            "exposes" => c.exposes = true,
+            "pids" => c.expose_pids = true,
             "clear" => c.clear_env = true,
             other => panic!("{}", other),
         }
     }
     c
-}
-
-fn expected(on: &[&str]) -> Vec<String> {
-    let has = |need: &str| match need.strip_prefix('!') {
-        Some(grant) => !on.contains(&grant),
-        None => on.contains(&need),
-    };
-    let rows = OPTIONS.trim().lines().map(|l| l.split_once(": ").unwrap_or(("", l)));
-    rows.filter(|(needs, _)| needs.split_whitespace().all(has))
-        .map(|(_, option)| option.to_string())
-        .collect()
 }
 
 /// A sub-sandbox gets these options in this order, and each grant adds its own.
@@ -488,22 +380,32 @@ fn each_grant_adds_its_options() {
         return; // skip-ok: TestHost::new reports the skip
     };
     let all = [
-        "network", "ipc", "wayland", "x11", "sound", "dri", "input", "usb", "kvm", "shm", "fhs", "clear",
+        "all",
+        "network",
+        "ipc",
+        "wayland",
+        "x11",
+        "sound",
+        "dri",
+        "input",
+        "usb",
+        "kvm",
+        "shm",
+        "multiarch",
+        "exposes",
+        "pids",
+        "fhs",
+        "clear",
     ];
-    let grants = Vec::from_iter([&all[..0], &all[..]].into_iter().chain(all.chunks(1)));
+    // devices=all takes the place of the single ones
+    let several = [&all[..0], &all[..], &all[1..]];
+    let grants = Vec::from_iter(several.into_iter().chain(all.chunks(1)));
     let cases = Vec::from_iter(grants.iter().map(|on| case_of(on)));
-    let mut wrong = Vec::new();
-    for (on, got) in grants.iter().zip(built_on(&h, &cases)) {
-        let (got, want) = (got.options, expected(on));
-        if got != want {
-            let not_in = |a: &[String], b: &[String]| Vec::from_iter(a.iter().filter(|o| !b.contains(o)).cloned());
-            let (new, gone) = (not_in(&got, &want), not_in(&want, &got));
-            wrong.push(format!(
-                "with {:?}: new {:?}, gone {:?}, or another order",
-                on, new, gone
-            ));
-        }
-    }
+    let wrong = grants.iter().zip(built_on(&h, &cases)).filter_map(|(on, got)| {
+        let d = difference(&got.options, &expected(OPTIONS, on))?;
+        Some(format!("with {:?}: {}", on, d))
+    });
+    let wrong = Vec::from_iter(wrong);
     assert!(wrong.is_empty(), "{:#?}", wrong);
 }
 
@@ -513,7 +415,7 @@ fn a_start_is_what_the_dry_run_shows() {
     let Some(h) = full_host("start") else {
         return; // skip-ok: TestHost::new reports the skip
     };
-    let dry = case_of(&["network", "wayland", "sound", "dri", "fhs"]);
+    let dry = case_of(&["network", "wayland", "sound", "dri", "multiarch", "fhs"]);
     let start = Case {
         start: true,
         ..dry.clone()
@@ -528,7 +430,7 @@ fn a_start_is_what_the_dry_run_shows() {
         ("{fd:flatpak-info-file}", info.as_str()),
         ("{fd:flatpak-info-data}", &info),
         ("{fd:info}", &format!("{}/bwrapinfo.json", instance)),
-        ("{fd:seccomp}", "@filters/base.bpf"),
+        ("{fd:seccomp}", "@filters/multiarch.bpf"),
         ("{fd:socket:", ""),
         ("{fd:theme:", ""),
         ("/native}", "/native"),
@@ -630,7 +532,7 @@ fn devices_there() {
                 devices,
                 ..Case::default()
             };
-            got(build(&case, &profile(false))).unwrap().options
+            got(build(&case)).unwrap().options
         };
         got.retain(|o| {
             let at = o.rsplit(' ').next().unwrap();
@@ -719,33 +621,4 @@ fn a_sub_sandbox_follows_the_host_as_a_launch_does() {
         ],
     );
     assert!(wrong.is_empty(), "{:#?}", wrong);
-}
-
-/// Not a test on its own: /etc of a CLI tool without a display and sound.
-#[test]
-#[ignore]
-fn plain_etc_there() {
-    if input::<()>().is_none() {
-        // skip-ok: a helper process, run only by the test that starts it
-        return;
-    }
-    let mut bw = Bwrap::new(true);
-    add_etc(&mut bw, &host_info().unwrap(), false, &[]);
-    answer(&options(bw.render_dry()));
-}
-
-/// A CLI tool without a display does not learn which fonts the host has. A
-/// sub-sandbox always gets them (`each_grant_adds_its_options`).
-#[test]
-fn a_tool_without_a_display_gets_no_fonts() {
-    let Some(h) = full_host("etc") else {
-        return; // skip-ok: TestHost::new reports the skip
-    };
-    let options: Vec<String> = h.run("run::sub::sub_tests::plain_etc_there", &[], &());
-    assert!(
-        options.contains(&"--ro-bind /etc/machine-id /etc/machine-id".to_string()),
-        "{:?}",
-        options
-    );
-    assert!(!options.iter().any(|o| o.contains("fonts")), "{:?}", options);
 }

@@ -473,31 +473,6 @@ mod tests {
         );
     }
 
-    /// A CLI sandbox has a home directory of its own.
-    #[test]
-    fn passwd_names_the_home_of_the_sandbox() {
-        let dir = |name: &str| format!("/home/user/{}", name);
-        let h = Host {
-            uid: 1000,
-            gid: 100,
-            user: "user".into(),
-            real_name: "A User".into(),
-            home: "/home/user".into(),
-            pw_home: "/home/user".into(),
-            runtime_dir: "/run/user/1000".into(),
-            real_rt: "/run/user/1000".into(),
-            config_home: dir(".config"),
-            cache_home: dir(".cache"),
-            data_home: dir(".local/share"),
-        };
-        let mut bw = Bwrap::new(false);
-        add_passwd(&mut bw, &h, "/home/user/.var/cli/tool");
-        let files = bw.finish("bwrap", None).map_err(|e| e.msg).unwrap().inherit;
-        let passwd = std::fs::read_to_string(format!("/proc/self/fd/{}", files[0].as_raw_fd())).unwrap();
-        let first = "user:x:1000:100:A User:/home/user/.var/cli/tool:/bin/sh";
-        assert_eq!(passwd.lines().next(), Some(first));
-    }
-
     #[test]
     fn a_launch_takes_over_the_files_and_the_command() {
         let mut bw = Bwrap::new(false);

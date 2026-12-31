@@ -9,6 +9,8 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 
+use serde_json::json;
+
 use super::*;
 
 /// The user in there. The user namespace maps no ID, so all files are theirs.
@@ -166,4 +168,156 @@ pub(super) fn input<T: serde::de::DeserializeOwned>() -> Option<T> {
 
 pub(super) fn answer(a: &impl serde::Serialize) {
     println!("\n{}{}", ANSWER, serde_json::to_string(a).unwrap());
+}
+
+const EXAMPLE: &str = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
+
+/// The environment of the launcher there.
+pub(super) const ENV: [(&str, &str); 3] = [
+    ("DISPLAY", ":7"),
+    ("LANG", "de_CH.UTF-8"),
+    ("LOCALE_ARCHIVE", "/run/current-system/sw/lib/locale/locale-archive"),
+];
+
+/// A host with the two apps of `profile`.
+pub(super) fn app_host(name: &str) -> Option<TestHost> {
+    let h = TestHost::new(name)?;
+    for f in ["app/bin/app", "app/bin/env", "app/bin/sh", "bwrap/bin/bwrap"] {
+        h.file(&store(f), "");
+    }
+    // one sock_filter each: open_seccomp_filter checks the size only
+    for f in ["base", "multiarch"] {
+        h.file(&store(&format!("filters/{}.bpf", f)), [0; 8]);
+    }
+    h.file(&store("closure/closure"), store("app"));
+    // one has an FHS root, with a cache of its libraries in the caller
+    h.dir(&store("fhs/usr/lib64"));
+    h.link(&store("fhs/lib64"), "/usr/lib64");
+    h.file(&store("fhs/etc/profile"), "");
+    h.file(&store("closure/fhs"), [store("app"), store("fhs")].join("\n"));
+    h.file("/caller/run/flatnix/fhs/ld.so.cache", "cache");
+    // the user namespaces of a caller, which is the test's own process here
+    h.file("/caller/run/.userns", "");
+    h.file("/run/.userns", "");
+    Some(h)
+}
+
+/// The same with everything that a sub-sandbox may get.
+pub(super) fn full_host(name: &str) -> Option<TestHost> {
+    let h = app_host(name)?;
+    let rt = format!("/run/user/{}", UID);
+    for d in ["block", "bus", "class", "dev", "devices"] {
+        h.dir(&format!("/sys/{}", d));
+    }
+    for d in ["bus/usb", "dri", "input", "shm"] {
+        h.dir(&format!("/dev/{}", d));
+    }
+    for f in ["kvm", "nvidia0", "nvidiactl", "udmabuf"] {
+        h.file(&format!("/dev/{}", f), "");
+    }
+    for f in ["gai.conf", "host.conf", "hosts", "machine-id", "resolv.conf"] {
+        h.file(&format!("/etc/{}", f), f);
+    }
+    h.file("/etc/group", format!("people:x:{}:\n", UID));
+    h.file(
+        "/etc/passwd",
+        format!("user:x:{0}:{0}:A User:/home/user:/bin/sh\n", UID),
+    );
+    // the host's own store paths, and what leads to them
+    for f in ["driver/lib/libGL.so", "driver-32/lib/libGL.so", "fontconfig/fonts.conf"] {
+        h.file(&store(f), "");
+    }
+    for (path, target) in [
+        ("/etc/alsa/conf.d/50-pipewire.conf", "pipewire/alsa.conf"),
+        ("/etc/asound.conf", "alsa/asound.conf"),
+        ("/etc/ssl/certs/ca-bundle.crt", "cacert/ca.crt"),
+        ("/etc/ssl/certs/ca-certificates.crt", "cacert/ca.crt"),
+        (ENV[2].1, "locales/lib/locale/locale-archive"),
+    ] {
+        h.file(&store(target), "");
+        h.link(path, &store(target));
+    }
+    h.link("/etc/fonts", &store("fontconfig"));
+    h.link("/run/opengl-driver", &store("driver"));
+    h.link("/run/opengl-driver-32", &store("driver-32"));
+    h.file(&store("tzdata/share/zoneinfo/Europe/Zurich"), "");
+    h.link("/etc/zoneinfo", &store("tzdata/share/zoneinfo"));
+    h.link("/etc/localtime", "/etc/zoneinfo/Europe/Zurich");
+    h.dir(&store("mesa"));
+    h.file("/etc/flatnix/driver", [store("driver"), store("mesa")].join("\n"));
+    let index = json!({ "schemaVersion": 1, "closures": { store("driver"): "/etc/flatnix/driver" } });
+    h.file("/etc/flatnix/host.json", index.to_string());
+    // the user's fonts and sockets
+    h.file(&store("font/share/fonts/mono.ttf"), "");
+    h.link(
+        &store("profile/share/fonts/mono.ttf"),
+        &store("font/share/fonts/mono.ttf"),
+    );
+    h.link("/home/user/.nix-profile", &store("profile"));
+    h.dir("/home/user/.local/share/fonts");
+    h.dir("/srv/ro");
+    h.dir("/srv/rw");
+    h.socket("/tmp/.X11-unix/X7");
+    h.socket(&format!("{}/pulse/native", rt));
+    h.socket(&format!("{}/wayland-0", rt));
+    Some(h)
+}
+
+/// The profile of an app of `app_host`. `fhs`: the one with an FHS root.
+pub(super) fn profile(fhs: bool) -> serde_json::Value {
+    let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    v["command"] = json!({
+        "default": [store("app/bin/app")],
+        "path": [store("app/bin")],
+        "xdgDataDirs": [store("app/share")],
+        "xdgConfigDirs": [store("app/etc/xdg")],
+        "binaries": {},
+    });
+    v["storeClosure"] = json!(store(if fhs { "closure/fhs" } else { "closure/closure" }));
+    v["hostClosures"]["fallback"] = json!("none");
+    v["seccomp"]["filtersDir"] = json!(store("filters"));
+    v["tools"]["bwrap"] = json!(store("bwrap/bin/bwrap"));
+    v["fhs"] = json!({ "binSh": store("app/bin/sh"), "usrBinEnv": store("app/bin/env") });
+    if fhs {
+        v["fhs"]["rootfs"] = json!(store("fhs"));
+        v["fhs"]["init"] = json!(store("app/bin/sh"));
+    }
+    v["options"]["waylandSecurityContext"] = json!("off");
+    v["options"]["systemdScope"] = json!(false);
+    v
+}
+
+/// An option of bwrap with its values per line. The test's store paths are
+/// `@<name>`.
+pub(super) fn options(args: Vec<String>) -> Vec<String> {
+    let mut each: Vec<String> = Vec::new();
+    for a in args {
+        let a = a.replace(&store(""), "@");
+        match each.last_mut().filter(|_| !a.starts_with("--")) {
+            Some(option) => *option += &format!(" {}", a),
+            None => each.push(a),
+        }
+    }
+    each.iter().map(|o| o.trim_end().to_string()).collect()
+}
+
+/// The options of `table` that `on` has, in their order. A line can start with
+/// what it needs, as `dri|all !clear: `. `!` is for what must not be there.
+pub(super) fn expected(table: &str, on: &[&str]) -> Vec<String> {
+    let one = |need: &str| match need.strip_prefix('!') {
+        Some(name) => !on.contains(&name),
+        None => on.contains(&need),
+    };
+    let has = |needs: &str| needs.split('|').any(one);
+    let rows = table.trim().lines().map(|l| l.split_once(": ").unwrap_or(("", l)));
+    rows.filter(|(needs, _)| needs.split_whitespace().all(has))
+        .map(|(_, option)| option.to_string())
+        .collect()
+}
+
+/// What differs between two lists of options, None if nothing does.
+pub(super) fn difference(got: &[String], want: &[String]) -> Option<String> {
+    let not_in = |a: &[String], b: &[String]| Vec::from_iter(a.iter().filter(|o| !b.contains(o)).cloned());
+    let (new, gone) = (not_in(got, want), not_in(want, got));
+    (got != want).then(|| format!("new {:?}, gone {:?}, or another order", new, gone))
 }
