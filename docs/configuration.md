@@ -257,9 +257,11 @@ What to know about the list:
   terminal program, runs unsandboxed and has a `CHECK` in the report. Add it to
   `extraPackagesToWrap` or give it a [CLI sandbox](cli-sandbox.md).
 - A launcher, script or user unit that starts the app by its store path runs it
-  unsandboxed. Evaluation warns if your configuration wrote it. Use
-  [the wrapper](#packages-installed-through-other-options) there. An entry in
-  `exclude` silences the warning about a package.
+  unsandboxed. So does an autostart item made from the plain package. Use
+  [the wrapper](#packages-installed-through-other-options) there. Evaluation
+  warns about those it finds. It doesn't look into a `pkgs.writeShellScript`
+  that a unit or script runs and doesn't recognize another build of the app.
+  An entry in `exclude` silences the warning about a package.
 - With Home Manager inside NixOS, the NixOS entries also count for
   `home.packages`. An entry in Home Manager counts only for that user's
   `home.packages`. If a user sets `security.flatnix.enable = false` in Home

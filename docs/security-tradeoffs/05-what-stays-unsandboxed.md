@@ -676,17 +676,25 @@ fields of each entry.
     leave it out.
   - It is installed as a plain package next to a sandboxed one. This happens if
     you wrap it by hand and a NixOS module installs it too. It also happens if
-    only Home Manager lists it and NixOS installs it.
+    only Home Manager lists it and NixOS installs it or has it in
+    `services.dbus.packages` or `systemd.packages`.
+  - It is in one of these two lists and `wrapServicePackages` or
+    `wrapSystemdPackages` is off.
   - One of the places in 5.5 starts it by its store path, or a package that
-    your configuration builds. That can be a launcher, a script, a
-    `buildEnv` or a file for `services.dbus.packages` or `systemd.packages`.
+    your configuration builds. That can be a launcher, an autostart item, a
+    script, a `buildEnv` or a file for `services.dbus.packages` or
+    `systemd.packages`. A copy of the app's desktop, autostart, D-Bus or unit
+    files counts too.
 
   Evaluation doesn't warn about these:
   - A listed package without a desktop entry of an app. It has a `CHECK` in
     `flatnix report`.
+  - A unit or script that runs another script (`pkgs.writeShellScript`), which
+    starts the app. The same goes for the rest of what 5.5 lists as not covered.
+  - Another build of the app, such as an override, that a unit or script starts.
   - A package with a `version` attribute, such as every package of nixpkgs, that
-    starts the app by its store path. The same goes for what 5.5 lists as not
-    covered.
+    starts the app by its store path. A `symlinkJoin` or `buildEnv` with a
+    version does give a warning.
   - A Home Manager user who sets `security.flatnix.enable = false`. The listed
     apps in that user's `home.packages` stay plain.
 - **Default.** `false`. flatnix sandboxes every GUI app in the package lists
