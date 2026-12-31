@@ -9,7 +9,12 @@
 # that it is the sandboxed one. A failure here means that
 # wrapServicePackages = false is unsafe with that implementation (the default,
 # true, wraps both copies and is covered by vm-sandbox*).
+#
+# The system also runs with `onlyListedApps` (docs/configuration.md, "Sandbox
+# only some apps"): the test app is listed and sandboxed, swayimg is not
+# listed and is the plain package.
 {
+  pkgs,
   flatnixModule,
   common,
   dbusImplementation ? "broker",
@@ -30,10 +35,14 @@
       services.dbus.implementation = dbusImplementation;
       security.flatnix = {
         enable = true;
+        onlyListedApps = true;
         wrapServicePackages = false;
         apps.flatnix-vmtest-app.appId = common.matchedAppId;
       };
-      environment.systemPackages = [ common.matchedApp ];
+      environment.systemPackages = [
+        common.matchedApp
+        pkgs.swayimg
+      ];
       services.dbus.packages = [ common.matchedApp ];
     };
 
@@ -42,6 +51,7 @@
     common.prelude (
       {
         inherit preconditionsOnly dbusImplementation;
+        swayimg = "${pkgs.swayimg}";
       }
       // common.nodeCfg nodes
     )
@@ -51,6 +61,13 @@
           start_session()
 
       if not CFG["preconditionsOnly"]:
+          with subtest("onlyListedApps leaves an app that is not listed alone"):
+              real = sh("readlink -f /run/current-system/sw/bin/swayimg").strip()
+              check(real.startswith(CFG["swayimg"] + "/"), f"sw/bin/swayimg -> {real}")
+              report = sh("flatnix report")
+              check("Only listed apps are sandboxed (onlyListedApps): " in report, f"flatnix report:\n{report}")
+              check(APP in report and "swayimg" not in report, f"flatnix report:\n{report}")
+
           with subtest(f"which copy does {CFG['dbusImplementation']} activate"):
               dirs = sh(
                   "grep -ho '<servicedir>[^<]*</servicedir>' /etc/dbus-1/session.conf /etc/dbus-1/session.d/*.conf "
