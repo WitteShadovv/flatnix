@@ -211,10 +211,10 @@ let
     config.home.packages ++ lib.optionals insideNixOS osPackages
   ) rawSources;
   # `onlyListedApps`
-  listedUnwrapped = glue.listedUnwrapped config.home.packages;
+  listedUnwrapped = (glue.listedUnwrapped config.home.packages).skipped;
   plainCopies = glue.plainCopies config.home.packages (
     lib.optionals insideNixOS (
-      osPackages ++ osConfig.services.dbus.packages ++ osConfig.systemd.packages
+      osPackages ++ glue.packagesOf osCfg (osConfig.services.dbus.packages ++ osConfig.systemd.packages)
     )
   );
 
@@ -687,14 +687,7 @@ in
                 the portal. Under the strict default profile they cannot open or save
                 files outside ~/.var/app/<appId>.
               ''
-            ++ lib.optional (rawRefs.sandboxed != [ ]) ''
-              security.flatnix: these programs are started by store path, bypassing the
-              sandbox wrapper of the package that is installed sandboxed:
-                ${lib.concatStringsSep "\n  " rawRefs.sandboxed}
-              They run UNSANDBOXED. Point the option at the wrapper, e.g.
-              `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
-              "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
-            ''
+            ++ lib.optional (rawRefs.sandboxed != [ ]) (glue.rawRefsWarning rawRefs.sandboxed)
             ++ lib.optional (rawRefs.notInstalled != [ ]) ''
               security.flatnix: these graphical apps are started by store path and are not
               installed in this configuration, so nothing sandboxes them:

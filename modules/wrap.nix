@@ -1889,6 +1889,23 @@ in
       notInstalled = lib.concatMap (x: x.notInstalled) all;
     };
 
+  # The warning of both modules about `sandboxed`. "can": a copied desktop file
+  # may name its program without a path, which finds the wrapper.
+  rawRefsWarning =
+    refs:
+    ''
+      security.flatnix: these programs are started by store path, bypassing the
+      sandbox wrapper of the package that is installed sandboxed:
+        ${lib.concatStringsSep "\n  " refs}
+      They ${lib.optionalString cfg.onlyListedApps "can "}run UNSANDBOXED. Point the option at the wrapper, e.g.
+      `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
+      "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
+    ''
+    + lib.optionalString cfg.onlyListedApps ''
+      An autostart item takes the wrapper in `programs.<x>.package` or in
+      `makeAutostartItem { package = ...; }`.
+    '';
+
   # `onlyListedApps`: the packages among `packages` that the configuration
   # built itself, as sources for rawReferences. The hooks leave them alone, so
   # a store path in them starts the plain app. They have no `version`: every
@@ -1929,34 +1946,30 @@ in
     }:
     lib.filter (p: onlyListedApps || !(p.flatnixWrapped or false) || likelyGui (lib.getName p));
 
-  # `onlyListedApps`: the listed packages among `packages` that the settings
-  # leave unwrapped all the same: [ "name (reason)" ]
+  # `onlyListedApps`: the listed packages among `packages` that are plain all
+  # the same. `skipped`: by the settings, [ "name (reason)" ]. `unhooked`: the
+  # names of the others, whose list no hook wraps.
   listedUnwrapped =
     packages:
     let
-      reason =
-        p:
-        let
-          skip = flatnixLib.evalSkipReason wrapCfg p;
-        in
-        if skip != null then skip else "wrapServicePackages or wrapSystemdPackages is off";
+      reason = flatnixLib.evalSkipReason wrapCfg;
+      split = lib.partition (p: reason p == null) (
+        lib.optionals cfg.onlyListedApps (lib.filter (p: listed (lib.getName p)) (ofKind false packages))
+      );
     in
-    lib.optionals cfg.onlyListedApps (
-      lib.unique (
-        map (p: "${lib.getName p} (${reason p})") (
-          lib.filter (p: listed (lib.getName p)) (ofKind false packages)
-        )
-      )
-    );
+    {
+      skipped = lib.unique (map (p: "${lib.getName p} (${reason p})") split.wrong);
+      unhooked = lib.unique (map lib.getName split.right);
+    };
   listedUnwrappedWarning = names: ''
     security.flatnix: these apps are listed (`onlyListedApps`) and still run
     UNSANDBOXED:
       ${lib.concatStringsSep "\n  " names}
     The reason is `security.flatnix.exclude` (excluded), the built-in list of
-    programs that need the host (builtin-exclude), the package itself
-    (flatnixSkip) or an option that is off. Remove the entry of an app that
-    should stay as it is. To sandbox an excluded one, take it out of `exclude`
-    and add the package to `security.flatnix.extraPackagesToWrap`.
+    programs that need the host (builtin-exclude) or the package itself
+    (flatnixSkip). Remove the entry of an app that should stay as it is. To
+    sandbox one, take it out of `exclude` and add the package to
+    `security.flatnix.extraPackagesToWrap`.
   '';
 
   # `onlyListedApps`: the names of the packages that are installed sandboxed
@@ -1976,7 +1989,7 @@ in
     );
   plainCopiesWarning = names: ''
     security.flatnix: these apps are installed sandboxed and as a plain package
-    too, which runs UNSANDBOXED:
+    too, which can run UNSANDBOXED:
       ${lib.concatStringsSep "\n  " names}
     List them with `security.flatnix.apps.<name>.enable = true` where the plain
     package is installed (NixOS entries also apply to Home Manager), or remove

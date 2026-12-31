@@ -556,6 +556,8 @@ let
   # `onlyListedApps`: every list, also with the hooks for services off
   allPackages = hookedPackages ++ dbusPackages ++ config.systemd.packages;
   listedUnwrapped = glue.listedUnwrapped allPackages;
+  plainServices = (glue.listedUnwrapped dbusPackages).unhooked;
+  plainUnits = (glue.listedUnwrapped config.systemd.packages).unhooked;
   plainCopies = glue.plainCopies allPackages [ ];
   selfOptOuts = glue.selfOptOuts (candidates ++ serviceCandidates);
   claimedWrappers = glue.claimedWrappers (candidates ++ serviceCandidates);
@@ -1017,14 +1019,7 @@ in
           `homeManager.enable = true`.
         ''
         ++ lib.optional (ignoredConfig != [ ]) (glue.ignoredConfigWarning ignoredConfig)
-        ++ lib.optional (rawRefs.sandboxed != [ ]) ''
-          security.flatnix: these programs are started by store path, bypassing the
-          sandbox wrapper of the package that is installed sandboxed:
-            ${lib.concatStringsSep "\n  " rawRefs.sandboxed}
-          They run UNSANDBOXED. Point the option at the wrapper, e.g.
-          `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
-          "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
-        ''
+        ++ lib.optional (rawRefs.sandboxed != [ ]) (glue.rawRefsWarning rawRefs.sandboxed)
         ++ lib.optional (rawRefs.notInstalled != [ ]) ''
           security.flatnix: these graphical apps are started by store path and are not
           installed in this configuration, so nothing sandboxes them:
@@ -1045,7 +1040,23 @@ in
           ${glue.unmatchedAppsAdvice "system.build.flatnixReport"}''
         ++ lib.optional (appKeys.launcherApps != [ ]) (glue.launcherAppsWarning appKeys.launcherApps)
         ++ lib.optional (unlistedAppIds != [ ]) (glue.unlistedAppIdsWarning unlistedAppIds)
-        ++ lib.optional (listedUnwrapped != [ ]) (glue.listedUnwrappedWarning listedUnwrapped)
+        ++ lib.optional (listedUnwrapped.skipped != [ ]) (
+          glue.listedUnwrappedWarning listedUnwrapped.skipped
+        )
+        ++ lib.optional (plainServices != [ ]) ''
+          security.flatnix: `services.dbus.packages` has a plain copy of these listed
+          apps:
+            ${lib.concatStringsSep "\n  " plainServices}
+          If the app is also in `environment.systemPackages`, the bus prefers the
+          sandboxed copy. Otherwise its service can start UNSANDBOXED. Set
+          `security.flatnix.wrapServicePackages = true`.
+        ''
+        ++ lib.optional (plainUnits != [ ]) ''
+          security.flatnix: `systemd.packages` has a plain copy of these listed apps,
+          whose user units run UNSANDBOXED:
+            ${lib.concatStringsSep "\n  " plainUnits}
+          Set `security.flatnix.wrapSystemdPackages = true`.
+        ''
         ++ lib.optional (plainCopies != [ ]) (glue.plainCopiesWarning plainCopies)
         ++ lib.optional (unmatchedExcludes != [ ]) ''
           security.flatnix: these `exclude` entries match no installed package

@@ -257,7 +257,7 @@ What to know about the list:
   terminal program, runs unsandboxed and has a `CHECK` in the report. Add it to
   `extraPackagesToWrap` or give it a [CLI sandbox](cli-sandbox.md).
 - A launcher, script or user unit that starts the app by its store path runs it
-  unsandboxed. So does an autostart item made from the plain package. Use
+  unsandboxed. An autostart item made from the plain package can do so too. Use
   [the wrapper](#packages-installed-through-other-options) there. Evaluation
   warns about those it finds. It doesn't look into a `pkgs.writeShellScript`
   that a unit or script runs and doesn't recognize another build of the app.

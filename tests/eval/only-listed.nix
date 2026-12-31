@@ -285,23 +285,31 @@ let
         };
     }
   );
-  # what NixOS starts plain: a listed app and wrappers made by hand while the
-  # hooks for services are off, and apps that only alice lists
+  # what NixOS starts plain: listed apps and wrappers made by hand while the
+  # hooks for services are off (not the excluded one), and apps that only
+  # alice lists
   services = with' listed (
     { config, ... }:
     {
       security.flatnix = {
         wrapServicePackages = false;
         wrapSystemdPackages = false;
+        apps = {
+          gnome-text-editor = { };
+          gnome-calculator = { };
+        };
+        exclude = [ "gnome-calculator" ];
       };
       environment.systemPackages = [
         (config.security.flatnix.wrapPackage pkgs.evince)
         (config.security.flatnix.wrapPackage pkgs.file-roller)
+        pkgs.gnome-text-editor
         (launcher "clocks" "${pkgs.gnome-clocks}/bin/gnome-clocks")
       ];
       services.dbus.packages = [
         pkgs.evince
         pkgs.gnome-clocks
+        pkgs.gnome-text-editor
       ];
       systemd.packages = [
         pkgs.file-roller
@@ -325,8 +333,16 @@ let
   man = launcher "man" "${pkgs.man-db}/bin/man";
   osDefault = with' off {
     security.flatnix.enable = true;
+    services.dbus.packages = [ pkgs.dconf ];
+    systemd.packages = [ pkgs.syncthing ];
+    environment.systemPackages = [ pkgs.baobab ];
     home-manager.users.alice = {
-      home.packages = [ man ];
+      home.packages = [
+        man
+        pkgs.dconf
+        pkgs.syncthing
+        pkgs.baobab
+      ];
       security.flatnix = {
         onlyListedApps = true;
         apps.flameshot.enable = true;
@@ -445,6 +461,8 @@ let
       "package app-env -> flameshot"
       "package app-version-1.0 -> flameshot"
       "package autostart-org.flameshot.Flameshot -> flameshot"
+      "They can run UNSANDBOXED. Point"
+      "`makeAutostartItem { package = ...; }`"
       "package app-share-applications -> flameshot"
       "package app-etc-xdg-autostart -> flameshot"
       "package app-share-dbus-1-services -> flameshot"
@@ -469,7 +487,7 @@ let
       ''apps."org.gnome.Boxes" (add apps.gnome-boxes.enable = true)''
       "package app-home.desktop -> flameshot"
       "  loupe (excluded)\n"
-      "too, which runs UNSANDBOXED:\n  gnome-calculator\n"
+      "too, which can run UNSANDBOXED:\n  gnome-calculator\n"
     ];
   # none of the warnings above names what the user did not list
   loudNoise = lib.filter (
@@ -600,23 +618,25 @@ let
     "a plain service of NixOS" = {
       ok =
         missing (own services) [
-          "UNSANDBOXED:\n  flameshot (wrapServicePackages or wrapSystemdPackages is off)\n"
+          "UNSANDBOXED:\n  gnome-calculator (excluded)\nThe"
+          "`services.dbus.packages` has a plain copy of these listed\napps:\n  flameshot\n  gnome-text-editor\nIf"
+          "run UNSANDBOXED:\n  flameshot\nSet"
           "UNSANDBOXED:\n  evince\n  file-roller\n"
           "package clocks.desktop -> gnome-clocks"
           "systemd.user.services.scan.ExecStart -> simple-scan"
         ] == [ ]
-        && builtins.length (own services) == 3;
+        && builtins.length (own services) == 5;
       seen = own services;
     };
     "a plain service of NixOS for an app that only a user lists" = {
       ok = missing (alice services).warnings [ "  gnome-clocks\n  simple-scan\n" ] == [ ];
       seen = (alice services).warnings;
     };
-    # the calculator is sandboxed in NixOS and plain in Home Manager
+    # only an app is named that is sandboxed in NixOS and plain here
     "the default mode in NixOS causes no noise" = {
       ok =
         builtins.length (alice osDefault).warnings == 1
-        && missing (alice osDefault).warnings [ "UNSANDBOXED:\n  gnome-calculator\nList" ] == [ ];
+        && missing (alice osDefault).warnings [ "UNSANDBOXED:\n  baobab\nList" ] == [ ];
       seen = (alice osDefault).warnings;
     };
     "the default mode in Home Manager causes no noise" = is (own homeDefault) [ ];
