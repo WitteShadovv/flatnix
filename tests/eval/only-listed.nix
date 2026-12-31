@@ -9,7 +9,8 @@
 #              (standalone Home Manager too)
 #   quiet      packages that nobody listed and wrappers made with
 #              `wrapPackage` cause no warning
-#   loud       a listed app that would run without a sandbox is named
+#   loud       an app that the user listed or wrapped by hand and that would
+#              run without a sandbox is named
 {
   pkgs,
   self,
@@ -74,7 +75,10 @@ let
           systemd.user.services.other.serviceConfig.ExecStart = "${other}/bin/vlc";
           users.users.alice = {
             isNormalUser = true;
-            packages = [ pkgs.loupe ];
+            packages = [
+              app
+              pkgs.loupe
+            ];
           };
           home-manager = {
             useGlobalPkgs = true;
@@ -143,10 +147,6 @@ let
       "flatnix-permissions-diff"
     ];
   };
-  none = {
-    gone = [ ];
-    new = [ ];
-  };
 
   byName = list: n: lib.findFirst (p: lib.getName p == n) null list;
   isWrapped = p: p != null && (p.flatnixWrapped or false);
@@ -195,93 +195,206 @@ let
 
   homeChanges = change (home [ ]).home.packages homeListed.home.packages;
 
-  # a wrapper that the user makes, with settings under its app ID
-  byHand = with' listed (
+  # correct configurations: wrappers that the user makes, settings under app
+  # IDs that belong to a listed or wrapped app, entries that switch off and a
+  # launcher that starts the wrapper
+  quiet = with' listed (
     { config, ... }:
+    let
+      wrapped = config.security.flatnix.wrapPackage app;
+    in
     {
-      environment.systemPackages = [ (config.security.flatnix.wrapPackage pkgs.evince) ];
+      environment.systemPackages = [
+        (config.security.flatnix.wrapPackage pkgs.evince)
+        pkgs.gnome-text-editor
+        (launcher "app-gui" "${wrapped}/bin/flameshot gui")
+        (pkgs.writeShellApplication {
+          name = "app-full";
+          text = "exec ${wrapped}/bin/flameshot full";
+        })
+        # as in nixpkgs: which program it starts is up to its maintainer
+        (pkgs.stdenvNoCC.mkDerivation {
+          pname = "app-tool";
+          version = "1.0";
+          buildCommand = "ln -s ${appExec} $out";
+        })
+      ];
       security.flatnix.apps = {
+        gnome-text-editor.enable = true;
+        gnome-boxes.enable = false;
+        "org.gnome.TextEditor".permissions = [ "--share=network" ];
         "org.gnome.Evince".permissions = [ "--share=network" ];
-        # an app ID next to the package name, and one that only switches off
+        "org.gnome.FileRoller".permissions = [ "--share=network" ];
         "org.flameshot.Flameshot".permissions = [ "--share=network" ];
         "org.gnome.Loupe".enable = false;
       };
       home-manager.users.alice =
         { config, ... }:
         {
-          home.packages = [ (config.security.flatnix.wrapPackage pkgs.loupe) ];
+          home.packages = [ (config.security.flatnix.wrapPackage pkgs.file-roller) ];
         };
     }
   );
+  # a user who switches flatnix off for the own packages (useUserPackages:
+  # they are in the user's NixOS list too)
+  userOff = with' listed {
+    home-manager.useUserPackages = true;
+    home-manager.users.alice.security.flatnix.enable = false;
+  };
 
-  # the warnings of `sys` that hold `infix`
+  # wrappers made by hand next to plain copies of the same app
+  copies = with' listed (
+    { config, ... }:
+    {
+      environment.systemPackages = map config.security.flatnix.wrapPackage [
+        pkgs.evince
+        pkgs.file-roller
+      ];
+      users.users.alice.packages = [ pkgs.evince ];
+      services.dbus.packages = [ pkgs.file-roller ];
+      home-manager.users.alice =
+        { config, ... }:
+        {
+          home.packages = [
+            (config.security.flatnix.wrapPackage pkgs.loupe)
+            pkgs.file-roller
+          ];
+        };
+    }
+  );
+  # flatnix in Home Manager alone: NixOS installs the plain app
+  homeOnly = with' off {
+    home-manager.users.alice.security.flatnix = {
+      enable = true;
+      onlyListedApps = true;
+      apps.flameshot.enable = true;
+    };
+  };
+
+  # the warnings of `sys` itself (NixOS repeats those of its Home Manager
+  # users) and of alice
+  own = sys: lib.filter (w: !(lib.hasPrefix "alice profile: " w)) sys.config.warnings;
+  allWarnings = sys: sys.config.warnings ++ (alice sys).warnings;
   count = infix: ws: builtins.length (lib.filter (lib.hasInfix infix) ws);
+  # the texts that not exactly one of `ws` has
   missing = ws: lib.filter (infix: count infix ws != 1);
 
   loud = with' listed {
     environment.systemPackages = [
       pkgs.foot
-      (launcher "app-full" "${appExec} full")
-      (pkgs.writeShellScriptBin "app-gui" "exec ${appExec} gui")
+      pkgs.gnome-text-editor
+      # every way to start the plain app from a package of the configuration
+      (launcher "app-gui" "${appExec} gui")
+      (pkgs.writeShellScriptBin "app-script" "exec ${appExec} gui")
+      (pkgs.writeShellApplication {
+        name = "app-shell";
+        text = "exec ${appExec} gui";
+      })
+      (pkgs.runCommand "app-run" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+        makeWrapper ${appExec} $out/bin/app-run --set A b
+      '')
       (pkgs.symlinkJoin {
-        name = "app-work";
+        name = "app-join";
         paths = [ app ];
       })
+      (pkgs.buildEnv {
+        name = "app-env";
+        paths = [ app ];
+      })
+      # two launchers with one name: the second one starts the plain app
+      (launcher "app-two" "flameshot gui")
       # its name is no app ID, though it has a dot
-      (launcher "app-listed" "flameshot gui")
+      (launcher "app-quiet" "flameshot gui")
+    ];
+    users.users.alice.packages = [ (launcher "app-two" "${appExec} full") ];
+    services.dbus.packages = [
+      (pkgs.writeTextDir "share/dbus-1/services/app-bus.service" "Exec=${appExec}")
+    ];
+    systemd.packages = [
+      (pkgs.writeTextDir "share/systemd/user/app-unit.service" "ExecStart=${appExec}")
     ];
     systemd.user.services.app.serviceConfig.ExecStart = appExec;
+    security.flatnix.exclude = [
+      "gnome-text-editor"
+      "loupe"
+    ];
     security.flatnix.apps = {
       # not installed, but started by a unit
       vlc = { };
       gnome-calculatr = { };
       "org.gnome.Loupe" = { };
       "org.example.Nothing" = { };
-      "app-listed.desktop" = { };
+      "app-quiet.desktop" = { };
       # a terminal: the default mode says nothing about its category
       foot = { };
       "org.codeberg.dnkl.foot" = { };
       flatnix-eval-optout = { };
+      gnome-text-editor = { };
     };
     home-manager.users.alice = {
-      # flatnix leaves it alone in the NixOS lists: only alice lists it
-      security.flatnix.apps.gnome-calculator = { };
-      security.flatnix.apps."org.gnome.Boxes" = { };
-      xdg.desktopEntries.app-full = {
-        name = "Full";
-        exec = "${appExec} full";
+      home.packages = [
+        pkgs.loupe
+        (launcher "app-home" "${appExec} full")
+      ];
+      # only alice lists these. NixOS installs the first one too and excludes
+      # the second one
+      security.flatnix.apps = {
+        gnome-calculator = { };
+        loupe = { };
+        "org.gnome.Boxes" = { };
       };
     };
   };
-  # NixOS repeats the warnings of its Home Manager users
   loudMissing =
-    missing (lib.filter (w: !(lib.hasPrefix "alice profile: " w)) loud.config.warnings) [
+    missing (own loud) [
       "systemd.user.services.app.ExecStart -> flameshot"
-      "package app-full.desktop -> flameshot"
-      "package app-gui -> flameshot"
-      "package app-work -> flameshot"
+      "package app-gui.desktop -> flameshot"
+      "package app-script -> flameshot"
+      "package app-shell -> flameshot"
+      "package app-run -> flameshot"
+      "package app-join -> flameshot"
+      "package app-env -> flameshot"
+      "package app-two.desktop -> flameshot"
+      "package app-bus.service -> flameshot"
+      "package app-unit.service -> flameshot"
       "systemd.user.services.other.ExecStart -> vlc"
       ''apps."gnome-calculatr" (did you mean "gnome-calculator"?)''
       ''apps."org.gnome.Loupe" (add apps.loupe.enable = true)''
       ''apps."org.example.Nothing"''
-      "  foot\n"
-      "  flatnix-eval-optout\n"
+      "  foot (builtin-exclude)\n"
+      "  flatnix-eval-optout (flatnixSkip)\n"
+      "  gnome-text-editor (excluded)\n"
     ]
     ++ missing (alice loud).warnings [
       ''apps."org.gnome.Boxes" (add apps.gnome-boxes.enable = true)''
-      "package app-full.desktop -> flameshot"
-      "NixOS installs a copy of them that is not sandboxed:\n  gnome-calculator\n"
+      "package app-home.desktop -> flameshot"
+      "  loupe (excluded)\n"
+      "too, which runs UNSANDBOXED:\n  gnome-calculator\n"
     ];
   # none of the warnings above names what the user did not list
   loudNoise = lib.filter (
     w:
     lib.any (n: lib.hasInfix n w) [
-      "app-listed.desktop"
+      "app-quiet.desktop"
       "org.codeberg.dnkl.foot"
       "htop"
       "swayimg"
     ]
-  ) (loud.config.warnings ++ (alice loud).warnings);
+  ) (allWarnings loud);
+
+  # `extraPackagesToWrap` lists a package too, also one that no data knows
+  tool = pkgs.runCommand "flatnix-eval-tool-1.0" { } "mkdir $out";
+  forced = with' off {
+    systemd.user.services.tool.serviceConfig.ExecStart = "${tool}/bin/tool";
+    security.flatnix = {
+      enable = true;
+      onlyListedApps = true;
+      extraPackagesToWrap = [
+        pkgs.gnome-boxes
+        tool
+      ];
+    };
+  };
 
   # a user without the Home Manager module: worth a word only for a listed app
   unhooked =
@@ -304,106 +417,123 @@ let
     package:
     with' listed {
       environment.systemPackages = lib.mkForce [ package ];
+      users.users.alice.packages = lib.mkForce [ ];
       home-manager.users.alice.home.packages = lib.mkForce [ ];
       services.dbus.packages = lib.mkForce [ ];
       systemd.packages = lib.mkForce [ ];
     };
 
   report = sys: sys.config.system.build.flatnixReport.flatnix;
-  rows = r: lib.sort lib.lessThan (map (e: e.pname) r.report);
+  rows = sys: lib.sort lib.lessThan (map (e: e.pname) (report sys).report);
+  leftAlone = sys: (report sys).onlyListedApps.leftAlone;
   json = builtins.toJSON;
+
+  # name -> { ok; seen: what to print if not; }
+  is = seen: wanted: {
+    ok = seen == wanted;
+    inherit seen;
+  };
+  cases = {
+    "enable = false changes no package list" = is (
+      lib.mapAttrs (_: map drv) (lists off) == lib.mapAttrs (_: map drv) (lists plain)
+    ) true;
+    "only the listed app changes" = is (changes listed) {
+      system = appAndTools;
+      user = onlyApp;
+      home = onlyApp;
+      dbus = {
+        gone = [ "flameshot" ];
+        # flatnix' portal for flatnix apps
+        new = [
+          "flameshot"
+          "org.freedesktop.portal.Flatpak.service"
+        ];
+      };
+      systemd = onlyApp;
+    };
+    "only the listed app changes (standalone Home Manager)" = is homeChanges appAndTools;
+    "the listed app is wrapped in every list" = is (
+      allWrapped listed "flameshot" && isWrapped (byName homeListed.home.packages "flameshot")
+    ) true;
+    "the hook and wrapPackage make one wrapper" = is (drv (byName (lists listed).system "flameshot")) (
+      drv (listed.config.security.flatnix.wrapPackage app)
+    );
+    "extraPackagesToWrap lists a package" =
+      is (isWrapped (byName (lists forced).system "gnome-boxes")) true;
+    "another version of the listed app is wrapped" =
+      is (isWrapped (byName (lists (variants version)).system "flameshot")) true;
+    "wrappers made with wrapPackage stay" =
+      is
+        [
+          (isWrapped (byName (lists quiet).system "evince"))
+          (isWrapped (byName (lists quiet).home "file-roller"))
+        ]
+        [ true true ];
+
+    # the module's defaults and one listed app: no warning at all
+    "no warning for one listed app" = is (allWarnings listed) [ ];
+    "no warning for one listed app (standalone Home Manager)" = is homeListed.warnings [ ];
+    "no warning for a correct configuration" = is (allWarnings quiet) [ ];
+    "no warning for a user who switches flatnix off" = is (allWarnings userOff) [ ];
+
+    "every plain start is named once" = {
+      ok = loudMissing == [ ];
+      seen = {
+        inherit loudMissing;
+        warnings = own loud ++ (alice loud).warnings;
+      };
+    };
+    "nothing else is named" = is loudNoise [ ];
+    "a forced package that a unit starts plain" =
+      is (count "systemd.user.services.tool.ExecStart -> flatnix-eval-tool" (own forced)) 1;
+    "a plain copy next to a wrapper" = {
+      ok =
+        builtins.length (own copies) == 1
+        && missing (own copies) [ "UNSANDBOXED:\n  evince\n  file-roller\n" ] == [ ]
+        && builtins.length (alice copies).warnings == 1
+        && missing (alice copies).warnings [ "UNSANDBOXED:\n  loupe\n  file-roller\n" ] == [ ];
+      seen = allWarnings copies;
+    };
+    "a plain copy in NixOS without flatnix" = {
+      ok = missing (alice homeOnly).warnings [ "UNSANDBOXED:\n  flameshot\n" ] == [ ];
+      seen = (alice homeOnly).warnings;
+    };
+    "a user without the Home Manager module" =
+      is
+        [ (unhooked "gnome-boxes") (unhooked "loupe") ]
+        [
+          1
+          0
+        ];
+    "a variant with another name gets a hint" =
+      is (count ''apps."flameshot" (did you mean "flameshot-nightly"?)'' (variants variant).config.warnings) 1;
+
+    # the report: the listed apps and the wrappers, and how many are left
+    "the report's rows" =
+      is
+        [ (rows listed) (rows quiet) ]
+        [
+          [ "flameshot" ]
+          [
+            "evince"
+            "flameshot"
+            "gnome-text-editor"
+          ]
+        ];
+    # three launchers more, and the plain copy of evince
+    "the report's number" =
+      is
+        [
+          (leftAlone quiet - leftAlone listed)
+          (leftAlone copies - leftAlone listed)
+        ]
+        [ 3 1 ];
+    "no number in the default mode" = is ((report off).onlyListedApps or null) null;
+  };
+  wrong = lib.filterAttrs (_: c: !(builtins.tryEval c.ok).value) cases;
 in
 {
   eval-only-listed =
-    assert lib.assertMsg (
-      lib.mapAttrs (_: map drv) (lists off) == lib.mapAttrs (_: map drv) (lists plain)
-    ) "eval-only-listed: the module changes a package list with enable = false";
-    assert lib.assertMsg (
-      changes listed == {
-        system = appAndTools;
-        user = none;
-        home = onlyApp;
-        dbus = {
-          gone = [ "flameshot" ];
-          # flatnix' portal for flatnix apps
-          new = [
-            "flameshot"
-            "org.freedesktop.portal.Flatpak.service"
-          ];
-        };
-        systemd = onlyApp;
-      }
-    ) "eval-only-listed: other changes than the listed app: ${json (changes listed)}";
-    assert lib.assertMsg
-      (
-        homeListed.warnings == [ ]
-        && homeChanges == appAndTools
-        && isWrapped (byName homeListed.home.packages "flameshot")
-      )
-      "eval-only-listed: standalone Home Manager: ${
-        json [
-          homeChanges
-          homeListed.warnings
-        ]
-      }";
-    assert lib.assertMsg (allWrapped listed "flameshot")
-      "eval-only-listed: the listed app is not wrapped everywhere";
-    assert lib.assertMsg (
-      drv (byName (lists listed).system "flameshot")
-      == drv (listed.config.security.flatnix.wrapPackage app)
-    ) "eval-only-listed: the hook and wrapPackage make different wrappers";
-    assert lib.assertMsg (isWrapped (
-      byName
-        (lists (
-          with' off {
-            security.flatnix = {
-              enable = true;
-              onlyListedApps = true;
-              extraPackagesToWrap = [ pkgs.gnome-boxes ];
-            };
-          }
-        )).system
-        "gnome-boxes"
-    )) "eval-only-listed: extraPackagesToWrap does not list a package";
-
-    # the module's defaults and one listed app: no warning at all
-    assert lib.assertMsg (
-      listed.config.warnings ++ (alice listed).warnings == [ ]
-    ) "eval-only-listed: warnings: ${json (listed.config.warnings ++ (alice listed).warnings)}";
-    assert lib.assertMsg (
-      isWrapped (byName (lists byHand).system "evince") && isWrapped (byName (lists byHand).home "loupe")
-    ) "eval-only-listed: a wrapper made with wrapPackage is lost";
-    assert lib.assertMsg (byHand.config.warnings ++ (alice byHand).warnings == [ ])
-      "eval-only-listed: wrapPackage: warnings: ${
-        json (byHand.config.warnings ++ (alice byHand).warnings)
-      }";
-
-    assert lib.assertMsg (loudMissing == [ ])
-      "eval-only-listed: not said once: ${json loudMissing} in ${
-        json (loud.config.warnings ++ (alice loud).warnings)
-      }";
-    assert lib.assertMsg (loudNoise == [ ]) "eval-only-listed: noise: ${json loudNoise}";
-    assert lib.assertMsg (
-      unhooked "gnome-boxes" == 1 && unhooked "loupe" == 0
-    ) "eval-only-listed: a user without the Home Manager module";
-    assert lib.assertMsg (isWrapped (
-      byName (lists (variants version)).system "flameshot"
-    )) "eval-only-listed: another version of the listed app is not wrapped";
-    assert lib.assertMsg (
-      count ''apps."flameshot" (did you mean "flameshot-nightly"?)'' (variants variant).config.warnings
-      == 1
-    ) "eval-only-listed: a variant with another name: ${json (variants variant).config.warnings}";
-
-    # the report: the listed app and the wrappers, and how many are left
-    assert lib.assertMsg (
-      rows (report listed) == [ "flameshot" ]
-      &&
-        rows (report byHand) == [
-          "evince"
-          "flameshot"
-        ]
-      && (report listed).onlyListedApps.leftAlone > 5
-      && (report off).onlyListedApps or null == null
-    ) "eval-only-listed: the report: ${json (rows (report byHand))}";
+    assert lib.assertMsg (wrong == { }) "eval-only-listed: ${json (lib.mapAttrs (_: c: c.seen) wrong)}";
     evalCheck "eval-only-listed" (json (changes listed));
 }

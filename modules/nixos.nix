@@ -548,12 +548,15 @@ let
   # The packages of every list the hooks wrap, for the warnings about
   # packages that decide their own sandbox (security-tradeoffs.md 5.6):
   # the D-Bus service and unit packages too, when their hooks are on.
-  serviceCandidates = glue.unwrapped (
+  servicePackages =
     lib.optionals cfg.wrapServicePackages (
       lib.filter (p: !(isSystemPath p)) config.services.dbus.packages
     )
-    ++ lib.optionals cfg.wrapSystemdPackages config.systemd.packages
-  );
+    ++ lib.optionals cfg.wrapSystemdPackages config.systemd.packages;
+  serviceCandidates = glue.unwrapped servicePackages;
+  # `onlyListedApps`
+  listedUnwrapped = glue.listedUnwrapped (candidates ++ serviceCandidates);
+  plainCopies = glue.plainCopies (hookedPackages ++ servicePackages) [ ];
   selfOptOuts = glue.selfOptOuts (candidates ++ serviceCandidates);
   claimedWrappers = glue.claimedWrappers (candidates ++ serviceCandidates);
   fhsDisabledApps = glue.fhsDisabledApps hookedPackages;
@@ -687,7 +690,7 @@ let
         config.services.xserver.displayManager.sessionCommands or null
       );
     }
-    // glue.launcherSources hookedPackages;
+    // glue.launcherSources (hookedPackages ++ servicePackages);
   rawRefs = glue.rawReferences (hookedPackages ++ hmPackages) rawSources;
   # environment.etc files (NixOS `programs.*` policies too, such as
   # programs.chromium.extraOpts) for a sandboxed app, whose /etc is the
@@ -865,9 +868,10 @@ in
     (mkIf (!cfg.enable) {
       warnings =
         let
+          # settings that the module refuses (a bind, a tool) throw here
+          known = p: (builtins.tryEval (glue.isKnownWrapper p)).value;
           libWrappers = lib.filter (
-            p:
-            lib.isDerivation p && (p.flatnixWrapped or false) && !(p ? flatnixCli) && !(glue.isKnownWrapper p)
+            p: lib.isDerivation p && (p.flatnixWrapped or false) && !(p ? flatnixCli) && !(known p)
           ) config.environment.systemPackages;
         in
         lib.optional (libWrappers != [ ]) (
@@ -1036,6 +1040,8 @@ in
           ${glue.unmatchedAppsAdvice "system.build.flatnixReport"}''
         ++ lib.optional (appKeys.launcherApps != [ ]) (glue.launcherAppsWarning appKeys.launcherApps)
         ++ lib.optional (unlistedAppIds != [ ]) (glue.unlistedAppIdsWarning unlistedAppIds)
+        ++ lib.optional (listedUnwrapped != [ ]) (glue.listedUnwrappedWarning listedUnwrapped)
+        ++ lib.optional (plainCopies != [ ]) (glue.plainCopiesWarning plainCopies)
         ++ lib.optional (unmatchedExcludes != [ ]) ''
           security.flatnix: these `exclude` entries match no installed package
           (they are compared with `lib.getName` of each package):
