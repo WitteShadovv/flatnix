@@ -124,7 +124,7 @@ Standalone Home Manager has
 
 To start with one app, let flatnix sandbox
 [only the apps you list](docs/configuration.md#sandbox-only-some-apps). All
-other packages stay as they are:
+other packages stay as they are and run unsandboxed:
 
 ```nix
 security.flatnix = {

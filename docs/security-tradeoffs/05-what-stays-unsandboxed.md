@@ -277,7 +277,8 @@ fields of each entry.
     are a script built with `pkgs.writeShellScript` that a unit runs and a file
     built with `pkgs.replaceVars` or `pkgs.substituteAll`. So is a desktop
     entry built as a package (`pkgs.makeDesktopItem` in a package list, Home
-    Manager's `xdg.desktopEntries`).
+    Manager's `xdg.desktopEntries`). With `onlyListedApps` the packages in the
+    lists that your configuration builds are read as well (5.9).
   - A program outside `bin`, `sbin` and `libexec`, such as
     `<out>/lib/firefox/firefox` or an Electron app's own directory. A unit's
     `ExecStart` and `script` and autostart entries do cover it.
@@ -657,21 +658,37 @@ fields of each entry.
 
 - **What.** With `onlyListedApps = true` flatnix sandboxes only the apps that
   have an `apps.<package name>` entry or are in `extraPackagesToWrap`. Every
-  other package stays the same derivation as without flatnix.
+  other package stays the same derivation as without flatnix. Only what a
+  listed package installs along with itself (`propagatedUserEnvPkgs`) is
+  sandboxed too.
 - **Why.** Some people want to sandbox one browser and keep the rest of their
   system as it is. Without this option they had to list every other app in
   `exclude` or go without the module.
 - **Risk.** An app that is not listed runs with all of your user's rights.
   That goes for each app you install later, and nothing reminds you. An
   unsandboxed app can also change files in your home directory that a sandboxed
-  app or your shell reads. Evaluation warns when a listed app would run
-  unsandboxed:
+  app or your shell reads.
+
+  A listed app can run unsandboxed too. Evaluation warns about these cases and
+  names the app:
   - The entry matches no installed package or its key is an app ID.
-  - The built-in excludes or the package itself keep it out of the sandbox.
-  - A launcher, script or user unit starts it by its store path. As in the
-    default mode, system units and scripts further down are not checked (5.5).
-  - Home Manager lists the app and NixOS installs a second copy that its own
-    configuration doesn't list.
+  - `exclude`, the built-in excludes or the package itself (`flatnixSkip`)
+    leave it out.
+  - It is installed as a plain package next to a sandboxed one. This happens if
+    you wrap it by hand and a NixOS module installs it too. It also happens if
+    only Home Manager lists it and NixOS installs it.
+  - One of the places in 5.5 starts it by its store path, or a package that
+    your configuration builds. That can be a launcher, a script, a
+    `buildEnv` or a file for `services.dbus.packages` or `systemd.packages`.
+
+  Evaluation doesn't warn about these:
+  - A listed package without a desktop entry of an app. It has a `CHECK` in
+    `flatnix report`.
+  - A package with a `version` attribute, such as every package of nixpkgs, that
+    starts the app by its store path. The same goes for what 5.5 lists as not
+    covered.
+  - A Home Manager user who sets `security.flatnix.enable = false`. The listed
+    apps in that user's `home.packages` stay plain.
 - **Default.** `false`. flatnix sandboxes every GUI app in the package lists
   and you name the exceptions.
 - **How to decide.** Use the default if you want new apps to be sandboxed
@@ -684,5 +701,5 @@ fields of each entry.
 - **Evidence.** [Sandbox only some
   apps](../configuration.md#sandbox-only-some-apps). `eval-only-listed`
   compares every package list with the same system without flatnix, in NixOS and
-  Home Manager. It also checks the warnings above and that packages nobody
-  listed cause none.
+  Home Manager. It also checks the warnings above and that a correct
+  configuration has none.

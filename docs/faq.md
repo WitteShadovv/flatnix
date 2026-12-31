@@ -140,7 +140,8 @@ security.flatnix = {
 };
 ```
 
-All other packages [stay as they are](configuration.md#sandbox-only-some-apps).
+All other packages [stay as they are](configuration.md#sandbox-only-some-apps) and
+run unsandboxed.
 
 You can also leave the module off and wrap one package with the library:
 

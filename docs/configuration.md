@@ -235,9 +235,11 @@ with `enable = false` does not. Packages in `extraPackagesToWrap` are listed
 as well.
 
 Every other package stays the same derivation as without flatnix and runs
-unsandboxed. That includes the apps you install later. flatnix still installs
-its own parts, such as the `flatnix` command and the Spawn portal.
-`flatnix report` shows the listed apps and how many packages were left alone.
+unsandboxed. That includes the apps you install later. The exceptions are the
+packages that a listed one installs along with itself
+(`propagatedUserEnvPkgs`), which are sandboxed too. flatnix still installs its
+own parts, such as the `flatnix` command and the Spawn portal. `flatnix report`
+shows the listed apps and how many packages were left alone.
 
 What to know about the list:
 
@@ -248,18 +250,24 @@ What to know about the list:
   `programs.firefox.enable`. Other versions and overrides keep the package
   name. `firefox-bin` is another name and needs its own entry. An entry that
   matches no installed package gives a warning.
-- The [built-in excludes](#built-in-excludes) still apply. If you list a
-  program that is on them, evaluation warns. `extraPackagesToWrap` sandboxes
-  it.
-- A launcher, script or unit that starts the app by its store path runs it
-  unsandboxed. Evaluation warns where it can see that. Use
-  [the wrapper](#packages-installed-through-other-options) there.
+- `exclude` and the [built-in excludes](#built-in-excludes) still apply. If you
+  list an app that one of them leaves out, evaluation warns.
+  `extraPackagesToWrap` sandboxes a program of the built-in list.
+- flatnix looks for a desktop entry. A listed package without one, such as a
+  terminal program, runs unsandboxed and has a `CHECK` in the report. Add it to
+  `extraPackagesToWrap` or give it a [CLI sandbox](cli-sandbox.md).
+- A launcher, script or user unit that starts the app by its store path runs it
+  unsandboxed. Evaluation warns if your configuration wrote it. Use
+  [the wrapper](#packages-installed-through-other-options) there. An entry in
+  `exclude` silences the warning about a package.
 - With Home Manager inside NixOS, the NixOS entries also count for
   `home.packages`. An entry in Home Manager counts only for that user's
-  `home.packages`.
+  `home.packages`. If a user sets `security.flatnix.enable = false` in Home
+  Manager, the listed apps in that user's `home.packages` stay unsandboxed.
 
 `config.security.flatnix.wrapPackage` still wraps every package you pass to
-it. It needs no entry.
+it. It needs no entry. If the same app is also installed as a plain package,
+for example by a NixOS module, evaluation warns. An entry covers both.
 
 [Trade-off 5.9](security-tradeoffs/05-what-stays-unsandboxed.md#59-only-listed-apps-onlylistedapps)
 helps you choose between the two modes.
