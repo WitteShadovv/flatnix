@@ -489,6 +489,36 @@ every fragment into the `[Unreleased]` section of `CHANGELOG.md`, in file
 name order, and deletes it. `just changelog --dry-run` prints the result
 without changing anything. The section is then renamed for the release.
 
+## Adding a per-app option
+
+An option of `apps.<name>` is a choice such as `"allow"` or `"deny"`, a switch
+or something with rules of its own. A new choice or switch needs these places:
+
+1. `appType` in [`modules/common-options.nix`](modules/common-options.nix): the
+   option with its type and description, for NixOS and Home Manager.
+2. A row in [`lib/app-options.nix`](lib/app-options.nix) with `whenSet`, and an
+   argument of `wrapPackage` in [`lib/wrapPackage.nix`](lib/wrapPackage.nix).
+3. A row in `APP_OPTIONS` in
+   [`wrap.py`](lib/mkprofile/flatnix_mkprofile/wrap.py) with the allowed values,
+   the default, how entries merge and the key in the profile. The comment above
+   the table explains the columns. The builder needs no other code. An option
+   with rules of its own gets a method of `Plan` and the row names it.
+4. The launcher: [`profile.schema.json`](launcher/profile.schema.json),
+   `launcher/src/profile.rs` and the code that acts on the option.
+5. The tests of both tables: `AppOptionTable` in `lib/tests/test_mkprofile.py`,
+   `entry1` and `entry2` in `tests/eval/plumbing.nix`.
+6. The docs: `docs/configuration.md`, `docs/interfaces.md` and
+   `docs/profile-schema.md`.
+
+A value for all apps also needs an option of its own in `common-options.nix`
+and a line in `wrapCfg.options` in `modules/wrap.nix`. If the report should
+name the option, add it to `Plan.manifest`, and to `GROUP_KEYS` and
+`_row_lines` in `cli.py`.
+
+`eval-option-plumbing` fails if the module has an option that one of the two
+tables or `wrapPackage` lacks. `AppOptionTable` compares the values with the
+profile schema.
+
 ## Deprecating options
 
 Users set flatnix's options in configurations they update without reading

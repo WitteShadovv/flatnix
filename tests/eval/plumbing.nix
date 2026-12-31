@@ -222,6 +222,155 @@ let
   };
   badBindDefaults = lib.filterAttrs (n: v: bindOpts.${n}.default != v) bindDefaults;
 
+  # ------------------------------------------- the tables of the options
+  # An option of an entry stands in the module, in lib/app-options.nix, in
+  # the arguments of wrapPackage and in the builder's APP_OPTIONS (wrap.py,
+  # read as text). All of them must have it.
+  appOptions = import ../../lib/app-options.nix { inherit lib; };
+  flatnixLib = import ../../lib { inherit pkgs; };
+  builderTable = lib.pipe ../../lib/mkprofile/flatnix_mkprofile/wrap.py [
+    builtins.readFile
+    (lib.splitString "\nAPP_OPTIONS = {\n")
+    lib.last
+    (lib.splitString "\n}\n")
+    builtins.head
+    (builtins.split "\"([A-Za-z0-9]+)\": AppOption")
+    (lib.filter builtins.isList)
+    lib.concatLists
+  ];
+  appOptionNames = {
+    library = lib.attrNames appOptions;
+    wrapPackage = lib.intersectLists (
+      [ "enable" ] ++ lib.attrNames (lib.functionArgs flatnixLib.wrapPackage)
+    ) (lib.attrNames appOptions);
+    builder = lib.sort lib.lessThan builderTable;
+    "entry1 and entry2 below" = lib.attrNames mergedEntries;
+  };
+  moduleNames = lib.attrNames (removeAttrs appOpts [ "_module" ]);
+  otherNames = lib.filterAttrs (_: names: names != moduleNames) appOptionNames;
+  otherDefaults = lib.filter (n: appOpts.${n}.default != appOptions.${n}.default) moduleNames;
+
+  # How the library merges the configuration's entry with its arguments, and
+  # what the builder gets of an entry
+  entryOf =
+    entry: args:
+    (flatnixLib.wrapPackage (
+      {
+        package = pkgs.swayimg;
+        overrides.swayimg = entry;
+      }
+      // args
+    )).flatnixSpec.overrides.swayimg;
+  bind = src: {
+    inherit src;
+    dest = src;
+    mode = "ro";
+    optional = false;
+    create = false;
+  };
+  entry1 = {
+    appId = "org.example.One";
+    permissions = [ "--share=network" ];
+    replacePermissions = true;
+    extraBinds = [ (bind "/srv/1") ];
+    environment = {
+      A = "1";
+      B = "1";
+    };
+    envPassthrough = [
+      "A"
+      "B"
+    ];
+    spawn = "all";
+    chromiumSandbox = "disabled";
+    hostTheming = true;
+    x11 = "deny";
+    landlock = "off";
+    ioUring = "deny";
+    dynamicLauncher = true;
+    allowUserNamespaces = true;
+    acknowledgedBroadGrants = [ "home" ];
+    strictness = "narrowed";
+    ephemeral = true;
+    limits = {
+      memoryMax = "1G";
+      tasksMax = 1;
+    };
+    network = "no-lan";
+    audio = "playback-only";
+    notifyBlocked = true;
+  };
+  entry2 = {
+    appId = "org.example.Two";
+    permissions = [ "--socket=x11" ];
+    replacePermissions = false;
+    extraBinds = [ (bind "/srv/2") ];
+    environment.B = "2";
+    envPassthrough = [
+      "B"
+      "C"
+    ];
+    spawn = "none";
+    chromiumSandbox = "zypak";
+    hostTheming = false;
+    x11 = "flatpak";
+    landlock = "auto";
+    ioUring = "allow";
+    dynamicLauncher = false;
+    allowUserNamespaces = false;
+    acknowledgedBroadGrants = [
+      "home"
+      "host"
+    ];
+    strictness = "flathub";
+    ephemeral = false;
+    limits.tasksMax = 2;
+    network = "host";
+    audio = "full";
+    notifyBlocked = false;
+  };
+  mergedEntries = entry2 // {
+    enable = true;
+    permissions = entry1.permissions ++ entry2.permissions;
+    replacePermissions = true;
+    extraBinds = entry1.extraBinds ++ entry2.extraBinds;
+    environment = {
+      A = "1";
+      B = "2";
+    };
+    envPassthrough = [
+      "A"
+      "B"
+      "C"
+    ];
+    dynamicLauncher = true;
+    allowUserNamespaces = true;
+    ephemeral = true;
+    limits = {
+      memoryMax = "1G";
+      tasksMax = 2;
+    };
+  };
+  # What every entry carries. A newer option is there only when it is set,
+  # or each new option would rebuild every wrapper that has an entry.
+  smallEntry = {
+    appId = null;
+    enable = true;
+    permissions = [ ];
+    replacePermissions = false;
+    extraBinds = [ ];
+    environment = { };
+    envPassthrough = [ ];
+    spawn = null;
+    chromiumSandbox = null;
+    hostTheming = null;
+    x11 = "deny";
+    landlock = null;
+    ioUring = null;
+    dynamicLauncher = false;
+    allowUserNamespaces = false;
+  };
+
   # ------------------------------------------------------------ plumbing
   specOf = sys: (sys.config.security.flatnix.wrapPackage pkgs.swayimg).flatnixSpec.profileDefaults;
   base = (specOf enabled).options;
@@ -408,6 +557,27 @@ in
     assert lib.assertMsg (
       badAppDefaults == { }
     ) "eval-option-plumbing: apps.<name> defaults changed: ${json (builtins.attrNames badAppDefaults)}";
+    assert lib.assertMsg (otherNames == { })
+      "eval-option-plumbing: options of apps.<name> that one of the places lacks or has alone: ${
+        json (
+          lib.mapAttrs (_: names: {
+            missing = lib.subtractLists names moduleNames;
+            unknown = lib.subtractLists moduleNames names;
+          }) otherNames
+        )
+      } (CONTRIBUTING.md, \"Adding a per-app option\")";
+    assert lib.assertMsg (
+      otherDefaults == [ ]
+    ) "eval-option-plumbing: other defaults in lib/app-options.nix: ${json otherDefaults}";
+    assert lib.assertMsg (
+      entryOf entry1 entry2 == mergedEntries
+    ) "eval-option-plumbing: an entry with wrapPackage arguments: ${json (entryOf entry1 entry2)}";
+    assert lib.assertMsg (
+      entryOf entry1 { } == entry1 // { enable = true; }
+    ) "eval-option-plumbing: an entry without arguments: ${json (entryOf entry1 { })}";
+    assert lib.assertMsg (
+      entryOf { } { x11 = "deny"; } == smallEntry
+    ) "eval-option-plumbing: a new option in every entry: ${json (entryOf { } { x11 = "deny"; })}";
     assert lib.assertMsg (
       badBindDefaults == { }
     ) "eval-option-plumbing: extraBinds defaults changed: ${json (builtins.attrNames badBindDefaults)}";

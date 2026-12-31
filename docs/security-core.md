@@ -69,11 +69,11 @@ current numbers.
 | D-Bus proxy | 3 | about 1,800 |
 | Spawn and shim | 17 | about 4,900 |
 | Seccomp | 3 | about 900 |
-| Builder | 14 | about 11,300 |
+| Builder | 15 | about 11,300 |
 | Curated data | 6 | about 900 |
 | Module guards | 8 | about 6,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 89 | about 46,100 |
+| **Total** | 90 | about 46,100 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
