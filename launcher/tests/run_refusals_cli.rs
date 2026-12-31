@@ -2702,15 +2702,22 @@ fn a_relaunch_compares_its_mounts_as_well() {
     assert_eq!((binds(&outer), binds(&inner)), (1, 0));
 }
 
-/// The first process of the only sandbox that runs, once bwrap has told. The
-/// one of `app` does not count.
-fn first_process(e: &Env, app: &str) -> String {
+/// The first processes of all sandboxes that bwrap has told of so far.
+fn sandboxes(e: &Env) -> Vec<String> {
+    let dirs = std::fs::read_dir(e.p("rt/.flatpak")).into_iter().flatten().flatten();
+    let infos = dirs.filter_map(|d| std::fs::read(d.path().join("bwrapinfo.json")).ok());
+    infos
+        .filter_map(|i| Some(serde_json::from_slice::<Value>(&i).ok()?["child-pid"].to_string()))
+        .collect()
+}
+
+/// Wait for the first process of a sandbox that is not one of `before`. One that
+/// was killed can still be there for a moment when the next start begins.
+fn first_process(e: &Env, before: &[String]) -> String {
     let mut first = None;
     let look = || {
-        let dirs = std::fs::read_dir(e.p("rt/.flatpak")).into_iter().flatten().flatten();
-        let infos = dirs.filter_map(|d| std::fs::read(d.path().join("bwrapinfo.json")).ok());
-        let mut pids = infos.filter_map(|i| Some(serde_json::from_slice::<Value>(&i).ok()?["child-pid"].to_string()));
-        first = pids.find(|p| p != app && exists(&format!("/proc/{}", p)));
+        let mut pids = sandboxes(e).into_iter();
+        first = pids.find(|p| !before.contains(p) && exists(&format!("/proc/{}", p)));
         first.is_some()
     };
     assert!(soon(look), "bwrap has started nothing");
@@ -2764,7 +2771,7 @@ fn a_sandbox_below_the_app_leaves_no_launcher() {
     let mut out = BufReader::new(app.stdout.take().unwrap());
     out.read_line(&mut line).unwrap();
     assert_eq!(line, "up\n");
-    let above = first_process(&e, "");
+    let above = first_process(&e, &[]);
     // with these directories the launcher waits for bwrap's mounts
     let start = |cwd: &str, bwrap: &str| {
         e.profile(|v| v["tools"]["bwrap"] = json!(bwrap));
@@ -2798,12 +2805,14 @@ fn a_sandbox_below_the_app_leaves_no_launcher() {
     let kill = |pid: libc::pid_t, s| assert_eq!(unsafe { libc::kill(pid, s) }, 0);
     let launcher = |c: &std::process::Child| child_of(c.id() as libc::pid_t);
     let _waits = waiting_bwrap(&waiting, &bwrap);
+    let before = sandboxes(&e);
     let c = start("/", &waiting);
-    first_process(&e, &above);
+    first_process(&e, &before);
     kill(launcher(&c), libc::SIGTERM);
     end(c, "a signal during the start", 128 + libc::SIGTERM);
+    let before = sandboxes(&e);
     let c = start("/", &waiting);
-    first_process(&e, &above);
+    first_process(&e, &before);
     kill(child_of(launcher(&c)), libc::SIGKILL);
     end(c, "bwrap was killed during the start", 128 + libc::SIGKILL);
     let started = || {
@@ -2880,7 +2889,7 @@ fn a_signal_right_after_bwrap_has_begun_ends_the_start() {
     e.profile(|v| v["tools"]["bwrap"] = json!(wrapper));
     let args = ["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", ":"];
     let mut c = e.cmd(&args).spawn().unwrap();
-    first_process(&e, "");
+    first_process(&e, &[]);
     // SAFETY: the launcher that this test has started.
     unsafe { libc::kill(c.id() as libc::pid_t, libc::SIGTERM) };
     assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
@@ -2907,12 +2916,18 @@ fn a_signal_right_before_the_app_starts_ends_the_start() {
         "-c",
         "echo started",
     ];
-    for group in [false, true] {
-        let wrapper = e.p(if group { "group" } else { "launcher" });
+    // often, because it depends on when each process gets its turn
+    for i in 0..40 {
+        let group = i % 2 == 1;
+        let wrapper = e.p(&format!("bwrap-{}", i));
         let mut go = waiting_bwrap(&wrapper, &bwrap);
         e.profile(|v| v["tools"]["bwrap"] = json!(wrapper));
-        let mut c = e.cmd(&args).stdout(std::process::Stdio::piped()).spawn().unwrap();
-        first_process(&e, "");
+        let before = sandboxes(&e);
+        let mut c = e.cmd(&args);
+        c.env("FLATNIX_DEBUG", "1")
+            .stderr(std::fs::File::create(e.p("log")).unwrap());
+        let mut c = c.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        first_process(&e, &before);
         let pid = child_of(c.id() as libc::pid_t);
         let to = if group { -pid } else { c.id() as libc::pid_t };
         // SAFETY: the launcher that this test has started, or its sandbox.
@@ -2922,7 +2937,16 @@ fn a_signal_right_before_the_app_starts_ends_the_start() {
         go.write_all(b"x").unwrap();
         assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
         let o = c.wait_with_output().unwrap();
-        assert_eq!((o.status.signal(), &o.stdout[..]), (Some(libc::SIGTERM), &b""[..]));
+        let end = (o.status.signal(), &o.stdout[..]);
+        let log = std::fs::read_to_string(e.p("log")).unwrap();
+        assert_eq!(
+            end,
+            (Some(libc::SIGTERM), &b""[..]),
+            "start {}: {}\n{}",
+            i,
+            o.status,
+            log
+        );
     }
 }
 
@@ -2973,7 +2997,7 @@ fn an_app_that_ended_before_bwrap_was_killed_keeps_its_status() {
     let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut out = BufReader::new(c.stdout.take().unwrap());
     out.read_line(&mut String::new()).unwrap();
-    let stat = format!("/proc/{}/stat", first_process(&e, ""));
+    let stat = format!("/proc/{}/stat", first_process(&e, &[]));
     let bwrap = child_of(c.id() as libc::pid_t);
     // SAFETY: the bwrap that this test has started.
     unsafe { libc::kill(bwrap, libc::SIGSTOP) };
