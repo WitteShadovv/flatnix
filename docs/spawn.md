@@ -2081,7 +2081,8 @@ The code is in:
 * `launcher/src/spawn/`: `request.rs` (grammar), `envfd.rs`, `identity.rs`,
   `policy.rs` (narrowing), `expose.rs`, `record.rs`, `sys.rs` (openat2 and
   pidfd helpers), `mod.rs` (routing and request handling)
-* `launcher/src/run/sub.rs` (the sub-sandbox's bwrap argv)
+* `launcher/src/run/sub.rs` (the sub-sandbox's bwrap argv) and
+  `launcher/src/run/base.rs` (what it has in common with a launch)
 * `launcher/src/bin/flatnix-spawn.rs`
 * `modules/spawn.nix` and the Spawn parts of
   `modules/{nixos,home-manager,common-options}.nix`
