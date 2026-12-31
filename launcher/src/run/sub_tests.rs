@@ -746,7 +746,7 @@ fn devices_there() {
     let all = cases.into_iter().map(|(devices, shared)| {
         let mut got = if shared {
             let mut bw = Bwrap::new(true);
-            add_machine_id(&mut bw);
+            add_etc(&mut bw, &host_info().unwrap(), false, &[]);
             add_devices(&mut bw, devices, Some(&|| Ok("/shared".into()))).unwrap();
             options(bw.render_dry())
         } else {
@@ -843,4 +843,33 @@ fn a_sub_sandbox_follows_the_host_as_a_launch_does() {
         ],
     );
     assert!(wrong.is_empty(), "{:#?}", wrong);
+}
+
+/// Not a test on its own: /etc of a CLI tool without a display and sound.
+#[test]
+#[ignore]
+fn plain_etc_there() {
+    if input::<()>().is_none() {
+        // skip-ok: a helper process, run only by the test that starts it
+        return;
+    }
+    let mut bw = Bwrap::new(true);
+    add_etc(&mut bw, &host_info().unwrap(), false, &[]);
+    answer(&options(bw.render_dry()));
+}
+
+/// A CLI tool without a display does not learn which fonts the host has. A
+/// sub-sandbox always gets them (`each_grant_adds_its_options`).
+#[test]
+fn a_tool_without_a_display_gets_no_fonts() {
+    let Some(h) = full_host("etc") else {
+        return; // skip-ok: TestHost::new reports the skip
+    };
+    let options: Vec<String> = h.run("run::sub::sub_tests::plain_etc_there", &[], &());
+    assert!(
+        options.contains(&"--ro-bind /etc/machine-id /etc/machine-id".to_string()),
+        "{:?}",
+        options
+    );
+    assert!(!options.iter().any(|o| o.contains("fonts")), "{:?}", options);
 }

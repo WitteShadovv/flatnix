@@ -10,6 +10,16 @@
 
 use super::*;
 
+const NSSWITCH: &str = "passwd: files\ngroup: files\nshadow: files\nhosts: files dns\nnetworks: files\nprotocols: files\nservices: files\nethers: files\nrpc: files\n";
+const PKCS11_CONF: &str =
+    "# Disable user pkcs11 config, because the host modules don't work in the runtime\nuser-config: none\n";
+const DEFAULT_SHELL: &str = "/bin/sh";
+const SYSFS_DIRS: &[&str] = &["/sys/block", "/sys/bus", "/sys/class", "/sys/dev", "/sys/devices"];
+const CA_BUNDLES: &[&str] = &[
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/ssl/certs/ca-bundle.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+];
 const DRI_DEVICES: &[&str] = &[
     "/dev/dri",
     "/dev/udmabuf",
@@ -23,9 +33,196 @@ const DRI_DEVICES: &[&str] = &[
     "/dev/kfd",
 ];
 
-/// The host's machine ID, which may only be D-Bus's own. For a launch and a
-/// sub-sandbox.
-pub(super) fn add_machine_id(bw: &mut Bwrap) {
+/// Adds the closure of the store path that the host's `path` leads to, and
+/// returns that store path.
+pub(super) fn add_closure(hc: &HostClosures, path: &str, binds: &mut BTreeSet<String>) -> Option<String> {
+    let root = HostClosures::root_of(path)?;
+    binds.extend(hc.closure_of(&root));
+    Some(root)
+}
+
+/// The host's GPU drivers as links, `(path, target)`. Their closures go into
+/// `binds`.
+pub(super) fn gpu_drivers(hc: &HostClosures, binds: &mut BTreeSet<String>) -> Vec<(String, String)> {
+    let mut links = Vec::new();
+    for path in ["/run/opengl-driver", "/run/opengl-driver-32"] {
+        if let Some(root) = add_closure(hc, path, binds) {
+            links.push((path.to_string(), util::realpath(path).unwrap_or(root)));
+        }
+    }
+    links
+}
+
+/// The host's ALSA configuration, `(path, real path)`. The closures behind it
+/// go into `binds`.
+/// [+] /etc/alsa on NixOS is a real directory of links into /etc/static and
+/// the store: each entry is bound at its own name.
+pub(super) fn alsa_files(hc: &HostClosures, binds: &mut BTreeSet<String>) -> Vec<(String, String)> {
+    let main = "/etc/asound.conf".to_string();
+    let mut files: Vec<_> = util::realpath(&main).map(|real| (main, real)).into_iter().collect();
+    files.extend(alsa_entries());
+    for (_, real) in &files {
+        if let Some(root) = util::store_root(real) {
+            binds.extend(hc.closure_of(&root));
+        }
+    }
+    files
+}
+
+/// [+] Files below /etc/alsa (depth <= 3) with their real paths.
+fn alsa_entries() -> Vec<(String, String)> {
+    fn rec(dir: &str, depth: u32, out: &mut Vec<(String, String)>) {
+        if depth > 3 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| e.path().to_str().map(str::to_string))
+            .collect();
+        names.sort();
+        for p in names {
+            let Some(r) = util::realpath(&p) else { continue };
+            if util::is_dir(&r) {
+                rec(&p, depth + 1, out);
+            } else if util::is_regular(&r) {
+                out.push((p, r));
+            }
+        }
+    }
+    let mut v = Vec::new();
+    if util::is_dir("/etc/alsa") {
+        rec("/etc/alsa", 0, &mut v);
+    }
+    v
+}
+
+/// The directories of /sys that an app may read.
+pub(super) fn add_sysfs(bw: &mut Bwrap) {
+    for d in SYSFS_DIRS {
+        if util::access_rx(d) {
+            bw.add(&["--ro-bind", d, d]);
+        }
+    }
+}
+
+/// /etc/passwd with `home` as the user's home directory.
+pub(super) fn add_passwd(bw: &mut Bwrap, h: &Host, home: &str) {
+    let passwd = format!(
+        "{}:x:{}:{}:{}:{}:{}\nnfsnobody:x:65534:65534:Unmapped user:/:/sbin/nologin\n",
+        h.user, h.uid, h.gid, h.real_name, home, DEFAULT_SHELL
+    );
+    bw.add_data("passwd", passwd.as_bytes(), "/etc/passwd");
+}
+
+/// The files of /etc that every sandbox gets (they replace the runtime's
+/// /etc), but passwd. `fonts`: fontconfig's configuration too. `alsa`: what
+/// `alsa_files` found.
+pub(super) fn add_etc(bw: &mut Bwrap, h: &Host, fonts: bool, alsa: &[(String, String)]) {
+    let mut group = String::new();
+    if let Some(g) = group_name(h.gid) {
+        group.push_str(&format!("{}:x:{}:{}\n", g, h.gid, h.user));
+    }
+    group.push_str("nfsnobody:x:65534:\n");
+    bw.add_data("group", group.as_bytes(), "/etc/group");
+    bw.add_data("pkcs11-conf", PKCS11_CONF.as_bytes(), "/etc/pkcs11/pkcs11.conf");
+    add_machine_id(bw);
+    bw.add_data("nsswitch", NSSWITCH.as_bytes(), "/etc/nsswitch.conf");
+    if let Some(r) = util::realpath("/etc/fonts").filter(|r| fonts && util::is_dir(r)) {
+        bw.add(&["--ro-bind", &r, "/etc/fonts"]);
+    }
+    for f in CA_BUNDLES {
+        if let Some(r) = util::realpath(f) {
+            bw.add(&["--ro-bind", &r, f]);
+        }
+    }
+    for (dest, real) in alsa {
+        bw.add(&["--ro-bind", real, dest]);
+    }
+    bw.add(&["--symlink", "../run/host/os-release", "/etc/os-release"]);
+}
+
+/// The host's time zone and its zone database. `below_etc`: the database goes
+/// to /etc/zoneinfo, for a root whose /usr is read-only (FHS mode).
+pub(super) fn add_time_zone(bw: &mut Bwrap, below_etc: bool) {
+    let tz = host_timezone();
+    if let Some(tzdir) = host_tzdir() {
+        add_zone_files(bw, below_etc, &tzdir, &tz);
+    }
+    bw.add_data("timezone", format!("{}\n", tz).as_bytes(), "/etc/timezone");
+}
+
+fn add_zone_files(bw: &mut Bwrap, below_etc: bool, tzdir: &str, tz: &str) {
+    if below_etc {
+        fhs::add_tz_args(bw, tzdir, tz);
+    } else {
+        bw.add(&["--ro-bind", tzdir, "/usr/share/zoneinfo"]);
+        bw.add(&["--symlink", &format!("../usr/share/zoneinfo/{}", tz), "/etc/localtime"]);
+        bw.add(&["--symlink", "../usr/share/zoneinfo", "/etc/zoneinfo"]);
+    }
+}
+
+/// `flatpak_get_timezone`.
+fn host_timezone() -> String {
+    if let Some(link) = util::resolve_link("/etc/localtime") {
+        let canonical = util::canonicalize_filename(&link);
+        let mut tzdirs: Vec<String> = Vec::new();
+        if let Ok(t) = std::env::var("TZDIR") {
+            tzdirs.push(t);
+        }
+        tzdirs.push("/usr/share/zoneinfo".into());
+        tzdirs.push("/etc/zoneinfo".into());
+        for tzdir in tzdirs {
+            if let Some(rest) = canonical.strip_prefix(&tzdir) {
+                let rest = rest.trim_start_matches('/');
+                if !rest.is_empty() {
+                    return rest.to_string();
+                }
+            }
+        }
+        // NixOS: /etc/localtime -> /etc/zoneinfo/Area/City (chain)
+        if let Some(i) = canonical.find("/zoneinfo/") {
+            return canonical[i + 10..].to_string();
+        }
+    }
+    if let Some(s) = util::read_to_string("/etc/timezone") {
+        return s.trim_end().to_string();
+    }
+    "UTC".into()
+}
+
+fn host_tzdir() -> Option<String> {
+    let cands = [
+        std::env::var("TZDIR").ok(),
+        Some("/etc/zoneinfo".into()),
+        Some("/usr/share/zoneinfo".into()),
+    ];
+    cands
+        .into_iter()
+        .flatten()
+        .find_map(|d| util::realpath(&d).filter(|r| util::is_dir(r)))
+}
+
+fn group_name(gid: u32) -> Option<String> {
+    let mut buf = vec![0u8; 16384];
+    // SAFETY: zeroed group is a valid out-parameter.
+    let mut gr: libc::group = unsafe { std::mem::zeroed() };
+    let mut res: *mut libc::group = std::ptr::null_mut();
+    // SAFETY: valid buffers.
+    let r = unsafe { libc::getgrgid_r(gid, &mut gr, buf.as_mut_ptr() as *mut libc::c_char, buf.len(), &mut res) };
+    if r != 0 || res.is_null() {
+        return None;
+    }
+    // SAFETY: gr_name points into buf.
+    Some(
+        unsafe { std::ffi::CStr::from_ptr(gr.gr_name) }
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+/// The host's machine ID, which may only be D-Bus's own.
+fn add_machine_id(bw: &mut Bwrap) {
     let files = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
     if let Some(f) = files.into_iter().find(|f| util::exists(f)) {
         bw.add(&["--ro-bind", f, "/etc/machine-id"]);
@@ -137,6 +334,48 @@ mod tests {
         assert_eq!(shm(0), (true, true));
         assert_eq!(shm(DEVICE_SHM), (false, false));
         assert_eq!(shm(DEVICE_ALL | DEVICE_SHM), (false, false));
+    }
+
+    #[test]
+    fn the_zone_database_goes_where_it_can() {
+        let mut bw = Bwrap::new(true);
+        add_zone_files(&mut bw, true, "/zi", "Europe/Zurich");
+        assert_eq!(
+            bw.render_dry().join(" "),
+            "--ro-bind /zi /etc/zoneinfo --symlink zoneinfo/Europe/Zurich /etc/localtime"
+        );
+        let mut bw = Bwrap::new(true);
+        add_zone_files(&mut bw, false, "/zi", "Europe/Zurich");
+        assert_eq!(
+            bw.render_dry().join(" "),
+            "--ro-bind /zi /usr/share/zoneinfo --symlink ../usr/share/zoneinfo/Europe/Zurich /etc/localtime \
+             --symlink ../usr/share/zoneinfo /etc/zoneinfo"
+        );
+    }
+
+    /// A CLI sandbox has a home directory of its own.
+    #[test]
+    fn passwd_names_the_home_of_the_sandbox() {
+        let dir = |name: &str| format!("/home/user/{}", name);
+        let h = Host {
+            uid: 1000,
+            gid: 100,
+            user: "user".into(),
+            real_name: "A User".into(),
+            home: "/home/user".into(),
+            pw_home: "/home/user".into(),
+            runtime_dir: "/run/user/1000".into(),
+            real_rt: "/run/user/1000".into(),
+            config_home: dir(".config"),
+            cache_home: dir(".cache"),
+            data_home: dir(".local/share"),
+        };
+        let mut bw = Bwrap::new(false);
+        add_passwd(&mut bw, &h, "/home/user/.var/cli/tool");
+        let files = bw.finish("bwrap", None).map_err(|e| e.msg).unwrap().inherit;
+        let passwd = std::fs::read_to_string(format!("/proc/self/fd/{}", files[0].as_raw_fd())).unwrap();
+        let first = "user:x:1000:100:A User:/home/user/.var/cli/tool:/bin/sh";
+        assert_eq!(passwd.lines().next(), Some(first));
     }
 
     /// Only a /dev/shm that is a link to an unknown place is worth a warning.

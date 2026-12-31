@@ -66,7 +66,7 @@ use crate::keyfile::KeyFile;
 use crate::profile::Profile;
 use crate::util::{self, Error, Result};
 
-use self::base::{add_devices, add_machine_id};
+use self::base::{add_closure, add_devices, add_etc, add_passwd, add_sysfs, add_time_zone, alsa_files, gpu_drivers};
 use self::bwrap::{Bwrap, FdSource};
 use self::exports::{ExportError, Exports, Source};
 use self::host::HostClosures;
@@ -94,17 +94,6 @@ pub struct Options {
     /// `command.default` with these arguments (`command` is then empty).
     pub default_command_args: Option<Vec<OsString>>,
 }
-
-const NSSWITCH: &str = "passwd: files\ngroup: files\nshadow: files\nhosts: files dns\nnetworks: files\nprotocols: files\nservices: files\nethers: files\nrpc: files\n";
-const PKCS11_CONF: &str =
-    "# Disable user pkcs11 config, because the host modules don't work in the runtime\nuser-config: none\n";
-const DEFAULT_SHELL: &str = "/bin/sh";
-const SYSFS_DIRS: &[&str] = &["/sys/block", "/sys/bus", "/sys/class", "/sys/dev", "/sys/devices"];
-const CA_BUNDLES: &[&str] = &[
-    "/etc/ssl/certs/ca-certificates.crt",
-    "/etc/ssl/certs/ca-bundle.crt",
-    "/etc/pki/tls/certs/ca-bundle.crt",
-];
 
 /// User identity and host directories.
 struct Host {
@@ -163,24 +152,6 @@ pub(crate) fn getpw(uid: u32) -> (String, String, String) {
         real = "Unknown".into();
     }
     (name, real, cs(pw.pw_dir))
-}
-
-fn group_name(gid: u32) -> Option<String> {
-    let mut buf = vec![0u8; 16384];
-    // SAFETY: zeroed group is a valid out-parameter.
-    let mut gr: libc::group = unsafe { std::mem::zeroed() };
-    let mut res: *mut libc::group = std::ptr::null_mut();
-    // SAFETY: valid buffers.
-    let r = unsafe { libc::getgrgid_r(gid, &mut gr, buf.as_mut_ptr() as *mut libc::c_char, buf.len(), &mut res) };
-    if r != 0 || res.is_null() {
-        return None;
-    }
-    // SAFETY: gr_name points into buf.
-    Some(
-        unsafe { std::ffi::CStr::from_ptr(gr.gr_name) }
-            .to_string_lossy()
-            .into_owned(),
-    )
 }
 
 fn host_info() -> Result<Host> {
@@ -412,47 +383,6 @@ fn write_dconf_keyfile(app_dir: i32, data: &[u8]) -> std::result::Result<bool, S
         };
     }
     Ok(true)
-}
-
-/// `flatpak_get_timezone`.
-fn host_timezone() -> String {
-    if let Some(link) = util::resolve_link("/etc/localtime") {
-        let canonical = util::canonicalize_filename(&link);
-        let mut tzdirs: Vec<String> = Vec::new();
-        if let Ok(t) = std::env::var("TZDIR") {
-            tzdirs.push(t);
-        }
-        tzdirs.push("/usr/share/zoneinfo".into());
-        tzdirs.push("/etc/zoneinfo".into());
-        for tzdir in tzdirs {
-            if let Some(rest) = canonical.strip_prefix(&tzdir) {
-                let rest = rest.trim_start_matches('/');
-                if !rest.is_empty() {
-                    return rest.to_string();
-                }
-            }
-        }
-        // NixOS: /etc/localtime -> /etc/zoneinfo/Area/City (chain)
-        if let Some(i) = canonical.find("/zoneinfo/") {
-            return canonical[i + 10..].to_string();
-        }
-    }
-    if let Some(s) = util::read_to_string("/etc/timezone") {
-        return s.trim_end().to_string();
-    }
-    "UTC".into()
-}
-
-fn host_tzdir() -> Option<String> {
-    let cands = [
-        std::env::var("TZDIR").ok(),
-        Some("/etc/zoneinfo".into()),
-        Some("/usr/share/zoneinfo".into()),
-    ];
-    cands
-        .into_iter()
-        .flatten()
-        .find_map(|d| util::realpath(&d).filter(|r| util::is_dir(r)))
 }
 
 /// [+] Open a seccomp filter of the profile's `seccomp.filtersDir`. A
@@ -2454,34 +2384,15 @@ fn prepare_full(
     if !want_alsa {
         crate::debug("no sound access (pulseaudio socket, devices=all, run-dir filesystem, extra binds): not binding ALSA configuration");
     }
-    for (host_path, is_gpu) in [
-        ("/run/opengl-driver", true),
-        ("/run/opengl-driver-32", true),
-        ("/etc/fonts", false),
-        ("/etc/asound.conf", false),
-    ] {
-        if host_path == "/etc/asound.conf" && !want_alsa {
-            continue;
-        }
-        if !gui && host_path != "/etc/asound.conf" {
-            continue;
-        }
-        if let Some(root) = HostClosures::root_of(host_path) {
-            binds.extend(hc.closure_of(&root));
-            if is_gpu {
-                gpu.push((host_path.to_string(), util::realpath(host_path).unwrap_or(root)));
-            }
-        }
+    if gui {
+        gpu = gpu_drivers(&hc, &mut binds);
+        add_closure(&hc, "/etc/fonts", &mut binds);
     }
-    // [+] /etc/alsa on NixOS is a real directory of links into /etc/static
-    // and the store: each entry is bound at its own name (step C) and the
-    // closures of the store roots behind them are bound here.
-    let alsa = if want_alsa { alsa_entries() } else { Vec::new() };
-    for (_, real) in &alsa {
-        if let Some(root) = util::store_root(real) {
-            binds.extend(hc.closure_of(&root));
-        }
-    }
+    let alsa = if want_alsa {
+        alsa_files(&hc, &mut binds)
+    } else {
+        Vec::new()
+    };
     let host_fonts = if gui {
         host_fonts(&h, &hc, &mut binds)
     } else {
@@ -2622,22 +2533,8 @@ fn prepare_full(
         "/run/.userns",
     ]);
     bw.add(&["--symlink", "/etc/timezone", "/var/db/zoneinfo"]);
-    for d in SYSFS_DIRS {
-        if util::access_rx(d) {
-            bw.add(&["--ro-bind", d, d]);
-        }
-    }
-    let passwd_home = cli_st.as_ref().map(|c| c.home.as_str()).unwrap_or(&h.home);
-    let passwd = format!(
-        "{}:x:{}:{}:{}:{}:{}\nnfsnobody:x:65534:65534:Unmapped user:/:/sbin/nologin\n",
-        h.user, h.uid, h.gid, h.real_name, passwd_home, DEFAULT_SHELL
-    );
-    let mut group = String::new();
-    if let Some(g) = group_name(h.gid) {
-        group.push_str(&format!("{}:x:{}:{}\n", g, h.gid, h.user));
-    }
-    group.push_str("nfsnobody:x:65534:\n");
-    bw.add_data("passwd", passwd.as_bytes(), "/etc/passwd");
+    add_sysfs(&mut bw);
+    add_passwd(&mut bw, &h, cli_st.as_ref().map_or(&h.home, |c| &c.home));
     if is_cli {
         // [+] cli mode: the host name, which uname() shows anyway (the UTS
         // namespace is shared, as in Flatpak); tools that read the file
@@ -2647,26 +2544,7 @@ fn prepare_full(
             bw.add_data("hostname", format!("{}\n", node).as_bytes(), "/etc/hostname");
         }
     }
-    bw.add_data("group", group.as_bytes(), "/etc/group");
-    bw.add_data("pkcs11-conf", PKCS11_CONF.as_bytes(), "/etc/pkcs11/pkcs11.conf");
-    add_machine_id(&mut bw);
-    // flatnix /etc set (replaces the runtime's /etc)
-    bw.add_data("nsswitch", NSSWITCH.as_bytes(), "/etc/nsswitch.conf");
-    if let Some(r) = util::realpath("/etc/fonts").filter(|r| gui && util::is_dir(r)) {
-        bw.add(&["--ro-bind", &r, "/etc/fonts"]);
-    }
-    for f in CA_BUNDLES {
-        if let Some(r) = util::realpath(f) {
-            bw.add(&["--ro-bind", &r, f]);
-        }
-    }
-    if let Some(r) = util::realpath("/etc/asound.conf").filter(|_| want_alsa) {
-        bw.add(&["--ro-bind", &r, "/etc/asound.conf"]);
-    }
-    for (dest, real) in &alsa {
-        bw.add(&["--ro-bind", real, dest]);
-    }
-    bw.add(&["--symlink", "../run/host/os-release", "/etc/os-release"]);
+    add_etc(&mut bw, &h, gui, &alsa);
     for (src, dst) in [
         ("cache", "/var/cache"),
         ("data", "/var/data"),
@@ -2687,16 +2565,7 @@ fn prepare_full(
         };
         bw.add_host_fd("--bind-fd", &role, fd, &util::build_filename(&app_dir, src), dst);
     }
-    // tzdata
-    let tz = host_timezone();
-    if let Some(tzdir) = host_tzdir().filter(|_| fhs_mode || has_custom_usr) {
-        fhs::add_tz_args(&mut bw, &tzdir, &tz);
-    } else if let Some(tzdir) = host_tzdir() {
-        bw.add(&["--ro-bind", &tzdir, "/usr/share/zoneinfo"]);
-        bw.add(&["--symlink", &format!("../usr/share/zoneinfo/{}", tz), "/etc/localtime"]);
-        bw.add(&["--symlink", "../usr/share/zoneinfo", "/etc/zoneinfo"]);
-    }
-    bw.add_data("timezone", format!("{}\n", tz).as_bytes(), "/etc/timezone");
+    add_time_zone(&mut bw, fhs_mode || has_custom_usr);
     seccomp.add_to(&mut bw);
     // monitor
     // A file the profile binds itself is no link here: bwrap cannot mount
@@ -5434,34 +5303,6 @@ fn fs_may_reach_sound_server(filesystems: &[(String, FsMode)]) -> bool {
                 || fs == "/run"
                 || fs.starts_with("/run/"))
     })
-}
-
-/// [+] Files below /etc/alsa (depth <= 3) with their real paths.
-fn alsa_entries() -> Vec<(String, String)> {
-    fn rec(dir: &str, depth: u32, out: &mut Vec<(String, String)>) {
-        if depth > 3 {
-            return;
-        }
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        let mut names: Vec<String> = rd
-            .flatten()
-            .filter_map(|e| e.path().to_str().map(str::to_string))
-            .collect();
-        names.sort();
-        for p in names {
-            let Some(r) = util::realpath(&p) else { continue };
-            if util::is_dir(&r) {
-                rec(&p, depth + 1, out);
-            } else if util::is_regular(&r) {
-                out.push((p, r));
-            }
-        }
-    }
-    let mut v = Vec::new();
-    if util::is_dir("/etc/alsa") {
-        rec("/etc/alsa", 0, &mut v);
-    }
-    v
 }
 
 /// [+] Bind a directory of the user's that a sandboxed app may be allowed
