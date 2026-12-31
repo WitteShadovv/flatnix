@@ -10,9 +10,6 @@ use serde_json::json;
 use super::super::host_tests::{answer, input, store, TestHost, UID};
 use super::*;
 
-#[path = "sub_before_tests.rs"]
-mod before;
-
 const EXAMPLE: &str = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
 
 /// The environment of the launcher there.
@@ -108,28 +105,12 @@ struct Case {
     shares: u32,
     sockets: u32,
     devices: u32,
-    features: u32,
     /// The caller has an FHS root.
     fhs: bool,
     clear_env: bool,
     env: Vec<(String, String)>,
-    cwd: Option<String>,
-    /// It gets a PID namespace below the caller's.
-    expose_pids: bool,
-    /// Directories that the caller shares, and whether to write.
-    exposes: Vec<(String, bool)>,
     /// Not a dry run.
     start: bool,
-}
-
-/// Everything that a request may ask for, but `devices=all`.
-fn everything() -> Case {
-    Case {
-        shares: SHARED_NETWORK | SHARED_IPC,
-        sockets: SOCKET_WAYLAND | SOCKET_X11 | SOCKET_PULSEAUDIO,
-        devices: DEVICE_DRI | DEVICE_INPUT | DEVICE_USB | DEVICE_KVM | DEVICE_SHM,
-        ..Case::default()
-    }
 }
 
 fn profile(fhs: bool) -> Profile {
@@ -158,7 +139,7 @@ fn profile(fhs: bool) -> Profile {
 type Built = Result<(Outcome, Option<Record>)>;
 
 /// Builds `c` for an app with the profile `p`, in the process on the test host.
-fn build(c: &Case, p: &Profile, build_sandbox: fn(SubSandbox, Host) -> Built) -> Built {
+fn build(c: &Case, p: &Profile) -> Built {
     let dir = |path: &str| util::open_fd(path, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0).unwrap();
     // SAFETY: trivial syscall.
     let pid = unsafe { libc::getpid() };
@@ -174,18 +155,14 @@ fn build(c: &Case, p: &Profile, build_sandbox: fn(SubSandbox, Host) -> Built) ->
             shares: c.shares,
             sockets: c.sockets,
             devices: c.devices,
-            features: c.features,
+            features: 0,
         },
         clear_env: c.clear_env,
         env: c.env.clone(),
         unset_env: vec!["UNWANTED".into()],
-        exposes: Vec::from_iter(c.exposes.iter().map(|(path, writable)| Exposed {
-            fd: dir(path),
-            dest: path.clone(),
-            writable: *writable,
-        })),
-        pid_mode: if c.expose_pids { PidMode::Expose } else { PidMode::New },
-        cwd: c.cwd.clone(),
+        exposes: Vec::new(),
+        pid_mode: PidMode::New,
+        cwd: None,
         command: b"/bin/sh".to_vec(),
         args: vec![b"-c".to_vec(), b"true".to_vec()],
         notify_fd: c.start.then(|| dir("/")),
@@ -275,8 +252,7 @@ fn started(l: Launch, record: Option<Record>) -> Got {
         if TAKE_FILES.contains(&args[i - 1].as_str()) {
             let fd = format!("/proc/self/fd/{}", args[i]);
             args[i] = name(&args[i]);
-            // a namespace is a regular file too, but nobody can read it
-            if util::is_regular(&fd) && args[i].starts_with(['/', '{']) {
+            if util::is_regular(&fd) {
                 read(args[i].clone(), &fd);
             }
         }
@@ -329,9 +305,7 @@ fn built_there() {
         // skip-ok: a helper process, run only by the test that starts it
         return;
     };
-    let all = cases
-        .iter()
-        .map(|c| got(build(c, &profile(c.fhs), build_sandbox)).unwrap());
+    let all = cases.iter().map(|c| got(build(c, &profile(c.fhs))).unwrap());
     answer(&Vec::from_iter(all));
 }
 
@@ -339,104 +313,6 @@ fn built_on(h: &TestHost, cases: &[Case]) -> Vec<Got> {
     // the caller's ID in the environment of flatnix-spawn
     let env = [&ENV[..], &[("FLATNIX_INSTANCE_ID", "1")]].concat();
     h.run("run::sub::sub_tests::built_there", &env, &cases)
-}
-
-/// Not a test on its own: compares `build_sandbox` with the copy of the old one.
-#[test]
-#[ignore]
-fn compared_there() {
-    let Some(cases) = input::<Vec<Case>>() else {
-        // skip-ok: a helper process, run only by the test that starts it
-        return;
-    };
-    let profiles = [false, true].map(profile);
-    let mut wrong = Vec::new();
-    let mut n = 0;
-    let mut check = |c: &Case| {
-        let p = &profiles[usize::from(c.fhs)];
-        let [old, new] = [before::build_sandbox, build_sandbox].map(|f| got(build(c, p, f)));
-        n += 1;
-        if old != new && wrong.len() < 3 {
-            wrong.push(format!("{:?}\nold {:#?}\nnew {:#?}", c, old, new));
-        }
-        old.is_ok()
-    };
-    let bits = |all: &[u32], n: usize| {
-        all.iter()
-            .enumerate()
-            .fold(0, |m, (i, b)| m | if n >> i & 1 == 1 { *b } else { 0 })
-    };
-    for n in 0..1 << 13 {
-        let ok = check(&Case {
-            shares: bits(&[SHARED_NETWORK, SHARED_IPC], n),
-            sockets: bits(&[SOCKET_WAYLAND, SOCKET_X11, SOCKET_PULSEAUDIO], n >> 2),
-            devices: bits(
-                &[DEVICE_DRI, DEVICE_ALL, DEVICE_KVM, DEVICE_SHM, DEVICE_INPUT, DEVICE_USB],
-                n >> 5,
-            ),
-            fhs: n >> 11 & 1 == 1,
-            clear_env: n >> 12 & 1 == 1,
-            ..Case::default()
-        });
-        assert!(ok);
-    }
-    for c in &cases {
-        for start in [false, true] {
-            assert!(check(&Case { start, ..c.clone() }), "{:?}", c);
-        }
-    }
-    answer(&(n, wrong));
-}
-
-/// The sub-sandbox is the same as before it shared code with the launch.
-#[test]
-fn nothing_has_changed() {
-    let Some(h) = full_host("compare") else {
-        return; // skip-ok: TestHost::new reports the skip
-    };
-    h.dir("/home/user/docs/in");
-    let docs = |d: &str, writable: bool| (format!("/home/user/docs{}", d), writable);
-    let env = |k: &str, v: String| (k.to_string(), v);
-    let all = everything();
-    let cases = [
-        Case::default(),
-        all.clone(),
-        Case {
-            fhs: true,
-            ..all.clone()
-        },
-        Case {
-            clear_env: true,
-            ..all.clone()
-        },
-        Case {
-            devices: DEVICE_ALL,
-            features: FEATURE_MULTIARCH,
-            ..all.clone()
-        },
-        Case {
-            expose_pids: true,
-            cwd: Some("/app".into()),
-            ..all.clone()
-        },
-        Case {
-            exposes: vec![docs("", true), docs("/in", false)],
-            ..all.clone()
-        },
-        Case {
-            env: vec![
-                env("LOCALE_ARCHIVE", store("locales/lib/locale/locale-archive")),
-                env("A", "b".into()),
-            ],
-            ..all
-        },
-    ];
-    let compared = |h: &TestHost, env: &[(&str, &str)]| {
-        let (n, wrong): (u32, Vec<String>) = h.run("run::sub::sub_tests::compared_there", env, &cases);
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-        assert_eq!(n, (1 << 13) + 2 * cases.len() as u32);
-    };
-    compared(&h, &ENV);
 }
 
 /// The options of a sub-sandbox in their order, each with the grants that it
@@ -754,7 +630,7 @@ fn devices_there() {
                 devices,
                 ..Case::default()
             };
-            got(build(&case, &profile(false), build_sandbox)).unwrap().options
+            got(build(&case, &profile(false))).unwrap().options
         };
         got.retain(|o| {
             let at = o.rsplit(' ').next().unwrap();
