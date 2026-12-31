@@ -553,7 +553,8 @@ class AppOption(NamedTuple):
     default: str | bool | None = None
     merge: str | None = None
     # Where the spec has the value for all apps: "options" (in
-    # profileDefaults), "spec" (at the top) or None (there is none)
+    # profileDefaults), "spec" (at the top) or None (it is not read). With an
+    # option for all apps in the modules this must be set, or its value is lost
     for_all: str | None = None
     # The key in the profile's `options`, which is absent for the default.
     # None: not in the profile, or Plan.build writes it with more than that
@@ -566,29 +567,35 @@ class AppOption(NamedTuple):
 # with a profile key.
 APP_OPTIONS = {
     # docs/wayland-only.md 2. The profile has what apply_display_policy makes of it
-    "x11": AppOption(X11_MODES, DEFAULT_X11, LAST, "options"),
+    "x11": AppOption(X11_MODES, DEFAULT_X11, LAST, for_all="options"),
     # always in the profile
-    "landlock": AppOption(LANDLOCK_MODES, DEFAULT_LANDLOCK, LAST, "options"),
+    "landlock": AppOption(LANDLOCK_MODES, DEFAULT_LANDLOCK, LAST, for_all="options"),
     # docs/security-tradeoffs.md 4.14 (apply_narrowing)
     "strictness": AppOption(
-        narrowing_mod.STRICTNESS_MODES, narrowing_mod.DEFAULT_STRICTNESS, LAST, "spec"
+        narrowing_mod.STRICTNESS_MODES, narrowing_mod.DEFAULT_STRICTNESS, LAST, for_all="spec"
     ),
-    # docs/configuration.md, "Network control". It brings pasta into the profile's tools
-    "network": AppOption(NETWORK_MODES, "host", LAST, "options"),
+    # docs/configuration.md, "Network control". It brings pasta into the
+    # profile's tools. The modules have no value for all apps for network,
+    # dynamicLauncher and audio, only the library's `options` can have one
+    "network": AppOption(NETWORK_MODES, "host", LAST, for_all="options"),
     # architecture.md 6.7. For all apps null is a value too
-    "dynamicLauncher": AppOption((*SWITCH, None), False, ANY, "options", "dynamicLauncher"),
+    "dynamicLauncher": AppOption(
+        (*SWITCH, None), False, ANY, for_all="options", profile="dynamicLauncher"
+    ),
     # docs/apps.md, "Firefox-based browsers": no --disable-userns, and the
     # flatnix-only `nsnomount` seccomp variant
-    "allowUserNamespaces": AppOption((), False, ANY, None, "userNamespaces"),
+    "allowUserNamespaces": AppOption(
+        allowed=(), default=False, merge=ANY, profile="userNamespaces"
+    ),
     # docs/security-tradeoffs.md 1.5: the stacked no-io-uring.bpf
-    "ioUring": AppOption(IO_URING_MODES, "allow", LAST, "options", "ioUring"),
+    "ioUring": AppOption(IO_URING_MODES, "allow", LAST, for_all="options", profile="ioUring"),
     # docs/configuration.md, "Ephemeral runs"
-    "ephemeral": AppOption(SWITCH, False, ANY, None, "ephemeral"),
+    "ephemeral": AppOption(SWITCH, False, ANY, profile="ephemeral"),
     # docs/configuration.md, "Audio: playback only": the playback-only
     # server's socket and never /dev/snd
-    "audio": AppOption(AUDIO_MODES, "full", LAST, "options", "audio"),
+    "audio": AppOption(AUDIO_MODES, "full", LAST, for_all="options", profile="audio"),
     # docs/configuration.md, "Notifications for refused D-Bus names"
-    "notifyBlocked": AppOption(SWITCH, False, LAST, "options", "notifyBlocked"),
+    "notifyBlocked": AppOption(SWITCH, False, LAST, for_all="options", profile="notifyBlocked"),
     # not checked, and any value but an empty one is on
     "hostTheming": AppOption(method="host_theming"),
     # null for all apps means no option in the profile, and zypak raises it

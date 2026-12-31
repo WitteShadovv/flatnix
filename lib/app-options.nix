@@ -34,7 +34,8 @@ in
   extraBinds = append;
   environment = update;
   envPassthrough = union;
-  # null, here and below: the value for all apps
+  # null, here and below: not set. Then the value for all apps counts if there
+  # is one, else the default
   spawn = last;
   chromiumSandbox = last;
   hostTheming = last;
