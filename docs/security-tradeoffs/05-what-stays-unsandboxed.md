@@ -652,3 +652,37 @@ fields of each entry.
   `lib/tests/test_build_check.py`, and the lib checks `idle-markers-ignored`
   and `extra-launch-points`. No test runs these files in a real systemd or
   browser.
+
+## 5.9 Only listed apps (`onlyListedApps`)
+
+- **What.** With `onlyListedApps = true` flatnix sandboxes only the apps that
+  have an `apps.<package name>` entry or are in `extraPackagesToWrap`. Every
+  other package stays the same derivation as without flatnix.
+- **Why.** Some people want to sandbox one browser and keep the rest of their
+  system as it is. Without this option they had to list every other app in
+  `exclude` or go without the module.
+- **Risk.** An app that is not listed runs with all of your user's rights.
+  That goes for each app you install later, and nothing reminds you. An
+  unsandboxed app can also change files in your home directory that a sandboxed
+  app or your shell reads. Evaluation warns when a listed app would run
+  unsandboxed:
+  - The entry matches no installed package or its key is an app ID.
+  - The built-in excludes or the package itself keep it out of the sandbox.
+  - A launcher, script or user unit starts it by its store path. As in the
+    default mode, system units and scripts further down are not checked (5.5).
+  - Home Manager lists the app and NixOS installs a second copy that its own
+    configuration doesn't list.
+- **Default.** `false`. flatnix sandboxes every GUI app in the package lists
+  and you name the exceptions.
+- **How to decide.** Use the default if you want new apps to be sandboxed
+  without thinking of it. Use `onlyListedApps` to try flatnix with one app. It
+  also suits you if you only care about a few apps that handle untrusted data,
+  such as a browser or a mail client.
+- **Recommended.** Keep the default. If you start with `onlyListedApps`, list
+  the apps that open files or pages from others first. Turn it off when these
+  work.
+- **Evidence.** [Sandbox only some
+  apps](../configuration.md#sandbox-only-some-apps). `eval-only-listed`
+  compares every package list with the same system without flatnix, in NixOS and
+  Home Manager. It also checks the warnings above and that packages nobody
+  listed cause none.
