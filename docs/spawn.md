@@ -745,7 +745,7 @@ record has it":
 |---|---|
 | shares | `network` if the caller has it and `NO_NETWORK` is not set. `ipc` if `SHARE_DISPLAY` and the caller has `ipc` and an X11 socket (Flatpak's rule). Otherwise `--unshare-net`/`--unshare-ipc`. [+] A caller with `options.network` (configuration.md, "Network control") never gets `network`. The sub-sandbox cannot join the caller's private namespace, and the host's would undo the option. It gets its own with only a loopback (the caller's record lists no `network`) |
 | sockets | `wayland`, `fallback-x11`, `x11` if `SHARE_DISPLAY` and the caller has that socket. `pulseaudio` if `SHARE_SOUND`. Never `session-bus`, `system-bus`, `ssh-auth`, `pcsc`, `cups`, `gpg-agent` |
-| devices | `dri` if `SHARE_GPU` and the caller has `dri` or `all`. `input`/`usb`/`kvm` likewise with `SHARE_INPUT`/`SHARE_USB`/`SHARE_KVM`. `shm` if `SHARE_SHM` and the caller has `shm`. `all` if `SHARE_DEVICES` and the caller has `all` |
+| devices | `dri` if `SHARE_GPU` and the caller has `dri` or `all`. `input`/`usb`/`kvm` likewise with `SHARE_INPUT`/`SHARE_USB`/`SHARE_KVM`. `shm` if `SHARE_SHM` and the caller has `shm`. `all` if `SHARE_DEVICES` and the caller has `all`. `/dev/ntsync` always, as in a launch |
 | features | `multiarch` if the caller has it. Never `devel`, `bluetooth`, `canbus`, `per-app-dev-shm` |
 | seccomp | the variant for those features: `base` or `multiarch`, always ⊆ the caller's variant |
 | filesystems, persist | none. `$HOME` is `--tmpfs`. There are no `~/.var/app/<appId>` binds, no `XDG_*_HOME` directories and no xdg-user-dirs. `/tmp` is a private tmpfs (not the per-app tmp) |

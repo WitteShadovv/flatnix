@@ -3251,10 +3251,11 @@ fn a_signal_right_before_the_app_starts_ends_the_start() {
         let to = if group { -pid } else { c.id() as libc::pid_t };
         // SAFETY: the launcher that this test has started, or its sandbox.
         unsafe { libc::kill(to, libc::SIGTERM) };
-        // SAFETY: signal 0 only asks whether the process exists.
-        assert!(soon(|| unsafe { libc::kill(pid, 0) } != 0), "bwrap goes on");
-        go.write_all(b"x").unwrap();
         assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+        // Not before: once bwrap is gone the launcher looks whether the app has
+        // started. If it is late, this line would be what has started it.
+        go.write_all(b"x").unwrap();
+        // also waits for a sandbox that is left, whose app would start now
         let o = c.wait_with_output().unwrap();
         let end = (o.status.signal(), &o.stdout[..]);
         let log = std::fs::read_to_string(e.p("log")).unwrap();
