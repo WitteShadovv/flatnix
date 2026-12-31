@@ -780,6 +780,10 @@ pub fn app_record(
 }
 
 #[cfg(test)]
+#[path = "sub_tests.rs"]
+mod sub_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -872,7 +876,7 @@ mod tests {
     }
 
     fn dry_args_at(base: &std::path::Path, exe: &str, io_uring: &str, cwd: Option<String>) -> Result<Vec<String>> {
-        build(base, exe, io_uring, cwd, 0, None).map(printed)
+        build(base, exe, io_uring, cwd, None).map(printed)
     }
 
     fn printed(o: Outcome) -> Vec<String> {
@@ -888,7 +892,6 @@ mod tests {
         exe: &str,
         io_uring: &str,
         cwd: Option<String>,
-        devices: u32,
         exposes: Option<Vec<Exposed>>,
     ) -> Result<Outcome> {
         let b = |rel: &str| base.join(rel).to_str().unwrap().to_string();
@@ -927,10 +930,7 @@ mod tests {
             caller_proc_root: &root,
             caller_pid: pid,
             caller_pidfd: &pidfd,
-            grants: Grants {
-                devices,
-                ..Grants::default()
-            },
+            grants: Grants::default(),
             clear_env: true,
             env: Vec::new(),
             unset_env: Vec::new(),
@@ -942,184 +942,6 @@ mod tests {
             notify_fd: None,
         };
         build_sandbox(s, h).map(|(o, _)| o)
-    }
-
-    /// Set for `another_host_helper`: the fixture, the program, the devices and
-    /// whether the instances of the app share a /dev/shm.
-    const HOST_ENV: &str = "FLATNIX_TEST_SUB_HOST";
-
-    /// Not a test on its own: `args_on` runs it with `host` as the root.
-    #[test]
-    #[ignore]
-    fn another_host_helper() {
-        let Ok(v) = std::env::var(HOST_ENV) else {
-            // skip-ok: a helper process, run only by the test that spawns it
-            return;
-        };
-        let (base, exe, devices, shared): (String, String, u32, bool) = serde_json::from_str(&v).unwrap();
-        let a = if shared {
-            // only a launch has that
-            let mut bw = Bwrap::new(true);
-            add_machine_id(&mut bw);
-            add_devices(&mut bw, devices, Some(&|| Ok("/shared".into()))).unwrap();
-            bw.render_dry()
-        } else {
-            let o = build(base.as_ref(), &exe, "allow", None, devices, None);
-            printed(o.map_err(|e| e.msg).unwrap())
-        };
-        let said = (a, crate::TEST_WARNINGS.take());
-        println!("\n{}{}", HOST_ENV, serde_json::to_string(&said).unwrap());
-    }
-
-    /// What a sub-sandbox with `devices` gets of the machine ID, /dev and
-    /// /run/shm on a host with the root directory `<base>/host`. With `shared`
-    /// what a launch with per-app-dev-shm gets. Then the warnings about
-    /// /dev/shm. That host has the store, /proc and this test's files too. An
-    /// error where a process cannot have a root directory of its own.
-    fn args_on(base: &std::path::Path, exe: &str, devices: u32, shared: bool) -> std::io::Result<Vec<String>> {
-        use std::os::unix::process::CommandExt;
-        use std::path::Path;
-        let host = base.join("host");
-        let program = std::env::current_exe()?;
-        let mut binds = Vec::new();
-        for dir in [
-            Path::new("/nix/store"),
-            Path::new("/proc"),
-            program.parent().unwrap(),
-            base,
-        ] {
-            let at = host.join(dir.strip_prefix("/").unwrap());
-            std::fs::create_dir_all(&at)?;
-            binds.push([dir, &at].map(|p| util::cstr(p.to_str().unwrap()).unwrap()));
-        }
-        let root = util::cstr(host.to_str().unwrap()).unwrap();
-        let mut c = std::process::Command::new(&program);
-        c.args(["--exact", "run::sub::tests::another_host_helper", "--ignored"])
-            .args(["--nocapture", "--test-threads=1"])
-            .env(HOST_ENV, serde_json::json!([base, exe, devices, shared]).to_string());
-        let enter = move || {
-            let done = |r: libc::c_int| match r {
-                0 => Ok(()),
-                _ => Err(std::io::Error::last_os_error()),
-            };
-            let none = std::ptr::null();
-            // SAFETY: only syscalls, on strings made before the fork.
-            unsafe {
-                done(libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS))?;
-                for [dir, at] in &binds {
-                    let flags = libc::MS_BIND | libc::MS_REC;
-                    done(libc::mount(dir.as_ptr(), at.as_ptr(), none, flags, none.cast()))?;
-                }
-                done(libc::chroot(root.as_ptr()))?;
-                done(libc::chdir(c"/".as_ptr()))
-            }
-        };
-        // SAFETY: `enter` allocates nothing and takes no lock.
-        let o = unsafe { c.pre_exec(enter) }.output()?;
-        let out = String::from_utf8_lossy(&o.stdout);
-        let args = out.lines().find_map(|l| l.strip_prefix(HOST_ENV));
-        let args = args.unwrap_or_else(|| panic!("{}{}", out, String::from_utf8_lossy(&o.stderr)));
-        let (args, warnings): (Vec<String>, Vec<String>) = serde_json::from_str(args).unwrap();
-        // an option with its values each
-        let mut each: Vec<String> = Vec::new();
-        for a in args {
-            match each.last_mut().filter(|_| !a.starts_with("--")) {
-                Some(option) => *option += &format!(" {}", a),
-                None => each.push(a),
-            }
-        }
-        each.retain(|a| {
-            let at = a.rsplit(' ').next().unwrap();
-            at == "/etc/machine-id" || ["/dev", "/run/shm"].iter().any(|d| util::has_path_prefix(at, d))
-        });
-        each.extend(warnings.into_iter().filter(|w| w.contains("/dev/shm")));
-        Ok(each)
-    }
-
-    /// A sub-sandbox gets the machine ID and the devices as a launch does,
-    /// however the host has them. The machine ID may only be D-Bus's own.
-    /// /dev/ntsync needs no permission. /dev/shm may be a link to /run/shm, on
-    /// which bwrap cannot mount. /run/shm is a mount then: a directory of the
-    /// root would be read-only (readOnlyRoot). Of another link the app gets only
-    /// the link with devices=all, and only that is worth a warning.
-    #[test]
-    fn a_sub_sandbox_follows_the_host_as_a_launch_does() {
-        let Some((base, exe)) = dry_fixture("host") else {
-            return;
-        };
-        let host = |rel: &str| base.join("host").join(rel);
-        for d in ["dev/shm", "etc", "var/lib/dbus"] {
-            std::fs::create_dir_all(host(d)).unwrap();
-        }
-        if let Err(e) = args_on(&base, &exe, 0, false) {
-            crate::test_skip(&format!("no root directory of its own for a process: {}", e));
-            let _ = std::fs::remove_dir_all(&base);
-            return;
-        }
-        let mut wrong = Vec::new();
-        let mut check = |what: &str, id: &[&str], cases: [(u32, bool, &[&str]); 5]| {
-            for (devices, shared, want) in cases {
-                let got = args_on(&base, &exe, devices, shared).unwrap();
-                let want = [id, want].concat();
-                if got != want {
-                    wrong.push(format!(
-                        "{}, devices {:#x}, shared {}: {:?}, not {:?}",
-                        what, devices, shared, got, want
-                    ));
-                }
-            }
-        };
-        let own = "--dev /dev";
-        let ntsync = "--dev-bind-try /dev/ntsync /dev/ntsync";
-        let all = "--dev-bind /dev /dev";
-        check(
-            "no machine ID",
-            &[],
-            [
-                (0, false, &[own, ntsync]),
-                (DEVICE_SHM, false, &[own, ntsync, "--bind /dev/shm /dev/shm"]),
-                (DEVICE_ALL, false, &[all, "--tmpfs /dev/shm"]),
-                (DEVICE_ALL, true, &[all, "--bind /shared /dev/shm"]),
-                (DEVICE_ALL | DEVICE_SHM, false, &[all]),
-            ],
-        );
-        std::fs::remove_dir(host("dev/shm")).unwrap();
-        std::fs::create_dir_all(host("run/shm")).unwrap();
-        std::os::unix::fs::symlink("/run/shm", host("dev/shm")).unwrap();
-        for (file, what) in [
-            ("/var/lib/dbus/machine-id", "/dev/shm is a link, D-Bus's machine ID"),
-            ("/etc/machine-id", "/dev/shm is a link, both machine IDs"),
-        ] {
-            std::fs::write(host(&file[1..]), "").unwrap();
-            check(
-                what,
-                &[&format!("--ro-bind {} /etc/machine-id", file)],
-                [
-                    (0, false, &[own, ntsync]),
-                    (DEVICE_SHM, false, &[own, ntsync, "--bind /run/shm /dev/shm"]),
-                    (DEVICE_ALL, false, &[all, "--tmpfs /run/shm"]),
-                    (DEVICE_ALL, true, &[all, "--bind /shared /run/shm"]),
-                    (DEVICE_ALL | DEVICE_SHM, false, &[all, "--bind /run/shm /run/shm"]),
-                ],
-            );
-        }
-        std::fs::remove_file(host("dev/shm")).unwrap();
-        std::fs::create_dir_all(host("srv/shm")).unwrap();
-        std::os::unix::fs::symlink("/srv/shm", host("dev/shm")).unwrap();
-        let warning = &shm_link_warning(Some("/srv/shm".into())).unwrap();
-        check(
-            "/dev/shm is another link",
-            &["--ro-bind /etc/machine-id /etc/machine-id"],
-            [
-                (0, false, &[own, ntsync]),
-                (DEVICE_SHM, false, &[own, ntsync, "--bind /srv/shm /dev/shm"]),
-                (DEVICE_ALL, false, &[all, warning]),
-                (DEVICE_ALL, true, &[all, warning]),
-                (DEVICE_ALL | DEVICE_SHM, false, &[all, warning]),
-            ],
-        );
-        assert!(wrong.is_empty(), "{:#?}", wrong);
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The caller can write to what it exposes. So bwrap waits until the
@@ -1146,7 +968,7 @@ mod tests {
                 dest: at(d),
                 writable: true,
             });
-            let l = match build(&base, &exe, "allow", None, 0, Some(exposes.collect())).map_err(|e| e.msg) {
+            let l = match build(&base, &exe, "allow", None, Some(exposes.collect())).map_err(|e| e.msg) {
                 Ok(Outcome::Exec(l)) => l,
                 Ok(_) => panic!("a dry run"),
                 Err(e) => panic!("{}", e),
