@@ -240,6 +240,7 @@ Invariants: I8, and these:
 | `lib/mkprofile/flatnix_mkprofile/engine.py` | Chromium, Electron and Gecko detection, which sets the Chromium sandbox handling |
 | `lib/mkprofile/flatnix_mkprofile/wrapcli.py` | a CLI sandbox's profile and the build-time refusal of its binds |
 | `lib/wrapPackage.nix` | the attribute signals read before the build (`flatnixSkip`, Home Manager paths) and the builder's inputs |
+| `lib/app-options.nix` | how the entries of `apps.<name>` that apply to one package are merged before the build |
 | `lib/wrapCli.nix` | a CLI sandbox's options turned into the builder's input |
 | `lib/imperative-run.nix` | the sandbox of `flatnix run <installable>`: its settings and app ID, and the `bwrap` and `xdg-dbus-proxy` it uses |
 | `lib/cli-host-executed.nix` | the default `protectHostExecuted` paths |

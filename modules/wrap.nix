@@ -66,40 +66,20 @@ let
     inherit (cfg) database;
   };
 
-  toOverride = _name: a: {
-    inherit (a)
-      appId
-      enable
-      permissions
-      replacePermissions
-      environment
-      envPassthrough
-      spawn
-      chromiumSandbox
-      hostTheming
-      x11
-      landlock
-      ioUring
-      dynamicLauncher
-      allowUserNamespaces
-      acknowledgedBroadGrants
-      strictness
-      ephemeral
-      limits
-      network
-      audio
-      notifyBlocked
-      ;
-    extraBinds = map (b: {
-      inherit (b)
-        src
-        mode
-        optional
-        create
-        ;
-      dest = if b.dest == null then b.src else b.dest;
-    }) a.extraBinds;
-  };
+  toOverride =
+    _name: a:
+    a
+    // {
+      extraBinds = map (b: {
+        inherit (b)
+          src
+          mode
+          optional
+          create
+          ;
+        dest = if b.dest == null then b.src else b.dest;
+      }) a.extraBinds;
+    };
 
   # The automatic chromiumSandbox values (docs/spawn.md 6.4). With Spawn,
   # browsers and Electron apps keep Chromium's sandbox through zypak

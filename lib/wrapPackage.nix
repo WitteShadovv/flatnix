@@ -88,47 +88,8 @@ let
     fallback = "nix-store";
   };
 
-  emptyEntry = {
-    appId = null;
-    enable = true;
-    permissions = [ ];
-    replacePermissions = false;
-    extraBinds = [ ];
-    environment = { };
-    envPassthrough = [ ];
-    spawn = null;
-    chromiumSandbox = null;
-    # null: the global options.hostTheming
-    hostTheming = null;
-    x11 = null;
-    landlock = null;
-    # null: the global options.ioUring
-    ioUring = null;
-    # opt-in only: any entry that sets it (architecture.md 6.7)
-    dynamicLauncher = false;
-    # docs/apps.md, "Firefox-based browsers": opt-in only, never set by flatnix
-    allowUserNamespaces = false;
-    # docs/security-tradeoffs.md 4.2 (in the spec only when not empty,
-    # see specEntry)
-    acknowledgedBroadGrants = [ ];
-    # docs/security-tradeoffs.md 4.14: null is the global strictness (in
-    # the spec only when set, see specEntry)
-    strictness = null;
-    # docs/configuration.md, "Ephemeral runs" and "Resource limits": opt-in
-    # only, in the spec only when set (see specEntry)
-    ephemeral = false;
-    limits = { };
-    # docs/configuration.md, "Network control": null (the host's network
-    # namespace) or a mode; in the spec only when set (see specEntry)
-    network = null;
-    # docs/configuration.md, "Audio: playback only": null (the profile's
-    # sound access, as in Flatpak) or a mode; in the spec only when set
-    # (see specEntry)
-    audio = null;
-    # null: the global options.notifyBlocked (in the spec only when set,
-    # see specEntry)
-    notifyBlocked = null;
-  };
+  appOptions = import ./app-options.nix { inherit lib; };
+  emptyEntry = lib.mapAttrs (_: o: o.default) appOptions;
 
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
   # library users (the modules pass their own, see modules/wrap.nix).
@@ -158,45 +119,13 @@ let
     };
 
   # Combine the module entry with direct wrapPackage arguments (direct last).
-  mergeEntry = a: b: {
-    appId = if b.appId != null then b.appId else a.appId;
-    enable = a.enable && b.enable;
-    permissions = a.permissions ++ b.permissions;
-    replacePermissions = a.replacePermissions || b.replacePermissions;
-    extraBinds = a.extraBinds ++ b.extraBinds;
-    environment = a.environment // b.environment;
-    envPassthrough = lib.unique (a.envPassthrough ++ b.envPassthrough);
-    spawn = if b.spawn != null then b.spawn else a.spawn;
-    chromiumSandbox = if b.chromiumSandbox != null then b.chromiumSandbox else a.chromiumSandbox;
-    hostTheming = if b.hostTheming != null then b.hostTheming else a.hostTheming;
-    x11 = if b.x11 != null then b.x11 else a.x11;
-    landlock = if b.landlock != null then b.landlock else a.landlock;
-    ioUring = if b.ioUring != null then b.ioUring else a.ioUring;
-    dynamicLauncher = a.dynamicLauncher || b.dynamicLauncher;
-    allowUserNamespaces = a.allowUserNamespaces || b.allowUserNamespaces;
-    acknowledgedBroadGrants = lib.unique (a.acknowledgedBroadGrants ++ b.acknowledgedBroadGrants);
-    strictness = if b.strictness != null then b.strictness else a.strictness;
-    ephemeral = a.ephemeral || b.ephemeral;
-    limits = a.limits // b.limits;
-    network = if b.network != null then b.network else a.network;
-    audio = if b.audio != null then b.audio else a.audio;
-    notifyBlocked = if b.notifyBlocked != null then b.notifyBlocked else a.notifyBlocked;
-  };
+  mergeEntry = a: b: lib.mapAttrs (n: o: o.merge a.${n} b.${n}) appOptions;
 
-  # An entry as the spec carries it: without an empty
-  # acknowledgedBroadGrants, a null strictness, ephemeral = false, empty
-  # limits, network = null, audio = null or notifyBlocked = null, so that
-  # the defaults leave every wrapper's spec as it was.
+  # An entry as the spec carries it (app-options.nix, onlyWhenSet).
   specEntry =
     e:
     builtins.removeAttrs e (
-      lib.optional (e.acknowledgedBroadGrants or [ ] == [ ]) "acknowledgedBroadGrants"
-      ++ lib.optional (e.strictness or null == null) "strictness"
-      ++ lib.optional (!(e.ephemeral or false)) "ephemeral"
-      ++ lib.optional (e.limits or { } == { }) "limits"
-      ++ lib.optional ((e.network or null) == null) "network"
-      ++ lib.optional ((e.audio or null) == null) "audio"
-      ++ lib.optional ((e.notifyBlocked or null) == null) "notifyBlocked"
+      lib.attrNames (lib.filterAttrs (n: o: o.onlyWhenSet or false && o.isDefault e.${n}) appOptions)
     );
 
   nameOf = p: if builtins.isString p then p else lib.getName p;
@@ -1202,28 +1131,7 @@ let
       }
       // userLauncherCfg args;
       oti = outputsToInstallOf package;
-      direct = {
-        appId = args.appId or null;
-        permissions = args.permissions or [ ];
-        replacePermissions = args.replacePermissions or false;
-        extraBinds = args.extraBinds or [ ];
-        environment = args.environment or { };
-        envPassthrough = args.envPassthrough or [ ];
-        spawn = args.spawn or null;
-        chromiumSandbox = args.chromiumSandbox or null;
-        hostTheming = args.hostTheming or null;
-        x11 = args.x11 or null;
-        landlock = args.landlock or null;
-        ioUring = args.ioUring or null;
-        dynamicLauncher = args.dynamicLauncher or false;
-        allowUserNamespaces = args.allowUserNamespaces or false;
-        acknowledgedBroadGrants = args.acknowledgedBroadGrants or [ ];
-        strictness = args.strictness or null;
-        ephemeral = args.ephemeral or false;
-        limits = args.limits or { };
-        network = args.network or null;
-        audio = args.audio or null;
-        notifyBlocked = args.notifyBlocked or null;
+      direct = builtins.intersectAttrs appOptions args // {
         enable = true;
       };
       spec = mkSpec cfg {
