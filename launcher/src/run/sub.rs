@@ -498,16 +498,11 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         home: h.home.clone(),
     };
 
-    let cmd = String::from_utf8_lossy(&s.command).into_owned();
     if dry {
-        let mut v = vec![bwrap_path.clone()];
-        v.extend(bw.render_dry());
-        v.push("--".into());
-        v.push(cmd);
-        v.extend(s.args.iter().map(|r| String::from_utf8_lossy(r).into_owned()));
+        let command = String::from_utf8_lossy(&s.command);
         return Ok((
             Outcome::Printed(DryRun {
-                bwrap: v,
+                bwrap: dry_command_line(&bw, &bwrap_path, &command, &s.args),
                 proxy: None,
                 env: env_snapshot,
                 landlock: landlock_plan,
@@ -516,49 +511,24 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             None,
         ));
     }
-    let landlock = match &landlock_plan {
-        Some(p) => Some(landlock::Ruleset {
-            fd: landlock::create_ruleset(p.scoped)
-                .map_err(|e| Error::setup(format!("Landlock ruleset: {}", std::io::Error::from_raw_os_error(e))))?,
-            flags: p.flags,
-        }),
-        None => None,
-    };
+    let landlock = landlock_ruleset(landlock_plan.as_ref())?;
     let info = bw.info()?;
     let fin = bw.finish(&bwrap_path, None)?;
-    let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
-    argv.push(b"--".to_vec());
-    argv.push(s.command.clone());
-    argv.extend(s.args);
-    super::check_arg_count(fin.n_args, &argv, Some(closure.len()), false)?;
-    crate::debug(&format!(
-        "exec {}",
-        argv.iter()
-            .map(|a| util::quote(&String::from_utf8_lossy(a)))
-            .collect::<Vec<_>>()
-            .join(" ")
-    ));
+    let n_args = fin.n_args;
+    let launch = Launch::new(fin, info, s.command, s.args);
+    check_arg_count(n_args, &launch.argv, Some(closure.len()), false)?;
+    crate::debug(&messages::exec_line(&launch.argv));
     Ok((
         Outcome::Exec(Box::new(Launch {
-            argv,
-            inherit: fin.inherit,
-            noinherit: fin.noinherit,
-            info,
             pid1,
             locks: inst_lock.into_iter().collect(),
             monitor: resolv_monitor,
             pid_file: Some(format!("{}/pid", instance_dir)),
-            notify: s.notify_fd.map(|fd| (fd, instance_id.clone())),
-            cleanup: Vec::new(),
+            notify: s.notify_fd.map(|fd| (fd, instance_id)),
             spare_outer: true,
-            stop_leftovers: false,
             landlock,
             pending,
-            nix_proxy: None,
-            bus_proxy: None,
-            audit: None,
-            watch: None,
-            advice: None,
+            ..launch
         })),
         Some(rec),
     ))

@@ -68,7 +68,7 @@ use crate::util::{self, Error, Result};
 
 use self::base::{
     add_closure, add_devices, add_etc, add_instance_dir, add_instance_files, add_passwd, add_sysfs, add_time_zone,
-    alsa_files, gpu_drivers, open_instance_file,
+    alsa_files, dry_command_line, gpu_drivers, landlock_ruleset, open_instance_file,
 };
 use self::bwrap::{Bwrap, FdSource};
 use self::exports::{ExportError, Exports, Source};
@@ -3887,14 +3887,9 @@ fn prepare_full(
     }
 
     if dry {
-        let mut v = vec![bwrap_path.clone()];
-        v.extend(bw.render_dry());
-        v.push("--".into());
-        v.push(command0.clone());
-        v.extend(rest.iter().map(|r| String::from_utf8_lossy(r).into_owned()));
         return Ok((
             Outcome::Printed(DryRun {
-                bwrap: v,
+                bwrap: dry_command_line(&bw, &bwrap_path, &command0, &rest),
                 proxy: proxy_dry,
                 env: env_snapshot,
                 landlock: landlock_plan,
@@ -3904,16 +3899,7 @@ fn prepare_full(
         ));
     }
 
-    // The ruleset is created here; the child restricts itself with it
-    // right before it execs bwrap (supervise.rs).
-    let landlock = match &landlock_plan {
-        Some(p) => Some(landlock::Ruleset {
-            fd: landlock::create_ruleset(p.scoped)
-                .map_err(|e| Error::setup(format!("Landlock ruleset: {}", std::io::Error::from_raw_os_error(e))))?,
-            flags: p.flags,
-        }),
-        None => None,
-    };
+    let landlock = landlock_ruleset(landlock_plan.as_ref())?;
     let locks: Vec<OwnedFd> = inst_lock.into_iter().chain(per_app.map(|pa| pa.lock)).collect();
     // [+] for the advice after a failed start (advice.rs)
     let advice_facts = advice::Facts {
@@ -3953,14 +3939,31 @@ fn prepare_full(
     mountpoints::prepare(&bw.mount_args(), (!ephemeral).then_some(&own), &h.real_rt);
     let info = bw.info()?;
     let fin = bw.finish(&bwrap_path, files)?;
-    let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
-    argv.push(b"--".to_vec());
-    match &rl {
-        Some(r) => argv.push(r.command.clone()),
-        None => argv.push(command0.into_bytes()),
-    }
-    argv.extend(rest);
-    check_arg_count(fin.n_args, &argv, (!whole_store).then_some(closure.len()), is_cli)?;
+    let n_args = fin.n_args;
+    let command = match &rl {
+        Some(r) => r.command.clone(),
+        None => command0.into_bytes(),
+    };
+    let mut launch = Launch {
+        pid1,
+        locks,
+        monitor: resolv_monitor,
+        pid_file: Some(format!("{}/pid", instance_dir)),
+        cleanup: eph_dir.iter().map(|e| e.backing.clone()).collect(),
+        stop_leftovers: is_cli,
+        // flatnix-spawn runs outside the caller's Landlock domain: a relaunch
+        // gets the profile's own decision, as a normal launch of it would
+        // (sub.rs does the same)
+        landlock,
+        pending,
+        nix_proxy,
+        bus_proxy,
+        // a relaunched cli profile is checked at exit as well
+        watch: cli_st.as_mut().and_then(|c| c.watch.take()),
+        ..Launch::new(fin, info, command, rest)
+    };
+    let closure_size = (!whole_store).then_some(closure.len());
+    check_arg_count(n_args, &launch.argv, closure_size, is_cli)?;
     if let Some(fd) = app_dir_fd {
         drop(fd);
     }
@@ -3986,74 +3989,27 @@ fn prepare_full(
         rec.kind = crate::spawn::record::Kind::Relaunch;
         rec.parent = Some(r.caller_id.to_string());
         rec.root = r.caller_root_id.to_string();
-        crate::debug(&messages::exec_line(&argv));
+        launch.notify = r.notify_fd.take().map(|fd| (fd, instance_id));
+        launch.spare_outer = true;
+        crate::debug(&messages::exec_line(&launch.argv));
         eph_guard.disarm();
-        return Ok((
-            Outcome::Exec(Box::new(Launch {
-                argv,
-                inherit: fin.inherit,
-                noinherit: fin.noinherit,
-                info,
-                pid1,
-                locks,
-                monitor: resolv_monitor,
-                pid_file: Some(format!("{}/pid", instance_dir)),
-                notify: r.notify_fd.take().map(|fd| (fd, instance_id.clone())),
-                cleanup: eph_dir.iter().map(|e| e.backing.clone()).collect(),
-                spare_outer: true,
-                stop_leftovers: profile.cli.is_some(),
-                // flatnix-spawn runs outside the caller's Landlock domain:
-                // the relaunch gets the profile's own decision, as a normal
-                // launch of it would (sub.rs does the same)
-                landlock,
-                pending,
-                nix_proxy,
-                bus_proxy,
-                audit: None,
-                // a relaunched cli profile is checked at exit as well
-                watch: cli_st.as_mut().and_then(|c| c.watch.take()),
-                advice: None,
-            })),
-            Some(rec),
-        ));
+        return Ok((Outcome::Exec(Box::new(launch)), Some(rec)));
     }
     eph_guard.disarm();
-    let mut cleanup: Vec<String> = eph_dir.iter().map(|e| e.backing.clone()).collect();
     match crate::spawn::record::write(&h.real_rt, &rec) {
-        Ok(p) => cleanup.push(p),
+        Ok(p) => launch.cleanup.push(p),
         Err(e) => crate::warn(&format!(
             "instance record not written (Spawn will refuse this instance): {}",
             e
         )),
     }
-    crate::debug(&messages::exec_line(&argv));
+    launch.audit = audit_pending;
+    launch.advice = Some(Box::new(advice_facts));
+    crate::debug(&messages::exec_line(&launch.argv));
     if !lost.is_empty() {
         notice::lost_files(&h.real_rt, &app_id, &lost);
     }
-    Ok((
-        Outcome::Exec(Box::new(Launch {
-            argv,
-            inherit: fin.inherit,
-            noinherit: fin.noinherit,
-            info,
-            pid1: None,
-            locks,
-            monitor: resolv_monitor,
-            pid_file: Some(format!("{}/pid", instance_dir)),
-            notify: None,
-            cleanup,
-            spare_outer: false,
-            stop_leftovers: profile.cli.is_some(),
-            landlock,
-            pending,
-            nix_proxy,
-            bus_proxy,
-            audit: audit_pending,
-            watch: cli_st.as_mut().and_then(|c| c.watch.take()),
-            advice: Some(Box::new(advice_facts)),
-        })),
-        None,
-    ))
+    Ok((Outcome::Exec(Box::new(launch)), None))
 }
 
 /// `g_canonicalize_filename` on raw bytes (absolute input).

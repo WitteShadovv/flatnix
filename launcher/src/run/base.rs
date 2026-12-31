@@ -379,6 +379,56 @@ fn save_environ(i: &instance::Instance) -> Result<()> {
     util::write_all(fd.as_raw_fd(), &environ).map_err(|e| Error::setup(format!("{}: {}", path, e)))
 }
 
+/// The command line that a dry run shows: bwrap at `bwrap`, its options and
+/// the app's `command` with `args`.
+pub(super) fn dry_command_line(bw: &Bwrap, bwrap: &str, command: &str, args: &[Vec<u8>]) -> Vec<String> {
+    let mut v = vec![bwrap.to_string()];
+    v.extend(bw.render_dry());
+    v.extend(["--".into(), command.into()]);
+    v.extend(args.iter().map(|a| String::from_utf8_lossy(a).into_owned()));
+    v
+}
+
+/// The ruleset for `plan`. The child restricts itself with it right before it
+/// execs bwrap (supervise.rs).
+pub(super) fn landlock_ruleset(plan: Option<&landlock::Plan>) -> Result<Option<landlock::Ruleset>> {
+    let Some(p) = plan else { return Ok(None) };
+    let fd = landlock::create_ruleset(p.scoped)
+        .map_err(|e| Error::setup(format!("Landlock ruleset: {}", std::io::Error::from_raw_os_error(e))))?;
+    Ok(Some(landlock::Ruleset { fd, flags: p.flags }))
+}
+
+impl Launch {
+    /// The start of `command` with `args` in the sandbox `fin`, whose `info`
+    /// is `Bwrap::info`. The rest is empty: a caller sets what it has.
+    pub(super) fn new(fin: bwrap::Finished, info: std::fs::File, command: Vec<u8>, args: Vec<Vec<u8>>) -> Launch {
+        let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
+        argv.extend([b"--".to_vec(), command]);
+        argv.extend(args);
+        Launch {
+            argv,
+            inherit: fin.inherit,
+            noinherit: fin.noinherit,
+            info,
+            pid1: None,
+            locks: Vec::new(),
+            monitor: None,
+            pid_file: None,
+            notify: None,
+            cleanup: Vec::new(),
+            spare_outer: false,
+            stop_leftovers: false,
+            landlock: None,
+            pending: None,
+            nix_proxy: None,
+            bus_proxy: None,
+            audit: None,
+            watch: None,
+            advice: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,6 +496,24 @@ mod tests {
         let passwd = std::fs::read_to_string(format!("/proc/self/fd/{}", files[0].as_raw_fd())).unwrap();
         let first = "user:x:1000:100:A User:/home/user/.var/cli/tool:/bin/sh";
         assert_eq!(passwd.lines().next(), Some(first));
+    }
+
+    #[test]
+    fn a_launch_takes_over_the_files_and_the_command() {
+        let mut bw = Bwrap::new(false);
+        bw.add_data("data", b"data", "/data");
+        bw.add_sync_fd().map_err(|e| e.msg).unwrap();
+        let info = std::fs::File::open("/dev/null").unwrap();
+        let fin = bw.finish("bwrap", None).map_err(|e| e.msg).unwrap();
+        let fds = |l: &[OwnedFd]| Vec::from_iter(l.iter().map(|f| f.as_raw_fd()));
+        let (inherit, noinherit) = (fds(&fin.inherit), fds(&fin.noinherit));
+        assert_eq!(noinherit.len(), 1, "the other end of the sync pipe");
+        let l = Launch::new(fin, info, b"/bin/app".to_vec(), vec![b"-x".to_vec()]);
+        assert_eq!((fds(&l.inherit), fds(&l.noinherit)), (inherit, noinherit));
+        assert_eq!((l.spare_outer, l.stop_leftovers), (false, false));
+        assert!(l
+            .argv
+            .ends_with(&[b"--".to_vec(), b"/bin/app".to_vec(), b"-x".to_vec()]));
     }
 
     /// Only a /dev/shm that is a link to an unknown place is worth a warning.
