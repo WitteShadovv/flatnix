@@ -1203,6 +1203,40 @@ fn a_grant_counts_only_for_what_the_exports_show() {
     }
 }
 
+/// A directory that `:create` cannot make is not shared, and the launch says
+/// why. The disk that a link leads to may not be mounted.
+#[test]
+fn a_directory_that_cannot_be_created_is_named() {
+    let d = tmp("no-create");
+    let h = host(&d.0);
+    mkdirs(&h.home, &["Music"]);
+    std::fs::write(format!("{}/file", d.0), "").unwrap();
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    let says = |path: &str| {
+        let mut ctx = Context::default();
+        for fs in ["~/Music", path] {
+            ctx.filesystems.push((fs.into(), FsMode::Create));
+        }
+        crate::TEST_WARNINGS.take();
+        let mut ex = Exports::new(export_guard(&h));
+        export_context(&ctx, &mut ex, &h, &special, None, &[], false, true);
+        crate::TEST_WARNINGS.take()
+    };
+    relink(&format!("{}/file/games", d.0), &format!("{}/Games", h.home));
+    for (fs, path) in [
+        ("~/Games", format!("{}/Games", h.home)),
+        ("~/Games/new", format!("{}/Games/new", h.home)),
+        (&format!("{}/file/x", d.0), format!("{}/file/x", d.0)),
+    ] {
+        let said = says(fs);
+        assert_eq!(said.len(), 1, "{}: {:?}", fs, said);
+        let want = format!("Not sharing {:?} with sandbox: flatnix cannot create it: ", path);
+        assert!(said[0].starts_with(&want), "{}", said[0]);
+        assert!(said[0].contains("Not a directory"), "{}", said[0]);
+    }
+    assert_eq!(says("~/New"), Vec::<String>::new());
+}
+
 /// A bind can make a place writable that no grant reaches, and `:create`
 /// follows the links a grant would.
 #[test]

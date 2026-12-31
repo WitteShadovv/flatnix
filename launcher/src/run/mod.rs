@@ -5974,7 +5974,12 @@ fn export_context(
         let create = |mode: FsMode, path: &str| {
             if mode == FsMode::Create && do_create {
                 if let Err(e) = ex.create_dir(path, 0o755) {
-                    crate::debug(&format!("Unable to create directory {}: {}", path, e));
+                    // [+] said, unlike in Flatpak: the app saves to a home that is
+                    // deleted when it closes
+                    crate::warn(&format!(
+                        "Not sharing \"{}\" with sandbox: flatnix cannot create it: {}",
+                        path, e
+                    ));
                 }
             }
         };

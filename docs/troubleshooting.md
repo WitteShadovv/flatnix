@@ -164,6 +164,10 @@ plain window manager often doesn't. The app can then still create a
   and then flatnix only accepts the standard name, such as `~/Downloads`. If you
   chose the directory, grant it by its path as that warning says and choose it in
   the app.
+- If the `Not sharing` warning says that flatnix cannot create a directory, its
+  disk may not be mounted or you may not write there. A permission with `:create`,
+  such as `~/Games:create`, asks for that directory. Mount the disk or create the
+  directory yourself.
 
 Then start the app again.
 
