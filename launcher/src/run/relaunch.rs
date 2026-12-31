@@ -644,12 +644,6 @@ pub fn caller_ld_cache(caller_root: &OwnedFd) -> Option<Vec<u8>> {
     sys::read_bounded(fd.as_raw_fd(), MAX_LD_CACHE as usize).ok()
 }
 
-/// Namespace fds for EXPOSE_PIDS/SHARE_PIDS (docs/spawn.md 5.8), opened
-/// from the pidfd-verified caller pid; shared with sandbox mode.
-pub fn add_pidns_args(bw: &mut Bwrap, mode: PidMode, caller_root: &OwnedFd, caller_pid: libc::pid_t) -> Result<()> {
-    super::sub::add_pidns_args(bw, mode, caller_root, caller_pid)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -188,7 +188,7 @@ mod tests {
         let t = TmpDir::new("scan");
         let _live = UnixListener::bind(t.path("wayland-1")).unwrap();
         // stale: the listener is gone, the socket file stays (ECONNREFUSED)
-        drop(UnixListener::bind(t.path("wayland-3")).unwrap());
+        crate::test_dead_socket(t.path("wayland-3"));
         assert!(util::is_socket(t.path("wayland-3").to_str().unwrap()));
         std::fs::write(t.path("wayland-2"), "").unwrap();
         std::fs::write(t.path("wayland-1.lock"), "").unwrap();

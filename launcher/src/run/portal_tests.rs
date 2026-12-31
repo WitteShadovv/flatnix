@@ -783,7 +783,7 @@ fn launch_checks_without_a_bus() {
     let at = |p: &str| Session::at(&format!("unix:path={}", p));
     assert_eq!(own_id_bus_checks(&mut at(&path), APP, WHO, &[]), Ok(false));
     // a socket whose listener is gone: ECONNREFUSED
-    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    crate::test_dead_socket(&path);
     assert_eq!(own_id_bus_checks(&mut at(&path), APP, WHO, &[]), Ok(false));
     std::fs::remove_file(&path).unwrap();
     let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
