@@ -338,7 +338,7 @@ pub fn render_ignored(ignored: &[String]) -> String {
 /// out, though its launches expose them too); not the
 /// read-only Nix store paths the app runs from, nor portal (document)
 /// access.
-fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Result<&'static str> {
+pub(super) fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Result<&'static str> {
     if profile.cli.is_some() {
         return Err(Error::usage(
             "--file-access is not available for cli profiles: what they see depends on the project \
@@ -380,7 +380,7 @@ fn launch_exports(
     let ephemeral = profile.options.ephemeral;
     let previous = previous_dirs(profile, h, ephemeral, false).expose;
     let own_dir = (!ephemeral).then_some(app_id_dir.as_str());
-    writable_binds(profile, h, &mut ex);
+    writable_binds(ctx, profile, h, &mut ex);
     let mut ctx = ctx.clone();
     let own_paths = Own {
         dir: own_dir,

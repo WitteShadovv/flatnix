@@ -871,9 +871,15 @@ fn bind_source(
     }
 }
 
-/// Tell the exports which host paths the profile's binds make writable.
-/// And which paths later read-only mounts cover (`Exports::shows_all`).
-fn writable_binds(p: &Profile, h: &Host, ex: &mut Exports) {
+/// Tell the exports which host paths the profile's binds and the devices of
+/// `ctx` make writable. And which paths later read-only mounts cover
+/// (`Exports::shows_all`).
+fn writable_binds(ctx: &Context, p: &Profile, h: &Host, ex: &mut Exports) {
+    // whatever their conditions say now: they may have held in an earlier launch
+    let devices = |met: bool| ctx.compute_allowed(&mut |_| met).devices;
+    if (devices(true) | devices(false)) & (DEVICE_SHM | DEVICE_ALL) != 0 {
+        ex.also_writable("/dev/shm");
+    }
     // a bind shows something else than an export of its destination would,
     // unless it is a writable one of the same path
     let mut overlay = |dest: &Option<String>, src: &str, same: bool| {
@@ -1206,7 +1212,7 @@ impl<'a> Trial<'a> {
         own: &Own,
     ) -> Trial<'a> {
         let mut ex = Exports::new(export_guard(h));
-        writable_binds(profile, h, &mut ex);
+        writable_binds(ctx, profile, h, &mut ex);
         own.also.iter().for_each(|p| ex.also_writable(p));
         settle_exports(ctx, &mut ex, h, special, own.dir, own.previous);
         Trial { ex, h, special }
@@ -2960,14 +2966,11 @@ fn prepare_full(
     // exports (flatpak_context_get_exports_full)
     let mut ex = Exports::new(export_guard(&h));
     // what the sandbox can write other than through an export
-    writable_binds(&profile, &h, &mut ex);
+    writable_binds(&ctx, &profile, &h, &mut ex);
     also.iter().for_each(|p| ex.also_writable(p));
     if let Some(c) = &cli_st {
         // projectReadOnly and protectHostExecuted
         ex.add_overlaid(&c.project.root);
-    }
-    if devices & (DEVICE_SHM | DEVICE_ALL) != 0 {
-        ex.also_writable("/dev/shm");
     }
     ex.keep_visible(kept.clone());
     let (xdg_dirs_conf, home_access) = export_context(

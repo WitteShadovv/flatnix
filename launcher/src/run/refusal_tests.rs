@@ -1085,6 +1085,61 @@ fn previous_id_directory_links() {
     assert_eq!(run(&["~/.var/app"]).1, FsMode::None);
 }
 
+/// The example profile without binds, loaded from a file in `d`.
+fn example_profile(d: &str) -> Profile {
+    let example = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
+    let mut profile: serde_json::Value = serde_json::from_str(example).unwrap();
+    profile["permissions"]["extraBinds"] = serde_json::json!([]);
+    let file = format!("{}/profile.json", d);
+    std::fs::write(&file, profile.to_string()).unwrap();
+    Profile::load(&file).unwrap()
+}
+
+/// An app that can write the host's /dev/shm may have put a file there. What
+/// it names is judged alike in a launch, in `flatnix info` and in a trial.
+#[test]
+fn dev_shm_is_a_writable_place_wherever_a_launch_is_judged() {
+    let d = tmp("dev-shm");
+    let h = host(&d.0);
+    mkdirs(&d.0, &["home/.config", "elsewhere"]);
+    let shm = Dir(format!("/dev/shm/flatnix-refusal-{}", std::process::id()));
+    if let Err(e) = std::fs::create_dir(&shm.0) {
+        crate::test_skip(&format!("{}: {}", shm.0, e));
+        return;
+    }
+    let (named, file) = (format!("{}/user-dirs.dirs", shm.0), user_dirs_file(&h));
+    let elsewhere = format!("{}/elsewhere", d.0);
+    std::fs::write(&named, format!("XDG_DOWNLOAD_DIR=\"{}\"\n", elsewhere)).unwrap();
+    symlink(&named, &file).unwrap();
+    let profile = example_profile(&d.0);
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    let own = Own {
+        dir: None,
+        previous: &[],
+        also: &[],
+    };
+    for (devices, writable) in [
+        (&["dri"][..], false),
+        (&["shm"], true),
+        (&["all"], true),
+        (&["if:shm:has-wayland"], true),
+        (&["if:shm:!has-wayland"], true),
+    ] {
+        let mut ctx = Context::default();
+        ctx.filesystems.push(("xdg-download".into(), FsMode::ReadWrite));
+        ctx.devices.from_strv(devices).unwrap();
+        let mut launch = Exports::new(export_guard(&h));
+        writable_binds(&ctx, &profile, &h, &mut launch);
+        export_context(&ctx, &mut launch, &h, &special, None, &[], false, false);
+        let trial = Trial::new(&ctx, &profile, &h, &special, &own);
+        assert_eq!(launch.may_have_written(&file), writable, "{:?}", devices);
+        assert_eq!(trial.ex.may_have_written(&file), writable, "{:?}", devices);
+        let shown = info::file_access(&profile, &ctx, &h, &elsewhere).unwrap();
+        assert_eq!(shown, if writable { "hidden" } else { "read-write" }, "{:?}", devices);
+        assert_eq!(launch.path_is_visible(&elsewhere), !writable, "{:?}", devices);
+    }
+}
+
 /// A grant counts for the directory that it was found to hold. The app may
 /// have put another one at the path since, or the path may lead nowhere.
 #[test]
@@ -1096,11 +1151,7 @@ fn a_grant_counts_only_for_what_the_exports_show() {
     symlink(&h.home, at("disk/link")).unwrap();
     let mut ctx = Context::default();
     ctx.filesystems.push((at("disk/plain"), FsMode::ReadWrite));
-    let example = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
-    let mut profile: serde_json::Value = serde_json::from_str(example).unwrap();
-    profile["permissions"]["extraBinds"] = serde_json::json!([]);
-    std::fs::write(at("profile.json"), profile.to_string()).unwrap();
-    let profile = Profile::load(&at("profile.json")).unwrap();
+    let profile = example_profile(&d.0);
     let own = Own {
         dir: None,
         previous: &[],
