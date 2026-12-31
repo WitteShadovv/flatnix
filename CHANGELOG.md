@@ -7,6 +7,21 @@ git history has the details.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-31
+
+Update if you use browsers or Electron apps. Leftover processes of their helper sandboxes
+could pile up. Restart your apps afterwards.
+
+### Fixed
+
+- A helper sandbox that an app such as a Chromium browser starts below its own
+  no longer leaves `flatnix-spawn` and `bwrap` running for ever when it fails to
+  start or is killed
+  ([spawn.md](docs/spawn.md#58-process-and-pid-namespaces)).
+- In rare cases a launch hung, or the app started all the same, when it was
+  stopped in its very first moment. It now ends
+  ([architecture](docs/architecture.md#612-processes-signals-exit-status-and-the-terminal)).
+
 ## [0.4.1] - 2026-12-29
 
 Update if you share a directory with an app that lies inside another shared one, or
