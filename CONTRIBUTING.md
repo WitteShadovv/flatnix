@@ -510,14 +510,16 @@ or something with rules of its own. A new choice or switch needs these places:
 6. The docs: `docs/configuration.md`, `docs/interfaces.md` and
    `docs/profile-schema.md`.
 
-A value for all apps also needs an option of its own in `common-options.nix`
-and a line in `wrapCfg.options` in `modules/wrap.nix`. If the report should
-name the option, add it to `Plan.manifest`, and to `GROUP_KEYS` and
-`_row_lines` in `cli.py`.
+A value for all apps also needs an option with the same name in
+`common-options.nix`, a line in `wrapCfg.options` in `modules/wrap.nix`,
+`for_all="options"` in the row of `APP_OPTIONS` and a line in `flips` in
+`tests/eval/plumbing.nix`. If the report should name the option, add it to
+`Plan.manifest`, and to `GROUP_KEYS` and `_row_lines` in `cli.py`.
 
 `eval-option-plumbing` fails if the module has an option that one of the two
-tables or `wrapPackage` lacks. `AppOptionTable` compares the values with the
-profile schema.
+tables or `wrapPackage` lacks. It also fails if the value for all apps does not
+arrive in the builder. `AppOptionTable` compares the values with the profile
+schema.
 
 ## Deprecating options
 

@@ -224,31 +224,61 @@ let
 
   # ------------------------------------------- the tables of the options
   # An option of an entry stands in the module, in lib/app-options.nix, in
-  # the arguments of wrapPackage and in the builder's APP_OPTIONS (wrap.py,
-  # read as text). All of them must have it.
+  # the arguments of wrapPackage and in the builder's APP_OPTIONS. All of
+  # them must have it.
   appOptions = import ../../lib/app-options.nix { inherit lib; };
   flatnixLib = import ../../lib { inherit pkgs; };
-  builderTable = lib.pipe ../../lib/mkprofile/flatnix_mkprofile/wrap.py [
-    builtins.readFile
-    (lib.splitString "\nAPP_OPTIONS = {\n")
-    lib.last
-    (lib.splitString "\n}\n")
-    builtins.head
-    (builtins.split "\"([A-Za-z0-9]+)\": AppOption")
-    (lib.filter builtins.isList)
-    lib.concatLists
-  ];
+  # APP_OPTIONS (wrap.py, read as text without its comments): the text of
+  # each row by name
+  builderRows =
+    let
+      parts = lib.pipe ../../lib/mkprofile/flatnix_mkprofile/wrap.py [
+        builtins.readFile
+        (lib.splitString "\nAPP_OPTIONS = {\n")
+        lib.last
+        (lib.splitString "\n}\n")
+        builtins.head
+        (lib.splitString "\n")
+        (lib.filter (line: builtins.match " *#.*" line == null))
+        (lib.concatMapStrings (line: "\n" + line))
+        (builtins.split "\n    \"([A-Za-z0-9]+)\": AppOption")
+      ];
+      names = lib.concatLists (lib.filter builtins.isList parts);
+      rows = builtins.tail (lib.filter builtins.isString parts);
+    in
+    lib.listToAttrs (lib.zipListsWith lib.nameValuePair names rows);
   appOptionNames = {
     library = lib.attrNames appOptions;
     wrapPackage = lib.intersectLists (
       [ "enable" ] ++ lib.attrNames (lib.functionArgs flatnixLib.wrapPackage)
     ) (lib.attrNames appOptions);
-    builder = lib.sort lib.lessThan builderTable;
-    "entry1 and entry2 below" = lib.attrNames mergedEntries;
+    builder = lib.attrNames builderRows;
+    # below, with another value than the default
+    entry1 = lib.attrNames (
+      lib.filterAttrs (n: v: n == "enable" || v != appOptions.${n}.default or null) (
+        entry1 // { enable = true; }
+      )
+    );
+    entry2 = lib.attrNames (entry2 // { enable = true; });
   };
   moduleNames = lib.attrNames (removeAttrs appOpts [ "_module" ]);
   otherNames = lib.filterAttrs (_: names: names != moduleNames) appOptionNames;
   otherDefaults = lib.filter (n: appOpts.${n}.default != appOptions.${n}.default) moduleNames;
+  # Options that the module also has for all apps, by the same name: the
+  # builder's row must read that value, and `flips` below must show that
+  # modules/wrap.nix passes it on. Else setting it does nothing.
+  globalNames = map (o: lib.last o.loc) (lib.collect lib.isOption (removeAttrs opts [ "apps" ]));
+  lostGlobals = lib.filter (
+    n:
+    let
+      has = text: lib.hasInfix text builderRows.${n};
+    in
+    !(
+      has "method="
+      || has "for_all=\"spec\""
+      || has "for_all=\"options\"" && lib.any (f: builtins.elemAt f 2 == n) flips
+    )
+  ) (lib.intersectLists moduleNames globalNames);
 
   # How the library merges the configuration's entry with its arguments, and
   # what the builder gets of an entry
@@ -351,6 +381,10 @@ let
       tasksMax = 2;
     };
   };
+  # `enable = false` in one of two entries stays
+  enabledBy = appOptions.enable.merge;
+  enableMerges =
+    enabledBy true true && !(enabledBy true false || enabledBy false true || enabledBy false false);
   # What every entry carries. A newer option is there only when it is set,
   # or each new option would rebuild every wrapper that has an entry.
   smallEntry = {
@@ -566,12 +600,16 @@ in
           }) otherNames
         )
       } (CONTRIBUTING.md, \"Adding a per-app option\")";
+    assert lib.assertMsg (lostGlobals == [ ])
+      "eval-option-plumbing: options for all apps that the builder does not read (for_all in APP_OPTIONS) or that `flips` lacks: ${json lostGlobals} (CONTRIBUTING.md, \"Adding a per-app option\")";
     assert lib.assertMsg (
       otherDefaults == [ ]
     ) "eval-option-plumbing: other defaults in lib/app-options.nix: ${json otherDefaults}";
     assert lib.assertMsg (
       entryOf entry1 entry2 == mergedEntries
     ) "eval-option-plumbing: an entry with wrapPackage arguments: ${json (entryOf entry1 entry2)}";
+    assert lib.assertMsg enableMerges
+      "eval-option-plumbing: enable = false in one of two entries is lost";
     assert lib.assertMsg (
       entryOf entry1 { } == entry1 // { enable = true; }
     ) "eval-option-plumbing: an entry without arguments: ${json (entryOf entry1 { })}";
