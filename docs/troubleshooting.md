@@ -38,6 +38,7 @@ It changes nothing and starts no app. It reads:
 - the session bus's list of names and the compositor's list of globals
 - the portal configuration files
 - the installed report and permission manifests
+- `user-dirs.dirs` and the permissions of the installed apps
 
 The one thing it runs is a probe for user namespaces. A child process
 creates a user namespace, makes its mounts private, as bwrap does, and
@@ -67,6 +68,7 @@ WARN  Wayland security context: the compositor has no wp_security_context_manage
 | `Spawn portal` | The `spawn` field of the installed report (`yielded`: flatnix gave way to Flatpak). | `WARN`: `services.flatpak.enable` is on next to flatnix and nothing was chosen, so Spawn is off for flatnix apps ([Next to a real Flatpak](configuration.md#next-to-a-real-flatpak)). Spawn turned off with `spawn.enable = false` passes. |
 | `desktop components` | The installed reports' desktop components (`sandboxedComponents` and `unsandboxedComponents`, Home Manager sections included). `SKIP` without a report. | `WARN`: detected components are sandboxed (the default) and may not work. The fix names the `exclude` entry that runs one you trust unsandboxed. `desktopComponents = "unsandboxed"` leaves them all unwrapped, but any package can claim to be one ([trade-off 5.1](security-tradeoffs/05-what-stays-unsandboxed.md#51-desktop-components-detected-by-package-controlled-signals)). |
 | `runtime override files` | Override files (`global`, `<appId>`) in `$XDG_DATA_HOME/flatnix/overrides`, or `~/.local/share/flatnix/overrides` below a `$HOME` other than your home directory in the user database (passwd). flatnix up to 0.3.1 read them there. It now reads only `<passwd home>/.local/share/flatnix/overrides`. | `WARN`: such files exist and are ignored. An override there that restricts an app no longer applies, and a launch says so only on stderr. Check that you wrote each file, then move it to the directory named ([trade-off 4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)). Override files are read only with `security.flatnix.runtimeOverrides = true`. |
+| `user directories` | Whether the installed apps get the user directories that they may write to, such as `xdg-download`. | `WARN`: files that the listed apps save there are lost when they close ([Saved files are gone](#saved-files-are-gone)). |
 | `unsandboxed copies` | The same as `flatnix check`. | `FAIL`: an unsandboxed copy of a sandboxed app or cli tool comes first on `PATH`, in `XDG_DATA_DIRS` or among the session D-Bus services. It can come from `nix profile install`, for example. `flatnix check` lists every copy. |
 
 After the items, `flatnix doctor` lists the last failed start of each app
@@ -111,6 +113,7 @@ Common symptoms and the grant that usually fixes them:
 | No sound | `--socket=pulseaudio` |
 | No tray icon, or a missing D-Bus service | Run the app with `FLATNIX_AUDIT=1` ([Audit mode](#audit-mode)), or find the name with `FLATNIX_LOG_DBUS=session <app>`, then `--talk-name=<name>`. For an app you start from a menu, `apps.<name>.notifyBlocked = true` shows the refused name and the line to add as a desktop notification ([configuration.md](configuration.md#notifications-for-refused-d-bus-names)). |
 | Cannot save to `~/Downloads` | `--filesystem=xdg-download` |
+| A file that the app saved is gone after the app closed | [Saved files are gone](#saved-files-are-gone) |
 | `warning: a Wayland compositor is running (wayland-1) but WAYLAND_DISPLAY is not set in this launch environment, so the app gets X11 instead of Wayland` | The app was started from an environment (often the D-Bus or systemd activation environment) without the session's `WAYLAND_DISPLAY`. Run `systemctl --user import-environment WAYLAND_DISPLAY` and `dbus-update-activation-environment --systemd WAYLAND_DISPLAY` from the compositor's start-up. On an X11 session started with `startx` while a second Wayland compositor runs, set `XDG_SESSION_TYPE=x11` in that session instead ([trade-off 2.1](security-tradeoffs/02-display.md#21-x11-policy-wayland-preferred-x11-only-on-positive-evidence)). |
 | `warning: allowUserNamespaces: the compositor has no Wayland security context; ...` | The app has `allowUserNamespaces` and runs on the raw Wayland socket. Use a compositor with `wp_security_context_v1`, set `wayland.securityContext = "require"` if every session you use supports it, or accept the risk ([trade-off 1.1](security-tradeoffs/01-kernel-surface.md#11-appsnameallowusernamespaces)). |
 | The app fails at start with a bubblewrap or namespace error, and the report says `CHECK: starts another tool's bubblewrap sandbox` | The package is already wrapped by nixpak or a similar tool. Install the plain package instead ([Do not stack the two sandboxes](migrating.md#do-not-stack-the-two-sandboxes)). |
@@ -124,6 +127,62 @@ If none of this helps, open an issue with the
 A single-instance app, such as Firefox, that is already running receives a
 new launch's arguments over D-Bus. The new launch then exits 0 at once
 while the first instance keeps running, as with Flatpak.
+
+### Saved files are gone
+
+The launcher warns when this can happen:
+
+```text
+flatnix-run[org.example.App]: warning: What the app saves in xdg-download is lost when it closes: /home/alice/.config/user-dirs.dirs does not name xdg-download. To fix this, ...
+```
+
+`xdg-download`, `xdg-documents` and the other user directories are the ones that
+`~/.config/user-dirs.dirs` names. An app gets such a directory if the file names
+it and it exists, as under Flatpak. Full desktops write the file at login. A
+plain window manager often doesn't. The app can then still create a
+`~/Downloads`, but in the sandbox's own home, which is deleted when it closes.
+
+- If the file is missing or does not name the directory, run
+  `xdg-user-dirs-update` once. The package is `xdg-user-dirs`. It writes the file
+  and creates the directories. With Home Manager use this instead:
+
+  ```nix
+  xdg.userDirs = {
+    enable = true;
+    createDirectories = true;
+  };
+  ```
+
+  While `~/.config/user-dirs.conf` has `enabled=False`, `xdg-user-dirs-update`
+  changes nothing unless you use `--set`.
+
+- If the directory does not exist, create it. Do that before you run
+  `xdg-user-dirs-update`, because the tool turns off a directory that it does not
+  find.
+- If flatnix does not share the directory, a start prints a second warning,
+  `Not sharing`, that says why. Often the app may write `user-dirs.dirs` itself,
+  and then flatnix only accepts the standard name, such as `~/Downloads`. If you
+  chose the directory, grant it by its path as that warning says and choose it in
+  the app.
+
+Then start the app again.
+
+The warning is on stderr at every start. Once per login a desktop notification
+names the app and the permission. `flatnix info <appId>` prints the warning too,
+and `flatnix doctor` lists the apps. It does not come when nothing is lost:
+
+- The grant is read-only, or the app gets an error because it cannot create the
+  directory.
+- The app sees the directory through another permission, such as `home`, or keeps
+  it in `~/.var/app/<appId>` (`--persist`).
+- It is a CLI sandbox. Its home is kept.
+- You turned the directory off. In `user-dirs.dirs` that is
+  `XDG_DOWNLOAD_DIR="$HOME/"`. `xdg-user-dirs-update` also writes this line after
+  you deleted the directory. To turn it on again, create the directory and run
+  `xdg-user-dirs-update --set DOWNLOAD ~/Downloads`.
+- You keep `user-dirs.dirs` by hand, with `enabled=False` in
+  `~/.config/user-dirs.conf`, and it does not mention the directory. Home Manager
+  writes both files, so `xdg.userDirs.templates = null` turns that directory off.
 
 ### An app fails when it asks for a bus name
 
@@ -566,29 +625,37 @@ error, are not logged this way. Their message on stderr names the reason.
 
 ### First start and failed starts
 
-Two notices help when you start apps from a menu, where nobody reads stderr:
+Three notices help when you start apps from a menu, where nobody reads stderr:
 
 - **First start.** When the launcher creates an app's `~/.var/app/<appId>`,
   the app begins with empty settings, because flatnix does not read its old
   `~/.config`. The launcher says so once on stderr and, if a notification
   service runs, as a desktop notification. It names
   `flatnix-migrate <appId>`, which copies the existing settings
-  ([Migrating](migrating.md)). The notification is sent after the sandbox
-  has started and never delays the app.
+  ([Migrating](migrating.md)). Without the modules there is no such command, and
+  it says that the old settings are unchanged and names the page with the steps
+  ([Using the library without the modules](configuration.md#using-the-library-without-the-modules)).
+  The notification is sent after the sandbox has started and never delays the
+  app.
 - **Failed start.** When an app fails at start and stderr is not a terminal, a
-  desktop notification says "<appId> did not start in the sandbox". It points
-  at `flatnix doctor`, which shows the advice. The advice line also goes to the
-  journal, where `journalctl -t flatnix-run` finds it. From a terminal you see
-  the advice on stderr and get no notification. CLI sandboxes get none.
+  desktop notification says "<appId> did not start in the sandbox". If
+  `flatnix doctor` is installed it points there, because the command shows the
+  advice. The advice line also goes to the journal, where
+  `journalctl -t flatnix-run` finds it. From a terminal you see the advice on
+  stderr and get no notification. CLI sandboxes get none.
+- **Lost files.** The app may write to a user directory such as `xdg-download`
+  and does not get it ([Saved files are gone](#saved-files-are-gone)). This
+  notification comes once per app and login. If no notification service took it,
+  the next start sends it again.
 
-Each notice comes at most once per app and kind in 10 minutes. An app that
+The other two come at most once per app and kind in 10 minutes. An app that
 keeps failing, or an autostart entry that retries it, does not flood the
 desktop. The launcher keeps the time of the last notice in
 `$XDG_RUNTIME_DIR/.flatnix/notices`, which sandboxes never see. Without a
 notification service nothing is shown and the start is not affected. The
-launcher sends both notices on the host, through its own session bus
-connection. They grant the app nothing, and their text holds only the app ID
-and the log's path.
+launcher sends the notices on the host, through its own session bus
+connection. They grant the app nothing, and their text holds only the app ID,
+the log's path and the names of permissions.
 
 ### Network control
 
@@ -952,6 +1019,7 @@ package name has a dot. The tables below list every line by topic.
 | `CHECK: not meaningfully sandboxed: <grant> reaches the raw session bus and the compositor, PipeWire and PulseAudio sockets in your runtime directory, even read-only` | The app keeps a `host` or `host-root` grant, in any mode, from Flathub or from your configuration. It binds the host's `/` with your runtime directory at `/run/host/root` ([security-tradeoffs.md 6.2](security-tradeoffs/06-host-exposure.md#62-filesystemshost-and-host-root)). | Replace it with the directories the app needs. Remove a grant you added. To revoke Flathub's, set `apps.<name>.permissions = [ "--nofilesystem=host" "--filesystem=xdg-documents" ]`. `host:ro` is no safer. |
 | `NOTE: write access to your home (<grants>): can run code outside the sandbox (as under Flatpak)` | The app keeps a writable `home`, `xdg-config` or `xdg-data` grant (or `~/.config`, `~/.local`, `~/.local/share`) of its Flathub entry. It can change shell start-up files, autostart entries and user units. | Narrow it with `apps.<name>.permissions = [ "--nofilesystem=<grant>" ]` (the grant the line names) and the directories the app needs. |
 | `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps another broad grant of its Flathub entry: a read-only `home`, `xdg-config` or `xdg-data`, or `host-os`. flatnix applies these as Flatpak does. | If the app does not need it, revoke each grant listed, by name (`apps.<name>.permissions = [ "--nofilesystem=home" ]` for `home`), and add back the directories it needs. See [security-tradeoffs.md 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants). |
+| `NOTE: write access to files of other programs (<grants>): those programs may run code from there (as under Flatpak)` | The app keeps a writable grant of its Flathub entry. It reaches another app's data directory, a Snap app's home, a host tool's files such as `~/.kube` or a home directory by its absolute path ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)). | Nothing if you use the app for those files. A game launcher needs `xdg-data/umu` for its runtime. Otherwise revoke each grant listed, by name (`apps.<name>.permissions = [ "--nofilesystem=~/.kube" ]`). |
 | `NOTE: Secret Service access (<name>=talk): can read every password stored in your unlocked keyrings, not only its own (as under Flatpak)` | The app may talk to the Secret Service (`org.freedesktop.secrets`) or KWallet, from its Flathub entry or your configuration. These services do not keep one app's secrets from another's ([security-tradeoffs.md 4.18](security-tradeoffs/04-identity-permissions-and-data.md#418-secret-service-access-every-unlocked-password-as-under-flatpak)). | Nothing if you trust the app with your stored passwords. Otherwise add the `--no-talk-name=<name>` the line gives to `apps.<name>.permissions`. The app then keeps its own logins elsewhere or asks again. |
 | `NOTE: provides the Secret Service (org.freedesktop.secrets=own)` | The app is a password manager that can serve the Secret Service. While it runs, other apps' stored passwords go to it. | Nothing, if that is why you installed it. |
 | `NOTE: narrowed: <grant> -> <replacement>, FileChooser portal (...)` | With `strictness = "narrowed"`, a rule of `lib/data/narrowing.json` replaced this broad Flathub grant. The evidence names the program and the library that carry the FileChooser portal's client code. | If the app no longer finds files it opens by path, add the folders it needs with `apps.<name>.permissions`, or set `apps.<name>.strictness = "flathub"`. See [Narrowing by rule](configuration.md#narrowing-by-rule-strictness--narrowed). |

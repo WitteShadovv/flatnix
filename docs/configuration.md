@@ -380,7 +380,9 @@ one string `--<option>=<value>`:
 - `--share`, `--socket`, `--device`, `--allow`, their negations
   (`--unshare`, `--nosocket`, `--nodevice`, `--disallow`) and their `-if`
   forms (`--share-if`, `--socket-if`, `--device-if`, `--allow-if`).
-- `--filesystem`, `--nofilesystem` and `--persist`.
+- `--filesystem`, `--nofilesystem` and `--persist`. `xdg-download` and the other
+  user directories need your `~/.config/user-dirs.dirs`
+  ([Saved files are gone](troubleshooting.md#saved-files-are-gone)).
 - `--env` and `--unset-env`.
 - `--own-name`, `--talk-name` and `--no-talk-name`, plus the `--system-*`
   and `--a11y-own-name` forms.
@@ -1817,6 +1819,11 @@ flatnix.lib.wrapPackage { inherit pkgs; package = pkgs.gnome-calculator; }
   permissions = [ "--filesystem=xdg-pictures:ro" ];
 }
 ```
+
+The library does not install `flatnix` and `flatnix-migrate`. Only the modules
+do. To give an app its old settings, close it and copy them by hand, from
+`~/.config/<dir>` to `~/.var/app/<appId>/config/<dir>` and from
+`~/.local/share/<dir>` to `~/.var/app/<appId>/data/<dir>`.
 
 `overlays.default` adds `flatnix-run`, `flatnix-mkprofile`,
 `flatnix-seccomp-filters`, `flatnix-flathub-db` and `flatnixLib` to a

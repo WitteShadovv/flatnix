@@ -833,6 +833,280 @@ fn a_grant_that_does_not_share_the_home_keeps_nothing_writable() {
     assert_eq!(access, "read-only", "{}", err);
 }
 
+/// What `o` says about files that are lost in a user directory.
+fn lost_files(o: &Output) -> Vec<String> {
+    assert!(o.status.success(), "{}", stderr(o));
+    let err = stderr(o);
+    err.lines()
+        .filter(|l| l.contains("is lost when it closes"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every user directory that an app may write to is shared with it, is turned
+/// off, or the launch says that files in it are lost.
+#[test]
+fn a_user_directory_that_is_not_shared_is_named() {
+    let Some(e) = Env::new("user-dirs") else { return };
+    let run = |grant: &str| {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = json!([grant]));
+        lost_files(&e.dry(&[])).join("\n")
+    };
+    for (grant, key, name) in [
+        ("xdg-desktop", "DESKTOP", "Desktop"),
+        ("xdg-documents", "DOCUMENTS", "Documents"),
+        ("xdg-download", "DOWNLOAD", "Downloads"),
+        ("xdg-music", "MUSIC", "Music"),
+        ("xdg-pictures", "PICTURES", "Pictures"),
+        ("xdg-public-share", "PUBLICSHARE", "Public"),
+        ("xdg-templates", "TEMPLATES", "Templates"),
+        ("xdg-videos", "VIDEOS", "Videos"),
+    ] {
+        let dir = e.p(&format!("home/{}", name));
+        let file = e.p("home/.config/user-dirs.dirs");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(&dir).unwrap();
+        // GLib knows the desktop without the file
+        let said = run(grant);
+        assert_eq!(e.access(&dir) == "read-write", grant == "xdg-desktop", "{}", grant);
+        assert_eq!(said.is_empty(), grant == "xdg-desktop", "{}: {}", grant, said);
+        if !said.is_empty() {
+            assert!(said.contains(&format!("{} does not name {}.", file, grant)), "{}", said);
+            assert!(said.contains("xdg-user-dirs-update"), "{}", said);
+        }
+        e.put(
+            "home/.config/user-dirs.dirs",
+            &format!("XDG_{}_DIR=\"$HOME/{}\"\n", key, name),
+        );
+        assert_eq!(run(grant), "");
+        assert_eq!(e.access(&dir), "read-write");
+        // xdg-user-dirs-update would turn a missing directory off
+        std::fs::remove_dir(&dir).unwrap();
+        let said = run(grant);
+        assert!(
+            said.contains(&format!("there is no {:?}. To fix this, create it,", dir)),
+            "{}",
+            said
+        );
+        assert!(!said.contains("xdg-user-dirs-update"), "{}", said);
+        e.put("home/.config/user-dirs.dirs", &format!("XDG_{}_DIR=\"$HOME/\"\n", key));
+        assert_eq!(run(grant), "", "turned off");
+    }
+}
+
+/// No message where the app loses nothing, and one for all grants.
+#[test]
+fn only_lost_files_are_named() {
+    let Some(e) = Env::new("lost-files") else { return };
+    let downloads = e.p("home/Downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let run = |grants: &[&str], f: Change| {
+        e.profile(|v| {
+            v["permissions"]["context"]["filesystems"] = json!(grants);
+            f(v);
+        });
+        lost_files(&e.dry(&[]))
+    };
+    let nothing: &[&str] = &[];
+    // it cannot write, or it writes to the host's directory
+    for grants in [
+        &["xdg-download:ro"][..],
+        &["xdg-download", "home"],
+        &["xdg-download/Sub", "~/Downloads"],
+        &["xdg-download", &downloads],
+    ] {
+        assert_eq!(run(grants, &|_| {}), nothing, "{:?}", grants);
+    }
+    // host leaves out some directories, such as /var with this home in it
+    let said = run(&["xdg-download", "host"], &|_| {});
+    assert_eq!(said.is_empty(), e.access(&downloads) == "read-write", "{:?}", said);
+    for persist in [".", "Downloads"] {
+        let kept: Change = &|v| v["permissions"]["context"]["persistent"] = json!([persist]);
+        assert_eq!(run(&["xdg-download"], kept), nothing, "{}", persist);
+    }
+    let bind: Change = &|v| v["permissions"]["extraBinds"] = json!([{ "src": "~/Downloads", "mode": "rw" }]);
+    assert_eq!(run(&["xdg-download"], bind), nothing);
+    // these share something else
+    let other: Change = &|v| v["permissions"]["context"]["persistent"] = json!([".app"]);
+    for grants in [
+        &["xdg-download:create"][..],
+        &["xdg-download/Sub"],
+        &["xdg-download", "~/Downloads/Sub", "~/Music"],
+        &["xdg-download", "host-root"],
+    ] {
+        assert_eq!(run(grants, other).len(), 1, "{:?}", grants);
+    }
+
+    e.put(
+        "home/.config/user-dirs.dirs",
+        "XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\nXDG_MUSIC_DIR=\"$HOME/Music\"\n",
+    );
+    // the launch creates it
+    assert_eq!(run(&["xdg-download/Sub:create"], &|_| {}), nothing);
+    let said = run(
+        &["xdg-videos", "xdg-download/Sub", "xdg-music", "xdg-pictures:ro"],
+        &|_| {},
+    );
+    assert_eq!(said.len(), 1, "{:?}", said);
+    let want = format!(
+        "What the app saves in xdg-videos, xdg-download/Sub, xdg-music is lost when it closes: there is no \
+         {:?} and no {:?}, and {} does not name xdg-videos. To fix this, create them, then run ",
+        e.p("home/Downloads/Sub"),
+        e.p("home/Music"),
+        e.p("home/.config/user-dirs.dirs")
+    );
+    assert!(said[0].contains(&want), "{}", said[0]);
+    // the same without a launch
+    let o = e
+        .cmd(&["--profile", &e.p("profile.json"), "--show-permissions"])
+        .output()
+        .unwrap();
+    assert_eq!(lost_files(&o), said);
+
+    // the home of a tool is kept
+    e.cli_profile(|v| v["permissions"]["context"]["filesystems"] = json!(["xdg-videos"]));
+    std::fs::create_dir_all(e.p("home/proj/.git")).unwrap();
+    let o = e
+        .cmd(&["--profile", &e.p("profile.json"), "--print-bwrap-args"])
+        .current_dir(e.p("home/proj"))
+        .output()
+        .unwrap();
+    assert_eq!(lost_files(&o), nothing);
+}
+
+/// What counts is what the sandbox has where the app looks, not what another
+/// permission seems to share.
+#[test]
+fn a_directory_that_only_seems_to_be_shared_is_named() {
+    let Some(e) = Env::new("seems-shared") else { return };
+    let run = |grants: &[&str], f: Change| {
+        e.profile(|v| {
+            v["permissions"]["context"]["filesystems"] = json!(grants);
+            f(v);
+        });
+        lost_files(&e.dry(&[])).len()
+    };
+    let bind = |optional: bool| {
+        move |v: &mut Value| {
+            v["permissions"]["extraBinds"] = json!([{ "src": "~/Downloads", "mode": "rw", "optional": optional }]);
+        }
+    };
+    // an optional bind without its source is not mounted
+    assert_eq!(run(&["xdg-download"], &bind(true)), 1);
+    let kept: Change = &|v| v["permissions"]["context"]["persistent"] = json!(["."]);
+    let (disk, downloads) = (e.p("disk/Downloads"), e.p("home/Downloads"));
+    // a link that leads nowhere is not in the sandbox, and neither is one that
+    // no grant names
+    symlink(&disk, &downloads).unwrap();
+    assert_eq!(run(&["xdg-download"], kept), 0);
+    std::fs::create_dir_all(&disk).unwrap();
+    assert_eq!(run(&["xdg-download", &e.p("disk")], &|_| {}), 1);
+    assert_eq!(run(&["xdg-download", "~/Downloads"], &|_| {}), 0);
+    assert_eq!(run(&["xdg-download"], &bind(true)), 0);
+    assert_eq!(run(&["xdg-download"], kept), 0);
+    // the directory that the file names is missing, so the app does not know of
+    // it and uses ~/Downloads
+    e.put(
+        "home/.config/user-dirs.dirs",
+        &format!("XDG_DOWNLOAD_DIR=\"{}/none\"\n", e.p("disk")),
+    );
+    assert_eq!(run(&["xdg-download", &e.p("disk")], &|_| {}), 1);
+    // with home access it reads the user's own file. --persist does nothing then
+    let persist = |read_only_root: bool| {
+        move |v: &mut Value| {
+            v["permissions"]["context"]["persistent"] = json!(["."]);
+            v["options"]["readOnlyRoot"] = json!(read_only_root);
+        }
+    };
+    assert_eq!(run(&["xdg-download", "home"], &persist(false)), 1);
+    // it cannot create the directory, so it cannot save anything there
+    assert_eq!(run(&["xdg-download", "home"], &persist(true)), 0);
+    // a launch creates this one
+    std::fs::remove_file(&downloads).unwrap();
+    assert_eq!(run(&["xdg-download", "~/Downloads:create"], &|_| {}), 0);
+}
+
+/// A directory that the launch refuses is not shared either, and creating it
+/// does not help.
+#[test]
+fn a_refused_user_directory_is_named() {
+    let Some(e) = Env::new("refused-user-dir") else { return };
+    let dir = e.p("home/Descargas");
+    e.put("home/.config/user-dirs.dirs", "XDG_DOWNLOAD_DIR=\"$HOME/Descargas\"\n");
+    let run = |grants: &[&str]| {
+        e.profile(|v| v["permissions"]["context"]["filesystems"] = json!(grants));
+        let launch = lost_files(&e.dry(&[]));
+        let o = e
+            .cmd(&["--profile", &e.p("profile.json"), "--show-permissions"])
+            .output()
+            .unwrap();
+        assert_eq!(lost_files(&o), launch);
+        launch.join("\n")
+    };
+    for exists in [false, true] {
+        if exists {
+            std::fs::create_dir(&dir).unwrap();
+        }
+        for grant in ["xdg-download", "xdg-download:create"] {
+            let said = run(&[grant, "xdg-config"]);
+            assert!(said.contains(&format!("flatnix does not share {:?}", dir)), "{}", said);
+            assert!(said.contains("\"Not sharing\""), "{}", said);
+            assert!(!said.contains("create it"), "{}", said);
+        }
+    }
+    // the permission that the warning names
+    assert_eq!(run(&["xdg-download", "xdg-config", "~/Descargas"]), "");
+    // of several, a missing one comes first: the fix says "create it"
+    e.put(
+        "home/.config/user-dirs.dirs",
+        "XDG_DOWNLOAD_DIR=\"$HOME/Descargas\"\nXDG_MUSIC_DIR=\"$HOME/Music\"\n",
+    );
+    let said = run(&["xdg-download", "xdg-music", "xdg-config"]);
+    let want = format!(
+        "there is no {:?}, and flatnix does not share {:?}. To fix this, create it, ",
+        e.p("home/Music"),
+        dir
+    );
+    assert!(said.contains(&want), "{}", said);
+}
+
+/// Who keeps user-dirs.dirs by hand or with Home Manager turns a directory off
+/// by leaving it out: xdg-user-dirs-update does not add it then.
+#[test]
+fn a_directory_left_out_by_hand_is_turned_off() {
+    let Some(e) = Env::new("by-hand") else { return };
+    e.profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["xdg-desktop", "xdg-download", "xdg-templates"]);
+    });
+    std::fs::create_dir(e.p("home/Downloads")).unwrap();
+    let file = "home/.config/user-dirs.dirs";
+    e.put(file, "XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n");
+    let said = |conf: &str| {
+        e.put("home/.config/user-dirs.conf", conf);
+        lost_files(&e.dry(&[])).join("\n")
+    };
+    for on in ["", "enabled=True\n", "#enabled=False\n", "enabled=False\nenabled=1\n"] {
+        let said = said(on);
+        assert!(said.contains("does not name xdg-templates"), "{:?}: {}", on, said);
+        assert!(
+            said.contains("saves in xdg-desktop, xdg-templates is"),
+            "{:?}: {}",
+            on,
+            said
+        );
+    }
+    for off in ["enabled=False", "# x\nenabled=True\nenabled=0\n"] {
+        assert_eq!(said(off), "", "{:?}", off);
+    }
+    // a line that is there and says nothing is a mistake
+    e.put(file, "XDG_DOWNLOAD_DIR=$HOME/Downloads\n");
+    let err = said("enabled=False");
+    assert!(err.contains("does not name xdg-download."), "{}", err);
+    // and so is a file that is missing
+    std::fs::remove_file(e.p(file)).unwrap();
+    assert!(said("enabled=False").contains("xdg-download or xdg-templates."));
+}
+
 /// On a read-only mount the owner of a directory cannot make it writable, so
 /// nothing there has to be limited.
 #[test]
@@ -2441,7 +2715,7 @@ fn processes_with(text: &str) -> Vec<libc::pid_t> {
 }
 
 /// Whether it becomes true within 20 seconds.
-fn soon(f: impl Fn() -> bool) -> bool {
+fn soon(mut f: impl FnMut() -> bool) -> bool {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     // no second look: what was seen need not stay so
     while !f() {
@@ -2540,12 +2814,49 @@ fn no_app_without_the_launcher_that_checks_it() {
     }
 }
 
+/// A signal can come when bwrap already waits for the launcher, which has not
+/// seen that yet. bwrap then ends without a message of its own.
+#[test]
+fn a_signal_before_the_check_of_the_mounts_ends_the_start() {
+    use std::os::unix::process::ExitStatusExt;
+    let Some(e) = Env::new("unchecked") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let (ran, here, go) = waiting(&e, &bwrap);
+    let script = format!("echo > {}", ran);
+    let mut c = e.cmd(&["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", &script]);
+    let mut c = c.stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let pid = c.id() as libc::pid_t;
+    assert!(soon(|| exists(&here)), "bwrap did not begin");
+    // the longer the launcher waits, the less it looks: it sleeps now
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    // SAFETY: the launcher that this test has started.
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    std::fs::write(&go, "").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    for s in [libc::SIGTERM, libc::SIGCONT] {
+        // SAFETY: as above.
+        unsafe { libc::kill(pid, s) };
+    }
+    assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+    let o = c.wait_with_output().unwrap();
+    assert_eq!(o.status.signal(), Some(libc::SIGTERM), "{}", stderr(&o));
+    assert!(!stderr(&o).contains("reset by peer"), "{}", stderr(&o));
+    assert!(!exists(&ran), "the app ran");
+}
+
 fn exists(p: &str) -> bool {
     std::path::Path::new(p).exists()
 }
 
 /// The directories that the caller of `relaunch` exposes, one per line.
 const EXPOSES: &str = "FLATNIX_TEST_EXPOSES";
+/// The first process of the app whose PID namespace is above that of the
+/// sandbox, which waits for its input then. Otherwise the caller has none.
+const ABOVE: &str = "FLATNIX_TEST_ABOVE";
+/// The directory to begin in.
+const CWD: &str = "FLATNIX_TEST_CWD";
+/// Only print the arguments of bwrap and of the proxy.
+const DRY: &str = "FLATNIX_TEST_DRY";
 
 /// Not a test on its own: a relaunch of `profile.json` in the working
 /// directory, as a separate process (`relaunch`).
@@ -2566,16 +2877,26 @@ fn relaunch_helper() {
         if pid != 0 {
             let mut st = 0;
             libc::waitpid(pid, &mut st, 0);
-            libc::_exit(libc::WEXITSTATUS(st));
+            let signaled = libc::WIFSIGNALED(st);
+            libc::_exit(if signaled {
+                128 + libc::WTERMSIG(st)
+            } else {
+                libc::WEXITSTATUS(st)
+            });
         }
     }
     let open = |p: &str| std::os::fd::OwnedFd::from(std::fs::File::open(p).unwrap());
+    let above = std::env::var(ABOVE).ok().map(|p| p.parse::<libc::pid_t>().unwrap());
+    let caller = above.unwrap_or(std::process::id() as libc::pid_t);
+    let script = above.map_or("echo started >&2", |_| {
+        "trap 'read -t 0.3 y; echo saved >&2; exit 5' TERM; echo started >&2; read x"
+    });
     let r = relaunch::Relaunch {
         caller_id: "1",
         caller_root_id: "1",
-        caller_proc_root: &open("/"),
-        caller_pid: std::process::id() as libc::pid_t,
-        caller_pidfd: &sys::pidfd_open(std::process::id() as libc::pid_t).unwrap(),
+        caller_proc_root: &open(&above.map_or("/".into(), |p| format!("/proc/{}/root", p))),
+        caller_pid: caller,
+        caller_pidfd: &sys::pidfd_open(caller).unwrap(),
         clear_env: false,
         env: Vec::new(),
         unset_env: Vec::new(),
@@ -2588,17 +2909,21 @@ fn relaunch_helper() {
                 writable: true,
             })
             .collect(),
-        pid_mode: PidMode::New,
-        cwd: None,
+        pid_mode: above.map_or(PidMode::New, |_| PidMode::Expose),
+        cwd: std::env::var(CWD).ok(),
         command: b"/bin/sh".to_vec(),
-        args: vec![b"-c".to_vec(), b"echo started >&2".to_vec()],
+        args: vec![b"-c".to_vec(), script.into()],
         notify_fd: None,
         usr: None,
         app: relaunch::App::None,
     };
-    let e = match run::prepare_relaunch("../profile.json", false, r) {
+    let e = match run::prepare_relaunch("../profile.json", std::env::var(DRY).is_ok(), r) {
         Ok((Outcome::Exec(l), _)) => run::supervise::run(*l),
-        Ok(_) => panic!("a dry run"),
+        Ok((Outcome::Printed(d), _)) => {
+            // skip-ok: as below
+            eprintln!("{}", json!([d.bwrap, d.proxy]));
+            std::process::exit(0);
+        }
         Err(e) => e,
     };
     // skip-ok: a helper process whose caller reads it
@@ -2649,6 +2974,359 @@ fn a_relaunch_compares_its_mounts_as_well() {
     assert_eq!((binds(&outer), binds(&inner)), (1, 1));
     relaunch(&[&inner, &outer], &inner, 1);
     assert_eq!((binds(&outer), binds(&inner)), (1, 0));
+}
+
+/// The first processes of all sandboxes that bwrap has told of so far.
+fn sandboxes(e: &Env) -> Vec<String> {
+    let dirs = std::fs::read_dir(e.p("rt/.flatpak")).into_iter().flatten().flatten();
+    let infos = dirs.filter_map(|d| std::fs::read(d.path().join("bwrapinfo.json")).ok());
+    infos
+        .filter_map(|i| Some(serde_json::from_slice::<Value>(&i).ok()?["child-pid"].to_string()))
+        .collect()
+}
+
+/// Wait for the first process of a sandbox that is not one of `before`. One that
+/// was killed can still be there for a moment when the next start begins.
+fn first_process(e: &Env, before: &[String]) -> String {
+    let mut first = None;
+    let look = || {
+        let mut pids = sandboxes(e).into_iter();
+        first = pids.find(|p| !before.contains(p) && exists(&format!("/proc/{}", p)));
+        first.is_some()
+    };
+    assert!(soon(look), "bwrap has started nothing");
+    first.unwrap()
+}
+
+/// The only child of a process.
+fn child_of(pid: libc::pid_t) -> libc::pid_t {
+    let parent = |p: &str| {
+        let s = std::fs::read_to_string(format!("/proc/{}/stat", p)).ok()?;
+        s.rsplit(") ").next()?.split(' ').nth(1)?.parse().ok()
+    };
+    let dirs = std::fs::read_dir("/proc").unwrap().flatten();
+    let mut pids = dirs.filter_map(|d| d.file_name().into_string().ok());
+    let child = pids.find(|p| parent(p) == Some(pid));
+    child.expect("no child").parse().unwrap()
+}
+
+/// A bwrap at `path` that waits right before it starts the app, until the
+/// result is written to.
+fn waiting_bwrap(path: &str, bwrap: &str) -> std::fs::File {
+    let fifo = format!("{}.fifo", path);
+    let o = Command::new("mkfifo").arg(&fifo).output().unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let f = std::fs::OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
+    let slow = format!("{} --block-fd $fd", bwrap);
+    common::bwrap_with(path, &slow, &format!("exec {{fd}}<>{}", fifo), ("", "", 1));
+    f
+}
+
+/// It waits and keeps the launcher's files, whatever numbers these have.
+#[test]
+fn a_bwrap_that_waits_keeps_the_files_of_the_launcher() {
+    use std::io::Write;
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let Some(e) = Env::new("waits") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let mut go = waiting_bwrap(&e.p("bwrap"), &bwrap);
+    let mounts = ["--ro-bind", "/nix", "/nix", "--unshare-pid"].map(String::from);
+    let dirs = (3..10).flat_map(|n| ["--bind-fd".to_string(), n.to_string(), format!("/{}", n)]);
+    let args: String = mounts.into_iter().chain(dirs).map(|a| a + "\0").collect();
+    std::fs::write(e.p("args"), args).unwrap();
+    let args = std::fs::File::open(e.p("args")).unwrap();
+    let dir = std::fs::File::open(&e.root).unwrap();
+    let script = "for n in 3 4 5 6 7 8 9; do [ -d /$n ] || exit $n; done; echo started";
+    let mut c = Command::new(e.p("bwrap"));
+    c.args(["--args", "200", "--", &e.s.a_exe, "-c", script]);
+    let (args, dir) = (args.as_raw_fd(), dir.as_raw_fd());
+    // SAFETY: only system calls, on numbers that are the child's own. 3 to 9
+    // come last, the two files may have one of them.
+    unsafe {
+        c.pre_exec(move || {
+            libc::dup2(args, 200);
+            libc::dup2(dir, 201);
+            for n in 3..10 {
+                libc::dup2(201, n);
+            }
+            libc::close(201);
+            Ok(())
+        });
+    }
+    let c = c.stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut ready = libc::pollfd {
+        fd: c.stdout.as_ref().unwrap().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    assert_eq!(unsafe { libc::poll(&mut ready, 1, 0) }, 0, "bwrap did not wait");
+    go.write_all(b"x").unwrap();
+    let o = c.wait_with_output().unwrap();
+    assert_eq!((o.status.code(), &o.stdout[..]), (Some(0), &b"started\n"[..]));
+}
+
+/// bwrap hears nothing of the end of a sandbox in a PID namespace below the
+/// app's: its first process is a child of a process there. The launcher has to
+/// end all the same if that sandbox cannot start, or if the app is killed. If
+/// bwrap is killed, the launcher ends the sandbox.
+#[test]
+fn a_sandbox_below_the_app_leaves_no_launcher() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::fd::AsRawFd;
+    use std::process::Stdio;
+    let Some(e) = Env::new("below") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let (outer, inner) = (e.p("home/proj"), e.p("home/proj/in"));
+    let (wrapper, waiting) = (e.p("below"), e.p("waiting"));
+    std::fs::create_dir_all(&inner).unwrap();
+    common::bwrap_with(&wrapper, &bwrap, "", (&inner, "/proc/none/in", 1));
+    e.profile(|v| v["tools"]["bwrap"] = json!(bwrap));
+    let (profile, script) = (e.p("profile.json"), "echo up; read x");
+    let mut app = e.cmd(&["--profile", &profile, "--", &e.s.a_exe, "-c", script]);
+    let mut app = app.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    let mut out = BufReader::new(app.stdout.take().unwrap());
+    out.read_line(&mut line).unwrap();
+    assert_eq!(line, "up\n");
+    let above = first_process(&e, &[]);
+    // with these directories the launcher waits for bwrap's mounts
+    let start = |cwd: &str, bwrap: &str| {
+        e.profile(|v| v["tools"]["bwrap"] = json!(bwrap));
+        let mut c = relaunch(&e, &[&outer, &inner]);
+        c.env(ABOVE, &above).env(CWD, cwd);
+        c.stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    };
+    let end = |mut c: std::process::Child, what: &str, code: i32| {
+        let ended = soon(|| c.try_wait().unwrap().is_some());
+        assert!(ended, "{}: the launcher hangs", what);
+        // the app reads from the pipe that `c` still has, and holds this one
+        let mut pipe = c.stderr.take().unwrap();
+        let mut p = libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd.
+        let left = unsafe { libc::poll(&mut p, 1, 20_000) } == 0;
+        assert!(!left, "{}: the sandbox runs on", what);
+        let mut err = String::new();
+        pipe.read_to_string(&mut err).unwrap();
+        assert_eq!(c.wait().unwrap().code(), Some(code), "{}: {}", what, err);
+        err
+    };
+    let err = end(start("/", &wrapper), "a mount that fails", 1);
+    assert!(err.contains("/proc/none"), "{}", err);
+    let err = end(start("/nowhere", &bwrap), "a directory that does not exist", 1);
+    assert!(err.contains("Can't chdir to /nowhere"), "{}", err);
+    // SAFETY: a process of this test each time.
+    let kill = |pid: libc::pid_t, s| assert_eq!(unsafe { libc::kill(pid, s) }, 0);
+    let launcher = |c: &std::process::Child| child_of(c.id() as libc::pid_t);
+    let _waits = waiting_bwrap(&waiting, &bwrap);
+    let before = sandboxes(&e);
+    let c = start("/", &waiting);
+    first_process(&e, &before);
+    kill(launcher(&c), libc::SIGTERM);
+    end(c, "a signal during the start", 128 + libc::SIGTERM);
+    let before = sandboxes(&e);
+    let c = start("/", &waiting);
+    first_process(&e, &before);
+    kill(child_of(launcher(&c)), libc::SIGKILL);
+    end(c, "bwrap was killed during the start", 128 + libc::SIGKILL);
+    let started = || {
+        let mut c = start("/", &bwrap);
+        let mut err = BufReader::new(c.stderr.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("started") {
+            line.clear();
+            assert!(err.read_line(&mut line).unwrap() > 0, "it did not start");
+        }
+        c.stderr = Some(err.into_inner());
+        c
+    };
+    let c = started();
+    kill(child_of(launcher(&c)), libc::SIGKILL);
+    end(c, "bwrap was killed", 128 + libc::SIGKILL);
+    // as when the app calls `kill 0`, or its scope is stopped
+    let c = started();
+    kill(-child_of(launcher(&c)), libc::SIGTERM);
+    let err = end(c, "a signal to all of it", 128 + libc::SIGTERM);
+    assert!(err.contains("saved"), "the app could not handle the signal: {}", err);
+    let c = started();
+    // all below it go too
+    kill(above.parse().unwrap(), libc::SIGKILL);
+    app.wait().unwrap();
+    end(c, "the app was killed", 1);
+}
+
+/// Before 0.13.1 bubblewrap uses only the last `--sync-fd` and leaves the other
+/// pipes to the app. So the proxy and the launcher have one together.
+#[test]
+fn a_sandbox_below_the_app_has_one_sync_pipe() {
+    let Some(e) = Env::new("sync") else { return };
+    e.profile(|_| {});
+    let rt = ShortDir::new(&e.rt());
+    let mut c = relaunch(&e, &[]);
+    c.env(ABOVE, std::process::id().to_string()).env(DRY, "1");
+    c.env("XDG_RUNTIME_DIR", &rt.0);
+    c.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", rt.0.display()));
+    let o = c.output().unwrap();
+    let err = stderr(&o);
+    let args = err
+        .lines()
+        .find_map(|l| serde_json::from_str::<Value>(l).ok())
+        .expect(&err);
+    let count = |i: usize, arg: &str| args[i].as_array().unwrap().iter().filter(|a| *a == arg).count();
+    assert!(count(1, "--") > 0, "no proxy: {}", err);
+    assert_eq!((count(0, "--pidns"), count(0, "--sync-fd")), (1, 1), "{}", err);
+}
+
+/// The sandbox's first process waits for bwrap before it mounts anything. If a
+/// signal ends bwrap before that, the launcher ends too. So it does if bwrap
+/// fails there.
+#[test]
+fn a_signal_right_after_bwrap_has_begun_ends_the_start() {
+    use std::io::Write;
+    use std::os::unix::{fs::OpenOptionsExt, process::ExitStatusExt};
+    let Some(e) = Env::new("early") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    // bwrap stops in between: it writes to a pipe that is full
+    let (wrapper, fifo) = (e.p("early"), e.p("fifo"));
+    let o = Command::new("mkfifo").arg(&fifo).output().unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let mut open = std::fs::OpenOptions::new();
+    let mut full = open
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    while full.write(&[0; 4096]).is_ok() {}
+    let slow = format!("{} --json-status-fd $fd", bwrap);
+    common::bwrap_with(&wrapper, &slow, &format!("exec {{fd}}<>{}", fifo), ("", "", 1));
+    e.profile(|v| v["tools"]["bwrap"] = json!(wrapper));
+    let args = ["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", ":"];
+    let mut c = e.cmd(&args).spawn().unwrap();
+    first_process(&e, &[]);
+    // SAFETY: the launcher that this test has started.
+    unsafe { libc::kill(c.id() as libc::pid_t, libc::SIGTERM) };
+    assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+    assert_eq!(c.wait().unwrap().signal(), Some(libc::SIGTERM));
+    common::bwrap_with(&wrapper, &slow, "exec {fd}>/dev/full", ("", "", 1));
+    let mut c = e.cmd(&args).spawn().unwrap();
+    assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+    assert_eq!(c.wait().unwrap().code(), Some(1));
+}
+
+/// The sandbox's first process ignores a signal. If only bwrap hears it, the app
+/// starts after that. A ^C goes to the sandbox's group and not to the launcher.
+#[test]
+fn a_signal_right_before_the_app_starts_ends_the_start() {
+    use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
+    let Some(e) = Env::new("late") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    let args = [
+        "--profile",
+        &e.p("profile.json"),
+        "--",
+        &e.s.a_exe,
+        "-c",
+        "echo started",
+    ];
+    // often, because it depends on when each process gets its turn
+    for i in 0..40 {
+        let group = i % 2 == 1;
+        let wrapper = e.p(&format!("bwrap-{}", i));
+        let mut go = waiting_bwrap(&wrapper, &bwrap);
+        e.profile(|v| v["tools"]["bwrap"] = json!(wrapper));
+        let before = sandboxes(&e);
+        let mut c = e.cmd(&args);
+        c.env("FLATNIX_DEBUG", "1")
+            .stderr(std::fs::File::create(e.p("log")).unwrap());
+        let mut c = c.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        first_process(&e, &before);
+        let pid = child_of(c.id() as libc::pid_t);
+        let to = if group { -pid } else { c.id() as libc::pid_t };
+        // SAFETY: the launcher that this test has started, or its sandbox.
+        unsafe { libc::kill(to, libc::SIGTERM) };
+        // SAFETY: signal 0 only asks whether the process exists.
+        assert!(soon(|| unsafe { libc::kill(pid, 0) } != 0), "bwrap goes on");
+        go.write_all(b"x").unwrap();
+        assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+        let o = c.wait_with_output().unwrap();
+        let end = (o.status.signal(), &o.stdout[..]);
+        let log = std::fs::read_to_string(e.p("log")).unwrap();
+        assert_eq!(
+            end,
+            (Some(libc::SIGTERM), &b""[..]),
+            "start {}: {}\n{}",
+            i,
+            o.status,
+            log
+        );
+    }
+}
+
+/// An app that handles a signal keeps its exit status, however long it takes to
+/// end and however many processes there are.
+#[test]
+fn an_app_that_handles_a_signal_keeps_its_status() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let Some(e) = Env::new("handled") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    e.profile(|v| v["tools"]["bwrap"] = json!(bwrap));
+    let idle = || {
+        let mut c = Command::new("sleep");
+        c.arg("300").current_dir(&e.root).spawn().unwrap()
+    };
+    let many: Vec<_> = (0..400).map(|_| idle()).collect();
+    let mut codes = Vec::new();
+    for ms in 0..20 {
+        let script = format!("trap 'read -t 0.{:03} y; exit 7' TERM; echo up; read x", ms);
+        let mut c = e.cmd(&["--profile", &e.p("profile.json"), "--", &e.s.a_exe, "-c", &script]);
+        let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut out = BufReader::new(c.stdout.take().unwrap());
+        out.read_line(&mut String::new()).unwrap();
+        // as a ^C does
+        // SAFETY: the sandbox that this test has started.
+        unsafe { libc::kill(-child_of(c.id() as libc::pid_t), libc::SIGTERM) };
+        assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+        codes.push(c.wait().unwrap().code());
+    }
+    for mut p in many {
+        let _ = p.kill();
+        let _ = p.wait();
+    }
+    assert_eq!(codes, [Some(7); 20]);
+}
+
+/// bwrap can be killed when the app has ended and bwrap has not told that yet.
+#[test]
+fn an_app_that_ended_before_bwrap_was_killed_keeps_its_status() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let Some(e) = Env::new("ended") else { return };
+    let Some(bwrap) = real_bwrap(&e) else { return };
+    e.profile(|v| v["tools"]["bwrap"] = json!(bwrap));
+    let (profile, script) = (e.p("profile.json"), "echo up; read x; exit 7");
+    let mut c = e.cmd(&["--profile", &profile, "--", &e.s.a_exe, "-c", script]);
+    let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut out = BufReader::new(c.stdout.take().unwrap());
+    out.read_line(&mut String::new()).unwrap();
+    let stat = format!("/proc/{}/stat", first_process(&e, &[]));
+    let bwrap = child_of(c.id() as libc::pid_t);
+    // SAFETY: the bwrap that this test has started.
+    unsafe { libc::kill(bwrap, libc::SIGSTOP) };
+    drop(c.stdin.take());
+    let ended = || std::fs::read_to_string(&stat).is_ok_and(|s| s.contains(") Z "));
+    assert!(soon(ended), "the app goes on");
+    // SAFETY: as above.
+    unsafe { libc::kill(bwrap, libc::SIGKILL) };
+    assert!(soon(|| c.try_wait().unwrap().is_some()), "the launcher hangs");
+    assert_eq!(c.wait().unwrap().code(), Some(7));
 }
 
 /// A grant inside another one can have a mount of its own on the host. The

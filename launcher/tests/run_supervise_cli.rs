@@ -167,16 +167,20 @@ impl Env {
 
     /// bwrap and the sandbox's first process: a PID namespace in bwrap's
     /// process group whose first process runs `inside` and then waits. bwrap
-    /// goes on with `outside` once `inside` is done.
+    /// tells its PID as for `--info-fd` and goes on with `outside` once `inside`
+    /// is done.
     fn sandbox(&self, inside: &str, outside: &str) {
         std::fs::write(self.p("inside"), format!("{}\necho >{}\nwait", inside, self.p("ready"))).unwrap();
+        let tell = r#"fd=$(tr '\0' '\n' </proc/self/fd/$2 | grep -xA1 -- --info-fd | tail -n1)
+            read first </proc/$!/task/$!/children; echo "{\"child-pid\": $first}" >&$fd"#;
         self.bwrap(&format!(
-            "export PATH={}; {} {} {} & while [ ! -e {} ]; do sleep 0.02; done; {}",
+            "export PATH={}; {} {} {} & while [ ! -e {} ]; do sleep 0.02; done\n{}\n{}",
             std::env::var("PATH").unwrap(),
             PID_NS,
             which("bash"),
             self.p("inside"),
             self.p("ready"),
+            tell,
             outside
         ));
     }
@@ -1107,4 +1111,36 @@ fn the_display_hint_knows_the_display() {
     // the grant is the app's own: `x11 = "flatpak"` alone changes nothing
     let err = start(json!(["fallback-x11", "wayland"]));
     assert!(err.contains("--nosocket=fallback-x11"), "{}", err);
+}
+
+/// The library alone does not install `flatnix-migrate`, so the first start
+/// names it only where the user has it.
+#[test]
+fn the_first_start_names_only_commands_that_exist() {
+    let Some(e) = Env::new("first-start") else { return };
+    e.bwrap("");
+    let bin = e.root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let said = || {
+        for d in [e.root.join("home/.var"), e.rt.join(".flatnix")] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        let o = e.launch().env("PATH", &bin).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let err = said();
+    assert!(err.contains("live in ~/.var/app/org.gnome.TextEditor"), "{}", err);
+    assert!(!err.contains("flatnix-migrate"), "{}", err);
+    // the page that says how to copy them by hand
+    assert!(
+        err.contains("(docs/configuration.md, \"Using the library without the modules\")"),
+        "{}",
+        err
+    );
+    std::fs::write(bin.join("flatnix-migrate"), "").unwrap();
+    assert!(!said().contains("flatnix-migrate"), "it is not executable");
+    std::fs::set_permissions(bin.join("flatnix-migrate"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = said();
+    assert!(err.contains("`flatnix-migrate org.gnome.TextEditor`"), "{}", err);
 }

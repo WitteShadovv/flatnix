@@ -1187,7 +1187,9 @@ Filters run after the merge. Each removed item is recorded in
 only. Overrides are the user's explicit choice. The names are context.py
 `ESCAPE_BUS_NAMES`, read from `lib/data/escape-bus-names.json`. The locations
 are `PERSIST_LOCATIONS`, read from `lib/data/host-exec-locations.json`, which
-says for each group why its contents run.
+says for each group why its contents run. Absolute paths in a home directory
+are compared in their `~/` spelling (context.py `home_spelling`). The engine
+sockets are matched before that, on the path as granted.
 
 * Session-bus `talk` or `own` of one of these names, of a name below it, or
   of a wildcard covering it:
@@ -1337,6 +1339,17 @@ says for each group why its contents run.
   `~/.var/app/com.valvesoftware.Steam` (`.local/share/Steam`, `data/Steam`,
   `.steam`). A path below such a location that holds data, such as
   `~/.var/app/com.valvesoftware.Steam/data/Steam/steamapps`, stays.
+
+Some writable grants are only reported (context.py `escape_grants_kept`):
+
+* those that stay in another app's data directory
+* those of the table's `kept` locations
+* a whole home directory or base directory by an absolute path
+
+The manifest lists those that survive the overrides as `escapeGrantsKept`, and
+the report has a `NOTE` for them. They are not in `BROAD_FILESYSTEMS`, which
+also decides what an unconfirmed app ID loses and which builds
+`broadGrantsCheck` stops.
 
 A dropped bus-name wildcard leaves the tray names it covers, at most at its
 own policy. These are context.py `TRAY_BUS_NAMES`:
@@ -3465,6 +3478,9 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    exec. SIGTTIN and SIGTTOU are the exception: if the launcher keeps a
    terminal it could hand over, the sandbox starts with their default action.
    Interactive bash ignores both in `$(...)`, and the second rule needs them.
+   [+] Before the app has started nothing in the sandbox acts on a signal: its
+   pid 1 ignores it. One that asks for the end then ends the sandbox at once,
+   and the launcher dies of the same signal.
    SIGKILL cannot be forwarded and leaves the app running, like SIGKILL to
    `flatpak run`'s `bwrap`.
 3. **Outliving `bwrap`.** A signal kills the outer `bwrap`, but the app may
@@ -3476,7 +3492,9 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    children it inherited from its caller across exec. An ignored SIGCHLD would
    make the kernel discard their status, so it is reset in the launcher and
    restored for `bwrap`. Sandbox processes that double-fork stay inside the pid
-   namespace and die with its pid 1.
+   namespace and die with its pid 1. [+] A signal can also kill the outer
+   `bwrap` before that pid 1 has started the app. The pid 1 would then start it
+   all the same or wait for ever, so the launcher ends it.
 
    [+] A cli tool often leaves something running, such as a server it started
    in the background. The pid 1 waits for that too, so the terminal would stay
@@ -4117,7 +4135,7 @@ the other. The wrapper's `exec` line names it.
 | X11 next to Wayland | stricter (default) | `x11 = "wayland-preferred"` rewrites `x11` to `fallback-x11` for apps with `wayland`. X11-only clients without Wayland window code keep X11, which is exact. `deny` removes X11. `flatpak` is exact (§5.3, §6.9). |
 | abstract unix sockets and signals | stricter (Linux 6.12+) | Landlock scopes both to the sandbox. With `shared=network` the host's abstract sockets (X server, other sandboxes) are refused, except the X server's for apps granted X11 with the network. Two instances of a network app cannot reach each other's abstract sockets. Without Landlock this is exact, with a launch warning when an X11 policy withheld X11. Under `x11 = "deny"` a network app refuses to start instead (§6.9). |
 | devices: dri (incl. nvidia nodes), input, usb, kvm, shm, all, and /dev/ntsync | exact | |
-| filesystems/persist/xdg-* semantics, ~/.var/app, XDG_*_HOME, user-dirs.dirs | exact | plus the extra refusal of `.flatpak`/`.flatpak-helper`/`.dbus-proxy`/`.flatnix` paths |
+| filesystems/persist/xdg-* semantics, ~/.var/app, XDG_*_HOME, user-dirs.dirs | exact | plus the extra refusal of `.flatpak`/`.flatpak-helper`/`.dbus-proxy`/`.flatnix` paths. The launcher warns when a writable user directory is not shared because `user-dirs.dirs` does not name it, it does not exist or the launch refuses it. |
 | `filesystems=host` / `host-root` | stricter | The guarded runtime directories above are masked with a tmpfs under `/run/host/root`. As in Flatpak, the raw `bus` and `wayland-*` sockets in the runtime dir stay reachable through `host-root`. The sandbox does not protect you from an app granted `host` or `host-root`. |
 | proxy's `/.flatpak-info` | exact | `--perms 0600 --file` only (flatpak-run-dbus.c). The app's copy also gets `--ro-bind-data` (I3). |
 | document portal by-app bind, file forwarding | exact | |

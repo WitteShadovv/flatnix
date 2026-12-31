@@ -19,7 +19,8 @@ use std::net::SocketAddr;
 
 use serde_json::Value;
 
-use crate::run::{landlock, wayland, x11tcp};
+use crate::run::{landlock, messages, userdirs, wayland, x11tcp};
+use crate::util::one_line;
 
 /// The outcome of one item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,6 +97,8 @@ pub trait Host {
     fn manifests(&self) -> Vec<(String, String)>;
     /// What `flatnix check` finds: unsandboxed copies that come first.
     fn shadows(&self) -> Vec<crate::inspect::Shadow>;
+    /// The installed apps that lose files in a user directory, by app ID.
+    fn lost_user_dirs(&self) -> Vec<(String, Vec<userdirs::Lost>)>;
     /// A file's modification time, seconds since the epoch.
     fn mtime(&self, path: &str) -> Option<u64>;
     /// The calling user's home directory in the user database (passwd).
@@ -126,19 +129,21 @@ pub fn run(h: &dyn Host) -> Vec<Item> {
     v.push(desktop_components(h));
     v.push(shadows(h));
     v.push(old_overrides(h));
+    v.push(user_dirs(h));
     v
 }
 
 /// The text of the items: one status line each, the fix indented below
-/// it, and a count.
+/// it, and a count. A path in it may be an app's choice (util::one_line).
 pub fn format(items: &[Item]) -> String {
     let mut out = String::new();
     let mut n: BTreeMap<Status, usize> = BTreeMap::new();
     for i in items {
         *n.entry(i.status).or_default() += 1;
-        out.push_str(&format!("{}  {}: {}\n", i.status.label(), i.name, i.detail));
+        let detail = one_line(&i.detail);
+        out.push_str(&format!("{}  {}: {}\n", i.status.label(), i.name, detail));
         if let Some(f) = &i.fix {
-            out.push_str(&format!("      fix: {}\n", f));
+            out.push_str(&format!("      fix: {}\n", one_line(f)));
         }
     }
     let c = |s| n.get(&s).copied().unwrap_or(0);
@@ -1453,6 +1458,38 @@ pub fn old_overrides(h: &dyn Host) -> Item {
 }
 
 // ---------------------------------------------------------------------------
+// user directories that an app may write to and does not get (run/userdirs.rs)
+
+const USER_DIRS: &str = "user directories";
+
+pub fn user_dirs(h: &dyn Host) -> Item {
+    let (apps, lost): (Vec<String>, Vec<_>) = h.lost_user_dirs().into_iter().unzip();
+    if apps.is_empty() {
+        return item(
+            Status::Pass,
+            USER_DIRS,
+            "no installed app loses the files that it saves in one that is turned on",
+            None,
+        );
+    }
+    let mut lost = lost.concat();
+    lost.sort();
+    lost.dedup();
+    let (why, fix) = userdirs::explain(&lost);
+    item(
+        Status::Warn,
+        USER_DIRS,
+        format!(
+            "files saved in {} are lost when the app closes ({}): {}",
+            userdirs::grants(&lost),
+            messages::capped_list(&apps, 5),
+            why
+        ),
+        Some(format!("{}, then start the app again", fix)),
+    )
+}
+
+// ---------------------------------------------------------------------------
 // the real host
 
 /// `fork`, then in the child unshare a user and a mount namespace and make
@@ -1669,6 +1706,16 @@ impl Host for System<'_> {
             user.as_deref(),
             &mut |m| crate::warn(&m),
         )
+    }
+    fn lost_user_dirs(&self) -> Vec<(String, Vec<userdirs::Lost>)> {
+        let user = crate::shim::user_name();
+        let none = crate::deferred::Apps::default();
+        let (indexes, store) = (&self.cfg.indexes, &self.cfg.store_dir);
+        crate::inspect::sandboxed_apps(indexes, store, user.as_deref(), &none, &mut |_| {}, &|e| e)
+            .into_iter()
+            .map(|(id, _, p)| (id, crate::run::info::lost_user_dirs(&p)))
+            .filter(|(_, lost)| !lost.is_empty())
+            .collect()
     }
 }
 

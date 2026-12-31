@@ -162,9 +162,9 @@ the most common fixes.
 
 ## Which apps work?
 
-A weekly CI job tests Flathub's 300 most installed apps in a VM. As of
-December 2026, 200 of them open a window in their sandbox, 93 of those with
-warnings. The test only checks that they start. Look yours up in
+A weekly CI job tests Flathub's 300 most installed apps in a VM, and the next
+700 once in four weeks. As of December 2026, 200 of the top 300 open a window
+in their sandbox, 93 of those with warnings. The test only checks that they start. Look yours up in
 [Tested apps](docs/tested-apps.md). Steam needs
 [two settings](docs/apps.md#steam).
 

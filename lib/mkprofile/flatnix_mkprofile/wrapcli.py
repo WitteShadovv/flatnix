@@ -56,8 +56,6 @@ NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 PROGRAM_RE = re.compile(r"^[^/\x00\n.][^/\x00\n]*\Z")
 REL_RE = re.compile(r"^[^/\x00\n]+\Z")
-# an absolute spelling of a path in a home directory, and the rest of it
-ABS_HOME_RE = re.compile(r"^(?:/home/[^/]+|/root)/(.+)\Z")
 # bind sources refused (after canonical_host_path): the runtime directory,
 # a path in it or a directory above it; /nix, above Nix's state
 REFUSED_SRC_RE = re.compile(r"^(/run(/user(/.*)?)?|/nix)\Z")
@@ -97,20 +95,6 @@ def refused_bind_source(src):
         if c == s or c.startswith(s + "/") or s.startswith(c + "/"):
             return f"at, under or above {s}"
     return None
-
-
-def home_spelling(p):
-    """`p` (canonical) in the ~/ spelling the GUI classifiers know when it
-    is an absolute path in a home directory, else `p`."""
-    m = ABS_HOME_RE.match(p)
-    return "~/" + m.group(1) if m else p
-
-
-def escape_reason(p, mode):
-    """escape_filesystem_reason for a path in any spelling of a home
-    directory."""
-    c = canonical_host_path(p) if p.startswith("/") else p
-    return escape_filesystem_reason(c, mode) or escape_filesystem_reason(home_spelling(c), mode)
 
 
 def closure_of(graph, roots):
@@ -673,19 +657,15 @@ def report_checks(spec):
     escape = [d["value"] for d in dropped]
     rundir = [unparse_filesystem_flags(k, m) for k, m in runtime_dir_grants(ctx).items()]
     # writable home grants, absolute spellings (/home/<user>/..., /root/...)
-    # included; one whose ~/ spelling is a host-escape location is an escape
-    home = []
-    for k, m in writable_home_grants(ctx).items():
-        shown = unparse_filesystem_flags(k, m)
-        if shown in escape:
-            continue
-        (escape if escape_reason(k, m) else home).append(shown)
+    # included
+    home = [unparse_filesystem_flags(k, m) for k, m in writable_home_grants(ctx).items()]
+    home = [x for x in home if x not in escape]
     bind_srcs = []
     for b in c.get("binds") or []:
         src, mode = b["src"], b.get("mode") or "ro"
         shown = f"bind {src} {mode}"
         bind_srcs.append(src)
-        is_escape = escape_reason(src, MODE_RW if mode == "rw" else MODE_RO)
+        is_escape = escape_filesystem_reason(src, MODE_RW if mode == "rw" else MODE_RO)
         if is_escape:
             escape.append(shown)
         if runtime_dir_filesystem(src):

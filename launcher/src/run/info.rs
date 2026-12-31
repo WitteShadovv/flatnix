@@ -113,10 +113,13 @@ pub fn find_profile(app_id: &str, dirs: &[String], in_store: &dyn Fn(&str) -> bo
     }
     // the directories name the user's home: only in debug output
     crate::debug(&format!("no flatnix/{}.profile.json in {}", app_id, dirs.join(":")));
+    let hint = match messages::module_command("flatnix list") {
+        Some(c) => format!("List the installed apps with `{}`, or pass", c),
+        None => "Pass".into(),
+    };
     Err(Error::usage(format!(
-        "no flatnix app {} is installed. List the installed apps with flatnix-migrate --list, \
-         or pass --profile <profile.json>",
-        app_id
+        "no flatnix app {} is installed. {} --profile <profile.json>",
+        app_id, hint
     )))
 }
 
@@ -136,7 +139,7 @@ fn effective(path: &str) -> Result<(Profile, Context, Host, Vec<String>)> {
 /// Flatpak's override files (`flatnix permissions`, permview.rs).
 pub fn launch_context(path: &str) -> Result<Context> {
     let (profile, ctx, h, _ignored) = effective(path)?;
-    warn_same_id_flatpak(&profile, &h);
+    warn_as_launch(&profile, &h, &lost_with(&profile, &ctx, &h));
     Ok(ctx)
 }
 
@@ -146,7 +149,7 @@ pub fn launch_context(path: &str) -> Result<Context> {
 pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<String> {
     let (profile, ctx, h, ignored) = effective(path)?;
     // on stderr: the keyfile on stdout stays flatpak's format
-    warn_same_id_flatpak(&profile, &h);
+    warn_as_launch(&profile, &h, &lost_with(&profile, &ctx, &h));
     let mut out = String::new();
     if show {
         out.push_str(&render_permissions(&ctx));
@@ -161,20 +164,45 @@ pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<
     Ok(out)
 }
 
-/// [+] The warning a launch prints when `profile`'s ID is also an installed
-/// Flatpak's (run/messages.rs same_id_flatpak_notice), on stderr.
-fn warn_same_id_flatpak(profile: &Profile, h: &Host) {
+/// [+] What a launch of `profile` warns about, on stderr: its ID is also an
+/// installed Flatpak's (run/messages.rs same_id_flatpak_notice), and files are
+/// lost (run/userdirs.rs).
+fn warn_as_launch(profile: &Profile, h: &Host, lost: &[userdirs::Lost]) {
     if let Some(n) = messages::same_id_flatpak_notice(profile, &flatpak_installations(&h.data_home)) {
+        crate::warn(&n);
+    }
+    if let Some(n) = userdirs::message(lost) {
         crate::warn(&n);
     }
 }
 
 /// The same for `flatnix info` and `flatpak info` without the permission
 /// parts (inspect.rs): best effort, nothing when the host cannot be told.
-pub fn warn_same_id_flatpak_of(profile: &Profile) {
+pub fn warn_as_launch_of(profile: &Profile) {
     if let Ok(h) = host_info() {
-        warn_same_id_flatpak(profile, &h);
+        warn_as_launch(profile, &h, &lost_user_dirs(profile));
     }
+}
+
+/// [+] The user directories whose files a launch of `profile` loses. None if
+/// it would not start.
+pub fn lost_user_dirs(profile: &Profile) -> Vec<userdirs::Lost> {
+    crate::quietly(|| {
+        let (mut ctx, h) = (Context::from_profile(&profile.permissions).ok()?, host_info().ok()?);
+        apply_overrides(&mut ctx, profile, &h).ok()?;
+        Some(lost_with(profile, &ctx, &h))
+    })
+    .unwrap_or_default()
+}
+
+/// The same with the permissions `ctx` of the launch.
+fn lost_with(profile: &Profile, ctx: &Context, h: &Host) -> Vec<userdirs::Lost> {
+    if profile.cli.is_some() {
+        return Vec::new();
+    }
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    let (ctx, ex, home_access) = crate::quietly(|| launch_exports(profile, ctx, h, &special));
+    userdirs::lost(&ctx, profile, h, &special, &ex, home_access, true)
 }
 
 /// `flatpak info --show-permissions`: the effective context as a keyfile
@@ -323,8 +351,25 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
         let cwd = std::env::current_dir().map_err(|e| Error::usage(format!("current directory: {}", e)))?;
         util::build_filename(&cwd.to_string_lossy(), target)
     };
-    let mut ex = Exports::new(export_guard(h));
     let special = host::user_special_dirs(&h.config_home, &h.home);
+    let (_, ex, _) = launch_exports(profile, ctx, h, &special);
+    Ok(match exposed_mode(&ex, profile, h, &target) {
+        FsMode::None => "hidden",
+        FsMode::ReadOnly => "read-only",
+        _ => "read-write",
+    })
+}
+
+/// The exports of a launch of the app `profile` with the permissions `ctx`,
+/// the permissions as it narrows them (limit_grants), and whether they share
+/// the home. Creates nothing.
+fn launch_exports(
+    profile: &Profile,
+    ctx: &Context,
+    h: &Host,
+    special: &BTreeMap<String, String>,
+) -> (Context, Exports, bool) {
+    let mut ex = Exports::new(export_guard(h));
     let app_id_dir = format!("{}/.var/app/{}", h.home, profile.app_id);
     // [+] The directories of the ID Flathub renamed the app from, which a
     // launch exposes read-write (run/appdata.rs; docs/updates.md 3.2).
@@ -342,8 +387,8 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
         previous: &previous,
         also: &[],
     };
-    limit_grants(&mut ctx, profile, h, &special, &own_paths, true);
-    if shares_whole_home(&ctx, profile, h, &special, &own_paths) {
+    limit_grants(&mut ctx, profile, h, special, &own_paths, true);
+    if shares_whole_home(&ctx, profile, h, special, &own_paths) {
         let own: Vec<String> = own_dir
             .map(str::to_string)
             .into_iter()
@@ -352,12 +397,8 @@ fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Resu
         let over = over_own_data(h, &own, &used_dirs(&ctx, false));
         ex.keep_visible(over.into_iter().map(|(d, _)| d).collect());
     }
-    export_context(&ctx, &mut ex, h, &special, own_dir, &previous, false, false);
-    Ok(match exposed_mode(&ex, profile, h, &target) {
-        FsMode::None => "hidden",
-        FsMode::ReadOnly => "read-only",
-        _ => "read-write",
-    })
+    let (_, home_access) = export_context(&ctx, &mut ex, h, special, own_dir, &previous, false, false);
+    (ctx, ex, home_access)
 }
 
 /// How a launch exposes absolute host path `target`: the exports `ex`
@@ -578,7 +619,7 @@ mod tests {
             "{}",
             e.msg
         );
-        assert!(e.msg.contains("flatnix-migrate --list"), "{}", e.msg);
+        assert!(e.msg.contains("--profile <profile.json>"), "{}", e.msg);
         // the searched directories (they name the home directory) are left out
         assert!(!e.msg.contains(&d), "{}", e.msg);
         let e = find_profile("../../etc/passwd", &dirs, &|_| true).unwrap_err();

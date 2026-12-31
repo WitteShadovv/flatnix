@@ -570,6 +570,11 @@ pub fn is_socket(path: &str) -> bool {
     stat(path).map(|s| is_type(&s, libc::S_IFSOCK)).unwrap_or(false)
 }
 
+/// Whether `path` is a file with an execute permission.
+pub fn is_executable(path: &str) -> bool {
+    stat(path).is_some_and(|s| is_type(&s, libc::S_IFREG) && s.st_mode & 0o111 != 0)
+}
+
 /// Whether this process may read `path`.
 pub fn may_read(path: &str) -> bool {
     // SAFETY: valid C string.

@@ -24,6 +24,7 @@ struct Fake {
     reports: Vec<(String, String)>,
     manifests: Vec<(String, String)>,
     shadows: Vec<crate::inspect::Shadow>,
+    lost: Vec<(String, Vec<userdirs::Lost>)>,
     mtimes: BTreeMap<String, u64>,
     pw_home: Option<String>,
     /// path -> resolved path; others do not resolve
@@ -97,6 +98,9 @@ impl Host for Fake {
     fn shadows(&self) -> Vec<crate::inspect::Shadow> {
         self.shadows.clone()
     }
+    fn lost_user_dirs(&self) -> Vec<(String, Vec<userdirs::Lost>)> {
+        self.lost.clone()
+    }
     fn mtime(&self, path: &str) -> Option<u64> {
         self.mtimes.get(path).copied()
     }
@@ -110,6 +114,33 @@ impl Host for Fake {
 
 fn has_fix(i: &Item, needle: &str) -> bool {
     i.fix.as_deref().is_some_and(|f| f.contains(needle))
+}
+
+// --- user directories
+
+#[test]
+fn lost_user_directories_warn_once_for_all_apps() {
+    use userdirs::{Lost, Why};
+    let mut f = Fake::default();
+    assert_eq!(user_dirs(&f).status, Status::Pass);
+    let lost = |grant: &str, why| Lost {
+        grant: grant.into(),
+        why,
+    };
+    let file = || Why::Unnamed("/home/u/.config/user-dirs.dirs".into());
+    let music = lost("xdg-music", Why::Missing("/home/u/Music".into()));
+    f.lost = vec![
+        ("org.example.A".into(), vec![lost("xdg-download", file())]),
+        ("org.example.B".into(), vec![music, lost("xdg-download", file())]),
+    ];
+    let i = user_dirs(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert_eq!(
+        i.detail,
+        "files saved in xdg-download, xdg-music are lost when the app closes (org.example.A, org.example.B): \
+         there is no \"/home/u/Music\", and /home/u/.config/user-dirs.dirs does not name xdg-download"
+    );
+    assert!(has_fix(&i, "create it, then run `xdg-user-dirs-update`"), "{:?}", i);
 }
 
 // --- user namespaces
@@ -869,12 +900,13 @@ fn run_and_format() {
             "Spawn portal",
             "desktop components",
             "unsandboxed copies",
-            "runtime override files"
+            "runtime override files",
+            "user directories"
         ]
     );
     let out = format(&items);
     assert!(out.starts_with("PASS  user namespaces: "), "{}", out);
-    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 5 skipped\n"), "{}", out);
+    assert!(out.ends_with("10 passed, 0 warnings, 0 failed, 5 skipped\n"), "{}", out);
 
     f.userns = Some("unshare(CLONE_NEWUSER) failed".into());
     let items = run(&f);

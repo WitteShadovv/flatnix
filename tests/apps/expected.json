@@ -957,6 +957,12 @@
       "why": "the start script in its AppImage sets GDK_BACKEND=x11, and Flathub grants the app X11 only in a session without Wayland. It needs x11 = \"flatpak\" and --socket=x11",
       "link": "docs/apps.md#apps-that-need-x11"
     },
+    "com.leinardi.Cautes": {
+      "verdict": "skip",
+      "detail": "not-in-nixpkgs",
+      "category": "not-flatnix",
+      "why": "no nixpkgs package"
+    },
     "com.valvesoftware.SteamLink": {
       "verdict": "skip",
       "detail": "not-in-nixpkgs",

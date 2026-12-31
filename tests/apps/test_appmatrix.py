@@ -18,6 +18,7 @@ flatnix-permissions-diff --json output (testdata/README.md).
 
 import contextlib
 import copy
+import datetime
 import io
 import json
 import os
@@ -349,6 +350,18 @@ class SignatureTest(unittest.TestCase):
             os.path.join(HERE, "..", "..", "launcher", "src", "lib.rs"), encoding="utf-8"
         ) as f:
             self.assertIn('"{}: warning: {}", tag(), util::one_line(msg)', f.read())
+
+    def test_lost_files_notice_is_not_a_warning(self):
+        # userdirs::message: the matrix' home has no user-dirs.dirs
+        path = os.path.join(HERE, "..", "..", "launcher", "src", "run", "userdirs.rs")
+        with open(path, encoding="utf-8") as f:
+            self.assertIn('"What the app saves in {} is lost when it closes: {}. ', f.read())
+        line = (
+            "flatnix-run[org.example.App]: warning: What the app saves in xdg-download, "
+            "xdg-music is lost when it closes: /home/u/.config/user-dirs.dirs does not name "
+            "xdg-download or xdg-music. To fix this, run `xdg-user-dirs-update`\n"
+        )
+        self.assertEqual(diag.scan_log(line, self.sigs()), [])
 
     def test_stderr_reason_of_only_the_hint_or_nothing(self):
         self.assertEqual(diag.stderr_reason(""), "")
@@ -2689,8 +2702,27 @@ class ExpectedTest(unittest.TestCase):
         self.assertEqual(self.ids(d, "better"), ["a.b.Warn"])
 
     def test_added(self):
-        d = self.run_(res("a.b.New", "pass"))
-        self.assertEqual(d["added"], [{"appId": "a.b.New", "actual": "pass"}])
+        """An app without an entry is new: listed with its result, those
+        that flatnix breaks first, never a failed run."""
+        d = self.run_(
+            res("a.b.New", "pass"),
+            res("a.b.Build", "fail", "build", cause="environment"),
+            res("a.b.Window", "fail", "window", cause="flatnix", reasons=["no window"]),
+            # a person skipped it in apps.json: no result
+            res("a.b.None", "skip", "not-in-nixpkgs"),
+        )
+        self.assertEqual(
+            [(x["appId"], x["actual"], x["excuse"]) for x in d["added"]],
+            [
+                ("a.b.Window", "fail window", None),
+                ("a.b.Build", "fail build", "does not build in nixpkgs"),
+                ("a.b.New", "pass", None),
+            ],
+        )
+        self.assertEqual(expected.failures(d), [])
+        md = "\n".join(expected.render_md(d, "tests/apps/expected.json"))
+        self.assertIn("### New, without an expected verdict", md)
+        self.assertIn("| `a.b.Window` | new | fail window | no window |", md)
 
     def test_render(self):
         d = self.run_(
@@ -2719,12 +2751,14 @@ class ExpectedTest(unittest.TestCase):
         bad = copy.deepcopy(self.WANT)
         bad["apps"]["a.b.Fail"].pop("link")
         bad["apps"]["a.b.Warn"].pop("warnings")
-        pop = {"apps": [{"appId": a} for a in ("a.b.Pass", "a.b.Warn", "a.b.Fail", "a.b.New")]}
+        pop = {"apps": [{"appId": a} for a in ("a.b.Pass", "a.b.Warn", "a.b.Fail", "a.b.Gone")]}
         errs = expected.lint(bad, pop)
         self.assertTrue(any("a.b.Fail: a known issue needs a `link`" in e for e in errs), errs)
         self.assertTrue(any("a.b.Warn: a WARN lists its `warnings`" in e for e in errs), errs)
-        self.assertTrue(any("no entry for a.b.New" in e for e in errs), errs)
         self.assertTrue(any("a.b.Skip is not in popular.json" in e for e in errs), errs)
+        # an app without an entry is new, not an error
+        pop["apps"] += [{"appId": a} for a in ("a.b.Skip", "a.b.New")]
+        self.assertEqual(expected.lint(self.WANT, pop), [])
 
     def test_checked_in_file(self):
         doc = common.load_json(os.path.join(HERE, "expected.json"))
@@ -2881,7 +2915,7 @@ def plan_nix():
 
 
 class PlanTest(unittest.TestCase):
-    def plan(self, names=None, shards=2, allow="repack", baseline=None, nx=None):
+    def plan(self, names=None, shards=2, allow="repack", baseline=None, nx=None, quarter=0):
         nx = nx or plan_nix()
         p = quiet(
             cli.make_plan,
@@ -2893,6 +2927,7 @@ class PlanTest(unittest.TestCase):
             baseline=baseline,
             nx=nx,
             flake=".",
+            quarter=quarter,
         )
         self.assertEqual(minischema.errors(p, schema("plan")), [])
         return p, nx
@@ -3049,7 +3084,78 @@ class PlanTest(unittest.TestCase):
             # the expected verdicts are checked against the same popular.json
             common.write_json(apps, PLAN_APPS)
             common.write_json(none, exp(**{"com.spotify.Client": {"verdict": "pass"}}))
+            self.assertEqual(quiet(cli.main, argv + ["--check"], nx=None), 0)
+            common.write_json(none, exp(**{"com.example.Gone": {"verdict": "pass"}}))
             self.assertEqual(quiet(cli.main, argv + ["--check"], nx=None), 1)
+
+
+class QuarterTest(unittest.TestCase):
+    """The top 300 every week, ranks 301 to 1000 once in four weeks."""
+
+    POPULAR = common.load_json(os.path.join(HERE, "popular.json"))
+    APPS = common.load_json(os.path.join(HERE, "apps.json"))
+
+    def ids(self, quarter, popular=None):
+        return [e["appId"] for e in cli.select(popular or self.POPULAR, self.APPS, None, quarter)]
+
+    def test_each_app_is_in_exactly_one_quarter(self):
+        ranked = [a["appId"] for a in self.POPULAR["apps"]]
+        self.assertEqual(len(ranked), 1000)
+        self.assertEqual(self.ids(0), ranked[:300])
+        runs = [self.ids(q) for q in range(1, 5)]
+        for run in runs:
+            self.assertEqual(run[:300], ranked[:300])
+            # no quarter much larger than the others
+            self.assertLess(abs(len(run) - 300 - 175), 25)
+        self.assertEqual(sorted(i for run in runs for i in run[300:]), sorted(ranked[300:]))
+
+    def test_an_app_keeps_its_quarter_when_the_ranking_changes(self):
+        ranked = [a["appId"] for a in self.POPULAR["apps"]]
+        moved = ranked[500:] + ranked[:500]
+        popular = {"apps": [{"rank": n, "appId": i} for n, i in enumerate(moved, 1)]}
+        for q in range(1, 5):
+            before, after = set(self.ids(q)[300:]), set(self.ids(q, popular)[300:])
+            both = set(ranked[300:]) & set(moved[300:])
+            self.assertEqual(before & both, after & both)
+        # out of the top 300: from then on in one of the quarters
+        left = set(ranked[:300]) - set(moved[:300])
+        self.assertEqual(
+            sorted(i for q in range(1, 5) for i in self.ids(q, popular)[300:] if i in left),
+            sorted(left),
+        )
+        # recorded, because another hash would move every app once
+        self.assertEqual(flathub.quarter_of("org.gnome.Totem"), 4)
+        self.assertEqual(flathub.quarter_of("org.kde.elisa"), 1)
+
+    def test_four_weeks_test_every_quarter(self):
+        # Sundays, over the end of a year with 53 weeks
+        first = datetime.datetime(2026, 12, 6, 2, 17, tzinfo=datetime.UTC).timestamp()
+        week = [flathub.quarter_of_week(first + n * 7 * 86400) for n in range(12)]
+        for n in range(len(week) - 3):
+            self.assertEqual(sorted(week[n : n + 4]), [1, 2, 3, 4])
+        # a run that starts late is still in its week
+        self.assertEqual(flathub.quarter_of_week(first + 86400), week[0])
+
+    def test_command_line(self):
+        parse = cli.parser().parse_args
+        self.assertEqual(parse(["plan"]).quarter, 0)
+        self.assertEqual(parse(["plan", "--quarter", "none"]).quarter, 0)
+        self.assertEqual(parse(["plan", "--quarter", "3"]).quarter, 3)
+        with unittest.mock.patch.object(cli.time, "time", return_value=5 * 7 * 86400):
+            self.assertEqual(parse(["plan", "--quarter", "week"]).quarter, 2)
+        for bad in ("5", "-1", "first"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                parse(["plan", f"--quarter={bad}"])
+
+    def test_plan_and_header_name_the_quarter(self):
+        p, _ = PlanTest.plan(PlanTest(), quarter=2)
+        self.assertEqual(p["quarter"], 2)
+        # apps named by hand: no quarter
+        p, _ = PlanTest.plan(PlanTest(), names=["spotify"], quarter=2)
+        self.assertNotIn("quarter", p)
+        doc = report.merge([res("a", "pass")], {"quarter": 2, "popular": {"count": 1000}})
+        self.assertIn("Apps: 1 of Flathub's 1000", report.render_md(doc, report.compare(None, doc)))
+        self.assertIn("(the top 300 and quarter 2)", "\n".join(report._header(doc)))
 
 
 class RealiseTest(unittest.TestCase):
@@ -3326,6 +3432,48 @@ class ReportCommandTest(unittest.TestCase):
         )
         diff = common.load_json(os.path.join(self.out, "diff.json"))
         self.assertEqual([r["appId"] for r in diff["regressions"]], ["com.spotify.Client"])
+
+    def test_a_new_app_does_not_fail_the_report(self):
+        """No entry in expected.json and no earlier result: whatever comes
+        out is listed. From its first result on, the usual rule holds."""
+        table = os.path.join(self.tmp.name, "expected.json")
+        common.write_json(table, exp(**{"org.example.Other": {"verdict": "pass"}}))
+        t = self.tmp.name
+        d = os.path.join(t, "shards", "app-matrix-shard-1", "com.spotify.Client")
+        common.write_json(self.plan, {"apps": [], "shards": []})
+
+        def run(status, category, cause, *baseline):
+            """The exit status, with these earlier runs (oldest first)."""
+            now = res("com.spotify.Client", status, category, cause=cause, reasons=["why"])
+            common.write_json(os.path.join(d, "result.json"), now)
+            base = tempfile.mkdtemp(dir=t)
+            for n, old in enumerate(baseline):
+                # the directory names say nothing about the order
+                path = os.path.join(base, str(9 - n), "results.json")
+                common.write_json(path, report.merge([old], {"finished": f"2026-12-0{n + 1}"}))
+            return self.report("--expected", table, "--baseline", base)
+
+        fail = ("fail", "window", "flatnix")
+        other = res("org.example.Other", "pass")
+        self.assertEqual(run(*fail), 0)
+        diff = common.load_json(os.path.join(self.out, "expected-diff.json"))
+        self.assertEqual([x["actual"] for x in diff["added"]], ["fail window"])
+        self.assertEqual(run(*fail, other), 0)
+        self.assertEqual(run("fail", "security", None, other), 0)
+        # many that nixpkgs cannot build say nothing about the run either,
+        # but an ERROR is the infrastructure
+        self.assertEqual(run("fail", "build", "environment"), 0)
+        self.assertEqual(run("skip", "not-in-binary-cache", None), 0)
+        self.assertEqual(run("error", "infra", None), 1)
+        # skipped so far: still never tested
+        self.assertEqual(run(*fail, res("com.spotify.Client", "skip", "not-in-binary-cache")), 0)
+        # it worked in its last run, and other quarters ran since
+        worked = res("com.spotify.Client", "pass", env={"flatnix": "f1", "nixpkgs": "n1"})
+        self.assertEqual(run(*fail, worked, other, other), 1)
+        diff = common.load_json(os.path.join(self.out, "diff.json"))
+        self.assertEqual(diff["regressions"][0]["revisions"]["before"], ["f1", "n1"])
+        # it failed in its last run already: a known failure
+        self.assertEqual(run(*fail, worked, res("com.spotify.Client", *fail[:2])), 0)
 
     def test_a_package_nixpkgs_cannot_build_is_listed(self):
         # the daily run of 2026-12-27: Proton VPN did not build in nixpkgs

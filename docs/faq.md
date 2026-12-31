@@ -225,7 +225,7 @@ says where [outside review](../README.md#status-and-limits) stands.
 - [NixOS VM tests](../tests/vm/README.md) check the sandbox from outside:
   namespaces, seccomp, store paths and the D-Bus proxy.
 - The weekly app matrix checks the same for Flathub's 300 most installed
-  apps. It also puts test files in the home directory and checks that an app
+  apps, and for the next 700 once in four weeks. It also puts test files in the home directory and checks that an app
   without a grant [can't see them](app-matrix.md#6-per-app-checks).
 - [`security-tradeoffs.md`](security-tradeoffs.md) lists every place where
   flatnix accepts a risk or departs from Flatpak, with a recommended setting.

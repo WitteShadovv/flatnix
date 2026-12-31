@@ -754,6 +754,116 @@ class DbLayer(unittest.TestCase):
             self.assertTrue(d["reason"].startswith("host-escape grant"), d)
             self.assertIn("another app's data", d["reason"], d)
 
+    def test_escape_grants_absolute_home_spelling(self):
+        # a location of the list spelled as an absolute path in a home
+        # directory is the same location, for a Flathub entry and for the
+        # cli sandboxes' binds and permissions (wrapcli.report_checks)
+        for fs in (
+            "/home/alice/.bashrc",
+            "/home/alice//.config/./autostart",
+            "/root/.ssh",
+            "/var/home/alice/.local/bin",
+            "/home/alice/.local/share/Steam",
+            "/home/alice/.var/app/org.mozilla.firefox/.mozilla",
+        ):
+            for mode in (C.MODE_RW, C.MODE_CREATE):
+                self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RO), fs)
+        for fs in ("/home/alice/Documents", "/home/alice", "/home", "/srv/.bashrc"):
+            self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
+        dropped = []
+        entry = {"context": {"filesystems": ["/home/alice/.bashrc", "/home/alice/Music"]}}
+        ctx = C.flathub_base_context(entry, dropped)
+        self.assertEqual(ctx.profile_permissions()["context"]["filesystems"], ["/home/alice/Music"])
+        self.assertEqual([d["value"] for d in dropped], ["/home/alice/.bashrc"])
+
+    def test_escape_grants_absolute_never_weaker(self):
+        # an absolute path in a home directory is refused whenever its `~/`
+        # spelling is, in every mode, and also when the home directory has
+        # the name of an engine's socket directory: /home/podman or
+        # /home/libvirt can be either
+        engines = ("docker", "docker.sock", "podman", "libvirt", "containerd", "incus", "lxd")
+        rels = [p.replace("*", "x") for p in C.PERSIST_LOCATIONS["home"]]
+        rels += [".config/" + p.replace("*", "x") for p in C.PERSIST_LOCATIONS["xdg-config"]]
+        rels += [".local/share/" + p.replace("*", "x") for p in C.PERSIST_LOCATIONS["xdg-data"]]
+        rels += [".local/share/Steam", ".steam/steam/package", "x/NativeMessagingHosts"]
+        rels += [".var", ".var/app/org.example.App", ".var/app/org.example.App/config/autostart"]
+        rels += [".var/app/org.example.App/data/x", ".kube", "Documents", "images", "podman.sock"]
+        rels += [e + tail for e in engines for tail in ("", "/x")]
+        homes = ["/root"] + [f"{b}/{u}" for b in ("/home", "/var/home") for u in ("me", *engines)]
+        for mode in (C.MODE_RO, C.MODE_RW, C.MODE_CREATE):
+            for rel in rels:
+                tilde = C.escape_filesystem_reason("~/" + rel, mode)
+                for home in homes:
+                    engine = home.rsplit("/", 1)[1] in engines
+                    self.assertEqual(
+                        C.escape_filesystem_reason(f"{home}/{rel}", mode) is not None,
+                        engine or tilde is not None,
+                        (home, rel, mode),
+                    )
+
+    def test_escape_grants_kept(self):
+        # writable grants the filter keeps although another program may run
+        # code from there: below any other sandboxed app's data directory,
+        # and the `kept` locations of host-exec-locations.json
+        def kept(*filesystems, app="org.example.App"):
+            ctx = C.flathub_base_context({"context": {"filesystems": list(filesystems)}}, [])
+            return C.escape_grants_kept(ctx, app)
+
+        for fs in (
+            "~/.var/app/net.lutris.Lutris/data/lutris/runners",
+            "~/.var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d",
+            "~/.var/app/org.example.App2/data/x",
+            "~/.var/cli/agent/projects",
+            "/home/alice/.var/app/net.lutris.Lutris/data/lutris",
+            "~/snap/firefox/common/.mozilla/firefox",
+            "~/.snap/data/steam",
+            "~/.kube",
+            "~/.kube/config",
+            "~/.aws",
+            "~/.azure",
+            "~/.minikube",
+            "~/.wine",
+            "/home/alice/.wine",
+            "xdg-config/espanso",
+            "~/.config/espanso",
+            "xdg-data/umu",
+            # whole home directories and their base directories by an
+            # absolute path, which 4.2 does not know
+            "/home/alice",
+            "/home/alice/.config",
+            "/home/alice/.local",
+            "/var/home/alice/.local/share",
+            "/root",
+            "/home",
+            "/var/home",
+            "/var",
+        ):
+            self.assertEqual(kept(fs), [fs])
+            self.assertEqual(kept(fs + ":create"), [fs])
+            self.assertEqual(kept(fs + ":ro"), [], fs)
+        # the app's own data directory, other data, and what the filter
+        # drops or 4.2 reports
+        self.assertEqual(
+            kept(
+                "~/.var/app/org.example.App/config/x",
+                "~/.kubex",
+                "~/snapshots",
+                "xdg-data/umux",
+                "xdg-documents",
+                "/home/alice/Documents",
+                "/srv",
+                "/var/lib/x",
+                "~/.var/app/org.mozilla.firefox",
+                "~/.bashrc",
+                "home",
+                "xdg-config",
+                "~/.config",
+                "~/.local",
+            ),
+            [],
+        )
+
     def test_escape_grants_code_run_by_unsandboxed_programs(self):
         # configuration that editors, terminals, multiplexers, file managers
         # and interpreters run as code: flatnix leaves those programs
@@ -880,7 +990,7 @@ class DbLayer(unittest.TestCase):
             data = json.load(f)
         self.assertTrue(data["description"].strip())
         seen = set()
-        for g in data["locations"]:
+        for g in data["locations"] + data["kept"]:
             self.assertEqual(set(g), {"base", "why", "paths"}, g)
             self.assertIn(g["base"], ("home", "xdg-config", "xdg-data"), g)
             self.assertTrue(g["why"].strip(), g)
@@ -893,9 +1003,14 @@ class DbLayer(unittest.TestCase):
                 seen.add((g["base"], p))
                 if g["base"] == "home":
                     self.assertNotIn(p, (".config", ".local", ".local/share", ".var"), p)
-        # the module's table is this file's
+        # the module's tables are this file's
         self.assertEqual(
-            {(b, p) for b, ps in C.PERSIST_LOCATIONS.items() for p in ps},
+            {
+                (b, p)
+                for table in (C.PERSIST_LOCATIONS, C.KEPT_LOCATIONS)
+                for b, ps in table.items()
+                for p in ps
+            },
             seen,
         )
 
@@ -1250,11 +1365,14 @@ class DbLayer(unittest.TestCase):
         survivors = {}
         ipc_survivors = {}
         ipc_dropped = set()
+        noted = set()
         checked = 0
         for app, entry in db.items():
             for e in [C.entry_for_arch(entry, a) for a in ("x86_64", "aarch64")]:
                 dropped = []
                 ctx = C.strip_escape_grants(C.load_db_entry(e, dropped), dropped)
+                if C.escape_grants_kept(ctx, app):
+                    noted.add(app)
                 for d in dropped:
                     if d["kind"] == "filesystem" and compositor_ipc(d["value"].split(":")[0]):
                         ipc_dropped.add(app)
@@ -1274,6 +1392,10 @@ class DbLayer(unittest.TestCase):
         # snapshot has Flathub apps that grant one (Hyprland's)
         self.assertEqual(ipc_survivors, {})
         self.assertGreaterEqual(len(ipc_dropped), 1)
+        # the report's NOTE for the kept grants is worth reading only while
+        # few apps get it: under 2 % of the database
+        self.assertGreater(len(noted), 0)
+        self.assertLess(len(noted), len(db) // 50)
 
     def test_escape_grants_keep_tray_names(self):
         # a dropped org.kde.*=own also took the tray names it covers: Zoom
@@ -7131,6 +7253,37 @@ class HostGrants(unittest.TestCase):
         g = self.build(["home", "host-os"])
         self.assertEqual(g.host_grants, [])
 
+    def test_escape_grants_kept(self):
+        # security-tradeoffs.md 4.3: of the Flathub entry, in the mode and
+        # as far as they survive the overrides. The profile keeps them
+        lutris = "~/.var/app/net.lutris.Lutris/data/lutris"
+        g = self.build([lutris + ":create", "~/.kube", "~/.wine:ro", "xdg-music"])
+        self.assertEqual(sorted(g.escape_grants_kept), ["~/.kube", lutris + ":create"])
+        self.assertEqual(g.dropped, [])
+        self.assertEqual(g.broad_grants, [])
+        perms = ["--nofilesystem=" + lutris, "--filesystem=~/.kube:ro", "--filesystem=~/.aws"]
+        g = self.build([lutris, "~/.kube"], overrides={"fake": {"permissions": perms}})
+        self.assertEqual(g.escape_grants_kept, [])
+        # one the configuration added has its own line (userHomeGrants)
+        self.assertEqual([x["grant"] for x in g.user_home_grants], ["~/.aws"])
+
+    def test_escape_grants_kept_report(self):
+        from flatnix_mkprofile.cli import GROUP_KEYS
+
+        self.assertIn("escapeGrantsKept", GROUP_KEYS)
+        grants = ["~/.var/app/net.lutris.Lutris/data/lutris:create", "~/.kube"]
+        out = self.lines(escapeGrantsKept=grants)
+        self.assertEqual(out.count("NOTE: "), 1, out)
+        self.assertIn("NOTE: write access to files of other programs (" + " ".join(grants), out)
+        # advice that also fits Lutris, Heroic and Bottles
+        self.assertIn("a game launcher needs xdg-data/umu for its runtime", out)
+        self.assertNotIn("CHECK", out)
+        for g in ({}, {"escapeGrantsKept": []}):
+            self.assertNotIn("other programs", self.lines(**g))
+        self.assertNotIn(
+            "other programs", self.lines(escapeGrantsKept=grants, passthrough="excluded")
+        )
+
     def lines(self, **g):
         from flatnix_mkprofile.cli import _row_lines
 
@@ -8112,9 +8265,17 @@ class CliWrapper(unittest.TestCase):
             self.assertTrue(got[0].startswith(prefix), (perm, got))
         for perm in ("--filesystem=/home/me/x:ro", "--filesystem=/homes/x", "--filesystem=/rootfs"):
             self.assertEqual(checks(permissions=[perm]), [], perm)
-        got = checks(binds=[{"src": "/home/me/.config/autostart", "mode": "rw"}])
-        self.assertEqual(len(got), 1, got)
-        self.assertTrue(got[0].startswith("CHECK: host-escape grant"), got)
+        for src in (
+            "/home/me/.config/autostart",
+            "/var/home/me/.config/autostart",
+            "~/.config/./autostart",
+        ):
+            got = checks(binds=[{"src": src, "mode": "rw"}])
+            self.assertEqual(len(got), 1, got)
+            self.assertTrue(got[0].startswith("CHECK: host-escape grant"), got)
+        # an engine's name in the path counts in any mode
+        one("CHECK: host-escape grant", binds=[{"src": "/home/docker/.bashrc", "mode": "ro"}])
+        one("CHECK: host-escape grant", permissions=["--filesystem=/home/podman/podman.sock:ro"])
         with self.assertRaises(W.BuildError):
             checks(permissions=["--filesystem=xdg-run/.flatpak"])
 
@@ -11214,6 +11375,18 @@ class OnePackage(unittest.TestCase):
         return p.out[p.primary]
 
 
+class ManifestKeptGrants(OnePackage):
+    """The manifest passes on the kept grants of build_permissions, from
+    which the report takes its NOTE (security-tradeoffs.md 4.3)."""
+
+    def test_manifest(self):
+        p, g = self.plan(full=False)
+        p.spec["profileDefaults"] = {}
+        self.assertEqual(p.manifest()["groups"][0]["escapeGrantsKept"], [])
+        g.escape_grants_kept = ["~/.kube"]
+        self.assertEqual(p.manifest()["groups"][0]["escapeGrantsKept"], ["~/.kube"])
+
+
 class UnitLinks(OnePackage):
     """Units, drop-ins and unit directories that are links. A relative link
     leads into the wrapper, an absolute one to the original package, so a
@@ -13310,6 +13483,7 @@ class ReportFirstHour(unittest.TestCase):
             "trayNameNotGranted": "org.kde.StatusNotifierItem-2-1",
             "escapeGrantsDropped": ["~/.gnupg"],
             "escapeTrayNamesKept": ["org.kde.StatusNotifierItem-2-1"],
+            "escapeGrantsKept": ["~/.kube"],
             "hostGrants": ["host"],
             "broadGrants": ["home", "xdg-download:ro"],
             "narrowing": {"kept": [{"grant": "home", "reason": "acknowledged"}]},

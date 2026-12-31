@@ -45,6 +45,7 @@ pub mod storelinks;
 pub mod sub;
 pub mod supervise;
 pub mod theming;
+pub mod userdirs;
 pub mod wayland;
 pub mod x11;
 pub mod x11tcp;
@@ -1824,6 +1825,13 @@ pub struct Launch {
     pub argv: Vec<Vec<u8>>,
     pub inherit: Vec<OwnedFd>,
     pub noinherit: Vec<OwnedFd>,
+    /// [+] What bwrap writes for `--info-fd`: the sandbox's pid 1, which waits
+    /// until bwrap has done that.
+    pub info: std::fs::File,
+    /// [+] Tells when the sandbox's pid 1 is gone (`Bwrap::watch_pid1`), for
+    /// a sandbox in a PID namespace below the caller's. That pid 1 is the child
+    /// of another process there, and bwrap does not hear of its end.
+    pub pid1: Option<OwnedFd>,
     /// The locks on the instance's and the app's `.ref`, held until the
     /// sandbox has exited: bwrap takes its own only once it has mounted
     /// everything.
@@ -3032,6 +3040,14 @@ fn prepare_full(
         is_cli,
         !dry,
     );
+    // a relaunch is part of a launch that has said it
+    let lost = match &rl {
+        None => userdirs::lost(&ctx, &profile, &h, &special, &ex, home_access, dry),
+        Some(_) => Vec::new(),
+    };
+    if let Some(m) = userdirs::message(&lost) {
+        crate::warn(&m);
+    }
     if let Some(e) = ex.not_pinned.take() {
         return Err(Error::usage(format!(
             "This app could move a directory that flatnix hides: {}. Refusing to start",
@@ -3555,8 +3571,9 @@ fn prepare_full(
     ]);
 
     // [+] relaunch: pid namespace of / below the caller (docs/spawn.md 5.8)
+    let mut pid1 = None;
     if let Some(r) = &rl {
-        relaunch::add_pidns_args(&mut bw, pid_mode, r.caller_proc_root, r.caller_pid)?;
+        pid1 = sub::add_pidns_args(&mut bw, pid_mode, r.caller_proc_root, r.caller_pid)?;
         // the namespace fds were opened by pid: the caller must still be the
         // process its pidfd refers to
         if !dry && !crate::spawn::sys::pidfd_alive(r.caller_pidfd) {
@@ -4190,6 +4207,7 @@ fn prepare_full(
         others_run: &others_run,
     };
     mountpoints::prepare(&bw.mount_args(), (!ephemeral).then_some(&own), &h.real_rt);
+    let info = bw.info()?;
     let fin = bw.finish(&bwrap_path, files)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
@@ -4231,6 +4249,8 @@ fn prepare_full(
                 argv,
                 inherit: fin.inherit,
                 noinherit: fin.noinherit,
+                info,
+                pid1,
                 locks,
                 monitor: resolv_monitor,
                 pid_file: Some(format!("{}/pid", instance_dir)),
@@ -4263,11 +4283,16 @@ fn prepare_full(
         )),
     }
     crate::debug(&messages::exec_line(&argv));
+    if !lost.is_empty() {
+        notice::lost_files(&h.real_rt, &app_id, &lost);
+    }
     Ok((
         Outcome::Exec(Box::new(Launch {
             argv,
             inherit: fin.inherit,
             noinherit: fin.noinherit,
+            info,
+            pid1: None,
             locks,
             monitor: resolv_monitor,
             pid_file: Some(format!("{}/pid", instance_dir)),
@@ -5972,12 +5997,13 @@ fn export_context(
                              up, undo it",
                             user_dirs, real
                         ),
-                        real,
+                        real.clone(),
                         suggest,
                     ))
                 };
                 if let Err(e) = refused {
                     log(mode, &subpath, &e);
+                    ex.refused_user_dirs.insert(subpath, real);
                     continue;
                 }
             }

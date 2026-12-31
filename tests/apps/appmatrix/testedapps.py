@@ -275,7 +275,7 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         "",
         GENERATED,
         "",
-        f"This page lists Flathub's {len(rows)} most installed apps and whether",
+        f"This page lists {len(rows)} of Flathub's most installed apps and whether",
         "each starts under flatnix with the permissions a NixOS user would",
         "get. The verdicts come from flatnix's [app matrix](app-matrix.md).",
         "An app that is not listed may work fine too, and",
