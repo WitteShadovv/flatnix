@@ -98,13 +98,24 @@ pub fn passwd_home(cmd: &mut std::process::Command, dir: &std::path::Path, home:
 /// Write a program to `path` that takes the place of bwrap: it runs the shell
 /// script `first`, and then `bwrap` with other arguments. Where `from` is one
 /// of them for the `nth` time, it becomes `to`. `nth` 0 is each time.
+///
+/// `first` must not open a file with a fixed number, as in `exec 9<file`. The
+/// launcher may pass a file of its own with that number, which bwrap closes
+/// after use. `exec {fd}<file` takes a free one.
 pub fn bwrap_with(path: &str, bwrap: &str, first: &str, (from, to, nth): (&str, &str, usize)) {
+    let fixed = |w: &str| w.starts_with(|c: char| c.is_ascii_digit()) && w.contains(['<', '>']);
+    assert!(!first.split_whitespace().any(fixed), "a fixed number: {}", first);
+    let path_var = std::env::var("PATH").unwrap();
+    // /bin/sh may be one that does not know {fd}
+    let mut bash = std::env::split_paths(&path_var).map(|d| d.join("bash"));
+    let bash = bash.find(|b| b.exists()).expect("no bash in PATH");
     // the arguments come as standard input
     let script = format!(
-        "#!/bin/sh\nPATH={}\n{}\n\
+        "#!{}\nPATH={}\n{}\n\
          F='{}' T='{}' N={} awk 'BEGIN {{ RS = ORS = \"\\0\" }} $0 == ENVIRON[\"F\"] && (++i == ENVIRON[\"N\"] || !ENVIRON[\"N\"]+0) {{ $0 = ENVIRON[\"T\"] }} 1' \
          \"/proc/self/fd/$2\" > {path}.args\nshift 2\nexec {} --args 0 \"$@\" < {path}.args\n",
-        std::env::var("PATH").unwrap(),
+        bash.display(),
+        path_var,
         first,
         from,
         to,

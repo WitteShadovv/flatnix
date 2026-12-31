@@ -167,16 +167,20 @@ impl Env {
 
     /// bwrap and the sandbox's first process: a PID namespace in bwrap's
     /// process group whose first process runs `inside` and then waits. bwrap
-    /// goes on with `outside` once `inside` is done.
+    /// tells its PID as for `--info-fd` and goes on with `outside` once `inside`
+    /// is done.
     fn sandbox(&self, inside: &str, outside: &str) {
         std::fs::write(self.p("inside"), format!("{}\necho >{}\nwait", inside, self.p("ready"))).unwrap();
+        let tell = r#"fd=$(tr '\0' '\n' </proc/self/fd/$2 | grep -xA1 -- --info-fd | tail -n1)
+            read first </proc/$!/task/$!/children; echo "{\"child-pid\": $first}" >&$fd"#;
         self.bwrap(&format!(
-            "export PATH={}; {} {} {} & while [ ! -e {} ]; do sleep 0.02; done; {}",
+            "export PATH={}; {} {} {} & while [ ! -e {} ]; do sleep 0.02; done\n{}\n{}",
             std::env::var("PATH").unwrap(),
             PID_NS,
             which("bash"),
             self.p("inside"),
             self.p("ready"),
+            tell,
             outside
         ));
     }
