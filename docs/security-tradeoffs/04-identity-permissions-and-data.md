@@ -1726,8 +1726,8 @@ fields of each entry.
   directories to every app would show it every other program's settings too.
   You can grant a single file read-only, which keeps the separation. The
   warning matches by name (the package name, `meta.mainProgram`, the last
-  component of an app ID known at evaluation time and the Flathub entry's
-  persistent directories). It uses no list of programs and their paths.
+  component of an app ID known at evaluation time and, for files of the home,
+  the Flathub entry's persistent directories). It uses no list of programs and their paths.
 - **Risk.** The app runs with its defaults while you may believe your settings
   apply. For managed browser policies this is weaker than you intended. A
   hardening policy, an extension block list or a forced setting in

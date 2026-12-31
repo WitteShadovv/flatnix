@@ -1630,8 +1630,8 @@ in
           }.
           An app is matched by its names only: `lib.getName`,
           `meta.mainProgram`, the last component of an app ID known at
-          evaluation time and the persistent directories of its Flathub
-          entry. A file that a grant brings to where the app reads it is not
+          evaluation time and, for files of the home, the persistent
+          directories of its Flathub entry. A file that a grant brings to where the app reads it is not
           listed (`--filesystem=xdg-config/<path>`, `xdg-data/<path>`,
           `~/<path>`, or an `extraBinds` source). See
           `docs/security-tradeoffs.md` 4.20.

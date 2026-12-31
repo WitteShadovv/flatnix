@@ -175,6 +175,9 @@ let
     imports = [ chromiumPolicy ];
     environment.etc."chromium/native-messaging-hosts/org.example.connector.json".text = "{}";
   };
+  # Flathub's --persist=.pki is a directory of the home. NixOS' /etc/pki has
+  # the certificates of the system.
+  bravePlain = nixosWith { environment.systemPackages = [ pkgs.brave ]; };
   # one app listed twice (by programs.thunderbird and in the list): its
   # file once
   thunderbirdTwice = nixosWith {
@@ -299,6 +302,9 @@ in
     assert lib.assertMsg (
       count "thunderbird: /etc/thunderbird/policies/policies.json" thunderbirdTwice == 1
     ) "eval-ignored-config: a file listed more than once: ${ignored thunderbirdTwice}";
+    assert lib.assertMsg (
+      bravePlain.environment.etc ? "pki/tls/certs/ca-bundle.crt" && none bravePlain
+    ) "eval-ignored-config: a persistent directory of the home in /etc: ${ignored bravePlain}";
     # Home Manager's `.keep` placeholder in each Firefox profile: neither
     # listed nor the example
     assert lib.assertMsg (
