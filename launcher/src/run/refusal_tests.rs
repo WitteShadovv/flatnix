@@ -1111,11 +1111,14 @@ fn dev_shm_is_a_writable_place_wherever_a_launch_is_judged() {
     let d = tmp("dev-shm");
     let h = host(&d.0);
     mkdirs(&d.0, &["home/.config", "elsewhere"]);
-    let shm = Dir(format!("/dev/shm/flatnix-refusal-{}", std::process::id()));
-    if let Err(e) = std::fs::create_dir(&shm.0) {
-        crate::test_skip(&format!("{}: {}", shm.0, e));
+    // a new name: a test that was killed leaves its directory behind
+    let mut name = *b"/dev/shm/flatnix-refusal-XXXXXX\0";
+    // SAFETY: a writable C string that ends in XXXXXX.
+    if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
+        crate::test_skip(&format!("/dev/shm: {}", std::io::Error::last_os_error()));
         return;
     }
+    let shm = Dir(String::from_utf8_lossy(&name[..name.len() - 1]).into_owned());
     let (named, file) = (format!("{}/user-dirs.dirs", shm.0), user_dirs_file(&h));
     let elsewhere = format!("{}/elsewhere", d.0);
     std::fs::write(&named, format!("XDG_DOWNLOAD_DIR=\"{}\"\n", elsewhere)).unwrap();
