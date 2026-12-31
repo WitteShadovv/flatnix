@@ -1993,7 +1993,8 @@ in
             " (add ${lib.concatMapStringsSep " or " (n: "apps.${nixAttr n}.enable = true") u.hints})"
       ) ids}
     Add an entry with the package name (`lib.getName`) of each app. The settings
-    under its app ID apply to it then.
+    under its app ID apply to it then. If the app is sandboxed already, move the
+    settings to an entry with its package name.
   '';
 
   # Configuration that the configuration writes for a sandboxed app where

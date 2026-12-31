@@ -361,6 +361,8 @@ let
       ''apps."gnome-calculatr" (did you mean "gnome-calculator"?)''
       ''apps."org.gnome.Loupe" (add apps.loupe.enable = true)''
       ''apps."org.example.Nothing"''
+      # the way out for an app whose ID is not like its name
+      "move the\nsettings to an entry with its package name"
       "  foot (builtin-exclude)\n"
       "  flatnix-eval-optout (flatnixSkip)\n"
       "  gnome-text-editor (excluded)\n"
@@ -411,7 +413,10 @@ let
 
   # another version keeps the name and is listed, a variant with another
   # name is not and gets a hint
-  version = app.overrideAttrs { version = "0"; };
+  version = app.overrideAttrs {
+    version = "0";
+    __intentionallyOverridingVersion = true;
+  };
   variant = app.overrideAttrs { pname = "flameshot-nightly"; };
   variants =
     package:
