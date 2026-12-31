@@ -296,8 +296,8 @@ fields of each entry.
     also plain data such as saved games.
   - The homes of Snap's apps (`~/snap/<name>` and `~/.snap/data/<name>`).
   - The files of a few host tools: `~/.kube`, `~/.aws`, `~/.azure`,
-    `~/.minikube`, `~/.wine`, `xdg-config/espanso` and `xdg-data/umu`. With
-    Snap's homes they are the `kept` list of
+    `~/.minikube`, `~/.wine`, `xdg-config/espanso`, `xdg-config/gcloud` and
+    `xdg-data/umu`. With Snap's homes they are the `kept` list of
     `lib/data/host-exec-locations.json`, which says how each of them runs code.
   - A whole home directory by its absolute path (`/home/<user>`), a base
     directory in it (`/home/<user>/.config`) or a directory above it (`/home`).

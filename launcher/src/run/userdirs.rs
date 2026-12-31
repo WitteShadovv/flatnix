@@ -77,8 +77,9 @@ pub(super) fn lost(
     let home = ex.follow_inside(&h.home);
     let is_lost = |dir: &str| {
         let at = ex.follow_inside(dir);
-        // with readOnlyRoot the app gets an error outside its home
-        (util::has_path_prefix(&at, &home) || !profile.options.read_only_root)
+        // with readOnlyRoot the app gets an error outside its home and /tmp
+        let private = [home.as_str(), "/tmp"].iter().any(|d| util::has_path_prefix(&at, d));
+        (private || !profile.options.read_only_root)
             && !mounts.iter().any(|m| util::has_path_prefix(&at, m))
             && !ex.path_is_visible(&existing_parent(dir))
     };

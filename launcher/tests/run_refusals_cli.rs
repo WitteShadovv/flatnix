@@ -1019,7 +1019,11 @@ fn a_directory_that_only_seems_to_be_shared_is_named() {
         }
     };
     assert_eq!(run(&["xdg-download", "home"], &persist(false)), 1);
-    // it cannot create the directory, so it cannot save anything there
+    // it cannot create this directory, so it cannot save anything there
+    e.put(
+        "home/.config/user-dirs.dirs",
+        "XDG_DOWNLOAD_DIR=\"/flatnix-none/Downloads\"\n",
+    );
     assert_eq!(run(&["xdg-download", "home"], &persist(true)), 0);
     // a launch creates this one
     std::fs::remove_file(&downloads).unwrap();

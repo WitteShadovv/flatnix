@@ -272,6 +272,11 @@
       "paths": ["espanso"]
     },
     {
+      "base": "xdg-config",
+      "why": "the Google Cloud CLI's virtual environment (virtenv), whose activate script gcloud's start script sources",
+      "paths": ["gcloud"]
+    },
+    {
       "base": "xdg-data",
       "why": "the runtimes umu-launcher starts Windows programs with",
       "paths": ["umu"]

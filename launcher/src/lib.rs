@@ -51,6 +51,12 @@ thread_local! {
     static QUIET: Cell<bool> = const { Cell::new(false) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What `warn` has said in this thread.
+    pub(crate) static TEST_WARNINGS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Most bytes of messages `RECORD` keeps; later lines are counted, not kept.
 pub const RECORD_CAP: usize = 256 * 1024;
 
@@ -228,6 +234,8 @@ pub fn warn(msg: &str) {
     if QUIET.get() {
         return;
     }
+    #[cfg(test)]
+    TEST_WARNINGS.with_borrow_mut(|w| w.push(msg.to_string()));
     let line = warn_line(msg);
     record(&line);
     stderr_line(&line);
