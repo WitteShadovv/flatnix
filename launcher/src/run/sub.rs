@@ -321,20 +321,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
 
     // ---- D: instance ----
     let inst = if dry { None } else { Some(instance::allocate(&base)?) };
-    let instance_id = inst
-        .as_ref()
-        .map(|i| i.id.clone())
-        .unwrap_or_else(|| "{instance-id}".into());
-    let instance_dir = format!("{}/{}", base, instance_id);
-    let sandbox_inst = format!("/run/flatpak/.flatpak/{}", instance_id);
-    bw.add(&[
-        "--ro-bind",
-        &instance_dir,
-        &sandbox_inst,
-        "--lock-file",
-        &format!("{}/.ref", sandbox_inst),
-    ]);
-    bw.add_runtime_dir_member(".flatpak");
+    let (instance_id, instance_dir) = add_instance_dir(&mut bw, &base, inst.as_ref());
     let resolv_monitor = if shares & SHARED_NETWORK != 0 {
         super::add_resolv_conf(&mut bw, &instance_dir)
     } else {
@@ -366,56 +353,9 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     kf.set_boolean("Instance", "no-a11y-bus", true);
     kf.set_string("Instance", "flatnix-version", crate::VERSION);
     ctx.save_metadata(true, &mut kf);
-    let info_data = kf.to_data();
-    let info_path = format!("{}/info", instance_dir);
-
-    let mut owned_inst_lock = None;
-    let (info_fd1, info_fd2, bwrapinfo_fd) = if let Some(i) = inst {
-        let tmp = format!("{}/.info.tmp", instance_dir);
-        std::fs::write(&tmp, &info_data).map_err(|e| Error::setup(format!("{}: {}", tmp, e)))?;
-        std::fs::rename(&tmp, &info_path).map_err(|e| Error::setup(format!("{}: {}", info_path, e)))?;
-        let o = |p: &str, fl: i32| {
-            util::open_fd(p, fl, 0o644).map_err(|e| Error::setup(format!("Failed to open {}: {}", p, e)))
-        };
-        let f1 = o(&info_path, libc::O_RDONLY | libc::O_CLOEXEC)?;
-        let f2 = o(&info_path, libc::O_RDONLY | libc::O_CLOEXEC)?;
-        let bi = o(
-            &format!("{}/bwrapinfo.json", instance_dir),
-            libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
-        )?;
-        // run-environ: our (host-side) environment, i.e. the caller's
-        // run-environ, with this instance's id.
-        let mut environ = Vec::new();
-        for (k, v) in std::env::vars_os() {
-            use std::os::unix::ffi::OsStrExt;
-            if k == "FLATNIX_INSTANCE_ID" {
-                continue;
-            }
-            environ.extend_from_slice(k.as_bytes());
-            environ.push(b'=');
-            environ.extend_from_slice(v.as_bytes());
-            environ.push(0);
-        }
-        environ.extend_from_slice(format!("FLATNIX_INSTANCE_ID={}", instance_id).as_bytes());
-        environ.push(0);
-        let re = format!("{}/run-environ", i.private_dir);
-        let fd = util::open_fd(
-            &re,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
-            0o400,
-        )
-        .map_err(|e| Error::setup(format!("{}: {}", re, e)))?;
-        util::write_all(fd.as_raw_fd(), &environ).map_err(|e| Error::setup(format!("{}: {}", re, e)))?;
-        owned_inst_lock = Some(i.lock);
-        (FdSource::Owned(f1), FdSource::Owned(f2), FdSource::Owned(bi))
-    } else {
-        (FdSource::Dry, FdSource::Dry, FdSource::Dry)
-    };
-    bw.add(&["--perms", "0600"]);
-    bw.add_fd_arg("--file", "flatpak-info-file", info_fd1, Some("/.flatpak-info"));
-    bw.add_fd_arg("--ro-bind-data", "flatpak-info-data", info_fd2, Some("/.flatpak-info"));
+    let (bwrapinfo, inst_lock) = add_instance_files(&mut bw, inst, &kf.to_data())?;
     bw.add_data("container-manager", b"flatpak\n", "/run/host/container-manager");
-    bw.add_fd_arg("--info-fd", "info", bwrapinfo_fd, None);
+    bw.add_fd_arg("--info-fd", "info", bwrapinfo, None);
 
     // ---- E: a fresh, private runtime dir ----
     bw.add(&["--perms", "0700", "--tmpfs", &run_dir]);
@@ -605,7 +545,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             noinherit: fin.noinherit,
             info,
             pid1,
-            locks: owned_inst_lock.into_iter().collect(),
+            locks: inst_lock.into_iter().collect(),
             monitor: resolv_monitor,
             pid_file: Some(format!("{}/pid", instance_dir)),
             notify: s.notify_fd.map(|fd| (fd, instance_id.clone())),

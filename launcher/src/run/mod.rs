@@ -66,7 +66,10 @@ use crate::keyfile::KeyFile;
 use crate::profile::Profile;
 use crate::util::{self, Error, Result};
 
-use self::base::{add_closure, add_devices, add_etc, add_passwd, add_sysfs, add_time_zone, alsa_files, gpu_drivers};
+use self::base::{
+    add_closure, add_devices, add_etc, add_instance_dir, add_instance_files, add_passwd, add_sysfs, add_time_zone,
+    alsa_files, gpu_drivers, open_instance_file,
+};
 use self::bwrap::{Bwrap, FdSource};
 use self::exports::{ExportError, Exports, Source};
 use self::host::HostClosures;
@@ -2632,20 +2635,7 @@ fn prepare_full(
     if !dry {
         crate::spawn::record::gc(&h.real_rt);
     }
-    let instance_id = inst
-        .as_ref()
-        .map(|i| i.id.clone())
-        .unwrap_or_else(|| "{instance-id}".into());
-    let instance_dir = format!("{}/{}", base, instance_id);
-    let sandbox_inst = format!("/run/flatpak/.flatpak/{}", instance_id);
-    bw.add(&[
-        "--ro-bind",
-        &instance_dir,
-        &sandbox_inst,
-        "--lock-file",
-        &format!("{}/.ref", sandbox_inst),
-    ]);
-    bw.add_runtime_dir_member(".flatpak");
+    let (instance_id, instance_dir) = add_instance_dir(&mut bw, &base, inst.as_ref());
     let resolv_monitor = if follow_resolv_conf {
         add_resolv_conf(&mut bw, &instance_dir)
     } else {
@@ -2675,65 +2665,15 @@ fn prepare_full(
         kf.set_boolean("Instance", instance::EPHEMERAL_KEY, true);
     }
     ctx.save_metadata(true, &mut kf);
-    let info_data = kf.to_data();
-    let info_path = format!("{}/info", instance_dir);
-
-    let mut owned_inst_lock = None;
-    let (info_fd1, info_fd2, info_fd3, bwrapinfo_fd) = if let Some(i) = inst {
-        let tmp = format!("{}/.info.tmp", instance_dir);
-        std::fs::write(&tmp, &info_data).map_err(|e| Error::setup(format!("{}: {}", tmp, e)))?;
-        std::fs::rename(&tmp, &info_path).map_err(|e| Error::setup(format!("{}: {}", info_path, e)))?;
-        let o = |p: &str, fl: i32| {
-            util::open_fd(p, fl, 0o644).map_err(|e| Error::setup(format!("Failed to open {}: {}", p, e)))
-        };
-        let f1 = o(&info_path, libc::O_RDONLY | libc::O_CLOEXEC)?;
-        let f2 = o(&info_path, libc::O_RDONLY | libc::O_CLOEXEC)?;
-        let f3 = o(&info_path, libc::O_RDONLY | libc::O_CLOEXEC)?;
-        let bi = o(
-            &format!("{}/bwrapinfo.json", instance_dir),
-            libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
-        )?;
-        // run-environ (flatpak_run_save_environ)
-        // [+] FLATNIX_INSTANCE_ID names this instance to flatnix-spawn,
-        // which flatpak-portal starts with this file as its environment
-        // (docs/spawn.md 3.1); an inherited value is dropped first.
-        let mut environ = Vec::new();
-        for (k, v) in std::env::vars_os() {
-            use std::os::unix::ffi::OsStrExt;
-            if k == "FLATNIX_INSTANCE_ID" {
-                continue;
-            }
-            environ.extend_from_slice(k.as_bytes());
-            environ.push(b'=');
-            environ.extend_from_slice(v.as_bytes());
-            environ.push(0);
-        }
-        environ.extend_from_slice(format!("FLATNIX_INSTANCE_ID={}", i.id).as_bytes());
-        environ.push(0);
-        let re = format!("{}/run-environ", i.private_dir);
-        let fd = util::open_fd(
-            &re,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
-            0o400,
-        )
-        .map_err(|e| Error::setup(format!("{}: {}", re, e)))?;
-        util::write_all(fd.as_raw_fd(), &environ).map_err(|e| Error::setup(format!("{}: {}", re, e)))?;
-        owned_inst_lock = Some(i.lock);
-        (
-            FdSource::Owned(f1),
-            FdSource::Owned(f2),
-            FdSource::Owned(f3),
-            FdSource::Owned(bi),
-        )
+    let (bwrapinfo, inst_lock) = add_instance_files(&mut bw, inst, &kf.to_data())?;
+    let proxy_info = if dry {
+        FdSource::Dry
     } else {
-        (FdSource::Dry, FdSource::Dry, FdSource::Dry, FdSource::Dry)
+        FdSource::Owned(open_instance_file(&instance_dir, "info", libc::O_RDONLY)?)
     };
-    bw.add(&["--perms", "0600"]);
-    bw.add_fd_arg("--file", "flatpak-info-file", info_fd1, Some("/.flatpak-info"));
-    bw.add_fd_arg("--ro-bind-data", "flatpak-info-data", info_fd2, Some("/.flatpak-info"));
     bw.add(&["--setenv", "container", "flatpak"]);
     bw.add_data("container-manager", b"flatpak\n", "/run/host/container-manager");
-    bw.add_fd_arg("--info-fd", "info", bwrapinfo_fd, None);
+    bw.add_fd_arg("--info-fd", "info", bwrapinfo, None);
 
     // ---- E: per-app shared xdg runtime dir ----
     let per_app = if dry {
@@ -3298,7 +3238,7 @@ fn prepare_full(
     let mut bus_proxy: Option<Box<proxy::Watch>> = None;
     if !px.is_empty() {
         let mut pw = Bwrap::new(dry);
-        proxy::wrapper_args(&mut pw, &h.real_rt, info_fd3)?;
+        proxy::wrapper_args(&mut pw, &h.real_rt, proxy_info)?;
         let sync = bw.add_sync_fd()?;
         if dry {
             proxy_dry = Some(proxy::render_dry(&pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px));
@@ -3974,7 +3914,7 @@ fn prepare_full(
         }),
         None => None,
     };
-    let locks: Vec<OwnedFd> = owned_inst_lock.into_iter().chain(per_app.map(|pa| pa.lock)).collect();
+    let locks: Vec<OwnedFd> = inst_lock.into_iter().chain(per_app.map(|pa| pa.lock)).collect();
     // [+] for the advice after a failed start (advice.rs)
     let advice_facts = advice::Facts {
         app_id: app_id.clone(),

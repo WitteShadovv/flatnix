@@ -309,6 +309,76 @@ pub(super) fn add_devices(
     Ok(())
 }
 
+/// Mounts the directory of the instance `inst`, one of those in `base`. None is
+/// a dry run. Returns its ID and the directory.
+pub(super) fn add_instance_dir(bw: &mut Bwrap, base: &str, inst: Option<&instance::Instance>) -> (String, String) {
+    let id = inst.map_or("{instance-id}", |i| &i.id).to_string();
+    let dir = format!("{}/{}", base, id);
+    let inside = format!("/run/flatpak/.flatpak/{}", id);
+    let lock = format!("{}/.ref", inside);
+    bw.add(&["--ro-bind", &dir, &inside, "--lock-file", &lock]);
+    bw.add_runtime_dir_member(".flatpak");
+    (id, dir)
+}
+
+/// Opens the file `name` of the instance's directory `dir`.
+pub(super) fn open_instance_file(dir: &str, name: &str, flags: i32) -> Result<OwnedFd> {
+    let path = format!("{}/{}", dir, name);
+    util::open_fd(&path, flags | libc::O_CLOEXEC, 0o644)
+        .map_err(|e| Error::setup(format!("Failed to open {}: {}", path, e)))
+}
+
+/// Writes the files of the instance `inst` (None: a dry run) and gives the
+/// sandbox its /.flatpak-info, with the text `info`. Returns the file for
+/// `--info-fd` and the lock on the instance.
+pub(super) fn add_instance_files(
+    bw: &mut Bwrap,
+    inst: Option<instance::Instance>,
+    info: &str,
+) -> Result<(FdSource, Option<OwnedFd>)> {
+    let (file, data, bwrapinfo, lock) = match inst {
+        None => (FdSource::Dry, FdSource::Dry, FdSource::Dry, None),
+        Some(i) => {
+            let (tmp, path) = (format!("{}/.info.tmp", i.dir), format!("{}/info", i.dir));
+            std::fs::write(&tmp, info).map_err(|e| Error::setup(format!("{}: {}", tmp, e)))?;
+            std::fs::rename(&tmp, &path).map_err(|e| Error::setup(format!("{}: {}", path, e)))?;
+            let open = |name: &str, flags: i32| open_instance_file(&i.dir, name, flags).map(FdSource::Owned);
+            let (file, data) = (open("info", libc::O_RDONLY)?, open("info", libc::O_RDONLY)?);
+            let bwrapinfo = open("bwrapinfo.json", libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC)?;
+            save_environ(&i)?;
+            (file, data, bwrapinfo, Some(i.lock))
+        }
+    };
+    bw.add(&["--perms", "0600"]);
+    bw.add_fd_arg("--file", "flatpak-info-file", file, Some("/.flatpak-info"));
+    bw.add_fd_arg("--ro-bind-data", "flatpak-info-data", data, Some("/.flatpak-info"));
+    Ok((bwrapinfo, lock))
+}
+
+/// run-environ (`flatpak_run_save_environ`): the launcher's environment, which
+/// in flatnix-spawn is the caller's run-environ.
+/// [+] FLATNIX_INSTANCE_ID names this instance to flatnix-spawn, which
+/// flatpak-portal starts with this file as its environment (docs/spawn.md
+/// 3.1); an inherited value is dropped first.
+fn save_environ(i: &instance::Instance) -> Result<()> {
+    let mut environ = Vec::new();
+    for (k, v) in std::env::vars_os() {
+        if k == "FLATNIX_INSTANCE_ID" {
+            continue;
+        }
+        environ.extend_from_slice(k.as_bytes());
+        environ.push(b'=');
+        environ.extend_from_slice(v.as_bytes());
+        environ.push(0);
+    }
+    environ.extend_from_slice(format!("FLATNIX_INSTANCE_ID={}", i.id).as_bytes());
+    environ.push(0);
+    let path = format!("{}/run-environ", i.private_dir);
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
+    let fd = util::open_fd(&path, flags, 0o400).map_err(|e| Error::setup(format!("{}: {}", path, e)))?;
+    util::write_all(fd.as_raw_fd(), &environ).map_err(|e| Error::setup(format!("{}: {}", path, e)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
