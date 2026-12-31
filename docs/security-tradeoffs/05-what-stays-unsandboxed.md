@@ -277,7 +277,8 @@ fields of each entry.
     are a script built with `pkgs.writeShellScript` that a unit runs and a file
     built with `pkgs.replaceVars` or `pkgs.substituteAll`. So is a desktop
     entry built as a package (`pkgs.makeDesktopItem` in a package list, Home
-    Manager's `xdg.desktopEntries`).
+    Manager's `xdg.desktopEntries`). With `onlyListedApps` the packages in the
+    lists that your configuration builds are read as well (5.9).
   - A program outside `bin`, `sbin` and `libexec`, such as
     `<out>/lib/firefox/firefox` or an Electron app's own directory. A unit's
     `ExecStart` and `script` and autostart entries do cover it.
@@ -652,3 +653,61 @@ fields of each entry.
   `lib/tests/test_build_check.py`, and the lib checks `idle-markers-ignored`
   and `extra-launch-points`. No test runs these files in a real systemd or
   browser.
+
+## 5.9 Only listed apps (`onlyListedApps`)
+
+- **What.** With `onlyListedApps = true` flatnix sandboxes only the apps that
+  have an `apps.<package name>` entry or are in `extraPackagesToWrap`. Every
+  other package stays the same derivation as without flatnix. Only what a
+  listed package installs along with itself (`propagatedUserEnvPkgs`) is
+  sandboxed too.
+- **Why.** Some people want to sandbox one browser and keep the rest of their
+  system as it is. Without this option they had to list every other app in
+  `exclude` or go without the module.
+- **Risk.** An app that is not listed runs with all of your user's rights.
+  That goes for each app you install later, and nothing reminds you. An
+  unsandboxed app can also change files in your home directory that a sandboxed
+  app or your shell reads.
+
+  A listed app can run unsandboxed too. Evaluation warns about these cases and
+  names the app:
+  - The entry matches no installed package or its key is an app ID.
+  - `exclude`, the built-in excludes or the package itself (`flatnixSkip`)
+    leave it out.
+  - It is installed as a plain package next to a sandboxed one. This happens if
+    you wrap it by hand and a NixOS module installs it too. It also happens if
+    only Home Manager lists it and NixOS installs it or has it in
+    `services.dbus.packages` or `systemd.packages`.
+  - It is in one of these two lists and `wrapServicePackages` or
+    `wrapSystemdPackages` is off.
+  - One of the places in 5.5 starts it by its store path, or a package that
+    your configuration builds. That can be a launcher, an autostart item, a
+    script, a `buildEnv` or a file for `services.dbus.packages` or
+    `systemd.packages`. A copy of the app's desktop, autostart, D-Bus or unit
+    files counts too.
+
+  Evaluation doesn't warn about these:
+  - A listed package without a desktop entry of an app. It has a `CHECK` in
+    `flatnix report`.
+  - A unit or script that runs another script (`pkgs.writeShellScript`), which
+    starts the app. The same goes for the rest of what 5.5 lists as not covered.
+  - Another build of the app, such as an override, that a unit or script starts.
+  - A package with a `version` attribute, such as every package of nixpkgs, that
+    starts the app by its store path. A `symlinkJoin` or `buildEnv` with a
+    version does give a warning.
+  - A Home Manager user who sets `security.flatnix.enable = false`. The listed
+    apps in that user's `home.packages` stay plain.
+- **Default.** `false`. flatnix sandboxes every GUI app in the package lists
+  and you name the exceptions.
+- **How to decide.** Use the default if you want new apps to be sandboxed
+  without thinking of it. Use `onlyListedApps` to try flatnix with one app. It
+  also suits you if you only care about a few apps that handle untrusted data,
+  such as a browser or a mail client.
+- **Recommended.** Keep the default. If you start with `onlyListedApps`, list
+  the apps that open files or pages from others first. Turn it off when these
+  work.
+- **Evidence.** [Sandbox only some
+  apps](../configuration.md#sandbox-only-some-apps). `eval-only-listed`
+  compares every package list with the same system without flatnix, in NixOS and
+  Home Manager. It also checks the warnings above and that a correct
+  configuration has none.

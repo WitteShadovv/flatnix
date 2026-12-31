@@ -778,6 +778,20 @@ def cves_lines(cves):
     ]
 
 
+def only_listed_lines(only_listed):
+    """The report's line for `onlyListedApps` (docs/configuration.md,
+    "Sandbox only some apps"): how many installed packages it leaves alone,
+    which are not among the rows. `only_listed`: {leftAlone}, or None: no
+    line."""
+    if not only_listed:
+        return []
+    return [
+        f"Only listed apps are sandboxed (onlyListedApps): {only_listed['leftAlone']} other"
+        " packages are left as they are, unsandboxed, and not shown here. To sandbox one, set"
+        " apps.<package name>.enable = true"
+    ]
+
+
 # what Spawn is, in the report's Spawn line (docs/spawn.md)
 SPAWN_LABEL = "Spawn (apps starting sandboxed helper processes)"
 
@@ -1277,13 +1291,19 @@ def concrete_key(line, key):
     return line.replace("apps.<name>.", f"apps.{key}.")
 
 
-def _row_lines(r, spawn=None, shim=None, starts=None):
+def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
     """The report.txt lines of one package. `spawn`: the module's Spawn
     availability and default access ({available, status, defaultAccess})
     or None; `shim`: the module's `flatpak` shim ({active}) or None.
     `starts`: a list, or None; the apps.<key> of each app with a line
-    that says it is likely not to start (StartCheck) is appended."""
+    that says it is likely not to start (StartCheck) is appended.
+    `only_listed`: with onlyListedApps the user chose every package here."""
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "").rstrip()]
+    if only_listed and r["reason"] == "no-gui-entry":
+        out.append(
+            "    (CHECK: no desktop entry of an app, so it runs UNSANDBOXED."
+            " extraPackagesToWrap sandboxes it all the same, cli a command-line tool)"
+        )
     if r.get("selfOptOut"):
         out.append(
             "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip)."
@@ -1694,6 +1714,8 @@ def cmd_report(argv):
     shim = attrs["flatnix"].get("flatpakShim")
     # `flatnix cves` installed ({command}; docs/cves.md), or None
     cves = attrs["flatnix"].get("cves")
+    # security.flatnix.onlyListedApps ({leftAlone}), or None
+    only_listed = attrs["flatnix"].get("onlyListedApps")
     # the Flathub DB's generation and age (docs/updates.md 1), or None
     database = attrs["flatnix"].get("database")
     # options.runtimeOverrides of the configuration (security-tradeoffs.md 4.7)
@@ -1827,6 +1849,7 @@ def cmd_report(argv):
                     "host": host,
                     "flatpakShim": shim,
                     "cves": cves,
+                    "onlyListedApps": only_listed,
                     "database": database_json(database),
                     "runtimeOverrides": runtime_overrides,
                     "packages": rows,
@@ -1849,6 +1872,7 @@ def cmd_report(argv):
                 spawn=spawn,
                 shim=shim,
                 cves=cves,
+                only_listed=only_listed,
                 database=database,
                 runtime_overrides=runtime_overrides,
                 shared=shared,
@@ -1937,6 +1961,7 @@ def report_text(
     spawn=None,
     shim=None,
     cves=None,
+    only_listed=None,
     database=None,
     runtime_overrides=False,
     shared=None,
@@ -1948,7 +1973,8 @@ def report_text(
     included=(),
     sandboxed_components=(),
 ):
-    """report.txt: a summary line, the `Likely not to start:` line
+    """report.txt: a summary line, the onlyListedApps line
+    (only_listed_lines), the `Likely not to start:` line
     (likely_not_to_start), the Spawn, host, Flathub database, `flatnix
     cves` and runtimeOverrides lines (spawn_header, host_lines,
     database_lines, cves_lines, runtime_override_lines), a blank line, a
@@ -1956,8 +1982,9 @@ def report_text(
     unsandboxed desktop component or an error first,
     then the other sandboxed ones, then the unsandboxed ones with their
     reasons; packages without a GUI entry only as a count, report.json lists
-    them), the summaries and the appended reports (`included`: [(label,
-    text)]). Identical rows (a package listed twice) are shown once."""
+    them, but with onlyListedApps each with a CHECK), the summaries and the
+    appended reports (`included`: [(label, text)]). Identical rows (a package
+    listed twice) are shown once."""
     seen = set()
     starts = []
     # packages with an unsandboxed desktop component: their own lines say
@@ -1969,7 +1996,7 @@ def report_text(
         if key in seen:
             continue
         seen.add(key)
-        lines = _row_lines(r, spawn, shim, starts)
+        lines = _row_lines(r, spawn, shim, starts, only_listed)
         if r["decision"] == "error" or r["package"] in component_packages or _needs_look(lines):
             look.append((r, lines))
         elif r["decision"] == "wrapped":
@@ -1994,6 +2021,7 @@ def report_text(
             n_skipped,
             f", errors {n_errors}" if n_errors else "",
         ),
+        *only_listed_lines(only_listed),
         "Likely not to start: {}".format(" ".join(dict.fromkeys(starts)) or "none"),
     ]
     if spawn is not None:
