@@ -827,6 +827,8 @@ class DbLayer(unittest.TestCase):
             "/home/alice/.wine",
             "xdg-config/espanso",
             "~/.config/espanso",
+            "~/.config/gcloud",
+            "xdg-config/gcloud",
             "xdg-data/umu",
             # whole home directories and their base directories by an
             # absolute path, which 4.2 does not know
