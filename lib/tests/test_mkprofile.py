@@ -769,20 +769,38 @@ class DbLayer(unittest.TestCase):
             for mode in (C.MODE_RW, C.MODE_CREATE):
                 self.assertIsNotNone(C.escape_filesystem_reason(fs, mode), (fs, mode))
             self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RO), fs)
-        for fs in (
-            "/home/alice/Documents",
-            "/home/alice",
-            "/home",
-            "/srv/.bashrc",
-            # a user named like a container engine
-            "/home/docker/Documents",
-        ):
+        for fs in ("/home/alice/Documents", "/home/alice", "/home", "/srv/.bashrc"):
             self.assertIsNone(C.escape_filesystem_reason(fs, C.MODE_RW), fs)
         dropped = []
         entry = {"context": {"filesystems": ["/home/alice/.bashrc", "/home/alice/Music"]}}
         ctx = C.flathub_base_context(entry, dropped)
         self.assertEqual(ctx.profile_permissions()["context"]["filesystems"], ["/home/alice/Music"])
         self.assertEqual([d["value"] for d in dropped], ["/home/alice/.bashrc"])
+
+    def test_escape_grants_absolute_never_weaker(self):
+        # an absolute path in a home directory is refused whenever its `~/`
+        # spelling is, in every mode, and also when the home directory has
+        # the name of an engine's socket directory: /home/podman or
+        # /home/libvirt can be either
+        engines = ("docker", "docker.sock", "podman", "libvirt", "containerd", "incus", "lxd")
+        rels = [p.replace("*", "x") for p in C.PERSIST_LOCATIONS["home"]]
+        rels += [".config/" + p.replace("*", "x") for p in C.PERSIST_LOCATIONS["xdg-config"]]
+        rels += [".local/share/" + p.replace("*", "x") for p in C.PERSIST_LOCATIONS["xdg-data"]]
+        rels += [".local/share/Steam", ".steam/steam/package", "x/NativeMessagingHosts"]
+        rels += [".var", ".var/app/org.example.App", ".var/app/org.example.App/config/autostart"]
+        rels += [".var/app/org.example.App/data/x", ".kube", "Documents", "images", "podman.sock"]
+        rels += [e + tail for e in engines for tail in ("", "/x")]
+        homes = ["/root"] + [f"{b}/{u}" for b in ("/home", "/var/home") for u in ("me", *engines)]
+        for mode in (C.MODE_RO, C.MODE_RW, C.MODE_CREATE):
+            for rel in rels:
+                tilde = C.escape_filesystem_reason("~/" + rel, mode)
+                for home in homes:
+                    engine = home.rsplit("/", 1)[1] in engines
+                    self.assertEqual(
+                        C.escape_filesystem_reason(f"{home}/{rel}", mode) is not None,
+                        engine or tilde is not None,
+                        (home, rel, mode),
+                    )
 
     def test_escape_grants_kept(self):
         # writable grants the filter keeps although another program may run
@@ -803,11 +821,23 @@ class DbLayer(unittest.TestCase):
             "~/.kube",
             "~/.kube/config",
             "~/.aws",
+            "~/.azure",
+            "~/.minikube",
             "~/.wine",
             "/home/alice/.wine",
             "xdg-config/espanso",
             "~/.config/espanso",
             "xdg-data/umu",
+            # whole home directories and their base directories by an
+            # absolute path, which 4.2 does not know
+            "/home/alice",
+            "/home/alice/.config",
+            "/home/alice/.local",
+            "/var/home/alice/.local/share",
+            "/root",
+            "/home",
+            "/var/home",
+            "/var",
         ):
             self.assertEqual(kept(fs), [fs])
             self.assertEqual(kept(fs + ":create"), [fs])
@@ -821,10 +851,15 @@ class DbLayer(unittest.TestCase):
                 "~/snapshots",
                 "xdg-data/umux",
                 "xdg-documents",
+                "/home/alice/Documents",
+                "/srv",
+                "/var/lib/x",
                 "~/.var/app/org.mozilla.firefox",
                 "~/.bashrc",
                 "home",
                 "xdg-config",
+                "~/.config",
+                "~/.local",
             ),
             [],
         )
@@ -7240,6 +7275,8 @@ class HostGrants(unittest.TestCase):
         out = self.lines(escapeGrantsKept=grants)
         self.assertEqual(out.count("NOTE: "), 1, out)
         self.assertIn("NOTE: write access to files of other programs (" + " ".join(grants), out)
+        # advice that also fits Lutris, Heroic and Bottles
+        self.assertIn("a game launcher needs xdg-data/umu for its runtime", out)
         self.assertNotIn("CHECK", out)
         for g in ({}, {"escapeGrantsKept": []}):
             self.assertNotIn("other programs", self.lines(**g))
@@ -8236,6 +8273,9 @@ class CliWrapper(unittest.TestCase):
             got = checks(binds=[{"src": src, "mode": "rw"}])
             self.assertEqual(len(got), 1, got)
             self.assertTrue(got[0].startswith("CHECK: host-escape grant"), got)
+        # an engine's name in the path counts in any mode
+        one("CHECK: host-escape grant", binds=[{"src": "/home/docker/.bashrc", "mode": "ro"}])
+        one("CHECK: host-escape grant", permissions=["--filesystem=/home/podman/podman.sock:ro"])
         with self.assertRaises(W.BuildError):
             checks(permissions=["--filesystem=xdg-run/.flatpak"])
 

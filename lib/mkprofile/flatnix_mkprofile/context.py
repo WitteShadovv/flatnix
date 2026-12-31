@@ -1358,9 +1358,12 @@ def escape_filesystem_reason(fs, mode):
     home directory) lets the app run code on the host, else None."""
     if mode == MODE_NONE:
         return None
-    fs = home_spelling(fs)
+    # before home_spelling, which drops the user's name: /home/podman can be
+    # an engine's directory as well
+    fs = canonical_host_path(fs)
     if _ESCAPE_FS_RE.search(fs):
         return "container/VM engine or systemd user manager socket"
+    fs = home_spelling(fs)
     if compositor_ipc_filesystem(fs):
         return "compositor IPC socket: runs programs outside any sandbox"
     if _RAW_SOCKET_RE.match(fs):
@@ -1421,14 +1424,18 @@ def other_app_data(fs):
 def escape_grants_kept(ctx, app_id):
     """The filesystems of `ctx` (a Flathub layer after strip_escape_grants)
     with write access to files that another program may run code from: in
-    the data directory of any sandboxed app but `app_id` itself, or one of
-    KEPT_LOCATIONS. Only reported: apps that manage those files need the
-    grants (docs/security-tradeoffs.md 4.3)."""
+    the data directory of any sandboxed app but `app_id` itself, one of
+    KEPT_LOCATIONS, or home directories and their base directories by an
+    absolute path, which BROAD_FILESYSTEMS does not name. Only reported:
+    apps that manage those files need the grants
+    (docs/security-tradeoffs.md 4.3)."""
     out = []
     for k in sorted(writable_home_grants(ctx)):
         fs = home_spelling(k)
         app = other_app_data(fs)
-        if (app and app[0] != "~/.var/app/" + app_id) or persist_location(fs, KEPT_LOCATIONS):
+        whole = k.startswith("/") and (fs.startswith("/") or fs in BROAD_FILESYSTEMS)
+        other = app and app[0] != "~/.var/app/" + app_id
+        if whole or other or persist_location(fs, KEPT_LOCATIONS):
             out.append(k)
     return out
 

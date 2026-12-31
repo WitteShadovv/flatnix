@@ -1558,7 +1558,8 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
                 flags.append(
                     "NOTE: write access to files of other programs ({}): those programs may"
                     " run code from there (as under Flatpak). Narrow it with"
-                    " apps.<name>.permissions if not needed".format(" ".join(g["escapeGrantsKept"]))
+                    " apps.<name>.permissions if not needed (a game launcher needs"
+                    " xdg-data/umu for its runtime)".format(" ".join(g["escapeGrantsKept"]))
                 )
             flags += secret_service_notes(g.get("secretService"))
             flags += narrowing_notes(g.get("narrowing"))

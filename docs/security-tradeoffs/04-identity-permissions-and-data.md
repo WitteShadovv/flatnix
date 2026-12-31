@@ -295,12 +295,15 @@ fields of each entry.
     runners, Heroic's tools and Steam's `compatibilitytools.d` are there, and
     also plain data such as saved games.
   - The homes of Snap's apps (`~/snap/<name>` and `~/.snap/data/<name>`).
-  - The files of a few host tools: `~/.kube`, `~/.aws`, `~/.wine`,
-    `xdg-config/espanso` and `xdg-data/umu`. With Snap's homes they are the
-    `kept` list of `lib/data/host-exec-locations.json`, which says how each of
-    them runs code.
+  - The files of a few host tools: `~/.kube`, `~/.aws`, `~/.azure`,
+    `~/.minikube`, `~/.wine`, `xdg-config/espanso` and `xdg-data/umu`. With
+    Snap's homes they are the `kept` list of
+    `lib/data/host-exec-locations.json`, which says how each of them runs code.
+  - A whole home directory by its absolute path (`/home/<user>`), a base
+    directory in it (`/home/<user>/.config`) or a directory above it (`/home`).
+    4.2 knows these grants by name only. No app in the database has one.
 
-  **Kept without a mark.** Two kinds are known:
+  **Kept without a mark.** Known examples are:
   - `xdg-config/cosmic`. The COSMIC desktop runs custom keyboard shortcuts
     stored there. About 20 apps built on libcosmic grant it because they keep
     their own settings in it, and dropping it would break those.
@@ -372,7 +375,8 @@ fields of each entry.
 
   For a grant the `NOTE` lists, ask if you use the app for those files. If not,
   revoke it, for example with `apps.<name>.permissions = [
-  "--nofilesystem=~/.kube" ];`.
+  "--nofilesystem=~/.kube" ];`. Keep `xdg-data/umu` for a game launcher such as
+  Lutris, Heroic or Bottles, which needs it for its runtime.
 - **Recommended.** The default. For a tray icon that the kept names do not
   cover, grant only the tray item's name, for example `apps.<name>.permissions =
   [ "--own-name=org.kde.StatusNotifierItem-2-1" ]`
@@ -386,7 +390,8 @@ fields of each entry.
     `test_escape_grants_parent_directories`,
     `test_escape_grants_compositor_ipc`, `test_compositor_ipc_regrant`,
     `test_escape_grants_other_apps_data`,
-    `test_escape_grants_absolute_home_spelling`, `test_escape_grants_kept`,
+    `test_escape_grants_absolute_home_spelling`,
+    `test_escape_grants_absolute_never_weaker`, `test_escape_grants_kept`,
     `test_escape_grants_code_run_by_unsandboxed_programs`,
     `test_host_exec_locations_table`,
     `test_escape_grants_file_managers_and_terminals`,

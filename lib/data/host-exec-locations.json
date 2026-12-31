@@ -263,8 +263,8 @@
     },
     {
       "base": "home",
-      "why": "programs named in the configuration of host tools (kubectl's credential plugins, the AWS tools' credential_process), and Wine's default prefix, whose Windows programs the host's Wine runs",
-      "paths": [".kube", ".aws", ".wine"]
+      "why": "programs named in the configuration of host tools (kubectl's credential plugins, the AWS tools' credential_process), the Azure CLI's Python extensions, the kubectl that minikube downloads and runs, and Wine's default prefix, whose Windows programs the host's Wine runs",
+      "paths": [".kube", ".aws", ".azure", ".minikube", ".wine"]
     },
     {
       "base": "xdg-config",

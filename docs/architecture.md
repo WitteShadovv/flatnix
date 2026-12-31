@@ -1188,7 +1188,8 @@ only. Overrides are the user's explicit choice. The names are context.py
 `ESCAPE_BUS_NAMES`, read from `lib/data/escape-bus-names.json`. The locations
 are `PERSIST_LOCATIONS`, read from `lib/data/host-exec-locations.json`, which
 says for each group why its contents run. Absolute paths in a home directory
-are compared in their `~/` spelling (context.py `home_spelling`).
+are compared in their `~/` spelling (context.py `home_spelling`). The engine
+sockets are matched before that, on the path as granted.
 
 * Session-bus `talk` or `own` of one of these names, of a name below it, or
   of a wildcard covering it:
@@ -1339,12 +1340,16 @@ are compared in their `~/` spelling (context.py `home_spelling`).
   `.steam`). A path below such a location that holds data, such as
   `~/.var/app/com.valvesoftware.Steam/data/Steam/steamapps`, stays.
 
-The writable grants that stay in another app's data directory, and those of
-the table's `kept` locations, are only reported (context.py
-`escape_grants_kept`). The manifest lists those that survive the overrides as
-`escapeGrantsKept`, and the report has a `NOTE` for them. They are not in
-`BROAD_FILESYSTEMS`, which also decides what an unconfirmed app ID loses and
-which builds `broadGrantsCheck` stops.
+Some writable grants are only reported (context.py `escape_grants_kept`):
+
+* those that stay in another app's data directory
+* those of the table's `kept` locations
+* a whole home directory or base directory by an absolute path
+
+The manifest lists those that survive the overrides as `escapeGrantsKept`, and
+the report has a `NOTE` for them. They are not in `BROAD_FILESYSTEMS`, which
+also decides what an unconfirmed app ID loses and which builds
+`broadGrantsCheck` stops.
 
 A dropped bus-name wildcard leaves the tray names it covers, at most at its
 own policy. These are context.py `TRAY_BUS_NAMES`:
