@@ -765,10 +765,10 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
         .clone()
         .or_else(|| p.match_.package.outputs.get("out").cloned())
         .unwrap_or_default();
-    // [+] What the ID shares with an installed Flatpak (security-tradeoffs.md
-    // 4.5), on stderr; run::info::info says it for the permission parts
+    // [+] What a launch warns about, on stderr; run::info::info says it for
+    // the permission parts
     if !(r.show_permissions || r.file_access.is_some()) {
-        run::info::warn_same_id_flatpak_of(p);
+        run::info::warn_as_launch_of(p);
     }
     let mut out = String::new();
     if !r.shows_parts() {
@@ -1002,7 +1002,7 @@ impl Checker<'_> {
             .bin_dirs
             .iter()
             .map(|d| format!("{}/{}", d, name))
-            .find(|p| is_executable(p))
+            .find(|p| util::is_executable(p))
     }
 
     /// coreutils' env, not any program with that name.
@@ -1097,11 +1097,6 @@ fn read_key_file(path: &str) -> Option<KeyFile> {
     std::fs::read_to_string(path).ok().map(|d| KeyFile::parse(&d))
 }
 
-fn is_executable(p: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
 fn sorted_names(dir: &str) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
         .map(|rd| rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
@@ -1117,7 +1112,7 @@ fn copies_in(kind: Kind, dir: &str, out: &mut Vec<(String, String)>) {
         Kind::Program => {
             for n in sorted_names(dir) {
                 let p = format!("{}/{}", dir, n);
-                if is_executable(&p) {
+                if util::is_executable(&p) {
                     out.push((n, p));
                 }
             }

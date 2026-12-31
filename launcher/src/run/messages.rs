@@ -10,6 +10,7 @@
 
 use super::{DryRun, PrintFormat};
 use crate::profile::Profile;
+use crate::util;
 
 /// `flatnix-run`'s usage, printed with every usage error.
 pub const USAGE: &str = "usage:
@@ -103,12 +104,24 @@ pub fn render_dry(d: &DryRun, format: Option<PrintFormat>, with_proxy: bool) -> 
     }
 }
 
+/// [+] `command` for a message, if the user can run it. Only the modules
+/// install `flatnix` and `flatnix-migrate`: with the library alone, or with the
+/// module turned off, there is neither. The launcher names them through this
+/// function alone, as the test below checks.
+pub(crate) fn module_command(command: &str) -> Option<String> {
+    let program = command.split(' ').next()?;
+    let path = std::env::var("PATH").ok()?;
+    path.split(':')
+        .any(|d| d.starts_with('/') && util::is_executable(&format!("{}/{}", d, program)))
+        .then(|| command.to_string())
+}
+
 /// The debug line of the argv a launch execs.
 pub(crate) fn exec_line(argv: &[Vec<u8>]) -> String {
     format!(
         "exec {}",
         argv.iter()
-            .map(|a| crate::util::quote(&String::from_utf8_lossy(a)))
+            .map(|a| util::quote(&String::from_utf8_lossy(a)))
             .collect::<Vec<_>>()
             .join(" ")
     )
@@ -172,6 +185,38 @@ pub(crate) fn proxy_died_message(sockets: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command that is not there helps nobody: the lines of this directory
+    /// that name one of the modules' commands ask `module_command` for it.
+    #[test]
+    fn commands_of_the_modules_are_named_only_where_they_exist() {
+        const COMMANDS: [&str; 8] = [
+            "flatnix-migrate",
+            "flatnix check",
+            "flatnix cves",
+            "flatnix doctor",
+            "flatnix info",
+            "flatnix list",
+            "flatnix permissions",
+            "flatnix report",
+        ];
+        let mut found = 0;
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/run")).unwrap() {
+            let path = f.unwrap().path();
+            if path.to_str().unwrap().ends_with("_tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let code = text.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+            for l in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                if COMMANDS.iter().any(|c| l.contains(c)) {
+                    assert!(l.contains("module_command("), "{}: {}", path.display(), l);
+                    found += 1;
+                }
+            }
+        }
+        assert!(found > 0);
+    }
 
     #[test]
     fn proxy_death_message_names_the_buses() {

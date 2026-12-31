@@ -45,6 +45,7 @@ pub mod storelinks;
 pub mod sub;
 pub mod supervise;
 pub mod theming;
+pub mod userdirs;
 pub mod wayland;
 pub mod x11;
 pub mod x11tcp;
@@ -3032,6 +3033,14 @@ fn prepare_full(
         is_cli,
         !dry,
     );
+    // a relaunch is part of a launch that has said it
+    let lost = match &rl {
+        None => userdirs::lost(&ctx, &profile, &h, &special, &ex, home_access, dry),
+        Some(_) => Vec::new(),
+    };
+    if let Some(m) = userdirs::message(&lost) {
+        crate::warn(&m);
+    }
     if let Some(e) = ex.not_pinned.take() {
         return Err(Error::usage(format!(
             "This app could move a directory that flatnix hides: {}. Refusing to start",
@@ -4263,6 +4272,9 @@ fn prepare_full(
         )),
     }
     crate::debug(&messages::exec_line(&argv));
+    if !lost.is_empty() {
+        notice::lost_files(&h.real_rt, &app_id, &lost);
+    }
     Ok((
         Outcome::Exec(Box::new(Launch {
             argv,
@@ -5972,12 +5984,13 @@ fn export_context(
                              up, undo it",
                             user_dirs, real
                         ),
-                        real,
+                        real.clone(),
                         suggest,
                     ))
                 };
                 if let Err(e) = refused {
                     log(mode, &subpath, &e);
+                    ex.refused_user_dirs.insert(subpath, real);
                     continue;
                 }
             }

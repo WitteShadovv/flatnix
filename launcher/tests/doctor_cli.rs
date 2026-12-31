@@ -35,6 +35,7 @@ fn doctor(d: &Dir, args: &[&str]) -> std::process::Output {
             "schemaVersion": 1,
             "indexes": [d.0.join("apps.json")],
             "reportDirs": [d.0.join("report")],
+            "storeDir": d.0.join("store"),
         })
         .to_string(),
     )
@@ -85,12 +86,13 @@ fn one_line_per_item_and_fails_without_a_session_bus() {
         "desktop components",
         "unsandboxed copies",
         "runtime override files",
+        "user directories",
     ]) {
         let (label, rest) = l.split_once("  ").unwrap();
         assert!(["PASS", "WARN", "FAIL", "SKIP"].contains(&label), "{}", l);
         assert!(rest.starts_with(&format!("{}: ", name)), "{}", l);
     }
-    assert_eq!(status.len(), 14, "{}", out);
+    assert_eq!(status.len(), 15, "{}", out);
     // no session bus and no portal backend: FAIL, exit 1
     assert!(
         out.contains("FAIL  xdg-desktop-portal: cannot reach the session bus"),
@@ -104,4 +106,46 @@ fn one_line_per_item_and_fails_without_a_session_bus() {
     assert!(out.contains("PASS  unsandboxed copies: "), "{}", out);
     assert!(out.contains("\n      fix: "), "{}", out);
     assert_eq!(o.status.code(), Some(1));
+}
+
+/// The user directories of the installed apps: an app may have written the file
+/// that names them, and the warnings of a launch stay out.
+#[test]
+fn a_lost_user_directory_is_shown_as_text() {
+    let d = tmp("user-dirs");
+    let mut apps = serde_json::Map::new();
+    std::fs::create_dir_all(d.0.join("store")).unwrap();
+    for id in ["org.example.A", "org.example.B"] {
+        let mut v: serde_json::Value =
+            serde_json::from_str(include_str!("../../docs/examples/org.gnome.TextEditor.profile.json")).unwrap();
+        v["appId"] = id.into();
+        v["permissions"]["context"]["filesystems"] = serde_json::json!(["xdg-download"]);
+        let p = d.0.join("store").join(id);
+        std::fs::write(&p, v.to_string()).unwrap();
+        apps.insert(id.into(), p.to_str().unwrap().into());
+    }
+    let index = d.0.join("store/apps.json");
+    let text = serde_json::json!({ "schemaVersion": 1, "apps": apps, "users": {} });
+    std::fs::write(&index, text.to_string()).unwrap();
+    std::os::unix::fs::symlink(&index, d.0.join("apps.json")).unwrap();
+    for (file, text) in [
+        (
+            ".config/user-dirs.dirs",
+            "XDG_DOWNLOAD_DIR=\"/none. Run \x1b]0;x\x07\"\n",
+        ),
+        (
+            ".local/share/flatpak/overrides/global",
+            "[Context]\nfilesystems=teleport;\n",
+        ),
+    ] {
+        let p = d.0.join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let o = doctor(&d, &[]);
+    let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let want = "WARN  user directories: files saved in xdg-download are lost when the app closes \
+                (org.example.A, org.example.B): there is no \"/none. Run \\u{1b}]0;x\\u{7}\"\n";
+    assert!(out.contains(want), "{}", out);
+    assert!(!err.contains("teleport"), "{}", err);
 }

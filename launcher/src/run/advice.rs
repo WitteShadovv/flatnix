@@ -394,7 +394,7 @@ pub fn classify(end: End, f: &Facts, program: &Program) -> Option<Advice> {
                  gave it none in this session (X11 policy: {})",
                 f.x11_policy
             ),
-            "check its socket grants in `flatnix report` (docs/apps.md, \"Apps that need X11\")".into(),
+            "check its socket grants (docs/apps.md, \"Apps that need X11\")".into(),
         );
     }
     // a Wayland-only app lost nothing, and `deny` is the user's choice (it

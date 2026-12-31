@@ -350,6 +350,18 @@ class SignatureTest(unittest.TestCase):
         ) as f:
             self.assertIn('"{}: warning: {}", tag(), util::one_line(msg)', f.read())
 
+    def test_lost_files_notice_is_not_a_warning(self):
+        # userdirs::message: the matrix' home has no user-dirs.dirs
+        path = os.path.join(HERE, "..", "..", "launcher", "src", "run", "userdirs.rs")
+        with open(path, encoding="utf-8") as f:
+            self.assertIn('"What the app saves in {} is lost when it closes: {}. ', f.read())
+        line = (
+            "flatnix-run[org.example.App]: warning: What the app saves in xdg-download, "
+            "xdg-music is lost when it closes: /home/u/.config/user-dirs.dirs does not name "
+            "xdg-download or xdg-music. To fix this, run `xdg-user-dirs-update`\n"
+        )
+        self.assertEqual(diag.scan_log(line, self.sigs()), [])
+
     def test_stderr_reason_of_only_the_hint_or_nothing(self):
         self.assertEqual(diag.stderr_reason(""), "")
         self.assertEqual(diag.stderr_reason(self.HINT), "")
