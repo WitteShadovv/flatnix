@@ -338,6 +338,29 @@ impl Bwrap {
         Ok(Some(raw))
     }
 
+    /// [+] `Launch::info`.
+    pub fn info(&self) -> Result<std::fs::File> {
+        let info = self
+            .fd_of("info")
+            .ok_or_else(|| Error::setup("bwrap has no --info-fd"))?;
+        let info = info.try_clone_to_owned().map_err(|e| Error::setup(e.to_string()))?;
+        Ok(info.into())
+    }
+
+    /// [+] `Launch::pid1`: a write end of that pipe for the launcher (None in
+    /// dry runs). Only the sandbox's pid 1 keeps the read end, so a poll reports
+    /// an error once it is gone. The proxy and the compositor use the same pipe:
+    /// before 0.13.1 bubblewrap uses only the last `--sync-fd`.
+    pub fn watch_pid1(&mut self) -> Result<Option<OwnedFd>> {
+        self.add_sync_fd()?;
+        let Some(read) = self.fd_of("sync") else {
+            return Ok(None);
+        };
+        let path = format!("/proc/self/fd/{}", read.as_raw_fd());
+        let write = util::open_fd(&path, libc::O_WRONLY | libc::O_CLOEXEC, 0);
+        write.map(Some).map_err(|e| Error::setup(format!("sync pipe: {}", e)))
+    }
+
     /// Give up the launcher's copy of the sync write end (after the proxy
     /// was spawned with its own copy).
     pub fn take_sync_write(&mut self) -> Option<OwnedFd> {

@@ -3478,6 +3478,9 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    exec. SIGTTIN and SIGTTOU are the exception: if the launcher keeps a
    terminal it could hand over, the sandbox starts with their default action.
    Interactive bash ignores both in `$(...)`, and the second rule needs them.
+   [+] Before the app has started nothing in the sandbox acts on a signal: its
+   pid 1 ignores it. One that asks for the end then ends the sandbox at once,
+   and the launcher dies of the same signal.
    SIGKILL cannot be forwarded and leaves the app running, like SIGKILL to
    `flatpak run`'s `bwrap`.
 3. **Outliving `bwrap`.** A signal kills the outer `bwrap`, but the app may
@@ -3489,7 +3492,9 @@ So flatnix-run keeps the caller's process group and supervises `bwrap`
    children it inherited from its caller across exec. An ignored SIGCHLD would
    make the kernel discard their status, so it is reset in the launcher and
    restored for `bwrap`. Sandbox processes that double-fork stay inside the pid
-   namespace and die with its pid 1.
+   namespace and die with its pid 1. [+] A signal can also kill the outer
+   `bwrap` before that pid 1 has started the app. The pid 1 would then start it
+   all the same or wait for ever, so the launcher ends it.
 
    [+] A cli tool often leaves something running, such as a server it started
    in the background. The pid 1 waits for that too, so the terminal would stay
