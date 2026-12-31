@@ -5389,7 +5389,8 @@ fn add_devices(bw: &mut Bwrap, devices: u32, per_app_shm: Option<&dyn Fn() -> Re
             } else if let Some(shm) = per_app_shm {
                 bw.add(&["--bind", &shm()?, "/run/shm"]);
             } else {
-                bw.add(&["--dir", "/run/shm"]);
+                // [+] Flatpak's --dir would be read-only with readOnlyRoot
+                bw.add(&["--tmpfs", "/run/shm"]);
             }
         }
         return Ok(());

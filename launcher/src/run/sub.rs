@@ -944,7 +944,8 @@ mod tests {
         build_sandbox(s, h).map(|(o, _)| o)
     }
 
-    /// Set for `another_host_helper`: the fixture, the program and the devices.
+    /// Set for `another_host_helper`: the fixture, the program, the devices and
+    /// whether the instances of the app share a /dev/shm.
     const HOST_ENV: &str = "FLATNIX_TEST_SUB_HOST";
 
     /// Not a test on its own: `args_on` runs it with `host` as the root.
@@ -955,17 +956,26 @@ mod tests {
             // skip-ok: a helper process, run only by the test that spawns it
             return;
         };
-        let (base, exe, devices): (String, String, u32) = serde_json::from_str(&v).unwrap();
-        let o = build(base.as_ref(), &exe, "allow", None, devices, None);
-        let a = printed(o.map_err(|e| e.msg).unwrap());
+        let (base, exe, devices, shared): (String, String, u32, bool) = serde_json::from_str(&v).unwrap();
+        let a = if shared {
+            // only a launch has that
+            let mut bw = Bwrap::new(true);
+            add_machine_id(&mut bw);
+            add_devices(&mut bw, devices, Some(&|| Ok("/shared".into()))).unwrap();
+            bw.render_dry()
+        } else {
+            let o = build(base.as_ref(), &exe, "allow", None, devices, None);
+            printed(o.map_err(|e| e.msg).unwrap())
+        };
         println!("\n{}{}", HOST_ENV, serde_json::to_string(&a).unwrap());
     }
 
     /// What a sub-sandbox with `devices` gets of the machine ID, /dev and
-    /// /run/shm on a host with the root directory `<base>/host`. That host has
-    /// the store, /proc and this test's files too. An error where a process
-    /// cannot have a root directory of its own.
-    fn args_on(base: &std::path::Path, exe: &str, devices: u32) -> std::io::Result<Vec<String>> {
+    /// /run/shm on a host with the root directory `<base>/host`. With `shared`
+    /// what a launch with per-app-dev-shm gets. That host has the store, /proc
+    /// and this test's files too. An error where a process cannot have a root
+    /// directory of its own.
+    fn args_on(base: &std::path::Path, exe: &str, devices: u32, shared: bool) -> std::io::Result<Vec<String>> {
         use std::os::unix::process::CommandExt;
         use std::path::Path;
         let host = base.join("host");
@@ -985,7 +995,7 @@ mod tests {
         let mut c = std::process::Command::new(&program);
         c.args(["--exact", "run::sub::tests::another_host_helper", "--ignored"])
             .args(["--nocapture", "--test-threads=1"])
-            .env(HOST_ENV, serde_json::json!([base, exe, devices]).to_string());
+            .env(HOST_ENV, serde_json::json!([base, exe, devices, shared]).to_string());
         let enter = move || {
             let done = |r: libc::c_int| match r {
                 0 => Ok(()),
@@ -1027,7 +1037,8 @@ mod tests {
     /// A sub-sandbox gets the machine ID and the devices as a launch does,
     /// however the host has them. The machine ID may only be D-Bus's own.
     /// /dev/ntsync needs no permission. /dev/shm may be a link to /run/shm, on
-    /// which bwrap cannot mount.
+    /// which bwrap cannot mount. /run/shm is a mount then: a directory of the
+    /// root would be read-only (readOnlyRoot).
     #[test]
     fn a_sub_sandbox_follows_the_host_as_a_launch_does() {
         let Some((base, exe)) = dry_fixture("host") else {
@@ -1037,18 +1048,21 @@ mod tests {
         for d in ["dev/shm", "etc", "var/lib/dbus"] {
             std::fs::create_dir_all(host(d)).unwrap();
         }
-        if let Err(e) = args_on(&base, &exe, 0) {
+        if let Err(e) = args_on(&base, &exe, 0, false) {
             crate::test_skip(&format!("no root directory of its own for a process: {}", e));
             let _ = std::fs::remove_dir_all(&base);
             return;
         }
         let mut wrong = Vec::new();
-        let mut check = |what: &str, id: &[&str], cases: [(u32, &[&str]); 4]| {
-            for (devices, want) in cases {
-                let got = args_on(&base, &exe, devices).unwrap();
+        let mut check = |what: &str, id: &[&str], cases: [(u32, bool, &[&str]); 5]| {
+            for (devices, shared, want) in cases {
+                let got = args_on(&base, &exe, devices, shared).unwrap();
                 let want = [id, want].concat();
                 if got != want {
-                    wrong.push(format!("{}, devices {:#x}: {:?}, not {:?}", what, devices, got, want));
+                    wrong.push(format!(
+                        "{}, devices {:#x}, shared {}: {:?}, not {:?}",
+                        what, devices, shared, got, want
+                    ));
                 }
             }
         };
@@ -1059,10 +1073,11 @@ mod tests {
             "no machine ID",
             &[],
             [
-                (0, &[own, ntsync]),
-                (DEVICE_SHM, &[own, ntsync, "--bind /dev/shm /dev/shm"]),
-                (DEVICE_ALL, &[all, "--tmpfs /dev/shm"]),
-                (DEVICE_ALL | DEVICE_SHM, &[all]),
+                (0, false, &[own, ntsync]),
+                (DEVICE_SHM, false, &[own, ntsync, "--bind /dev/shm /dev/shm"]),
+                (DEVICE_ALL, false, &[all, "--tmpfs /dev/shm"]),
+                (DEVICE_ALL, true, &[all, "--bind /shared /dev/shm"]),
+                (DEVICE_ALL | DEVICE_SHM, false, &[all]),
             ],
         );
         std::fs::remove_dir(host("dev/shm")).unwrap();
@@ -1077,13 +1092,28 @@ mod tests {
                 what,
                 &[&format!("--ro-bind {} /etc/machine-id", file)],
                 [
-                    (0, &[own, ntsync]),
-                    (DEVICE_SHM, &[own, ntsync, "--bind /run/shm /dev/shm"]),
-                    (DEVICE_ALL, &[all, "--dir /run/shm"]),
-                    (DEVICE_ALL | DEVICE_SHM, &[all, "--bind /run/shm /run/shm"]),
+                    (0, false, &[own, ntsync]),
+                    (DEVICE_SHM, false, &[own, ntsync, "--bind /run/shm /dev/shm"]),
+                    (DEVICE_ALL, false, &[all, "--tmpfs /run/shm"]),
+                    (DEVICE_ALL, true, &[all, "--bind /shared /run/shm"]),
+                    (DEVICE_ALL | DEVICE_SHM, false, &[all, "--bind /run/shm /run/shm"]),
                 ],
             );
         }
+        std::fs::remove_file(host("dev/shm")).unwrap();
+        std::fs::create_dir_all(host("srv/shm")).unwrap();
+        std::os::unix::fs::symlink("/srv/shm", host("dev/shm")).unwrap();
+        check(
+            "/dev/shm is another link",
+            &["--ro-bind /etc/machine-id /etc/machine-id"],
+            [
+                (0, false, &[own, ntsync]),
+                (DEVICE_SHM, false, &[own, ntsync, "--bind /srv/shm /dev/shm"]),
+                (DEVICE_ALL, false, &[all]),
+                (DEVICE_ALL, true, &[all]),
+                (DEVICE_ALL | DEVICE_SHM, false, &[all]),
+            ],
+        );
         assert!(wrong.is_empty(), "{:#?}", wrong);
         let _ = std::fs::remove_dir_all(&base);
     }
