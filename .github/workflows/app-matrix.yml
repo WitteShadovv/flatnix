@@ -3,7 +3,8 @@
 # tests/apps/apps.json and skips the ones that would be compiled; each
 # shard boots one NixOS VM and tests its apps one after the other; the
 # report job merges the results, compares them with the last successful
-# scheduled run and uploads the matrix.
+# scheduled runs and uploads the matrix. The weekly run tests the top 300
+# and a quarter of ranks 301 to 1000, another one each week.
 #
 #   plan ── shard ×N (from the plan) ── report
 #
@@ -27,9 +28,14 @@ on:
   workflow_dispatch:
     inputs:
       apps:
-        description: Flathub IDs or nixpkgs attributes, comma-separated (empty = all)
+        description: Flathub IDs or nixpkgs attributes, comma-separated (empty = the top 300 and the quarter)
         type: string
         default: ""
+      quarter:
+        description: the quarter of ranks 301 to 1000 to test as well (week = this week's)
+        type: choice
+        options: [week, "1", "2", "3", "4", none]
+        default: week
       shards:
         description: number of VM shards (1 to 16)
         type: string
@@ -62,6 +68,9 @@ on:
         description: shards running at once
         type: number
         default: 8
+      quarter:
+        type: string
+        default: none
       nixpkgs:
         description: "`lock`, or a branch of NixOS/nixpkgs whose head replaces the locked nixpkgs"
         type: string
@@ -70,7 +79,7 @@ on:
         type: boolean
         default: false
       history:
-        description: the workflow file whose last successful scheduled run is the baseline
+        description: the workflow file whose last successful scheduled runs are the baseline
         type: string
         default: app-matrix.yml
   pull_request:
@@ -92,14 +101,16 @@ concurrency:
 env:
   APPS: ${{ inputs.apps || '' }}
   SHARDS: ${{ inputs.shards || '16' }}
+  # `week` in the weekly run; a called workflow has its input's default
+  QUARTER: ${{ inputs.quarter || github.event_name == 'schedule' && 'week' || 'none' }}
   ALLOW_BUILD: ${{ inputs.allow-build || 'repack' }}
   FAIL_ON: ${{ inputs.fail-on || 'regression' }}
   NIXPKGS: ${{ inputs.nixpkgs || 'lock' }}
   # the scheduled weekly run compares with the expected verdicts too
   # (docs/app-matrix.md 7.6); a manual run only when asked
   EXPECTED: ${{ (inputs.expected || github.event_name == 'schedule') && 'tests/apps/expected.json' || '' }}
-  # the baseline: the last scheduled run on the same nixpkgs (a manual run
-  # on nixos-unstable compares with the daily run, not the weekly one)
+  # the baseline: the last scheduled runs on the same nixpkgs (a manual run
+  # on nixos-unstable compares with the daily runs, not the weekly ones)
   HISTORY: ${{ inputs.history || (inputs.nixpkgs != '' && inputs.nixpkgs != 'lock') && 'app-matrix-unstable.yml' || 'app-matrix.yml' }}
   # the weekly run tests development, where changes land (a scheduled
   # workflow runs from the default branch, main)
@@ -137,19 +148,19 @@ jobs:
           name: ${{ vars.CACHIX_NAME }}
           skipPush: true
       - &baseline
-        name: Baseline (the last successful scheduled run)
+        name: Baseline (the last successful scheduled runs)
+        # eight weekly runs have each quarter twice, so that a quarter whose
+        # last run was red still has a baseline
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           mkdir -p baseline
-          id=$(gh run list -R "$REPO" --workflow "$HISTORY" --event schedule --status success \
-            -L 1 --json databaseId -q '.[0].databaseId' || true)
-          if [ -n "$id" ] && gh run download "$id" -R "$REPO" -n app-matrix-results -D baseline; then
-            echo "baseline: run $id"
-          else
-            echo "no baseline run yet"
-          fi
+          for id in $(gh run list -R "$REPO" --workflow "$HISTORY" --event schedule --status success \
+            -L 8 --json databaseId -q '.[].databaseId'); do
+            gh run download "$id" -R "$REPO" -n app-matrix-results -D "baseline/$id" ||
+              echo "run $id has no results"
+          done
       - name: nixpkgs (the head of a branch instead of the flake lock)
         if: env.NIXPKGS != 'lock'
         run: |
@@ -164,8 +175,8 @@ jobs:
       - id: plan
         name: Plan (evaluate, build gate, shards)
         run: |
-          scripts/app-matrix plan --apps "$APPS" --shards "$SHARDS" --allow-build "$ALLOW_BUILD" \
-            --baseline baseline --out plan.json --github-output "$GITHUB_OUTPUT"
+          scripts/app-matrix plan --apps "$APPS" --quarter "$QUARTER" --shards "$SHARDS" \
+            --allow-build "$ALLOW_BUILD" --baseline baseline --out plan.json --github-output "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-matrix-plan

@@ -1016,8 +1016,8 @@ fields of each entry.
   - `test_corroboration_homepage_and_spelling`, and `RealPackageIdentity`
     (ProtonUp-Qt, OrcaSlicer and others with the real database).
 
-  The app matrix (docs/app-matrix.md) checks the app IDs of the 300 most
-  installed Flathub apps.
+  The app matrix (docs/app-matrix.md) checks the app IDs of the 1000
+  most installed Flathub apps.
 
 ## 4.12 Ephemeral runs keep portal documents and grants
 

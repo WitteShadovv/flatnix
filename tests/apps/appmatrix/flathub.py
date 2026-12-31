@@ -10,6 +10,7 @@ same endpoint."""
 import json
 import time
 import urllib.request
+import zlib
 from collections.abc import Callable
 from typing import Any
 
@@ -20,6 +21,9 @@ POPULAR = f"{API}/collection/popular"
 DOCS = f"{API}/openapi.json"
 PER_PAGE = 100
 USER_AGENT = "app-matrix/1 (Python urllib)"
+# the apps up to this rank are tested every week, the others in quarters
+WEEKLY = 300
+QUARTERS = 4
 
 Fetch = Callable[[str], Any]
 
@@ -81,6 +85,18 @@ def snapshot(hits: list[dict[str, Any]], total: int, fetched_at: str) -> dict[st
         "count": len(apps),
         "apps": apps,
     }
+
+
+def quarter_of(app_id: str) -> int:
+    """The quarter (1 to 4) of an app below the weekly ones. It depends on
+    the ID alone, so that an app keeps it when the ranking changes."""
+    return zlib.crc32(app_id.encode()) % QUARTERS + 1
+
+
+def quarter_of_week(seconds: float) -> int:
+    """The quarter a week tests. The weeks count from 1970: the week of the
+    year would test a quarter twice in a row after a year with 53 weeks."""
+    return int(seconds // (7 * 86400)) % QUARTERS + 1
 
 
 def runtime_family(runtime: str | None) -> str:
