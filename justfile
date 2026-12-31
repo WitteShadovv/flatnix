@@ -134,6 +134,11 @@ hygiene:
         echo "a dead socket made with drop() (use crate::test_dead_socket):"
         echo "$own"; rc=1
     fi
+    # the same with a lock
+    if own=$({{ files }} 'launcher/*.rs' | xargs -r grep -lPz 'assert(_eq)?!\(\s*unsafe \{ libc::flock\([^;{}]*LOCK_NB[^;{}]*\}\s*(,|==)\s*0') && [ -n "$own" ]; then
+        echo "a test that expects a lock to be free at once (use crate::test_wait):"
+        echo "$own"; rc=1
+    fi
     # scripts/ci-docs-only lets a pull request that changes only Markdown
     # skip the builds and VM tests: nothing may read a .md file or anything
     # under docs/ but docs/examples (Nix paths, include_str!, file reads)
