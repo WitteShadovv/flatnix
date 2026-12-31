@@ -148,8 +148,14 @@ pub fn launch_context(path: &str) -> Result<Context> {
 /// file-access answer when a target is given.
 pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<String> {
     let (profile, ctx, h, ignored) = effective(path)?;
-    // on stderr: the keyfile on stdout stays flatpak's format
-    warn_as_launch(&profile, &h, &lost_with(&profile, &ctx, &h));
+    // on stderr: the keyfile on stdout stays flatpak's format. The lost files
+    // are no part of the answer about one path, which a program may ask for often
+    let lost = if show {
+        lost_with(&profile, &ctx, &h)
+    } else {
+        Vec::new()
+    };
+    warn_as_launch(&profile, &h, &lost);
     let mut out = String::new();
     if show {
         out.push_str(&render_permissions(&ctx));
