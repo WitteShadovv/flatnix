@@ -237,6 +237,11 @@ let
   unwrapped =
     ps: lib.unique (map original (lib.filter (p: lib.isDerivation p && !(isCliWrapper p)) ps));
 
+  # The wrappers (`wrapped`) or the plain packages among `ps`.
+  ofKind =
+    wrapped:
+    lib.filter (p: lib.isDerivation p && !(p ? flatnixCli) && (p.flatnixWrapped or false) == wrapped);
+
   # A launcher-only wrapper (a local-only build such as makeDesktopItem, or
   # a `userLaunchers` package): it takes another app's identity, so it never
   # holds an app ID of its own (lib/wrapPackage.nix launcherOverrides).
@@ -307,11 +312,7 @@ let
       "-with-scripts"
     ];
   likelyGui =
-    n:
-    apps ? ${n}
-    || (cfg.onlyListedApps && listed n)
-    || guiNames ? ${lib.toLower n}
-    || guiNames ? ${lib.toLower (stripSuffixes n)};
+    n: apps ? ${n} || guiNames ? ${lib.toLower n} || guiNames ? ${lib.toLower (stripSuffixes n)};
 
   # Broad filesystem grants of the Flathub entry (informational; the
   # builder's report has the authoritative list, see cli.py cmd_report).
@@ -950,6 +951,11 @@ let
         && (likelyGui n || !(lib.any (builtAround lk) (byName.${n} or [ ])));
       # or a typo ("vlcc" -> "vlc")
       typo = lk: n: lib.strings.levenshteinAtMost 2 lk (lib.toLower n);
+      # or its attribute (`onlyListedApps`: "libreoffice-fresh" -> "libreoffice")
+      isAttrOf =
+        k: n:
+        cfg.onlyListedApps
+        && (builtins.tryEval (lib.isDerivation (pkgs.${k} or null) && lib.getName pkgs.${k} == n)).value;
       meansLauncher =
         lk: l:
         typo lk l.own
@@ -968,7 +974,7 @@ let
         key = k;
         hints = lib.take 5 (
           lib.unique (
-            lib.filter (n: contains lk n || typo lk n) names
+            lib.filter (n: contains lk n || typo lk n || isAttrOf k n) names
             ++ lib.filter (n: n != k) (map suggest (lib.filter (meansLauncher lk) launchers))
           )
         );
@@ -1818,21 +1824,34 @@ in
   # `packages`: the hooked package lists. `sources`: label -> { value;
   # any ? false; }; with `any`, every reference to a package counts (unit
   # ExecStart, autostart entries), otherwise only a reference to a program
-  # in its bin, sbin or libexec (runsFrom).
+  # in its bin, sbin or libexec (runsFrom), with `onlyListedApps` also to its
+  # launch files.
   #   sandboxed:    [ "label -> name" ] references to the original of a
   #                 package that is installed sandboxed and looks like a
-  #                 GUI app (likelyGui)
+  #                 GUI app (likelyGui). With `onlyListedApps` every wrapper
+  #                 counts, whichever settings made it.
   #   notInstalled: [ "label -> name" ] references to a nixpkgs package that
   #                 is a GUI app by the curated data (knownGui), is not
   #                 excluded and is not installed at all (pkgsGuiOf)
   rawReferences =
     packages: sources:
     let
+      isSandboxed =
+        p:
+        if cfg.onlyListedApps then
+          p.flatnixWrapped or false && lib.isDerivation (p.unwrapped or null)
+        else
+          isGuiWrapper p && likelyGui (lib.getName p.unwrapped);
       originals = lib.listToAttrs (
-        map (p: lib.nameValuePair (drvKey p.unwrapped) p.unwrapped) (
-          lib.filter (p: isGuiWrapper p && likelyGui (lib.getName p.unwrapped)) packages
-        )
+        map (p: lib.nameValuePair (drvKey p.unwrapped) p.unwrapped) (lib.filter isSandboxed packages)
       );
+      launchFiles = lib.optionals cfg.onlyListedApps [
+        "share/applications"
+        "etc/xdg/autostart"
+        "share/dbus-1"
+        "share/systemd"
+        "lib/systemd"
+      ];
       # every installed package (wrapped or not), as its original; a cli
       # wrapper has none
       installed = lib.genAttrs (map (p: drvKey (p.unwrapped or p)) (
@@ -1842,7 +1861,11 @@ in
         label: src:
         let
           r = storeRefs src.value;
-          hit = p: (src.any or false) || runsFrom r.text (outPathsOf p);
+          hit =
+            p:
+            (src.any or false)
+            || runsFrom r.text (outPathsOf p)
+            || lib.any (o: lib.any (d: lib.hasInfix "${o}/${d}" r.text) launchFiles) (outPathsOf p);
           line = p: "${label} -> ${lib.getName p}";
           sandboxed = lib.concatMap (
             d: lib.optional (originals ? ${d} && hit originals.${d}) (line originals.${d})
@@ -1870,41 +1893,58 @@ in
   # built itself, as sources for rawReferences. The hooks leave them alone, so
   # a store path in them starts the plain app. They have no `version`: every
   # package of nixpkgs has one, and what it starts is its maintainer's choice.
-  # Of an environment (symlinkJoin, buildEnv) every reference counts: it links
-  # the programs. An entry in `exclude` acknowledges a package.
+  # An environment (symlinkJoin, buildEnv) counts in any case and with every
+  # reference: it links the programs. An entry in `exclude` acknowledges a
+  # package.
   launcherSources =
     packages:
+    let
+      isEnvironment = p: p ? drvAttrs.paths || p ? drvAttrs.chosenOutputs;
+    in
     lib.optionalAttrs cfg.onlyListedApps (
       lib.mapAttrs
         (_: ps: {
           value = map (p: p.drvAttrs or null) ps;
-          any = lib.any (p: p ? drvAttrs.paths || p ? drvAttrs.chosenOutputs) ps;
+          any = lib.any isEnvironment ps;
         })
         (
           lib.groupBy (p: "package ${p.name}") (
             lib.filter (
               p:
               lib.isDerivation p
-              && !(p ? version || p.flatnixWrapped or false)
+              && !(p ? version && !(isEnvironment p) || p.flatnixWrapped or false)
               && flatnixLib.evalSkipReason wrapCfg p == null
             ) packages
           )
         )
     );
 
-  # `onlyListedApps`: the listed packages among `candidates` (originals) that
-  # the settings leave unwrapped all the same: [ "name (reason)" ]
+  # The packages `ps` of the other module, whose settings are the first
+  # argument. Its default mode wraps every package, also man-db. Of those
+  # wrappers only the apps count (likelyGui).
+  packagesOf =
+    {
+      onlyListedApps ? false,
+      ...
+    }:
+    lib.filter (p: onlyListedApps || !(p.flatnixWrapped or false) || likelyGui (lib.getName p));
+
+  # `onlyListedApps`: the listed packages among `packages` that the settings
+  # leave unwrapped all the same: [ "name (reason)" ]
   listedUnwrapped =
-    candidates:
+    packages:
+    let
+      reason =
+        p:
+        let
+          skip = flatnixLib.evalSkipReason wrapCfg p;
+        in
+        if skip != null then skip else "wrapServicePackages or wrapSystemdPackages is off";
+    in
     lib.optionals cfg.onlyListedApps (
       lib.unique (
-        map (p: "${lib.getName p} (${flatnixLib.evalSkipReason wrapCfg p})") (
-          lib.filter (
-            p:
-            listed (lib.getName p)
-            && !(p.flatnixWrapped or false)
-            && flatnixLib.evalSkipReason wrapCfg p != null
-          ) candidates
+        map (p: "${lib.getName p} (${reason p})") (
+          lib.filter (p: listed (lib.getName p)) (ofKind false packages)
         )
       )
     );
@@ -1913,28 +1953,25 @@ in
     UNSANDBOXED:
       ${lib.concatStringsSep "\n  " names}
     The reason is `security.flatnix.exclude` (excluded), the built-in list of
-    programs that need the host (builtin-exclude) or the package itself
-    (flatnixSkip). Remove the entry of an app that should stay as it is. To
-    sandbox one, take it out of `exclude` and add the package to
-    `security.flatnix.extraPackagesToWrap`.
+    programs that need the host (builtin-exclude), the package itself
+    (flatnixSkip) or an option that is off. Remove the entry of an app that
+    should stay as it is. To sandbox an excluded one, take it out of `exclude`
+    and add the package to `security.flatnix.extraPackagesToWrap`.
   '';
 
   # `onlyListedApps`: the names of the packages that are installed sandboxed
   # and as a plain copy, one of both in `own`: a copy next to a wrapper made by
   # hand, or in a list with other settings (`other`: NixOS' for Home Manager).
+  # listedUnwrapped names a plain copy in `own` that is listed.
   plainCopies =
     own: other:
     let
-      names =
-        wrapped: ps:
-        map lib.getName (
-          lib.filter (p: lib.isDerivation p && !(p ? flatnixCli) && (p.flatnixWrapped or false) == wrapped) ps
-        );
+      names = wrapped: ps: map lib.getName (ofKind wrapped ps);
     in
     lib.optionals cfg.onlyListedApps (
       lib.unique (
-        lib.intersectLists (names true own) (names false (own ++ other))
-        ++ lib.intersectLists (names true other) (names false own)
+        lib.intersectLists (names true own) (names false other)
+        ++ lib.intersectLists (names true (own ++ other)) (lib.filter (n: !(listed n)) (names false own))
       )
     );
   plainCopiesWarning = names: ''

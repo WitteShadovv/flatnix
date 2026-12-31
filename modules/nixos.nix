@@ -549,14 +549,14 @@ let
   # packages that decide their own sandbox (security-tradeoffs.md 5.6):
   # the D-Bus service and unit packages too, when their hooks are on.
   servicePackages =
-    lib.optionals cfg.wrapServicePackages (
-      lib.filter (p: !(isSystemPath p)) config.services.dbus.packages
-    )
+    lib.optionals cfg.wrapServicePackages dbusPackages
     ++ lib.optionals cfg.wrapSystemdPackages config.systemd.packages;
+  dbusPackages = lib.filter (p: !(isSystemPath p)) config.services.dbus.packages;
   serviceCandidates = glue.unwrapped servicePackages;
-  # `onlyListedApps`
-  listedUnwrapped = glue.listedUnwrapped (candidates ++ serviceCandidates);
-  plainCopies = glue.plainCopies (hookedPackages ++ servicePackages) [ ];
+  # `onlyListedApps`: every list, also with the hooks for services off
+  allPackages = hookedPackages ++ dbusPackages ++ config.systemd.packages;
+  listedUnwrapped = glue.listedUnwrapped allPackages;
+  plainCopies = glue.plainCopies allPackages [ ];
   selfOptOuts = glue.selfOptOuts (candidates ++ serviceCandidates);
   claimedWrappers = glue.claimedWrappers (candidates ++ serviceCandidates);
   fhsDisabledApps = glue.fhsDisabledApps hookedPackages;
@@ -690,8 +690,13 @@ let
         config.services.xserver.displayManager.sessionCommands or null
       );
     }
-    // glue.launcherSources (hookedPackages ++ servicePackages);
-  rawRefs = glue.rawReferences (hookedPackages ++ hmPackages) rawSources;
+    // glue.launcherSources allPackages;
+  rawRefs = glue.rawReferences (
+    hookedPackages
+    ++ lib.concatMap (u: glue.packagesOf (u.security.flatnix or { }) (u.home.packages or [ ])) (
+      lib.attrValues hmUsers
+    )
+  ) rawSources;
   # environment.etc files (NixOS `programs.*` policies too, such as
   # programs.chromium.extraOpts) for a sandboxed app, whose /etc is the
   # sandbox's own (wrap.nix ignoredConfigFiles, docs/security-tradeoffs.md

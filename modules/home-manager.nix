@@ -201,17 +201,22 @@ let
     // glue.launcherSources config.home.packages;
   # Inside NixOS the system packages and this user's users.users.<n>.packages
   # count as installed too.
-  osPackages =
+  osPackages = glue.packagesOf osCfg (
     (osConfig.environment.systemPackages or [ ])
     ++ lib.concatMap (u: lib.optionals ((u.name or null) == config.home.username) (u.packages or [ ])) (
       lib.attrValues (osConfig.users.users or { })
-    );
+    )
+  );
   rawRefs = glue.rawReferences (
     config.home.packages ++ lib.optionals insideNixOS osPackages
   ) rawSources;
   # `onlyListedApps`
-  listedUnwrapped = glue.listedUnwrapped candidates;
-  plainCopies = glue.plainCopies config.home.packages (lib.optionals insideNixOS osPackages);
+  listedUnwrapped = glue.listedUnwrapped config.home.packages;
+  plainCopies = glue.plainCopies config.home.packages (
+    lib.optionals insideNixOS (
+      osPackages ++ osConfig.services.dbus.packages ++ osConfig.systemd.packages
+    )
+  );
 
   # Files written by home.file (xdg.configFile, xdg.dataFile and most
   # `programs.*` end up there) into a sandboxed app's configuration

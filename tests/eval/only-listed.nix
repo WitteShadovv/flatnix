@@ -38,6 +38,21 @@ let
       desktopName = name;
     };
 
+  autostart =
+    package:
+    pkgs.makeAutostartItem {
+      name = "org.flameshot.Flameshot";
+      inherit package;
+    };
+  # the directories of a package whose files start its programs
+  startDirs = [
+    "share/applications"
+    "etc/xdg/autostart"
+    "share/dbus-1/services"
+    "share/systemd/user"
+    "lib/systemd/user"
+  ];
+
   system =
     modules:
     nixpkgs.lib.nixosSystem {
@@ -218,6 +233,14 @@ let
           version = "1.0";
           buildCommand = "ln -s ${appExec} $out";
         })
+        (autostart wrapped)
+        # an icon starts nothing
+        (pkgs.makeDesktopItem {
+          name = "app-icon";
+          desktopName = "app-icon";
+          exec = "flameshot gui";
+          icon = "${app}/share/icons/hicolor/scalable/apps/org.flameshot.Flameshot.svg";
+        })
       ];
       security.flatnix.apps = {
         gnome-text-editor.enable = true;
@@ -262,6 +285,58 @@ let
         };
     }
   );
+  # what NixOS starts plain: a listed app and wrappers made by hand while the
+  # hooks for services are off, and apps that only alice lists
+  services = with' listed (
+    { config, ... }:
+    {
+      security.flatnix = {
+        wrapServicePackages = false;
+        wrapSystemdPackages = false;
+      };
+      environment.systemPackages = [
+        (config.security.flatnix.wrapPackage pkgs.evince)
+        (config.security.flatnix.wrapPackage pkgs.file-roller)
+        (launcher "clocks" "${pkgs.gnome-clocks}/bin/gnome-clocks")
+      ];
+      services.dbus.packages = [
+        pkgs.evince
+        pkgs.gnome-clocks
+      ];
+      systemd.packages = [
+        pkgs.file-roller
+        pkgs.simple-scan
+      ];
+      systemd.user.services.scan.serviceConfig.ExecStart = "${pkgs.simple-scan}/bin/simple-scan";
+      home-manager.users.alice = {
+        home.packages = [
+          pkgs.gnome-clocks
+          pkgs.simple-scan
+        ];
+        security.flatnix.apps = {
+          gnome-clocks = { };
+          simple-scan = { };
+        };
+      };
+    }
+  );
+  # the default mode in one of the modules wraps every package, also those
+  # that no user thinks of. The other one starts such a package
+  man = launcher "man" "${pkgs.man-db}/bin/man";
+  osDefault = with' off {
+    security.flatnix.enable = true;
+    home-manager.users.alice = {
+      home.packages = [ man ];
+      security.flatnix = {
+        onlyListedApps = true;
+        apps.flameshot.enable = true;
+      };
+    };
+  };
+  homeDefault = with' listed {
+    environment.systemPackages = [ man ];
+    home-manager.users.alice.security.flatnix.onlyListedApps = false;
+  };
   # flatnix in Home Manager alone: NixOS installs the plain app
   homeOnly = with' off {
     home-manager.users.alice.security.flatnix = {
@@ -301,11 +376,22 @@ let
         name = "app-env";
         paths = [ app ];
       })
+      (pkgs.symlinkJoin {
+        pname = "app-version";
+        version = "1.0";
+        paths = [ app ];
+      })
+      (autostart app)
+      # its attribute in nixpkgs has another name
+      pkgs.transmission_4-gtk
       # two launchers with one name: the second one starts the plain app
       (launcher "app-two" "flameshot gui")
       # its name is no app ID, though it has a dot
       (launcher "app-quiet" "flameshot gui")
-    ];
+    ]
+    ++ map (
+      dir: pkgs.runCommand "app-${lib.replaceStrings [ "/" ] [ "-" ] dir}" { } "cp -r ${app}/${dir} $out"
+    ) startDirs;
     users.users.alice.packages = [ (launcher "app-two" "${appExec} full") ];
     services.dbus.packages = [
       (pkgs.writeTextDir "share/dbus-1/services/app-bus.service" "Exec=${appExec}")
@@ -322,6 +408,9 @@ let
       # not installed, but started by a unit
       vlc = { };
       gnome-calculatr = { };
+      transmission_4-gtk = { };
+      # an attribute that is no package
+      kdePackages = { };
       "org.gnome.Loupe" = { };
       "org.example.Nothing" = { };
       "app-quiet.desktop" = { };
@@ -354,11 +443,20 @@ let
       "package app-run -> flameshot"
       "package app-join -> flameshot"
       "package app-env -> flameshot"
+      "package app-version-1.0 -> flameshot"
+      "package autostart-org.flameshot.Flameshot -> flameshot"
+      "package app-share-applications -> flameshot"
+      "package app-etc-xdg-autostart -> flameshot"
+      "package app-share-dbus-1-services -> flameshot"
+      "package app-share-systemd-user -> flameshot"
+      "package app-lib-systemd-user -> flameshot"
       "package app-two.desktop -> flameshot"
       "package app-bus.service -> flameshot"
       "package app-unit.service -> flameshot"
       "systemd.user.services.other.ExecStart -> vlc"
       ''apps."gnome-calculatr" (did you mean "gnome-calculator"?)''
+      ''apps."transmission_4-gtk" (did you mean "transmission"?)''
+      ''apps."kdePackages"''
       ''apps."org.gnome.Loupe" (add apps.loupe.enable = true)''
       ''apps."org.example.Nothing"''
       # the way out for an app whose ID is not like its name
@@ -499,6 +597,29 @@ let
         && missing (alice copies).warnings [ "UNSANDBOXED:\n  loupe\n  file-roller\n" ] == [ ];
       seen = allWarnings copies;
     };
+    "a plain service of NixOS" = {
+      ok =
+        missing (own services) [
+          "UNSANDBOXED:\n  flameshot (wrapServicePackages or wrapSystemdPackages is off)\n"
+          "UNSANDBOXED:\n  evince\n  file-roller\n"
+          "package clocks.desktop -> gnome-clocks"
+          "systemd.user.services.scan.ExecStart -> simple-scan"
+        ] == [ ]
+        && builtins.length (own services) == 3;
+      seen = own services;
+    };
+    "a plain service of NixOS for an app that only a user lists" = {
+      ok = missing (alice services).warnings [ "  gnome-clocks\n  simple-scan\n" ] == [ ];
+      seen = (alice services).warnings;
+    };
+    # the calculator is sandboxed in NixOS and plain in Home Manager
+    "the default mode in NixOS causes no noise" = {
+      ok =
+        builtins.length (alice osDefault).warnings == 1
+        && missing (alice osDefault).warnings [ "UNSANDBOXED:\n  gnome-calculator\nList" ] == [ ];
+      seen = (alice osDefault).warnings;
+    };
+    "the default mode in Home Manager causes no noise" = is (own homeDefault) [ ];
     "a plain copy in NixOS without flatnix" = {
       ok = missing (alice homeOnly).warnings [ "UNSANDBOXED:\n  flameshot\n" ] == [ ];
       seen = (alice homeOnly).warnings;
@@ -525,14 +646,14 @@ let
             "gnome-text-editor"
           ]
         ];
-    # three launchers more, and the plain copy of evince
+    # five launchers more, and the plain copy of evince
     "the report's number" =
       is
         [
           (leftAlone quiet - leftAlone listed)
           (leftAlone copies - leftAlone listed)
         ]
-        [ 3 1 ];
+        [ 5 1 ];
     "no number in the default mode" = is ((report off).onlyListedApps or null) null;
   };
   wrong = lib.filterAttrs (_: c: !(builtins.tryEval c.ok).value) cases;
