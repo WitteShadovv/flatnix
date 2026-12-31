@@ -13265,12 +13265,43 @@ class ReportText(unittest.TestCase):
         from flatnix_mkprofile.cli import report_text
 
         line = "Only listed apps are sandboxed (onlyListedApps): 412 other packages are left as"
-        off = report_entries(report_text(self.rows()))
-        on = report_entries(report_text(self.rows(), only_listed={"leftAlone": 412}))
+        rows = [r for r in self.rows() if r["reason"] != "no-gui-entry"]
+        off = report_entries(report_text(rows))
+        on = report_entries(report_text(rows, only_listed={"leftAlone": 412}))
         # one line below the summary, and nothing else changes
         self.assertTrue(on[1].startswith(line), on[1])
         self.assertIn("apps.<package name>.enable = true", on[1])
         self.assertEqual(on[:1] + on[2:], off)
+
+    def test_only_listed_apps_without_gui_entry(self):
+        from flatnix_mkprofile.cli import report_text
+
+        # the user named them, so they are not only a number
+        text = report_text(self.rows(), only_listed={"leftAlone": 412})
+        look = text.partition("=== Need a look ===")[2].partition("\n===")[0]
+        for name in ("tool-1.0", "shadow-4.0"):
+            self.assertRegex(
+                look, rf"(?m)^{name} +passthrough +no-gui-entry\n +\(CHECK: .*UNSANDBOXED"
+            )
+        self.assertIn("skipped 0 (no GUI entry)", text.splitlines()[0])
+
+    def test_only_listed_apps_json(self):
+        from flatnix_mkprofile.cli import cmd_report
+
+        for value in ({"leftAlone": 3}, None):
+            with tempfile.TemporaryDirectory() as d:
+                out, attrs = os.path.join(d, "out"), os.path.join(d, "attrs.json")
+                flatnix = {"report": [], "spawn": None, "database": None, "sections": []}
+                if value:
+                    flatnix["onlyListedApps"] = value
+                with open(attrs, "w", encoding="utf-8") as f:
+                    json.dump({"flatnix": flatnix, "outputs": {"out": out}}, f)
+                with mock.patch.dict(os.environ, {"NIX_ATTRS_JSON_FILE": attrs}):
+                    cmd_report([])
+                with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                    self.assertEqual(json.load(f)["onlyListedApps"], value)
+                with open(os.path.join(out, "report.txt"), encoding="utf-8") as f:
+                    self.assertEqual("(onlyListedApps): 3 other" in f.read(), bool(value))
 
     def test_wrap_line(self):
         from flatnix_mkprofile.cli import wrap_line

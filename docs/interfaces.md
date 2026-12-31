@@ -611,6 +611,8 @@ zypak and FHS mode add.
   # The same, with other reports appended as sections (the NixOS report
   # appends each Home Manager user's): sections = [ { label; report = <report derivation>; } ].
   reportWithSections = cfg: packages: sections: <derivation>;
+  # Why `cfg` leaves a package unwrapped: "excluded", "flatnixSkip", ...
+  evalSkipReason = cfg: p: <string or null>;
   # The rules behind the modules' warnings (security-tradeoffs.md 5.6):
   # a wrapper that `cfg` made (or in cfg.knownWrappers, or made by one of
   # cfg.knownWrapFns); a package that
@@ -916,7 +918,7 @@ The packages follow in three sections:
 - `=== Sandboxed ===`
 - `=== Not sandboxed ===`. Packages without a GUI entry (`passthrough
   no-gui-entry`) are one count line there. `report.json` lists every
-  package.
+  package. With `onlyListedApps` each of them has a `CHECK` instead.
 
 Every later section, appended reports included, has a `=== <title> ===`
 header.

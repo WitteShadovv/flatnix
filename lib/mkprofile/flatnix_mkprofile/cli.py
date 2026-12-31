@@ -1292,13 +1292,19 @@ def concrete_key(line, key):
     return line.replace("apps.<name>.", f"apps.{key}.")
 
 
-def _row_lines(r, spawn=None, shim=None, starts=None):
+def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
     """The report.txt lines of one package. `spawn`: the module's Spawn
     availability and default access ({available, status, defaultAccess})
     or None; `shim`: the module's `flatpak` shim ({active}) or None.
     `starts`: a list, or None; the apps.<key> of each app with a line
-    that says it is likely not to start (StartCheck) is appended."""
+    that says it is likely not to start (StartCheck) is appended.
+    `only_listed`: with onlyListedApps the user chose every package here."""
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "").rstrip()]
+    if only_listed and r["reason"] == "no-gui-entry":
+        out.append(
+            "    (CHECK: no desktop entry of an app, so it runs UNSANDBOXED."
+            " extraPackagesToWrap sandboxes it all the same, cli a command-line tool)"
+        )
     if r.get("selfOptOut"):
         out.append(
             "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip)."
@@ -1977,8 +1983,9 @@ def report_text(
     unsandboxed desktop component or an error first,
     then the other sandboxed ones, then the unsandboxed ones with their
     reasons; packages without a GUI entry only as a count, report.json lists
-    them), the summaries and the appended reports (`included`: [(label,
-    text)]). Identical rows (a package listed twice) are shown once."""
+    them, but with onlyListedApps each with a CHECK), the summaries and the
+    appended reports (`included`: [(label, text)]). Identical rows (a package
+    listed twice) are shown once."""
     seen = set()
     starts = []
     # packages with an unsandboxed desktop component: their own lines say
@@ -1990,7 +1997,7 @@ def report_text(
         if key in seen:
             continue
         seen.add(key)
-        lines = _row_lines(r, spawn, shim, starts)
+        lines = _row_lines(r, spawn, shim, starts, only_listed)
         if r["decision"] == "error" or r["package"] in component_packages or _needs_look(lines):
             look.append((r, lines))
         elif r["decision"] == "wrapped":
