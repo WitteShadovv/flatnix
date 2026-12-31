@@ -123,7 +123,7 @@ pub fn host_allowed(name: &str, extra: &[String], probe: bool) -> bool {
 }
 
 /// Step 1 of architecture.md 6.6: filter the host environment.
-pub fn filter_host_env(host: &BTreeMap<String, String>, extra: &[String], probe: bool) -> BTreeMap<String, String> {
+fn filter_host_env(host: &BTreeMap<String, String>, extra: &[String], probe: bool) -> BTreeMap<String, String> {
     host.iter()
         .filter(|(k, _)| host_allowed(k, extra, probe))
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -147,7 +147,7 @@ pub fn sandbox_locale_archive(value: &str, realpath: impl Fn(&str) -> Option<Str
 
 /// [+] `sandbox_locale_archive` for each of `LOCALE_ARCHIVE_VARS` in
 /// `env`: rewritten, or removed. Returns the store roots to bind.
-pub fn sandbox_locale_archives(
+fn sandbox_locale_archives(
     env: &mut BTreeMap<String, String>,
     realpath: impl Fn(&str) -> Option<String>,
 ) -> BTreeSet<String> {
@@ -165,6 +165,16 @@ pub fn sandbox_locale_archives(
         }
     }
     roots
+}
+
+/// The variables that a sandbox gets from the launcher's own environment
+/// (`filter_host_env`), and the store roots of the locale archives in them.
+/// Nothing else gives these roots: with variables that an app chose for its
+/// sub-sandbox, it would choose what it sees of the store.
+pub fn from_host(extra: &[String], probe: bool) -> (BTreeMap<String, String>, BTreeSet<String>) {
+    let mut env = filter_host_env(&host_env(), extra, probe);
+    let roots = sandbox_locale_archives(&mut env, crate::util::realpath);
+    (env, roots)
 }
 
 /// [+] `XDG_SESSION_TYPE` for the display the sandbox actually has

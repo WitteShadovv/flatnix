@@ -5,8 +5,10 @@
 // by section 3 of the LGPL-2.1. Flatpak's copyright notices are retained.
 //
 //! What a launch (`prepare_full` in mod.rs) and a sub-sandbox
-//! (`build_sandbox` in sub.rs) have in common. The two decide what an app
-//! gets. How it gets there is written here once.
+//! (`build_sandbox` in sub.rs) have in common: /etc, /sys, the devices, the
+//! host's drivers and the files of the instance. The two decide what an app
+//! gets, and this is how it gets there. The fonts, the store paths and
+//! resolv.conf are shared too, by functions of mod.rs.
 
 use super::*;
 
@@ -398,35 +400,13 @@ pub(super) fn landlock_ruleset(plan: Option<&landlock::Plan>) -> Result<Option<l
     Ok(Some(landlock::Ruleset { fd, flags: p.flags }))
 }
 
-impl Launch {
-    /// The start of `command` with `args` in the sandbox `fin`, whose `info`
-    /// is `Bwrap::info`. The rest is empty: a caller sets what it has.
-    pub(super) fn new(fin: bwrap::Finished, info: std::fs::File, command: Vec<u8>, args: Vec<Vec<u8>>) -> Launch {
-        let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
-        argv.extend([b"--".to_vec(), command]);
-        argv.extend(args);
-        Launch {
-            argv,
-            inherit: fin.inherit,
-            noinherit: fin.noinherit,
-            info,
-            pid1: None,
-            locks: Vec::new(),
-            monitor: None,
-            pid_file: None,
-            notify: None,
-            cleanup: Vec::new(),
-            spare_outer: false,
-            stop_leftovers: false,
-            landlock: None,
-            pending: None,
-            nix_proxy: None,
-            bus_proxy: None,
-            audit: None,
-            watch: None,
-            advice: None,
-        }
-    }
+/// What a start executes: bwrap with its options `bwrap`, then the app's
+/// `command` with `args`.
+pub(super) fn launch_argv(bwrap: Vec<String>, command: Vec<u8>, args: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let mut argv = Vec::from_iter(bwrap.into_iter().map(String::into_bytes));
+    argv.extend([b"--".to_vec(), command]);
+    argv.extend(args);
+    argv
 }
 
 #[cfg(test)]
@@ -471,24 +451,6 @@ mod tests {
             "--ro-bind /zi /usr/share/zoneinfo --symlink ../usr/share/zoneinfo/Europe/Zurich /etc/localtime \
              --symlink ../usr/share/zoneinfo /etc/zoneinfo"
         );
-    }
-
-    #[test]
-    fn a_launch_takes_over_the_files_and_the_command() {
-        let mut bw = Bwrap::new(false);
-        bw.add_data("data", b"data", "/data");
-        bw.add_sync_fd().map_err(|e| e.msg).unwrap();
-        let info = std::fs::File::open("/dev/null").unwrap();
-        let fin = bw.finish("bwrap", None).map_err(|e| e.msg).unwrap();
-        let fds = |l: &[OwnedFd]| Vec::from_iter(l.iter().map(|f| f.as_raw_fd()));
-        let (inherit, noinherit) = (fds(&fin.inherit), fds(&fin.noinherit));
-        assert_eq!(noinherit.len(), 1, "the other end of the sync pipe");
-        let l = Launch::new(fin, info, b"/bin/app".to_vec(), vec![b"-x".to_vec()]);
-        assert_eq!((fds(&l.inherit), fds(&l.noinherit)), (inherit, noinherit));
-        assert_eq!((l.spare_outer, l.stop_leftovers), (false, false));
-        assert!(l
-            .argv
-            .ends_with(&[b"--".to_vec(), b"/bin/app".to_vec(), b"-x".to_vec()]));
     }
 
     /// Only a /dev/shm that is a link to an unknown place is worth a warning.

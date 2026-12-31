@@ -70,7 +70,7 @@ use crate::util::{self, Error, Result};
 
 use self::base::{
     add_closure, add_devices, add_etc, add_instance_dir, add_instance_files, add_passwd, add_sysfs, add_time_zone,
-    alsa_files, dry_command_line, gpu_drivers, landlock_ruleset, open_instance_file,
+    alsa_files, dry_command_line, gpu_drivers, landlock_ruleset, launch_argv, open_instance_file,
 };
 use self::bwrap::{Bwrap, FdSource};
 use self::exports::{ExportError, Exports, Source};
@@ -1754,6 +1754,8 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     })
 }
 
+/// Without a default or a constructor: whoever starts a sandbox names every
+/// field, so a new protection cannot be left out unnoticed.
 pub struct Launch {
     pub argv: Vec<Vec<u8>>,
     pub inherit: Vec<OwnedFd>,
@@ -2143,9 +2145,8 @@ fn prepare_full(
         if is_cli {
             passthrough.extend(cli::TERMINAL_ENV.iter().map(|s| s.to_string()));
         }
-        bw.env = env::filter_host_env(&env::host_env(), &passthrough, probe.is_some());
+        bw.env = env::from_host(&passthrough, probe.is_some()).0;
     }
-    env::sandbox_locale_archives(&mut bw.env, util::realpath);
     // 2. Flatpak defaults (adapted)
     let inherited_path = match (&cli_cfg, std::env::var("PATH")) {
         (Some(c), Ok(p)) if c.inherit_path => cli::inherited_path(&p),
@@ -3946,12 +3947,20 @@ fn prepare_full(
         Some(r) => r.command.clone(),
         None => command0.into_bytes(),
     };
+    // `notify` and `spare_outer` of a relaunch, `audit` and `advice` of another
+    // launch are set below
     let mut launch = Launch {
+        argv: launch_argv(fin.argv, command, rest),
+        inherit: fin.inherit,
+        noinherit: fin.noinherit,
+        info,
         pid1,
         locks,
         monitor: resolv_monitor,
         pid_file: Some(format!("{}/pid", instance_dir)),
+        notify: None,
         cleanup: eph_dir.iter().map(|e| e.backing.clone()).collect(),
+        spare_outer: false,
         stop_leftovers: is_cli,
         // flatnix-spawn runs outside the caller's Landlock domain: a relaunch
         // gets the profile's own decision, as a normal launch of it would
@@ -3960,9 +3969,10 @@ fn prepare_full(
         pending,
         nix_proxy,
         bus_proxy,
+        audit: None,
         // a relaunched cli profile is checked at exit as well
         watch: cli_st.as_mut().and_then(|c| c.watch.take()),
-        ..Launch::new(fin, info, command, rest)
+        advice: None,
     };
     let closure_size = (!whole_store).then_some(closure.len());
     check_arg_count(n_args, &launch.argv, closure_size, is_cli)?;

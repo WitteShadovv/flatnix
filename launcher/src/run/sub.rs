@@ -224,13 +224,10 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
 
     // ---- environment (docs/spawn.md 5.6) ----
     let mut bw = Bwrap::new(dry);
+    let mut locale_roots = BTreeSet::new();
     if !s.clear_env {
-        bw.env = env::filter_host_env(&env::host_env(), &profile.options.extra_env_passthrough, false);
+        (bw.env, locale_roots) = env::from_host(&profile.options.extra_env_passthrough, false);
     }
-    // [+] The store roots to bind come from flatnix-spawn's own
-    // environment, never from the caller's `s.env` applied below: those
-    // would let the app choose a store root for its sub-sandbox.
-    let locale_roots = env::sandbox_locale_archives(&mut bw.env, util::realpath);
     bw.set_env("PATH", &profile.command.path.join(":"));
     let mut xcd = profile.command.xdg_config_dirs.clone();
     xcd.push("/etc/xdg".into());
@@ -515,20 +512,30 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     let info = bw.info()?;
     let fin = bw.finish(&bwrap_path, None)?;
     let n_args = fin.n_args;
-    let launch = Launch::new(fin, info, s.command, s.args);
-    check_arg_count(n_args, &launch.argv, Some(closure.len()), false)?;
-    crate::debug(&messages::exec_line(&launch.argv));
+    let argv = launch_argv(fin.argv, s.command, s.args);
+    check_arg_count(n_args, &argv, Some(closure.len()), false)?;
+    crate::debug(&messages::exec_line(&argv));
     Ok((
         Outcome::Exec(Box::new(Launch {
+            argv,
+            inherit: fin.inherit,
+            noinherit: fin.noinherit,
+            info,
             pid1,
             locks: inst_lock.into_iter().collect(),
             monitor: resolv_monitor,
             pid_file: Some(format!("{}/pid", instance_dir)),
             notify: s.notify_fd.map(|fd| (fd, instance_id)),
+            cleanup: Vec::new(),
             spare_outer: true,
+            stop_leftovers: false,
             landlock,
             pending,
-            ..launch
+            nix_proxy: None,
+            bus_proxy: None,
+            audit: None,
+            watch: None,
+            advice: None,
         })),
         Some(rec),
     ))
