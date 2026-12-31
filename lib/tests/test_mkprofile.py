@@ -15,6 +15,7 @@
 #   Copyright © 2024 GNOME Foundation, Inc.
 
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -3008,6 +3009,133 @@ class UpdateTrust(unittest.TestCase):
         )
 
 
+class AppOptionTable(unittest.TestCase):
+    """APP_OPTIONS (wrap.py): what each row says. eval-option-plumbing
+    compares its names with the options of the module."""
+
+    # what the option is without any setting, with true for the app ID and
+    # false for the package name, the other way round, with true for all
+    # apps, and with that and false for the package name
+    SWITCHES = {
+        "dynamicLauncher": (False, True, True, True, True),
+        "allowUserNamespaces": (False, True, True, False, False),
+        "ephemeral": (False, True, True, False, False),
+        "notifyBlocked": (False, False, True, True, False),
+    }
+    CHOICES = {
+        "x11": "wayland-preferred",
+        "landlock": "auto",
+        "strictness": "flathub",
+        "network": "host",
+        "ioUring": "allow",
+        "audio": "full",
+    }
+
+    class Plan(W.Plan):
+        def __init__(self, by_id=None, by_pname=None, for_all=None):
+            self.entries = [("org.x.A", by_id or {}), ("a", by_pname or {})]
+            for_all = dict(for_all or {})
+            self.spec = {"strictness": for_all.pop("strictness", None)}
+            self.spec["profileDefaults"] = {"options": for_all}
+
+        def override_entries(self, g):
+            return self.entries
+
+    def value(self, name, *settings):
+        return self.Plan(*({} if v is None else {name: v} for v in settings)).option(None, name)
+
+    def test_switches(self):
+        for name, want in self.SWITCHES.items():
+            got = tuple(
+                self.value(name, *settings)
+                for settings in (
+                    (),
+                    (True, False),
+                    (False, True),
+                    (None, None, True),
+                    (None, False, True),
+                )
+            )
+            self.assertEqual(got, want, name)
+
+    def test_choices(self):
+        for name, default in self.CHOICES.items():
+            self.assertEqual(self.value(name), default, name)
+            for a in W.APP_OPTIONS[name].allowed:
+                self.assertEqual(self.value(name, None, None, a), a, name)
+                for b in W.APP_OPTIONS[name].allowed:
+                    self.assertEqual(self.value(name, a, b), b, name)
+                    self.assertEqual(self.value(name, b, None, a), b, name)
+
+    def test_errors(self):
+        def error(name, *settings):
+            with self.assertRaises(W.BuildError) as cm:
+                self.value(name, *settings)
+            return str(cm.exception)
+
+        for name in self.CHOICES:
+            allowed = f"'x' is not one of {', '.join(W.APP_OPTIONS[name].allowed)}"
+            self.assertEqual(error(name, None, "x"), f"apps.a.{name}: {allowed}")
+            self.assertEqual(error(name, None, None, "x"), f"{name}: {allowed}")
+            # only the value that wins counts
+            self.assertEqual(self.value(name, "x", self.CHOICES[name]), self.CHOICES[name])
+        for name in ("dynamicLauncher", "ephemeral", "notifyBlocked"):
+            text = f"apps.\"org.x.A\".{name}: invalid value 'x'"
+            self.assertEqual(error(name, "x", True), text)
+        for name in ("dynamicLauncher", "notifyBlocked"):
+            text = f"options.{name}: invalid value 'x'"
+            self.assertEqual(error(name, None, True, "x"), text)
+        # as they are today: null for all apps, and no check
+        P = self.Plan
+        self.assertFalse(P(for_all={"dynamicLauncher": None}).option(None, "dynamicLauncher"))
+        with self.assertRaises(W.BuildError):
+            P(for_all={"notifyBlocked": None}).option(None, "notifyBlocked")
+        self.assertFalse(self.value("allowUserNamespaces", "x", 1))
+
+    def test_profile(self):
+        opts = {"a11yBus": True, "audio": "full", "ephemeral": True, "ioUring": "allow"}
+        self.Plan().set_profile_options(None, opts)
+        self.assertEqual(opts, {"a11yBus": True})
+        # build() writes x11, landlock and network itself
+        settings = dict.fromkeys(self.SWITCHES, True) | {
+            name: next(v for v in W.APP_OPTIONS[name].allowed if v != default)
+            for name, default in self.CHOICES.items()
+        }
+        self.Plan(settings).set_profile_options(None, opts)
+        # in this order: profiles are compared byte by byte
+        self.assertEqual(
+            list(opts.items()),
+            [
+                ("a11yBus", True),
+                ("dynamicLauncher", True),
+                ("userNamespaces", True),
+                ("ioUring", "deny"),
+                ("ephemeral", True),
+                ("audio", "playback-only"),
+                ("notifyBlocked", True),
+            ],
+        )
+
+    def test_every_row(self):
+        with open(SCHEMA) as f:
+            schema = json.load(f)["$defs"]["options"]["properties"]
+        for name, o in W.APP_OPTIONS.items():
+            with self.subTest(name):
+                if o.method:
+                    # the method exists and reads this option
+                    self.assertIn(f'"{name}"', inspect.getsource(getattr(W.Plan, o.method)))
+                    self.assertEqual(o, W.AppOption(method=o.method))
+                elif name in self.CHOICES:
+                    self.assertEqual(o.merge, W.LAST)
+                    if name != "strictness":
+                        # what the launcher takes. The default may be absent
+                        enum = schema[o.profile or name]["enum"]
+                        self.assertEqual({*enum, o.default}, set(o.allowed))
+                else:
+                    self.assertIn(name, self.SWITCHES)
+                    self.assertEqual(schema[o.profile]["type"], "boolean")
+
+
 class EnvAndPaths(unittest.TestCase):
     def test_env_prog_index(self):
         from flatnix_mkprofile.wrap import env_prog_index
@@ -3180,26 +3308,28 @@ class EnvAndPaths(unittest.TestCase):
                 return self.entries
 
         g = SimpleNamespace(app_id="org.x.A")
-        self.assertFalse(P([]).dynamic_launcher(g))
+        self.assertFalse(P([]).option(g, "dynamicLauncher"))
         self.assertFalse(
-            P([("org.x.A", {"x11": "deny"}), ("a", {"dynamicLauncher": False})]).dynamic_launcher(g)
+            P([("org.x.A", {"x11": "deny"}), ("a", {"dynamicLauncher": False})]).option(
+                g, "dynamicLauncher"
+            )
         )
         # any entry opts in (a default false of the other entry does not undo it)
         self.assertTrue(
-            P(
-                [("org.x.A", {"dynamicLauncher": False}), ("a", {"dynamicLauncher": True})]
-            ).dynamic_launcher(g)
+            P([("org.x.A", {"dynamicLauncher": False}), ("a", {"dynamicLauncher": True})]).option(
+                g, "dynamicLauncher"
+            )
         )
         self.assertTrue(
-            P(
-                [("org.x.A", {"dynamicLauncher": True}), ("a", {"dynamicLauncher": False})]
-            ).dynamic_launcher(g)
+            P([("org.x.A", {"dynamicLauncher": True}), ("a", {"dynamicLauncher": False})]).option(
+                g, "dynamicLauncher"
+            )
         )
-        self.assertTrue(P([], True).dynamic_launcher(g))
+        self.assertTrue(P([], True).option(g, "dynamicLauncher"))
         with self.assertRaises(BuildError):
-            P([("a", {"dynamicLauncher": "yes"})]).dynamic_launcher(g)
+            P([("a", {"dynamicLauncher": "yes"})]).option(g, "dynamicLauncher")
         with self.assertRaises(BuildError):
-            P([], "yes").dynamic_launcher(g)
+            P([], "yes").option(g, "dynamicLauncher")
 
     def test_dconf_opt_in(self):
         # security-tradeoffs.md 4.17: off unless
@@ -3234,19 +3364,22 @@ class EnvAndPaths(unittest.TestCase):
                 return self.entries
 
         g = SimpleNamespace(app_id="org.x.A")
-        self.assertEqual(P([]).io_uring(g), "allow")
-        self.assertEqual(P([], "deny").io_uring(g), "deny")
-        self.assertEqual(P([("org.x.A", {"ioUring": "deny"})]).io_uring(g), "deny")
-        self.assertEqual(P([("org.x.A", {"ioUring": "allow"})], "deny").io_uring(g), "allow")
-        self.assertEqual(P([("org.x.A", {"ioUring": None})], "deny").io_uring(g), "deny")
+        self.assertEqual(P([]).option(g, "ioUring"), "allow")
+        self.assertEqual(P([], "deny").option(g, "ioUring"), "deny")
+        self.assertEqual(P([("org.x.A", {"ioUring": "deny"})]).option(g, "ioUring"), "deny")
         self.assertEqual(
-            P([("org.x.A", {"ioUring": "allow"}), ("a", {"ioUring": "deny"})]).io_uring(g), "deny"
+            P([("org.x.A", {"ioUring": "allow"})], "deny").option(g, "ioUring"), "allow"
+        )
+        self.assertEqual(P([("org.x.A", {"ioUring": None})], "deny").option(g, "ioUring"), "deny")
+        self.assertEqual(
+            P([("org.x.A", {"ioUring": "allow"}), ("a", {"ioUring": "deny"})]).option(g, "ioUring"),
+            "deny",
         )
         for bad in ("off", True):
             with self.assertRaises(BuildError):
-                P([("a", {"ioUring": bad})]).io_uring(g)
+                P([("a", {"ioUring": bad})]).option(g, "ioUring")
         with self.assertRaises(BuildError):
-            P([], "yes").io_uring(g)
+            P([], "yes").option(g, "ioUring")
 
     def test_notify_blocked_option(self):
         # docs/roadmap-v2.md 6.3: off unless the global option or an
@@ -3266,20 +3399,22 @@ class EnvAndPaths(unittest.TestCase):
                 return self.entries
 
         g = SimpleNamespace(app_id="org.x.A")
-        self.assertFalse(P([]).notify_blocked(g))
-        self.assertTrue(P([], True).notify_blocked(g))
-        self.assertTrue(P([("org.x.A", {"notifyBlocked": True})]).notify_blocked(g))
-        self.assertFalse(P([("org.x.A", {"notifyBlocked": False})], True).notify_blocked(g))
-        self.assertTrue(P([("org.x.A", {"notifyBlocked": None})], True).notify_blocked(g))
+        self.assertFalse(P([]).option(g, "notifyBlocked"))
+        self.assertTrue(P([], True).option(g, "notifyBlocked"))
+        self.assertTrue(P([("org.x.A", {"notifyBlocked": True})]).option(g, "notifyBlocked"))
         self.assertFalse(
-            P(
-                [("org.x.A", {"notifyBlocked": True}), ("a", {"notifyBlocked": False})]
-            ).notify_blocked(g)
+            P([("org.x.A", {"notifyBlocked": False})], True).option(g, "notifyBlocked")
+        )
+        self.assertTrue(P([("org.x.A", {"notifyBlocked": None})], True).option(g, "notifyBlocked"))
+        self.assertFalse(
+            P([("org.x.A", {"notifyBlocked": True}), ("a", {"notifyBlocked": False})]).option(
+                g, "notifyBlocked"
+            )
         )
         with self.assertRaises(BuildError):
-            P([("a", {"notifyBlocked": "yes"})]).notify_blocked(g)
+            P([("a", {"notifyBlocked": "yes"})]).option(g, "notifyBlocked")
         with self.assertRaises(BuildError):
-            P([], "yes").notify_blocked(g)
+            P([], "yes").option(g, "notifyBlocked")
 
     def test_ephemeral_and_limits_options(self):
         # docs/configuration.md, "Ephemeral runs" and "Resource limits":
@@ -3298,13 +3433,15 @@ class EnvAndPaths(unittest.TestCase):
                 return self.entries
 
         g = SimpleNamespace(app_id="org.x.A")
-        self.assertFalse(P([]).ephemeral(g))
-        self.assertFalse(P([("org.x.A", {"ephemeral": False})]).ephemeral(g))
+        self.assertFalse(P([]).option(g, "ephemeral"))
+        self.assertFalse(P([("org.x.A", {"ephemeral": False})]).option(g, "ephemeral"))
         self.assertTrue(
-            P([("org.x.A", {"ephemeral": False}), ("a", {"ephemeral": True})]).ephemeral(g)
+            P([("org.x.A", {"ephemeral": False}), ("a", {"ephemeral": True})]).option(
+                g, "ephemeral"
+            )
         )
         with self.assertRaises(BuildError):
-            P([("a", {"ephemeral": "yes"})]).ephemeral(g)
+            P([("a", {"ephemeral": "yes"})]).option(g, "ephemeral")
         self.assertEqual(P([]).limits(g), {})
         self.assertEqual(P([("a", {"limits": {}})]).limits(g), {})
         self.assertEqual(
@@ -3355,19 +3492,23 @@ class EnvAndPaths(unittest.TestCase):
 
         g = SimpleNamespace(app_id="org.x.A")
         self.assertEqual(NETWORK_MODES[0], "host")
-        self.assertEqual(P([]).network(g), "host")
-        self.assertEqual(P([("a", {"network": None})]).network(g), "host")
+        self.assertEqual(P([]).option(g, "network"), "host")
+        self.assertEqual(P([("a", {"network": None})]).option(g, "network"), "host")
         for m in NETWORK_MODES:
-            self.assertEqual(P([("org.x.A", {"network": m})]).network(g), m)
+            self.assertEqual(P([("org.x.A", {"network": m})]).option(g, "network"), m)
         self.assertEqual(
-            P([("org.x.A", {"network": "no-lan"}), ("a", {"network": "host"})]).network(g), "host"
+            P([("org.x.A", {"network": "no-lan"}), ("a", {"network": "host"})]).option(
+                g, "network"
+            ),
+            "host",
         )
         self.assertEqual(
-            P([("org.x.A", {"network": "no-lan"}), ("a", {"network": None})]).network(g), "no-lan"
+            P([("org.x.A", {"network": "no-lan"}), ("a", {"network": None})]).option(g, "network"),
+            "no-lan",
         )
         for bad in ("private", "none", "", True):
             with self.assertRaises(BuildError, msg=repr(bad)):
-                P([("a", {"network": bad})]).network(g)
+                P([("a", {"network": bad})]).option(g, "network")
 
     def test_report_io_uring(self):
         from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
@@ -3817,13 +3958,17 @@ class EnvAndPaths(unittest.TestCase):
             )
 
         g = SimpleNamespace(app_id="org.x.A")
-        self.assertFalse(P([]).user_namespaces(g))
-        self.assertFalse(P([("org.x.A", {"allowUserNamespaces": False})]).user_namespaces(g))
-        self.assertTrue(P([("org.x.A", {"allowUserNamespaces": True})]).user_namespaces(g))
+        self.assertFalse(P([]).option(g, "allowUserNamespaces"))
+        self.assertFalse(
+            P([("org.x.A", {"allowUserNamespaces": False})]).option(g, "allowUserNamespaces")
+        )
+        self.assertTrue(
+            P([("org.x.A", {"allowUserNamespaces": True})]).option(g, "allowUserNamespaces")
+        )
         self.assertTrue(
             P(
                 [("org.x.A", {"allowUserNamespaces": False}), ("a", {"allowUserNamespaces": True})]
-            ).user_namespaces(g)
+            ).option(g, "allowUserNamespaces")
         )
         # a Gecko app without the option: no user namespaces
         g1 = group()
@@ -7734,15 +7879,20 @@ class AudioPlaybackOnlyLayer(unittest.TestCase):
 
         g = SimpleNamespace(app_id="org.x.A")
         self.assertEqual(AUDIO_MODES[0], "full")
-        self.assertEqual(P([]).audio(g), "full")
-        self.assertEqual(P([("a", {"audio": None})]).audio(g), "full")
-        self.assertEqual(P([("org.x.A", {"audio": "playback-only"})]).audio(g), "playback-only")
+        self.assertEqual(P([]).option(g, "audio"), "full")
+        self.assertEqual(P([("a", {"audio": None})]).option(g, "audio"), "full")
         self.assertEqual(
-            P([("org.x.A", {"audio": "playback-only"}), ("a", {"audio": "full"})]).audio(g), "full"
+            P([("org.x.A", {"audio": "playback-only"})]).option(g, "audio"), "playback-only"
+        )
+        self.assertEqual(
+            P([("org.x.A", {"audio": "playback-only"}), ("a", {"audio": "full"})]).option(
+                g, "audio"
+            ),
+            "full",
         )
         for bad in ("none", "record", "", True):
             with self.assertRaises(BuildError, msg=repr(bad)):
-                P([("a", {"audio": bad})]).audio(g)
+                P([("a", {"audio": bad})]).option(g, "audio")
 
 
 class UsernsPipewireLayer(unittest.TestCase):
@@ -12881,9 +13031,6 @@ class OtherBubblewrap(unittest.TestCase):
                 return None
 
             def is_gecko(self, g):
-                return False
-
-            def user_namespaces(self, g):
                 return False
 
         g = SimpleNamespace(
