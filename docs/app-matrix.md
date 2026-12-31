@@ -1,8 +1,9 @@
 # The app matrix
 
-The app matrix tests whether the 300 most installed Flathub apps start and
+The app matrix tests whether the 1000 most installed Flathub apps start and
 run under flatnix. It runs weekly on GitHub Actions against the locked
-nixpkgs and daily against the head of nixos-unstable (7.6). You can also run
+nixpkgs, with the top 300 and a quarter of the others (7.1). A daily run
+tests the top 300 against the head of nixos-unstable (7.6). You can also run
 it locally.
 
 This page says what the matrix checks, which data it reads and writes, how
@@ -148,7 +149,7 @@ popular.json (generated) + apps.json (curated)
     those apps as its packages. `scripts/app-matrix confinement` builds it
     (3.2). The machine it belongs to is never built.
 - It is in `legacyPackages`, not `checks`, so that `nix flake check` and
-  normal CI never evaluate 300 apps.
+  normal CI never evaluate all these apps.
 - The test's own package set allows unfree packages, so that the matrix can
   wrap fetchable unfree apps. The image contains nothing unfree, and no
   module or library code changes.
@@ -168,13 +169,14 @@ subcommand, takes the apps' wrappers and plan entries from
 `strictness`, `run --plan` follows the plan, and the report's header names
 it. CI uses the default, `flathub`. Subcommands:
 
-- `update [--count 300]` fetches the Flathub ranking and writes
+- `update [--count 1000]` fetches the Flathub ranking and writes
   `tests/apps/popular.json`. It adds rows for new apps to
   `tests/apps/apps.json` with a proposed attribute (3.4). You run it by hand
   or with `just app-matrix-update`, and the result goes through a pull
   request. CI never tests an unreviewed list.
-- `plan [--apps ID|attr,...] [--shards N] [--allow-build none|repack|all]
-  [--baseline DIR]` writes `plan.json` (5.3). `plan --check` only checks
+- `plan [--apps ID|attr,...] [--quarter week|1..4|none] [--shards N]
+  [--allow-build none|repack|all] [--baseline DIR]` writes `plan.json` (5.3).
+  Without `--apps` it takes the top 300 and the quarter (7.1). `plan --check` only checks
   the rules of `apps.json` that its schema can't express.
 - `run (--shard K --plan plan.json | --apps ...) [--out DIR]` runs a shard:
   1. It builds the driver, its script and the database with `--out-link`.
@@ -371,7 +373,7 @@ both.
 ```
 
 The list is fetched as `?page=1&per_page=100`, with one page for every 100 of
-`--count` (default 300). It is Flathub's ranking as it is, console apps included.
+`--count` (default 1000). It is Flathub's ranking as it is, console apps included.
 Wine, for example, is skipped with a reason and not replaced.
 `/api/v2/popular/last-month` returns 404 and is not used.
 `/api/v2/stats/{app_id}` can cross-check a single app.
@@ -379,7 +381,7 @@ Wine, for example, is skipped with a reason and not replaced.
 ### 5.2 `apps.json` (curated)
 
 The file is keyed by Flathub ID, with one row per app in `popular.json`.
-Rows for apps that left the top 300 stay for one update with
+Rows for apps that left the list stay for one update with
 `"dropped": true`, so the comparison stays readable.
 
 ```json
@@ -445,7 +447,8 @@ test. The report lists it with the reason.
 ```
 
 A plan made with `--strictness narrowed` also has
-`"strictness": "narrowed"`. A default plan has no `strictness`.
+`"strictness": "narrowed"`. A default plan has no `strictness`. A plan with a
+quarter of the apps below the top 300 has its number as `quarter`.
 
 ### 5.4 `result.json` (one per app, `out/<appId>/result.json`)
 
@@ -551,12 +554,12 @@ red. The example shows the format, not today's verdicts.
   with evidence that it fails without flatnix too, as for RetroArch in
   [app-matrix-results.md](app-matrix-results.md#retroarch-crashes-now-and-then).
 
-`scripts/app-matrix plan --check` (and `just json-lint`) checks that every app
-of `popular.json` has an entry and each known issue a link. Each `detail` must
-be a known failing step or skip reason. A pull request that changes a verdict
+`scripts/app-matrix plan --check` (and `just json-lint`) checks that every
+entry is an app of `popular.json` and each known issue has a link. Each
+`detail` must be a known failing step or skip reason. An app without an entry
+is new: no result of it is known yet (8.3). A pull request that changes a verdict
 updates the entry in the same change. That can be a fix that turns a FAIL into
-a PASS, or a new known issue. After `scripts/app-matrix update`, the new apps
-need entries.
+a PASS, or a new known issue. A new app gets its entry after its first run.
 
 ## 6. Per-app checks
 
@@ -838,12 +841,13 @@ on:
   workflow_dispatch:
     inputs:
       apps:        {description: "Flathub IDs or attrs, comma-separated; empty = all", default: ""}
+      quarter:     {type: choice, options: [week, 1, 2, 3, 4, none], default: week}
       shards:      {default: "16"}
       allow-build: {type: choice, options: [repack, none, all], default: repack}
       fail-on:     {type: choice, options: [regression, never], default: regression}
       nixpkgs:     {type: choice, options: [lock, nixos-unstable], default: lock}
       expected:    {type: boolean, default: false}   # the scheduled run always compares
-  workflow_call:                 # app-matrix-unstable.yml (7.6): shards, max-parallel, nixpkgs, expected, history
+  workflow_call:                 # app-matrix-unstable.yml (7.6): shards, max-parallel, quarter, nixpkgs, expected, history
   pull_request:
     types: [labeled]             # adding the app-matrix label runs it once; add it again to rerun
 permissions: {contents: read, actions: read}
@@ -863,11 +867,20 @@ Cachix is a public cache and read-only without a token, so nothing built
 here is pushed. That also keeps unfree repacks out of Cachix. The trigger is
 `pull_request`, not `pull_request_target`.
 
+The weekly run tests the top 300 and one quarter of ranks 301 to 1000. An
+app's quarter is a checksum of its ID modulo 4. It does not depend on the
+rank, so no app is left out when the ranking changes. The week decides which
+quarter runs. The weeks count from 1970, because the week of the year would
+give the same quarter twice after a year with 53 weeks. A manual start can
+choose the quarter, for example after a missed run. The daily run and a pull
+request test the top 300 only.
+
 - **plan** (ubuntu-24.04, 30 min):
   1. Check out, install Nix as in `ci.yml` and add Cachix read-only.
   2. Download the baseline results (7.4), for the timing-based packing and
      the build budget memo.
-  3. Run `scripts/app-matrix plan --shards $SHARDS --allow-build $ALLOW`.
+  3. Run `scripts/app-matrix plan --quarter $QUARTER --shards $SHARDS
+     --allow-build $ALLOW_BUILD`.
   4. Upload `plan.json` and output the shard matrix.
 - **shard** (ubuntu-24.04, 75 min):
   1. Check out, run the "Enable KVM" step of `ci.yml` and log `df -h /`,
@@ -913,7 +926,8 @@ stays green:
 
 These and the apps in ERROR are the ones that count as not tested. Apps that
 `expected.json` records as FAIL or SKIP do not count. Neither do skips that
-`apps.json` or flatnix decided.
+`apps.json` or flatnix decided. Of the new apps (8.3) only those in ERROR
+count.
 
 A FAIL that is in the baseline and in `expected.json` does not fail the run
 either. The pass rate starts below 100 %.
@@ -966,13 +980,15 @@ the baseline, so the budget is paid once per nixpkgs change.
 
 ### 7.4 Baseline and caching
 
-- The baseline is `app-matrix-results` of the last successful scheduled run
-  (`gh run list --workflow app-matrix.yml --event schedule --status
-  success -L 1`, then `gh run download`, with `actions: read`). The weekly
-  run checks out `development`, where changes land, so the baseline is the
-  state of `development` a week earlier. A run that found a regression is
-  not successful, so the baseline stays the last good run until the
-  regression is gone. Pull request and manual runs compare against it too.
+- The baseline is `app-matrix-results` of the last eight successful
+  scheduled runs (`gh run list --workflow app-matrix.yml --event schedule
+  --status success -L 8`, then `gh run download`, with `actions: read`). For
+  each app the latest result counts. That is a week old for the top 300 and
+  four weeks for the others. Eight runs have each quarter twice, so that a
+  quarter whose last run was red still has a baseline. The weekly run checks
+  out `development`, where changes land. A run that found a regression is not
+  successful, so the baseline stays the last good run until the regression is
+  gone. Pull request and manual runs compare against it too.
 - Normal CI builds and pushes the VM image and driver (`vm-app-matrix`). The
   matrix only substitutes them. flatnix-run, the seccomp filters,
   flatnix-mkprofile and the database come from Cachix as well.
@@ -992,18 +1008,24 @@ Measured in the first runs (section 12):
 | shard of 11–18 apps: setup 0.5 min, evaluation 1 min, boot 0.5 min, apps with realising and retries 4–19 min | 6–21 min | the 45 min budget |
 | run: 16 shards, plan (1 min) and report (0.5 min) | about 150 runner-minutes, 25 min wall clock | |
 
-Weekly that is about 600 runner-minutes a month, free on standard runners
+With a quarter of ranks 301 to 1000 the weekly run tests 330 to 350 apps. At
+about 1.25 runner-minutes per app, setup included, that is 410 to 440
+runner-minutes. Each of the 16 shards takes about 28 min of its 75 min. With 8
+of them at once the run takes about an hour and leaves 12 of the 20 concurrent
+jobs to `ci.yml` and the daily run.
+
+Weekly that is about 1,700 runner-minutes a month, free on standard runners
 for a public repository. The daily run (7.6) adds about 30 runs a month.
 There each shard also builds flatnix's own packages for the new nixpkgs,
 which Cachix does not have. Expect a few thousand runner-minutes a month in
-all. A shard uses up to 14 GiB of 85 GiB free disk. The artifacts are about
-25 MB per run.
+all. A shard uses up to 14 GiB of 85 GiB free disk. The results of a weekly
+run are about 60 MB, and the shards' own artifacts are about as large.
 
 ### 7.6 The daily run on nixos-unstable
 
 `.github/workflows/app-matrix-unstable.yml` calls `app-matrix.yml`
-(`workflow_call`) every day at 00:43 UTC. It differs from the weekly run in
-three inputs:
+(`workflow_call`) every day at 00:43 UTC. It tests the top 300 only (7.1) and
+differs from the weekly run in three more inputs:
 
 - `nixpkgs: nixos-unstable`. The plan job resolves the branch's head with
   `git ls-remote` and runs `nix flake lock --override-input nixpkgs
@@ -1017,10 +1039,10 @@ three inputs:
 - `expected: true`. The report compares the run with `expected.json` (8.3).
   An app that flatnix breaks fails the run (7.1). A better verdict is listed
   and noted.
-- `history: app-matrix-unstable.yml`. The baseline (7.4) is the last
-  successful daily run. The weekly run's baseline stays the locked nixpkgs,
+- `history: app-matrix-unstable.yml`. The baseline (7.4) comes from the last
+  successful daily runs. The weekly run's baseline stays the locked nixpkgs,
   and the two never compare with each other. A manual run with
-  `nixpkgs: nixos-unstable` takes the daily run as its baseline too.
+  `nixpkgs: nixos-unstable` takes the daily runs as its baseline too.
 
 The weekly run keeps the locked nixpkgs and compares with `expected.json` as
 well. On the lock, an app worse than its expected verdict is a change in
@@ -1052,7 +1074,7 @@ job summary hold the comparison.
 thumbnails inlined as base64 JPEG of about 10 KB each), in this order:
 
 1. Header: flatnix and nixpkgs revisions, the Flathub snapshot (`source`,
-   `fetchedAt`), the database date, `allow-build`, the shard count, and
+   `fetchedAt`), the number of apps and the quarter, the database date, `allow-build`, the shard count, and
    the counts per status.
 2. Regressions (8.2), then security FAILs, then improvements.
 3. The main table, by Flathub rank: rank, app (name and ID), attribute
@@ -1063,7 +1085,7 @@ thumbnails inlined as base64 JPEG of about 10 KB each), in this order:
    `flatpak` `refuses`, per destination and member, with the apps and the
    number of messages. They are information, not a warning.
 5. SKIPs grouped by reason, with the `why`.
-6. Apps in the live Flathub top 300 that are not in `popular.json`. The
+6. Apps in the live Flathub top 1000 that are not in `popular.json`. The
    report job fetches the list once, for information only.
 
 ### 8.2 Comparison with the baseline
@@ -1090,7 +1112,8 @@ The comparison is per app ID:
   Flatpak's proxy would not refuse (6, D3), counts ignored.
 - Slower: `launchToWindowMs` more than twice and more than 5 s over the
   baseline. This is information, not a regression.
-- Improvements, new apps and removed apps.
+- Improvements, new apps and removed apps. An app that has no entry in
+  `expected.json` and was only skipped or in ERROR so far is new as well.
 
 Each regression names both runs' flatnix and nixpkgs revisions. If flatnix
 is unchanged, the regression points at nixpkgs.
@@ -1125,8 +1148,12 @@ does not show it.
   that say nothing about the app under flatnix (`not-in-binary-cache`,
   `build-budget-exceeded`, `attr-error`, `broken`, `unfree-policy`). Another
   nixpkgs can cause those.
-- For information: new warning kinds of a WARN, and apps not in the file or
-  not in the run (a run of a few apps).
+- New: no entry in the file. The app is listed with its result, those that
+  flatnix breaks first and with a `::notice`. A new app never fails the
+  report. If it worked in an earlier scheduled run, the comparison with the
+  baseline (8.2) still does. An app that `apps.json` skips is not listed here.
+- For information: new warning kinds of a WARN, and apps not in the run (a
+  run of a few apps, or another quarter).
 
 WARN is a working app with notes, so PASS to WARN is not worse by default.
 The new kinds are listed. `--strict-warn` counts it as worse, and WARN to
