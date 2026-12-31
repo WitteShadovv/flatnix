@@ -1757,7 +1757,9 @@ flatnix.lib.wrapPackage { inherit pkgs; package = pkgs.gnome-calculator; }
 The library does not install `flatnix` and `flatnix-migrate`. Only the modules
 do. To give an app its old settings, close it and copy them by hand, from
 `~/.config/<dir>` to `~/.var/app/<appId>/config/<dir>` and from
-`~/.local/share/<dir>` to `~/.var/app/<appId>/data/<dir>`.
+`~/.local/share/<dir>` to `~/.var/app/<appId>/data/<dir>`. A directory that the
+app's permissions persist (`--persist`) keeps its name. Firefox's `~/.mozilla`
+goes to `~/.var/app/<appId>/.mozilla`.
 
 `overlays.default` adds `flatnix-run`, `flatnix-mkprofile`,
 `flatnix-seccomp-filters`, `flatnix-flathub-db` and `flatnixLib` to a
