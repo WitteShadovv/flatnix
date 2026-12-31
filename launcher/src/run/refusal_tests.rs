@@ -1213,7 +1213,8 @@ fn a_grant_counts_only_for_what_the_exports_show() {
 }
 
 /// A directory that `:create` cannot make is not shared, and the launch says
-/// why. The disk that a link leads to may not be mounted.
+/// why, once. The disk that a link leads to may not be mounted. An app that can
+/// write the home may have made the link.
 #[test]
 fn a_directory_that_cannot_be_created_is_named() {
     let d = tmp("no-create");
@@ -1221,10 +1222,13 @@ fn a_directory_that_cannot_be_created_is_named() {
     mkdirs(&h.home, &["Music"]);
     std::fs::write(format!("{}/file", d.0), "").unwrap();
     let special = host::user_special_dirs(&h.config_home, &h.home);
-    let says = |path: &str| {
+    let says = |home: bool, path: &str| {
         let mut ctx = Context::default();
         for fs in ["~/Music", path] {
             ctx.filesystems.push((fs.into(), FsMode::Create));
+        }
+        if home {
+            ctx.filesystems.push(("home".into(), FsMode::ReadWrite));
         }
         crate::TEST_WARNINGS.take();
         let mut ex = Exports::new(export_guard(&h));
@@ -1232,18 +1236,27 @@ fn a_directory_that_cannot_be_created_is_named() {
         crate::TEST_WARNINGS.take()
     };
     relink(&format!("{}/file/games", d.0), &format!("{}/Games", h.home));
-    for (fs, path) in [
-        ("~/Games", format!("{}/Games", h.home)),
-        ("~/Games/new", format!("{}/Games/new", h.home)),
-        (&format!("{}/file/x", d.0), format!("{}/file/x", d.0)),
+    let (games, x) = (format!("{}/Games", h.home), format!("{}/file/x", d.0));
+    let new = format!("{}/new", games);
+    let failed = "flatnix cannot create it: openat(file): Not a directory";
+    let link = format!("{} is a symbolic link in a place this app can write", games);
+    let failed_at_link = format!("flatnix cannot create it: {}", link);
+    for (home, fs, path, why) in [
+        (false, "~/Games", &games, failed),
+        (false, "~/Games/new", &new, failed),
+        (false, &x, &x, failed),
+        (true, "~/Games", &games, &link),
+        (true, "~/Games/new", &new, &failed_at_link),
+        (true, &x, &x, failed),
     ] {
-        let said = says(fs);
-        assert_eq!(said.len(), 1, "{}: {:?}", fs, said);
-        let want = format!("Not sharing {:?} with sandbox: flatnix cannot create it: ", path);
-        assert!(said[0].starts_with(&want), "{}", said[0]);
-        assert!(said[0].contains("Not a directory"), "{}", said[0]);
+        let said = says(home, fs);
+        assert_eq!(said.len(), 1, "{} {}: {:#?}", home, fs, said);
+        let want = format!("Not sharing {:?} with sandbox: {}", path, why);
+        assert!(said[0].starts_with(&want), "{} {}: {}", home, fs, said[0]);
     }
-    assert_eq!(says("~/New"), Vec::<String>::new());
+    for home in [false, true] {
+        assert_eq!(says(home, "~/New"), Vec::<String>::new());
+    }
 }
 
 /// A bind can make a place writable that no grant reaches, and `:create`

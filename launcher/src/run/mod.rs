@@ -5984,17 +5984,22 @@ fn export_context(
     }
     for (fs, mode) in &ctx.filesystems {
         let mode = *mode;
-        let create = |mode: FsMode, path: &str| {
-            if mode == FsMode::Create && do_create {
-                if let Err(e) = ex.create_dir(path, 0o755) {
-                    // [+] said, unlike in Flatpak: the app saves to a home that is
-                    // deleted when it closes
-                    crate::warn(&format!(
-                        "Not sharing \"{}\" with sandbox: flatnix cannot create it: {}",
-                        path, e
-                    ));
-                }
-            }
+        let create = |mode: FsMode, path: &str| match mode {
+            FsMode::Create if do_create => ex.create_dir(path, 0o755).err(),
+            _ => None,
+        };
+        // [+] said, unlike in Flatpak: the app saves to a home that is deleted
+        // when it closes
+        let not_created = |path: &str, why: &str| {
+            crate::warn(&format!(
+                "Not sharing \"{}\" with sandbox: flatnix cannot create it: {}",
+                path, why
+            ));
+        };
+        // the export refuses a link with a message of its own
+        let not_shared = |path: &str, e: &ExportError, failed: Option<String>| match (e, failed) {
+            (ExportError::NotFound(_), Some(why)) => not_created(path, &why),
+            _ => log(mode, path, e),
         };
         if SPECIAL_FILESYSTEMS.contains(&fs.as_str()) {
             continue;
@@ -6040,7 +6045,9 @@ fn export_context(
                     continue;
                 }
             }
-            create(mode, &subpath);
+            if let Some(why) = create(mode, &subpath) {
+                not_created(&subpath, &why);
+            }
             if util::exists(&subpath) {
                 if let Some(k) = config_key {
                     xdg_conf.push_str(&format!("{}=\"{}\"\n", k, path));
@@ -6054,17 +6061,17 @@ fn export_context(
             if reaches_overrides(mode, &path) {
                 continue;
             }
-            create(mode, &path);
+            let failed = create(mode, &path);
             if let Err(e) = ex.add_path_expose_or_hide(mode, &path) {
-                log(mode, &path, &e);
+                not_shared(&path, &e, failed);
             }
         } else if fs.starts_with('/') {
             if reaches_overrides(mode, fs) {
                 continue;
             }
-            create(mode, fs);
+            let failed = create(mode, fs);
             if let Err(e) = ex.add_path_expose_or_hide(mode, fs) {
-                log(mode, fs, &e);
+                not_shared(fs, &e, failed);
             }
         } else {
             crate::warn(&format!("Unexpected filesystem arg {}", fs));
