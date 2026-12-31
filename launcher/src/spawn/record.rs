@@ -472,17 +472,11 @@ mod tests {
         let held = lock(&rt).unwrap();
         let other = util::open_fd(&format!("{}/.lock", dir(&rt)), libc::O_RDWR | libc::O_CLOEXEC, 0).unwrap();
         // SAFETY: valid fd.
-        assert_ne!(
-            unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        let take = || unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        assert!(!take());
         assert_eq!(util::errno(), libc::EWOULDBLOCK);
         drop(held);
-        // SAFETY: valid fd.
-        assert_eq!(
-            unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        crate::test_wait("the lock is still held", take);
         // the lock file is not a record
         gc(&rt);
         assert_eq!(count_children(&rt, "1", 10), 0);
