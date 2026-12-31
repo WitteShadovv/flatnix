@@ -296,8 +296,8 @@ fields of each entry.
     also plain data such as saved games.
   - The homes of Snap's apps (`~/snap/<name>` and `~/.snap/data/<name>`).
   - The files of a few host tools: `~/.kube`, `~/.aws`, `~/.azure`,
-    `~/.minikube`, `~/.wine`, `xdg-config/espanso` and `xdg-data/umu`. With
-    Snap's homes they are the `kept` list of
+    `~/.minikube`, `~/.wine`, `xdg-config/espanso`, `xdg-config/gcloud` and
+    `xdg-data/umu`. With Snap's homes they are the `kept` list of
     `lib/data/host-exec-locations.json`, which says how each of them runs code.
   - A whole home directory by its absolute path (`/home/<user>`), a base
     directory in it (`/home/<user>/.config`) or a directory above it (`/home`).
@@ -1726,8 +1726,8 @@ fields of each entry.
   directories to every app would show it every other program's settings too.
   You can grant a single file read-only, which keeps the separation. The
   warning matches by name (the package name, `meta.mainProgram`, the last
-  component of an app ID known at evaluation time and the Flathub entry's
-  persistent directories). It uses no list of programs and their paths.
+  component of an app ID known at evaluation time and, for files of the home,
+  the Flathub entry's persistent directories). It uses no list of programs and their paths.
 - **Risk.** The app runs with its defaults while you may believe your settings
   apply. For managed browser policies this is weaker than you intended. A
   hardening policy, an extension block list or a forced setting in

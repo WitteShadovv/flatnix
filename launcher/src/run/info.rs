@@ -148,8 +148,14 @@ pub fn launch_context(path: &str) -> Result<Context> {
 /// file-access answer when a target is given.
 pub fn info(path: &str, show: bool, file_access_target: Option<&str>) -> Result<String> {
     let (profile, ctx, h, ignored) = effective(path)?;
-    // on stderr: the keyfile on stdout stays flatpak's format
-    warn_as_launch(&profile, &h, &lost_with(&profile, &ctx, &h));
+    // on stderr: the keyfile on stdout stays flatpak's format. The lost files
+    // are no part of the answer about one path, which a program may ask for often
+    let lost = if show {
+        lost_with(&profile, &ctx, &h)
+    } else {
+        Vec::new()
+    };
+    warn_as_launch(&profile, &h, &lost);
     let mut out = String::new();
     if show {
         out.push_str(&render_permissions(&ctx));
@@ -338,7 +344,7 @@ pub fn render_ignored(ignored: &[String]) -> String {
 /// out, though its launches expose them too); not the
 /// read-only Nix store paths the app runs from, nor portal (document)
 /// access.
-fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Result<&'static str> {
+pub(super) fn file_access(profile: &Profile, ctx: &Context, h: &Host, target: &str) -> Result<&'static str> {
     if profile.cli.is_some() {
         return Err(Error::usage(
             "--file-access is not available for cli profiles: what they see depends on the project \
@@ -380,7 +386,7 @@ fn launch_exports(
     let ephemeral = profile.options.ephemeral;
     let previous = previous_dirs(profile, h, ephemeral, false).expose;
     let own_dir = (!ephemeral).then_some(app_id_dir.as_str());
-    writable_binds(profile, h, &mut ex);
+    writable_binds(ctx, profile, h, &mut ex);
     let mut ctx = ctx.clone();
     let own_paths = Own {
         dir: own_dir,

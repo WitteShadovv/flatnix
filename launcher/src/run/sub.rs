@@ -967,14 +967,15 @@ mod tests {
             let o = build(base.as_ref(), &exe, "allow", None, devices, None);
             printed(o.map_err(|e| e.msg).unwrap())
         };
-        println!("\n{}{}", HOST_ENV, serde_json::to_string(&a).unwrap());
+        let said = (a, crate::TEST_WARNINGS.take());
+        println!("\n{}{}", HOST_ENV, serde_json::to_string(&said).unwrap());
     }
 
     /// What a sub-sandbox with `devices` gets of the machine ID, /dev and
     /// /run/shm on a host with the root directory `<base>/host`. With `shared`
-    /// what a launch with per-app-dev-shm gets. That host has the store, /proc
-    /// and this test's files too. An error where a process cannot have a root
-    /// directory of its own.
+    /// what a launch with per-app-dev-shm gets. Then the warnings about
+    /// /dev/shm. That host has the store, /proc and this test's files too. An
+    /// error where a process cannot have a root directory of its own.
     fn args_on(base: &std::path::Path, exe: &str, devices: u32, shared: bool) -> std::io::Result<Vec<String>> {
         use std::os::unix::process::CommandExt;
         use std::path::Path;
@@ -1018,7 +1019,7 @@ mod tests {
         let out = String::from_utf8_lossy(&o.stdout);
         let args = out.lines().find_map(|l| l.strip_prefix(HOST_ENV));
         let args = args.unwrap_or_else(|| panic!("{}{}", out, String::from_utf8_lossy(&o.stderr)));
-        let args: Vec<String> = serde_json::from_str(args).unwrap();
+        let (args, warnings): (Vec<String>, Vec<String>) = serde_json::from_str(args).unwrap();
         // an option with its values each
         let mut each: Vec<String> = Vec::new();
         for a in args {
@@ -1031,6 +1032,7 @@ mod tests {
             let at = a.rsplit(' ').next().unwrap();
             at == "/etc/machine-id" || ["/dev", "/run/shm"].iter().any(|d| util::has_path_prefix(at, d))
         });
+        each.extend(warnings.into_iter().filter(|w| w.contains("/dev/shm")));
         Ok(each)
     }
 
@@ -1038,7 +1040,8 @@ mod tests {
     /// however the host has them. The machine ID may only be D-Bus's own.
     /// /dev/ntsync needs no permission. /dev/shm may be a link to /run/shm, on
     /// which bwrap cannot mount. /run/shm is a mount then: a directory of the
-    /// root would be read-only (readOnlyRoot).
+    /// root would be read-only (readOnlyRoot). Of another link the app gets only
+    /// the link with devices=all, and only that is worth a warning.
     #[test]
     fn a_sub_sandbox_follows_the_host_as_a_launch_does() {
         let Some((base, exe)) = dry_fixture("host") else {
@@ -1103,15 +1106,16 @@ mod tests {
         std::fs::remove_file(host("dev/shm")).unwrap();
         std::fs::create_dir_all(host("srv/shm")).unwrap();
         std::os::unix::fs::symlink("/srv/shm", host("dev/shm")).unwrap();
+        let warning = &shm_link_warning(Some("/srv/shm".into())).unwrap();
         check(
             "/dev/shm is another link",
             &["--ro-bind /etc/machine-id /etc/machine-id"],
             [
                 (0, false, &[own, ntsync]),
                 (DEVICE_SHM, false, &[own, ntsync, "--bind /srv/shm /dev/shm"]),
-                (DEVICE_ALL, false, &[all]),
-                (DEVICE_ALL, true, &[all]),
-                (DEVICE_ALL | DEVICE_SHM, false, &[all]),
+                (DEVICE_ALL, false, &[all, warning]),
+                (DEVICE_ALL, true, &[all, warning]),
+                (DEVICE_ALL | DEVICE_SHM, false, &[all, warning]),
             ],
         );
         assert!(wrong.is_empty(), "{:#?}", wrong);

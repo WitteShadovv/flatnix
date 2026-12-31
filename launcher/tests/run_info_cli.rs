@@ -922,6 +922,24 @@ fn show_permissions_names_ephemeral_and_limits() {
     }
 }
 
+/// The answer about one path comes without the warning about lost files. Both
+/// together are `--show-permissions`, which has it.
+#[test]
+fn file_access_does_not_warn_about_lost_files() {
+    let e = Env::new("access-lost");
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = serde_json::json!(["xdg-download"]));
+    let prof = e.p("profile.json");
+    let ask = |args: &[&str]| {
+        let o = e.run(&[&["--profile", prof.to_str().unwrap()], args].concat());
+        assert!(o.status.success(), "{}", stderr(&o));
+        stderr(&o).matches("is lost when it closes").count()
+    };
+    let downloads = format!("{}/Downloads", e.home());
+    assert_eq!(ask(&["--file-access", &downloads]), 0);
+    assert_eq!(ask(&["--show-permissions"]), 1);
+    assert_eq!(ask(&["--show-permissions", "--file-access", &downloads]), 1);
+}
+
 /// Looking for lost files reads the override files a second time and says
 /// nothing about them.
 #[test]

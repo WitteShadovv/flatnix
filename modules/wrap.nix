@@ -2044,8 +2044,9 @@ in
   # wrapped app that looks graphical (likelyGui). The names of an app: its
   # `lib.getName` (also without -bin and the like), `meta.mainProgram`, the
   # last component of an app ID known at evaluation time
-  # (org.chromium.Chromium -> chromium) and its Flathub entry's persistent
-  # directories (.mozilla -> mozilla). A file is left out when a grant
+  # (org.chromium.Chromium -> chromium) and, for files of the home only, its
+  # Flathub entry's persistent directories (.mozilla -> mozilla; .pki says
+  # nothing about NixOS' /etc/pki). A file is left out when a grant
   # brings exactly it to where the app reads it: `xdg-config/<path>` or
   # `xdg-data/<path>` (Flatpak shows those in the app's own directories), a
   # `~/<path>` grant or an `extraBinds` source naming the file, and for /etc
@@ -2119,10 +2120,9 @@ in
                 (u.meta.mainProgram or null)
                 (if appId == null then null else lib.last (lib.splitString "." appId))
               ]
-              ++ map (lib.removePrefix ".") persistent
             )
           );
-          persistent = map lower persistent;
+          persistent = map (d: lower (lib.removePrefix "." d)) persistent;
         };
       wrapped = map info (
         lib.filter (p: isGuiWrapper p && likelyGui (lib.getName p.unwrapped)) (
@@ -2132,17 +2132,18 @@ in
       first = p: lower (builtins.head (comps p ++ [ "" ]));
       homeHit =
         a: t:
+        let
+          named = c: builtins.elem c (a.names ++ a.persistent);
+        in
         if under configDir t then
-          builtins.elem (first (below configDir t)) a.names
+          named (first (below configDir t))
         else if under dataDir t then
-          builtins.elem (first (below dataDir t)) a.names
+          named (first (below dataDir t))
         else
           let
             c = first t;
           in
-          lib.hasPrefix "." c
-          && builtins.length (comps t) > 1
-          && (builtins.elem (lib.removePrefix "." c) a.names || builtins.elem c a.persistent);
+          lib.hasPrefix "." c && builtins.length (comps t) > 1 && named (lib.removePrefix "." c);
       homeCovered =
         a: t:
         let
