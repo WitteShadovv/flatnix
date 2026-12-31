@@ -777,6 +777,21 @@ def cves_lines(cves):
     ]
 
 
+def only_listed_lines(only_listed):
+    """The report's line for `onlyListedApps` (docs/configuration.md,
+    "Sandbox only some apps"): how many installed packages it leaves alone,
+    which are not among the rows. `only_listed`: {leftAlone}, or None: no
+    line."""
+    if not only_listed:
+        return []
+    return [
+        "Only listed apps are sandboxed (onlyListedApps): {} other packages are left as they are"
+        " and not shown here. To sandbox one, set apps.<package name>.enable = true".format(
+            only_listed["leftAlone"]
+        )
+    ]
+
+
 # what Spawn is, in the report's Spawn line (docs/spawn.md)
 SPAWN_LABEL = "Spawn (apps starting sandboxed helper processes)"
 
@@ -1686,6 +1701,8 @@ def cmd_report(argv):
     shim = attrs["flatnix"].get("flatpakShim")
     # `flatnix cves` installed ({command}; docs/cves.md), or None
     cves = attrs["flatnix"].get("cves")
+    # security.flatnix.onlyListedApps ({leftAlone}), or None
+    only_listed = attrs["flatnix"].get("onlyListedApps")
     # the Flathub DB's generation and age (docs/updates.md 1), or None
     database = attrs["flatnix"].get("database")
     # options.runtimeOverrides of the configuration (security-tradeoffs.md 4.7)
@@ -1819,6 +1836,7 @@ def cmd_report(argv):
                     "host": host,
                     "flatpakShim": shim,
                     "cves": cves,
+                    "onlyListedApps": only_listed,
                     "database": database_json(database),
                     "runtimeOverrides": runtime_overrides,
                     "packages": rows,
@@ -1841,6 +1859,7 @@ def cmd_report(argv):
                 spawn=spawn,
                 shim=shim,
                 cves=cves,
+                only_listed=only_listed,
                 database=database,
                 runtime_overrides=runtime_overrides,
                 shared=shared,
@@ -1929,6 +1948,7 @@ def report_text(
     spawn=None,
     shim=None,
     cves=None,
+    only_listed=None,
     database=None,
     runtime_overrides=False,
     shared=None,
@@ -1940,7 +1960,8 @@ def report_text(
     included=(),
     sandboxed_components=(),
 ):
-    """report.txt: a summary line, the `Likely not to start:` line
+    """report.txt: a summary line, the onlyListedApps line
+    (only_listed_lines), the `Likely not to start:` line
     (likely_not_to_start), the Spawn, host, Flathub database, `flatnix
     cves` and runtimeOverrides lines (spawn_header, host_lines,
     database_lines, cves_lines, runtime_override_lines), a blank line, a
@@ -1986,6 +2007,7 @@ def report_text(
             n_skipped,
             f", errors {n_errors}" if n_errors else "",
         ),
+        *only_listed_lines(only_listed),
         "Likely not to start: {}".format(" ".join(dict.fromkeys(starts)) or "none"),
     ]
     if spawn is not None:

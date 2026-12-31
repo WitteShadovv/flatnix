@@ -13088,6 +13088,17 @@ class ReportText(unittest.TestCase):
             ["    on: org.example.Good org.flatnix.unknown", "    off:org.example.Wide"],
         )
 
+    def test_only_listed_apps(self):
+        from flatnix_mkprofile.cli import report_text
+
+        line = "Only listed apps are sandboxed (onlyListedApps): 412 other packages are left as"
+        off = report_entries(report_text(self.rows()))
+        on = report_entries(report_text(self.rows(), only_listed={"leftAlone": 412}))
+        # one line below the summary, and nothing else changes
+        self.assertTrue(on[1].startswith(line), on[1])
+        self.assertIn("apps.<package name>.enable = true", on[1])
+        self.assertEqual(on[:1] + on[2:], off)
+
     def test_wrap_line(self):
         from flatnix_mkprofile.cli import wrap_line
 

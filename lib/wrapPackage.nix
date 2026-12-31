@@ -1354,7 +1354,10 @@ let
           inherit (s) label;
           path = "${s.report}";
         }) sections;
-      };
+      }
+      # { leftAlone; } with the modules' `onlyListedApps`: how many packages
+      # are neither sandboxed nor in `packages`
+      // lib.optionalAttrs (cfg ? onlyListedApps) { inherit (cfg) onlyListedApps; };
     };
   report = cfg: packages: reportWithSections cfg packages [ ];
 in
