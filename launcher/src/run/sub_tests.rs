@@ -830,7 +830,7 @@ fn a_sub_sandbox_follows_the_host_as_a_launch_does() {
     std::fs::remove_file(h.at("/dev/shm")).unwrap();
     h.dir("/srv/shm");
     h.link("/dev/shm", "/srv/shm");
-    let warning = &shm_link_warning(Some("/srv/shm".into())).unwrap();
+    let warning = &base::shm_link_warning(Some("/srv/shm".into())).unwrap();
     check(
         "/dev/shm is another link",
         &["--ro-bind /etc/machine-id /etc/machine-id"],

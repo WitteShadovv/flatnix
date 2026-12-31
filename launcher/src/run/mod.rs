@@ -12,6 +12,7 @@
 pub mod advice;
 pub mod appdata;
 pub mod audit;
+mod base;
 pub mod busconf;
 pub mod bwrap;
 pub mod cli;
@@ -65,6 +66,7 @@ use crate::keyfile::KeyFile;
 use crate::profile::Profile;
 use crate::util::{self, Error, Result};
 
+use self::base::{add_devices, add_machine_id};
 use self::bwrap::{Bwrap, FdSource};
 use self::exports::{ExportError, Exports, Source};
 use self::host::HostClosures;
@@ -98,18 +100,6 @@ const PKCS11_CONF: &str =
     "# Disable user pkcs11 config, because the host modules don't work in the runtime\nuser-config: none\n";
 const DEFAULT_SHELL: &str = "/bin/sh";
 const SYSFS_DIRS: &[&str] = &["/sys/block", "/sys/bus", "/sys/class", "/sys/dev", "/sys/devices"];
-const DRI_DEVICES: &[&str] = &[
-    "/dev/dri",
-    "/dev/udmabuf",
-    "/dev/mali",
-    "/dev/mali0",
-    "/dev/umplock",
-    "/dev/nvidiactl",
-    "/dev/nvidia-modeset",
-    "/dev/nvidia-uvm",
-    "/dev/nvidia-uvm-tools",
-    "/dev/kfd",
-];
 const CA_BUNDLES: &[&str] = &[
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/ssl/certs/ca-bundle.crt",
@@ -5362,91 +5352,6 @@ fn add_store_bind(bw: &mut Bwrap, p: &str, all: &BTreeSet<String>) {
     bw.add(&["--ro-bind", p, p]);
 }
 
-/// The host's machine ID, which may only be D-Bus's own. For a launch and a
-/// sub-sandbox.
-fn add_machine_id(bw: &mut Bwrap) {
-    let files = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
-    if let Some(f) = files.into_iter().find(|f| util::exists(f)) {
-        bw.add(&["--ro-bind", f, "/etc/machine-id"]);
-    }
-}
-
-/// What to say about the host's /dev/shm if it is a `link` that add_devices does
-/// not know: with `--dev-bind /dev` the app gets the link alone. Flatpak warns too.
-fn shm_link_warning(link: Option<String>) -> Option<String> {
-    let to = link.filter(|to| to != "/run/shm")?;
-    Some(format!(
-        "/dev/shm is a link to {:?} on this host, not to /run/shm. This app may get no shared memory",
-        to
-    ))
-}
-
-/// `/dev` with the devices of the permissions `devices`
-/// (`flatpak_run_add_environment_args`), for a launch and a sub-sandbox.
-/// `per_app_shm` gives the directory for /dev/shm that the instances of an app
-/// share (`per-app-dev-shm`).
-fn add_devices(bw: &mut Bwrap, devices: u32, per_app_shm: Option<&dyn Fn() -> Result<String>>) -> Result<()> {
-    if devices & DEVICE_ALL != 0 {
-        bw.add(&["--dev-bind", "/dev", "/dev"]);
-        if let Some(m) = shm_link_warning(util::readlink("/dev/shm")) {
-            crate::warn(&m);
-        }
-        if util::lstat("/dev/shm")
-            .map(|s| util::is_type(&s, libc::S_IFDIR))
-            .unwrap_or(false)
-        {
-            if devices & DEVICE_SHM != 0 {
-            } else if let Some(shm) = per_app_shm {
-                bw.add(&["--bind", &shm()?, "/dev/shm"]);
-            } else {
-                bw.add(&["--tmpfs", "/dev/shm"]);
-            }
-        } else if util::readlink("/dev/shm").as_deref() == Some("/run/shm") {
-            if devices & DEVICE_SHM != 0 && util::is_dir("/run/shm") {
-                bw.add(&["--bind", "/run/shm", "/run/shm"]);
-            } else if let Some(shm) = per_app_shm {
-                bw.add(&["--bind", &shm()?, "/run/shm"]);
-            } else {
-                // [+] Flatpak's --dir would be read-only with readOnlyRoot
-                bw.add(&["--tmpfs", "/run/shm"]);
-            }
-        }
-        return Ok(());
-    }
-    bw.add(&["--dev", "/dev"]);
-    bw.add(&["--dev-bind-try", "/dev/ntsync", "/dev/ntsync"]);
-    if devices & DEVICE_USB != 0 && util::is_dir("/dev/bus/usb") {
-        bw.add(&["--dev-bind", "/dev/bus/usb", "/dev/bus/usb"]);
-    }
-    if devices & DEVICE_DRI != 0 {
-        for d in DRI_DEVICES {
-            if util::exists(d) {
-                bw.add(&["--dev-bind", d, d]);
-            }
-        }
-        for i in 0..20 {
-            let d = format!("/dev/nvidia{}", i);
-            if util::exists(&d) {
-                bw.add(&["--dev-bind", &d, &d]);
-            }
-        }
-    }
-    if devices & DEVICE_INPUT != 0 && util::is_dir("/dev/input") {
-        bw.add(&["--dev-bind", "/dev/input", "/dev/input"]);
-    }
-    if devices & DEVICE_KVM != 0 && util::exists("/dev/kvm") {
-        bw.add(&["--dev-bind", "/dev/kvm", "/dev/kvm"]);
-    }
-    if devices & DEVICE_SHM != 0 {
-        if let Some(r) = util::realpath("/dev/shm") {
-            bw.add(&["--bind", &r, "/dev/shm"]);
-        }
-    } else if let Some(shm) = per_app_shm {
-        bw.add(&["--bind", &shm()?, "/dev/shm"]);
-    }
-    Ok(())
-}
-
 /// [+] `/etc/resolv.conf` without flatpak-session-helper: a link to a copy
 /// that the launcher updates while the sandbox runs (monitor.rs). Without
 /// the monitor it is the file itself.
@@ -6214,28 +6119,6 @@ mod tests {
 
     fn has_seq(args: &[String], seq: &[&str]) -> bool {
         args.windows(seq.len()).any(|w| w.iter().zip(seq).all(|(a, b)| a == b))
-    }
-
-    /// The /dev/shm that the instances of an app share is not made next to
-    /// the host's.
-    #[test]
-    fn the_hosts_dev_shm_wins_over_a_shared_one() {
-        let shm = |devices: u32| {
-            let made = std::cell::Cell::new(false);
-            let make = || {
-                made.set(true);
-                Ok("/shared".to_string())
-            };
-            let mut bw = Bwrap::new(true);
-            add_devices(&mut bw, devices, Some(&make)).unwrap();
-            (
-                made.get(),
-                has_seq(&bw.render_dry(), &["--bind", "/shared", "/dev/shm"]),
-            )
-        };
-        assert_eq!(shm(0), (true, true));
-        assert_eq!(shm(DEVICE_SHM), (false, false));
-        assert_eq!(shm(DEVICE_ALL | DEVICE_SHM), (false, false));
     }
 
     /// [+] Host fonts: a non-NixOS host's system fonts at Flatpak's
