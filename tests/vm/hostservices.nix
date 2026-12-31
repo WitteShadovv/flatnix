@@ -147,7 +147,7 @@ in
   name = "flatnix-host-services";
 
   nodes.machine =
-    { ... }:
+    { config, ... }:
     {
       imports = [
         flatnixModule
@@ -180,6 +180,12 @@ in
         pcscd = {
           enable = true;
           package = pkgs.pcsclite;
+          # NixOS puts the readers' configuration into /etc/reader.conf.d as a
+          # link (since 2026-12), and pcscd skips links there
+          extraArgs = [
+            "--config"
+            "${pkgs.writeText "reader.conf" (lib.concatLines config.services.pcscd.readerConfigs)}"
+          ];
         };
         vsmartcard-vpcd.enable = true;
       };

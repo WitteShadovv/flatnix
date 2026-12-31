@@ -91,10 +91,16 @@ fn ns_fd_if_needed(dirfd: Option<&OwnedFd>, path: &str, other: &str) -> Option<O
 
 /// Namespace fds for a pid namespace below (EXPOSE_PIDS) or equal to
 /// (SHARE_PIDS) the caller's (port of flatpak-run.c:3879-3906), opened from
-/// the pidfd-verified caller pid. Nothing for PidMode::New.
-pub fn add_pidns_args(bw: &mut Bwrap, mode: PidMode, caller_root: &OwnedFd, caller_pid: libc::pid_t) -> Result<()> {
+/// the pidfd-verified caller pid. Nothing for PidMode::New. Returns
+/// `Launch::pid1`.
+pub fn add_pidns_args(
+    bw: &mut Bwrap,
+    mode: PidMode,
+    caller_root: &OwnedFd,
+    caller_pid: libc::pid_t,
+) -> Result<Option<OwnedFd>> {
     if mode == PidMode::New {
-        return Ok(());
+        return Ok(None);
     }
     let dry = bw.dry;
     if let Some(fd) = ns_fd_if_needed(Some(caller_root), "/run/.userns", "/proc/self/ns/user") {
@@ -126,7 +132,10 @@ pub fn add_pidns_args(bw: &mut Bwrap, mode: PidMode, caller_root: &OwnedFd, call
         if dry { FdSource::Dry } else { FdSource::Owned(pidns) },
         None,
     );
-    Ok(())
+    if mode == PidMode::Share {
+        return Ok(None);
+    }
+    bw.watch_pid1()
 }
 
 /// [+] A caller whose profile allows user namespaces
@@ -585,7 +594,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     }
 
     // ---- pid namespace ----
-    add_pidns_args(&mut bw, s.pid_mode, s.caller_proc_root, s.caller_pid)?;
+    let pid1 = add_pidns_args(&mut bw, s.pid_mode, s.caller_proc_root, s.caller_pid)?;
 
     if !dry && !crate::spawn::sys::pidfd_alive(s.caller_pidfd) {
         return Err(Error::usage("the caller sandbox exited"));
@@ -672,6 +681,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         }),
         None => None,
     };
+    let info = bw.info()?;
     let fin = bw.finish(&bwrap_path, None)?;
     let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
     argv.push(b"--".to_vec());
@@ -690,6 +700,8 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             argv,
             inherit: fin.inherit,
             noinherit: fin.noinherit,
+            info,
+            pid1,
             locks: owned_inst_lock.into_iter().collect(),
             monitor: resolv_monitor,
             pid_file: Some(format!("{}/pid", instance_dir)),

@@ -991,13 +991,23 @@ required. They are mounted read-only.
   sub-sandbox's pid namespace is a child of the caller's. The caller sees
   its pids, and the sub-sandbox cannot see the caller's. The fds are opened
   from the pidfd-verified child pid. This works only with an unprivileged
-  bwrap, and flatnix refuses a setuid bwrap anyway.
+  bwrap, and flatnix refuses a setuid bwrap anyway. The sub-sandbox's pid 1 is
+  a child of the caller's pid 1, so `bwrap` does not hear of its end and would
+  wait for ever if the start fails or that pid 1 is killed. [+] The launcher sees
+  that end through the `--sync-fd` pipe, which it shares with the D-Bus proxy
+  and the compositor. It then ends `bwrap` and exits with 1.
 * `SHARE_PIDS` (pressure-vessel) is the same without `--unshare-pid`.
 * Sub-instances always get `--die-with-parent`, unlike a normal launch
   (architecture.md §6.12). The portal tracks the launcher's pid, and
   Chromium kills children with `SpawnSignal(SIGKILL)`, which the launcher
   cannot forward. With `--die-with-parent` the kernel kills the payload
-  when the launcher dies.
+  when the launcher dies. That ends the whole sub-sandbox only if it has a pid
+  namespace apart from the caller's. With `EXPOSE_PIDS` its pid 1 is a child of
+  the caller's, so it runs until it exits or the caller ends. With `SHARE_PIDS`
+  the payload is killed, but processes that it has started can go on until the
+  caller ends. [+] If only `bwrap` is killed, the launcher ends what is left
+  of the sub-sandbox's process group. With `EXPOSE_PIDS` it leaves a signal
+  that asks for the end to the payload, such as the SIGTERM of a `kill 0`.
 * The launcher keeps the supervision of architecture.md §6.12. bwrap runs
   in its own process group (flatpak-portal already made the launcher a
   session leader), signals are forwarded, and the exit status is passed
@@ -1809,7 +1819,7 @@ then. With `apps.steam.spawn = "all"` and Spawn on, the report shows the
 | option injection via argv, command or cwd | The grammar is closed. Caller strings appear only as `--x=value` tokens from the portal and only after `--` in the memfd args. argv[0] must not start with `-` (CVE-2024-32462 lesson). |
 | file-forwarding tricks (`@@`) | never enabled for sub-instances |
 | escape the sub-sandbox's pid namespace or signal the caller | It has a child pid namespace, where the caller's pids are invisible, and a separate process group (CVE-2026-97029 lesson). |
-| survive `SpawnSignal(SIGKILL)` | `--die-with-parent` |
+| survive `SpawnSignal(SIGKILL)` | `--die-with-parent`. With `EXPOSE_PIDS` or `SHARE_PIDS` the end of the caller is the limit (§5.8). |
 | exhaust host resources | per-request limits, per-app instance cap, a scope per sub-instance |
 | abuse a nested user namespace to rewrite mounts | `--disable-userns` / `--assert-userns-disabled`. Flatpak's filter blocks the new mount API and `clone3` (CVE-2021-41133 lesson). |
 | break real Flatpak apps | Pass-through is one `execv`. A recording stub checks that argv and environment arrive unchanged (`vm-spawn`), and fds too (`launcher/tests/spawn_cli.rs`). |
@@ -2133,11 +2143,12 @@ Where the code differs from, or narrows, the design above:
 * Signal forwarding for sub-instances (§5.8): the supervisor signals every
   process of the sandbox's process group except the outer bwrap. With
   `--die-with-parent`, a forwarded SIGTERM that killed the outer bwrap
-  would make the kernel SIGKILL the payload before its handler ran. The
-  sandbox's pid 1 ignores signals it has no handler for, so the payload
-  gets the signal and its exit status reaches `SpawnExited`. SIGKILL cannot
-  be forwarded. It kills `flatnix-spawn`, and `--die-with-parent` takes the
-  sandbox with it.
+  would make the kernel SIGKILL the payload before its handler ran. In a pid
+  namespace of its own the sandbox's pid 1 ignores signals it has no handler
+  for, so the payload gets the signal and its exit status reaches
+  `SpawnExited`. Before the payload has started, a stop signal ends the
+  sandbox at once. SIGKILL cannot be forwarded. It kills `flatnix-spawn`.
+  §5.8 says what that ends.
 * `flatnix-spawn --print-bwrap-args` prints the sub-sandbox's argv after
   the full identity checks. It is a debugging aid. `vm-spawn` uses it for
   the hostile-identity cases.

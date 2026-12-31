@@ -371,6 +371,33 @@ pub(crate) fn test_skip(reason: &str) {
     let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
+/// Waits until something that this test has closed is really gone. A process
+/// that another test starts at the same time holds a copy of every open file
+/// until it runs its program, so closing it alone is not enough.
+#[cfg(test)]
+pub(crate) fn test_wait(late: &str, gone: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !gone() {
+        assert!(std::time::Instant::now() < end, "{}", late);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Closes the listener and waits until `path` refuses connections.
+#[cfg(test)]
+pub(crate) fn test_stop_listening(l: std::os::unix::net::UnixListener, path: &std::path::Path) {
+    drop(l);
+    let late = format!("{} still listens", path.display());
+    test_wait(&late, || std::os::unix::net::UnixStream::connect(path).is_err());
+}
+
+/// A socket file at `path` that nobody listens on.
+#[cfg(test)]
+pub(crate) fn test_dead_socket(path: impl AsRef<std::path::Path>) {
+    let path = path.as_ref();
+    test_stop_listening(std::os::unix::net::UnixListener::bind(path).unwrap(), path);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

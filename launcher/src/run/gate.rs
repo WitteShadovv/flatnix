@@ -48,7 +48,7 @@ pub struct Pending {
     net: Option<(Mode, String)>,
     /// The launcher's end of the socket pair, with the byte in it.
     gate: UnixStream,
-    /// What bwrap writes for `--info-fd`.
+    /// `Launch::info`.
     info: std::fs::File,
     /// The launcher's mount table from before the start.
     mounts: Vec<u8>,
@@ -68,16 +68,11 @@ impl Pending {
         if bw.dry {
             return Ok(None);
         }
-        let info = bw.fd_of("info").ok_or_else(|| Error::setup("bwrap has no --info-fd"))?;
-        let info = info
-            .try_clone_to_owned()
-            .map_err(|e| Error::setup(e.to_string()))?
-            .into();
         Ok(Some(Box::new(Pending {
             places,
             net,
             gate,
-            info,
+            info: bw.info()?,
             mounts: places::table("self").map_err(Error::setup)?,
         })))
     }
@@ -85,20 +80,22 @@ impl Pending {
     /// Do it, for the sandbox of `bwrap`, which leads its process group. `Ok`
     /// also if bwrap has failed: it says why itself. After an error nothing
     /// of the sandbox is left. `stopped` is called with the signal that has
-    /// stopped bwrap.
-    pub fn finish(mut self, bwrap: libc::pid_t, stopped: &dyn Fn(libc::c_int)) -> Result<(), String> {
+    /// stopped bwrap. If a signal asks for the end, bwrap waits on until the
+    /// result is dropped.
+    pub fn finish(mut self, bwrap: libc::pid_t, stopped: &dyn Fn(libc::c_int)) -> Result<Option<Pending>, String> {
         let r = self.pass(bwrap, stopped);
         if r.is_err() {
             // bwrap would end by itself, but with a message of its own
             // SAFETY: plain syscall.
             unsafe { libc::kill(-bwrap, libc::SIGKILL) };
         }
-        r
+        r.map(|started| (!started).then_some(self))
     }
 
-    fn pass(&mut self, bwrap: libc::pid_t, stopped: &dyn Fn(libc::c_int)) -> Result<(), String> {
+    /// Whether the app starts.
+    fn pass(&mut self, bwrap: libc::pid_t, stopped: &dyn Fn(libc::c_int)) -> Result<bool, String> {
         let Some((child, root)) = self.wait(bwrap, stopped)? else {
-            return Ok(());
+            return Ok(false);
         };
         places::check(child, &root, &self.places, &self.mounts)?;
         if let Some((mode, pasta)) = &self.net {
@@ -106,14 +103,13 @@ impl Pending {
                 .map_err(|e| format!("options.network: {} (docs/troubleshooting.md, \"Network control\")", e))?;
         }
         // the app starts once `gate` is closed after this
-        self.gate
-            .read_exact(&mut [0])
-            .map_err(|e| format!("releasing bwrap: {}", e))
+        let r = self.gate.read_exact(&mut [0]);
+        r.map(|()| true).map_err(|e| format!("releasing bwrap: {}", e))
     }
 
     /// Wait until bwrap has made its last mount: its child, and the root
-    /// directory of the sandbox. `None` if bwrap has ended, or if a signal asks
-    /// for that. The supervisor passes it on.
+    /// directory of the sandbox. `None` if bwrap or that child has ended, or
+    /// if a signal asks for that. The supervisor sees to it.
     fn wait(
         &self,
         bwrap: libc::pid_t,
@@ -126,6 +122,8 @@ impl Pending {
             match self.sandbox() {
                 Ok(s) => return Ok(Some(s)),
                 Err(e) if e.kind() == ErrorKind::NotFound => refused = None,
+                // the sandbox has ended
+                Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
                 Err(e) if refused.get_or_insert_with(Instant::now).elapsed() > DENIED => {
                     return Err(format!("the launcher cannot look into the sandbox: {}", e));
                 }
@@ -166,10 +164,7 @@ impl Pending {
 
     /// `NotFound` as long as bwrap is not ready.
     fn sandbox(&self) -> std::io::Result<(libc::pid_t, OwnedFd)> {
-        let mut info = [0; 4096];
-        let n = self.info.read_at(&mut info, 0)?;
-        // nothing yet, or not all of it
-        let child = identity::parse_child_pid(&info[..n]).map_err(|_| ErrorKind::NotFound)?;
+        let child = child_pid(&self.info)?;
         // SAFETY: signal 0 only asks whether the process exists.
         if unsafe { libc::kill(child, 0) } != 0 {
             return Err(std::io::Error::last_os_error());
@@ -180,6 +175,14 @@ impl Pending {
         sys::openat2(root.as_raw_fd(), READY, libc::O_PATH, libc::RESOLVE_IN_ROOT)?;
         Ok((child, root))
     }
+}
+
+/// The sandbox's pid 1, from `Launch::info`. `NotFound` until bwrap has told.
+pub fn child_pid(info: &std::fs::File) -> std::io::Result<libc::pid_t> {
+    let mut text = [0; 4096];
+    let n = info.read_at(&mut text, 0)?;
+    // nothing yet, or not all of it
+    identity::parse_child_pid(&text[..n]).map_err(|_| ErrorKind::NotFound.into())
 }
 
 /// Starts of a real bwrap, for the tests here and in places.rs.
