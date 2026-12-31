@@ -234,7 +234,8 @@ fields of each entry.
   - **Files host programs run or load**: write access to these locations, or to
     a directory between one of them and its base directory, such as
     `xdg-config/systemd`. `lib/data/host-exec-locations.json` has the full list
-    with the reason for each group.
+    with the reason for each group. An absolute path in a home directory, such
+    as `/home/<user>/.bashrc`, counts as its `~/` spelling.
     - autostart, systemd and D-Bus service directories, `~/.local/bin` and
       shell start-up files
     - browser native-messaging manifests and Steam's tree
@@ -285,21 +286,30 @@ fields of each entry.
 
   **What the list misses.** It names known mechanisms, so it can't be complete.
   Grants of the other names those desktop processes own on the same connection
-  are narrowed at launch (4.9). flatnix keeps these writable grants without a
-  flag, although a host program runs what is written there:
+  are narrowed at launch (4.9).
+
+  **Kept with a `NOTE`.** Some writable grants stay although another program
+  may run code from those files, because the apps that have them manage the
+  files:
+  - Any other path in another app's data directory. Lutris's and Bottles'
+    runners, Heroic's tools and Steam's `compatibilitytools.d` are there, and
+    also plain data such as saved games.
+  - The homes of Snap's apps (`~/snap/<name>` and `~/.snap/data/<name>`).
+  - The files of a few host tools: `~/.kube`, `~/.aws`, `~/.azure`,
+    `~/.minikube`, `~/.wine`, `xdg-config/espanso` and `xdg-data/umu`. With
+    Snap's homes they are the `kept` list of
+    `lib/data/host-exec-locations.json`, which says how each of them runs code.
+  - A whole home directory by its absolute path (`/home/<user>`), a base
+    directory in it (`/home/<user>/.config`) or a directory above it (`/home`).
+    4.2 knows these grants by name only. No app in the database has one.
+
+  **Kept without a mark.** Known examples are:
   - `xdg-config/cosmic`. The COSMIC desktop runs custom keyboard shortcuts
     stored there. About 20 apps built on libcosmic grant it because they keep
     their own settings in it, and dropping it would break those.
-  - The configuration of a few host tools that run commands from it: `~/.kube`
-    (credential plugins), `~/.aws` (`credential_process`),
-    `xdg-config/espanso`, and Wine prefixes in `~/.wine` and `xdg-data/umu`. A
-    few apps that manage it grant each of them.
-  - Code other apps run from their data directories below the locations above,
-    such as Lutris's and Bottles' runners, Heroic's tools, Steam's
-    `compatibilitytools.d` and mpv's scripts.
-  - Snap's per-app homes (`~/snap/<name>`), and any of these locations spelled
-    as an absolute path in the home directory (`/home/<user>/.bashrc`). No app
-    in the database uses either spelling for a location the list covers.
+  - The data directories of programs you run without a sandbox, such as
+    Lutris's `~/.local/share/lutris`, Heroic's `~/.config/heroic` or audio
+    plugins in `~/.vst3`. A handful of apps grant one of them.
 - **Why.** Each of these grants lets the app run code on the host outside any
   sandbox, or in another app's sandbox with that app's grants. A package can
   claim a Flathub identity by naming its program after the entry's command
@@ -327,7 +337,9 @@ fields of each entry.
   (`nix-support/flatnix-manifest.json`) lists them as `escapeGrantsDropped`,
   and the report marks the app `CHECK`. The tray names kept are listed as
   `escapeTrayNamesKept`, with a `NOTE`, and in the profile as `kept`
-  of the wildcard's `match.dropped` entry.
+  of the wildcard's `match.dropped` entry. The writable grants kept with a
+  `NOTE` are listed as `escapeGrantsKept`. They stop no build and give no
+  evaluation warning.
 - **Who is affected.** The report of your configuration lists the apps it
   affects. [architecture.md
   §5.3](../architecture.md#53-permission-merge-mkprofile) lists the bus names
@@ -352,11 +364,19 @@ fields of each entry.
     Dolphin and Nautilus keep their own `<appId>.*`.
   - 1 app loses a raw-socket filesystem (a D-Bus debugger's `xdg-run/at-spi`).
     None grants `xdg-run/bus` or a Wayland socket.
+  - 31 apps get the `NOTE` for grants kept, fewer than one in a hundred. Most
+    of them manage games. 15 reach another app's data directory, 6 a Snap app's
+    home and 13 a host tool's files.
 - **How to decide.** Re-grant one only for a package you trust. For a tool that
   manages another app's data, use the narrowest path it needs. For example, use
   `--filesystem=~/.var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d:create`
   instead of Steam's whole data directory, or `~/.var/app:ro` for a backup tool
   that only reads.
+
+  For a grant the `NOTE` lists, ask if you use the app for those files. If not,
+  revoke it, for example with `apps.<name>.permissions = [
+  "--nofilesystem=~/.kube" ];`. Keep `xdg-data/umu` for a game launcher such as
+  Lutris, Heroic or Bottles, which needs it for its runtime.
 - **Recommended.** The default. For a tray icon that the kept names do not
   cover, grant only the tray item's name, for example `apps.<name>.permissions =
   [ "--own-name=org.kde.StatusNotifierItem-2-1" ]`
@@ -370,6 +390,8 @@ fields of each entry.
     `test_escape_grants_parent_directories`,
     `test_escape_grants_compositor_ipc`, `test_compositor_ipc_regrant`,
     `test_escape_grants_other_apps_data`,
+    `test_escape_grants_absolute_home_spelling`,
+    `test_escape_grants_absolute_never_weaker`, `test_escape_grants_kept`,
     `test_escape_grants_code_run_by_unsandboxed_programs`,
     `test_host_exec_locations_table`,
     `test_escape_grants_file_managers_and_terminals`,

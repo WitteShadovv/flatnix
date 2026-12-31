@@ -543,6 +543,7 @@ GROUP_KEYS = (
     "passthrough",
     "escapeGrantsDropped",
     "escapeTrayNamesKept",
+    "escapeGrantsKept",
     "broadGrants",
     "identitySignals",
     "identityConfirmed",
@@ -1553,6 +1554,13 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             if host:
                 flags.append(host)
             flags += broad_grant_notes(g.get("broadGrants"))
+            if g.get("escapeGrantsKept"):
+                flags.append(
+                    "NOTE: write access to files of other programs ({}): those programs may"
+                    " run code from there (as under Flatpak). Narrow it with"
+                    " apps.<name>.permissions if not needed (a game launcher needs"
+                    " xdg-data/umu for its runtime)".format(" ".join(g["escapeGrantsKept"]))
+                )
             flags += secret_service_notes(g.get("secretService"))
             flags += narrowing_notes(g.get("narrowing"))
             note = binary_broad_note(g, host_grants)

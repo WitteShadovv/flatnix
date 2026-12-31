@@ -255,7 +255,7 @@ them.
 | File | What it decides |
 |---|---|
 | `lib/data/escape-bus-names.json` | the bus names whose grants the host-escape filter drops |
-| `lib/data/host-exec-locations.json` | the writable locations whose grants the host-escape filter drops |
+| `lib/data/host-exec-locations.json` | the writable locations whose grants the host-escape filter drops, or keeps with a `NOTE` |
 | `lib/data/narrowing.json` | the narrowing rules, keyed by broad Flathub grant |
 | `lib/data/excludes.json` | the built-in excludes, which stay unsandboxed |
 | `lib/data/aliases.json` | package name to app ID, and so which Flathub entry applies |

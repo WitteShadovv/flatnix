@@ -1,5 +1,5 @@
 {
-  "description": "Writable host locations whose contents programs outside any sandbox run or load later, by base directory (home: the home directory; xdg-config: ~/.config; xdg-data: ~/.local/share). lib/mkprofile drops a writable Flathub grant of one of them, of something below one, or of a directory between the base and one of them (context.py PERSIST_LOCATIONS, escape_filesystem_reason, docs/security-tradeoffs/04-identity-permissions-and-data.md 4.3); a grant of a whole base directory is reported as a broad grant instead (4.2). The same paths inside another app's data directory ~/.var/app/<id> count too. A `*` matches within one path component. Each group says why its paths run code; lib/tests/test_mkprofile.py test_host_exec_locations_table checks the shape.",
+  "description": "Writable host locations whose contents programs outside any sandbox run or load later, by base directory (home: the home directory; xdg-config: ~/.config; xdg-data: ~/.local/share). lib/mkprofile drops a writable Flathub grant of one of them, of something below one, or of a directory between the base and one of them (context.py PERSIST_LOCATIONS, escape_filesystem_reason, docs/security-tradeoffs/04-identity-permissions-and-data.md 4.3); a grant of a whole base directory is reported as a broad grant instead (4.2). The same paths inside another app's data directory ~/.var/app/<id> count too. A `*` matches within one path component. `kept`: locations of the same kind whose grants stay, because the apps that have them manage these files, and get a NOTE in the report (context.py escape_grants_kept). Each group says why its paths run code; lib/tests/test_mkprofile.py test_host_exec_locations_table checks the shape.",
   "locations": [
     {
       "base": "home",
@@ -253,6 +253,28 @@
       "base": "xdg-data",
       "why": "terminal profiles that name the command to run, IDE and editor plugins and extensions",
       "paths": ["konsole", "JetBrains", "zed", "lapce-*"]
+    }
+  ],
+  "kept": [
+    {
+      "base": "home",
+      "why": "the homes of Snap's apps (~/snap/<name>, ~/.snap/data/<name>), which run code from there as another app does from ~/.var/app/<id>",
+      "paths": ["snap", ".snap"]
+    },
+    {
+      "base": "home",
+      "why": "programs named in the configuration of host tools (kubectl's credential plugins, the AWS tools' credential_process), the Azure CLI's Python extensions, the kubectl that minikube downloads and runs, and Wine's default prefix, whose Windows programs the host's Wine runs",
+      "paths": [".kube", ".aws", ".azure", ".minikube", ".wine"]
+    },
+    {
+      "base": "xdg-config",
+      "why": "espanso's match files, whose shell extension runs commands",
+      "paths": ["espanso"]
+    },
+    {
+      "base": "xdg-data",
+      "why": "the runtimes umu-launcher starts Windows programs with",
+      "paths": ["umu"]
     }
   ]
 }
