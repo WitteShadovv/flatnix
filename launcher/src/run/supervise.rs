@@ -668,7 +668,7 @@ fn supervise(
                 // child, nor what the app has started with SHARE_PIDS. The app
                 // may have got a stop signal as well, and handle it.
                 let killed = libc::WIFSIGNALED(st) && !STOP.contains(&sig);
-                if spare_outer && killed || !begun(info) {
+                if spare_outer && killed || !begun(info, pid) {
                     end_group(pid);
                     ended = ended.or(Some(End::Signaled(sig)));
                 }
@@ -750,7 +750,7 @@ fn supervise(
                         l.hurry();
                     }
                 }
-                if STOP.contains(&s) && !begun(info) {
+                if STOP.contains(&s) && !begun(info, pid) {
                     ended = Some(End::Signaled(s));
                     end_group(pid);
                 } else if spare_outer {
@@ -889,18 +889,24 @@ fn state(p: libc::pid_t) -> Option<char> {
 
 /// Whether bwrap has started the app. Before that a signal ends nothing: the
 /// sandbox's pid 1 ignores it, and goes on or waits for ever if the outer bwrap
-/// is gone. `info`: `Launch::info`. A look at all of `/proc` would take as long
-/// as the start itself.
-fn begun(info: &std::fs::File) -> bool {
+/// is gone. `info`: `Launch::info`, `pgid`: the sandbox's group. A look at all
+/// of `/proc` would take as long as the start itself.
+fn begun(info: &std::fs::File, pgid: libc::pid_t) -> bool {
     let Ok(pid1) = super::gate::child_pid(info) else {
         return false;
     };
-    // The app is its child, or was: then its page faults are counted. They are
-    // read last, for an app that ends in between.
+    // The stat line is read last, for an app that ends in between.
     let children = std::fs::read(format!("/proc/{}/task/{}/children", pid1, pid1));
-    let faults = stat_line(pid1).and_then(|s| stat_field::<u64>(&s, 8));
+    let stat = stat_line(pid1);
     // a pid 1 that is gone starts nothing
-    !(children.is_ok_and(|c| c.is_empty()) && faults == Some(0))
+    !(children.is_ok_and(|c| c.is_empty()) && stat.is_some_and(|s| never_had_a_child(&s, pgid)))
+}
+
+/// Whether this `stat` line is of a process in group `pgid` that has no page
+/// faults of children that ended. In a `/proc` of another PID namespace the
+/// sandbox's number can be any process, such as an idle one of the kernel.
+fn never_had_a_child(stat: &str, pgid: libc::pid_t) -> bool {
+    stat_pgrp(stat) == Some(pgid) && stat_field(stat, 8) == Some(0u64)
 }
 
 /// Kill all that is left of the sandbox of group `pgid`.
@@ -1259,6 +1265,14 @@ mod tests {
         assert_eq!(stat_pgrp("12 (a b) c) S 1 34 34 0"), Some(34));
         assert_eq!(stat_pgrp("12 (bwrap) S 1 12 12"), Some(12));
         assert_eq!(stat_pgrp("garbage"), None);
+    }
+
+    #[test]
+    fn a_process_of_another_group_says_nothing_about_the_start() {
+        let line = |pgrp: i32, faults: u64| format!("7 (bwrap) S 1 {pgrp} {pgrp} 0 -1 64 120 {faults} 0 0 0");
+        assert!(never_had_a_child(&line(34, 0), 34));
+        assert!(!never_had_a_child(&line(34, 9), 34));
+        assert!(!never_had_a_child(&line(0, 0), 34));
     }
 
     #[test]
