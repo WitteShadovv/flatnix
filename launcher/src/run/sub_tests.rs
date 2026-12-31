@@ -139,7 +139,8 @@ fn started(l: Launch, record: Option<Record>) -> Got {
         if TAKE_FILES.contains(&args[i - 1].as_str()) {
             let fd = format!("/proc/self/fd/{}", args[i]);
             args[i] = name(&args[i]);
-            if util::is_regular(&fd) {
+            // a namespace is a regular file too, but nobody can read it
+            if util::is_regular(&fd) && args[i].starts_with(['/', '{']) {
                 read(args[i].clone(), &fd);
             }
         }
@@ -169,6 +170,7 @@ fn started(l: Launch, record: Option<Record>) -> Got {
     let rest = vec![
         format!("has {}", Vec::from_iter(has).join(" ")),
         format!("{} locks, cleanup {:?}", l.locks.len(), l.cleanup),
+        format!("{} files that bwrap does not get", l.noinherit.len()),
         format!("pid file {}", same(&pid_file)),
         format!("info {}", name(&l.info.as_raw_fd().to_string())),
         format!("landlock {}", l.landlock.is_some()),
@@ -415,7 +417,7 @@ fn a_start_is_what_the_dry_run_shows() {
     let Some(h) = full_host("start") else {
         return; // skip-ok: TestHost::new reports the skip
     };
-    let dry = case_of(&["network", "wayland", "sound", "dri", "multiarch", "fhs"]);
+    let dry = case_of(&["network", "wayland", "sound", "dri", "multiarch", "pids", "fhs"]);
     let start = Case {
         start: true,
         ..dry.clone()
@@ -433,6 +435,10 @@ fn a_start_is_what_the_dry_run_shows() {
         ("{fd:seccomp}", "@filters/multiarch.bpf"),
         ("{fd:socket:", ""),
         ("{fd:theme:", ""),
+        ("{fd:userns}", "/caller/run/.userns"),
+        ("{fd:userns2}", "user"),
+        ("{fd:pidns}", "pid"),
+        ("{fd:sync}", "pipe"),
         ("/native}", "/native"),
         ("/fonts}", "/fonts"),
         ("--dev-bind-try /dev/ntsync /dev/ntsync\n", ""),
@@ -470,8 +476,10 @@ fn a_start_is_what_the_dry_run_shows() {
     assert_eq!(
         start.rest[..start.rest.len() - 1],
         [
-            "has monitor spare_outer".to_string(),
+            "has pid1 monitor spare_outer".to_string(),
             "1 locks, cleanup []".into(),
+            // the other end of the pipe
+            "1 files that bwrap does not get".into(),
             format!("pid file {}/pid", instance),
             format!("info {}/bwrapinfo.json", instance),
             // an old kernel has none

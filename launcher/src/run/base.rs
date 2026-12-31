@@ -453,6 +453,31 @@ mod tests {
         );
     }
 
+    /// The IDs are not the same here, as they are on `TestHost`.
+    #[test]
+    fn passwd_has_the_user_and_the_group() {
+        let dir = |name: &str| format!("/home/user/{}", name);
+        let h = Host {
+            uid: 1000,
+            gid: 100,
+            user: "user".into(),
+            real_name: "A User".into(),
+            home: "/home/user".into(),
+            pw_home: "/home/user".into(),
+            runtime_dir: "/run/user/1000".into(),
+            real_rt: "/run/user/1000".into(),
+            config_home: dir(".config"),
+            cache_home: dir(".cache"),
+            data_home: dir(".local/share"),
+        };
+        let mut bw = Bwrap::new(false);
+        add_passwd(&mut bw, &h, "/home/user/.var/cli/tool");
+        let files = bw.finish("bwrap", None).map_err(|e| e.msg).unwrap().inherit;
+        let passwd = std::fs::read_to_string(format!("/proc/self/fd/{}", files[0].as_raw_fd())).unwrap();
+        let first = "user:x:1000:100:A User:/home/user/.var/cli/tool:/bin/sh";
+        assert_eq!(passwd.lines().next(), Some(first));
+    }
+
     /// Only a /dev/shm that is a link to an unknown place is worth a warning.
     #[test]
     fn an_unexpected_dev_shm_link_is_named() {

@@ -169,8 +169,8 @@ fn sandbox_locale_archives(
 
 /// The variables that a sandbox gets from the launcher's own environment
 /// (`filter_host_env`), and the store roots of the locale archives in them.
-/// Nothing else gives these roots: with variables that an app chose for its
-/// sub-sandbox, it would choose what it sees of the store.
+/// A sub-sandbox binds no others: with variables that an app chose for it, the
+/// app would choose what it sees of the store.
 pub fn from_host(extra: &[String], probe: bool) -> (BTreeMap<String, String>, BTreeSet<String>) {
     let mut env = filter_host_env(&host_env(), extra, probe);
     let roots = sandbox_locale_archives(&mut env, crate::util::realpath);
