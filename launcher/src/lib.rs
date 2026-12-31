@@ -371,17 +371,24 @@ pub(crate) fn test_skip(reason: &str) {
     let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
-/// Closes the listener and waits until `path` refuses connections. A process
-/// that another test starts at the same time holds a copy of the listener
-/// until it runs its program, so dropping it alone is not enough.
+/// Waits until something that this test has closed is really gone. A process
+/// that another test starts at the same time holds a copy of every open file
+/// until it runs its program, so closing it alone is not enough.
+#[cfg(test)]
+pub(crate) fn test_wait(late: &str, gone: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !gone() {
+        assert!(std::time::Instant::now() < end, "{}", late);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Closes the listener and waits until `path` refuses connections.
 #[cfg(test)]
 pub(crate) fn test_stop_listening(l: std::os::unix::net::UnixListener, path: &std::path::Path) {
     drop(l);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while std::os::unix::net::UnixStream::connect(path).is_ok() {
-        assert!(std::time::Instant::now() < end, "{} still listens", path.display());
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    let late = format!("{} still listens", path.display());
+    test_wait(&late, || std::os::unix::net::UnixStream::connect(path).is_err());
 }
 
 /// A socket file at `path` that nobody listens on.
