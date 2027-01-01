@@ -176,7 +176,7 @@ With a warm cache an app starts about 50 to 75 ms later than without flatnix
 
 ## Status and limits
 
-flatnix is at version 0.4. Options and defaults may change in minor releases
+flatnix is at version 0.5. Options and defaults may change in minor releases
 until 1.0. CI tests it on x86_64 with nixos-unstable and nixos-26.11, in a
 sway session in a VM. For [aarch64](docs/compatibility.md#platforms-and-nixos-releases)
 CI builds it but starts no apps. [The FAQ](docs/faq.md#will-it-work-for-me) lists what CI

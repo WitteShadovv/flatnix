@@ -7,6 +7,118 @@ git history has the details.
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
+Update from 0.4 and restart your apps afterwards, because fixes go only to the newest
+release line. If you use Spotube, Jan, Proton Mail, Arduino IDE, Threema or Master PDF
+Editor, read the first entry under Changed before you update. A rebuild can stop now at a
+misspelled name in the Nix library or at `/run` as `dest` in a CLI sandbox.
+
+### Added
+
+- `security.flatnix.onlyListedApps = true` sandboxes only the apps you list, for example
+  with `apps.firefox.enable = true`. Every other package stays as it is without flatnix
+  and runs unsandboxed. `flatnix report` and `flatnix doctor` say how many those are
+  ([how to use it](docs/configuration.md#sandbox-only-some-apps), #224).
+- The report has a `NOTE` for apps that can write files from which other programs may run
+  code. Examples are another app's data directory, `~/.kube` and `~/.wine`. About 30
+  Flathub apps get it. Their permissions are the same as before
+  ([why](docs/security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)).
+- [Tested apps](docs/tested-apps.md) covers Flathub's 300 most installed apps. It was 100
+  before.
+
+### Changed
+
+- Six apps have a new app ID and start with an empty data directory. Your old data stays
+  in `~/.var/app/<old ID>`. Close the app and copy it with
+  `flatnix-migrate --from-app-id <old ID> <new ID>`, or keep the old ID with
+  `apps.<name>.appId`. Settings that you wrote under the old ID no longer apply. Move them
+  to the package name, such as `apps.spotube`
+  ([updates](docs/updates.md#33-when-an-apps-id-changes)).
+
+  | App | Old ID | New ID |
+  |---|---|---|
+  | Spotube | `com.github.KRTirtho.Spotube` | `org.spotube.spotube` |
+  | Jan | `org.flatnix.jan` | `ai.jan.Jan` |
+  | Proton Mail | `org.flatnix.protonmail-desktop` | `me.proton.Mail` |
+  | Arduino IDE | `org.flatnix.arduino-ide` | `cc.arduino.IDE2` |
+  | Threema | `org.flatnix.threema-desktop` | `ch.threema.threema-desktop` |
+  | Master PDF Editor | `org.flatnix.masterpdfeditor` | `net.code_industry.MasterPDFEditor` |
+
+  - Spotube follows its new ID on Flathub and keeps its permissions. The other five had
+    the strict profile and now get what Flathub grants them, such as the network. Arduino
+    IDE also gets your home directory. Arduino IDE, Proton Mail and Threema get all
+    devices.
+  - Jan also needs X11 in a Wayland session
+    ([two settings](docs/apps.md#apps-that-need-x11)).
+- The launcher and `flatnix-migrate` read only `/etc/nix` when they ask Nix for store
+  paths. `NIX_CONF_DIR` of your session no longer has an effect there.
+- With `security.flatnix.enable = false`, wrappers from
+  `config.security.flatnix.wrapPackage` no longer cause a warning at every rebuild. The
+  warning about wrappers of the library now suggests `onlyListedApps` (#224).
+
+### Fixed
+
+Apps:
+
+- You get a warning when the files that an app saves would be lost. This happens if
+  `~/.config/user-dirs.dirs` does not name the app's download directory or if that
+  directory does not exist. The message says what to do. A notification, `flatnix info`
+  and `flatnix doctor` say it too. There is also a warning if flatnix can't create the
+  directory of a `:create` permission, for example because its disk is not mounted
+  ([saved files are gone](docs/troubleshooting.md#saved-files-are-gone)).
+- `extraBinds` or a `!path` permission can cover a file, directory or device that every
+  sandbox has. Helper sandboxes no longer get it either. Chromium browsers and other apps
+  start such sandboxes below their own
+  ([spawn.md](docs/spawn.md#54-narrowing-invariant-i9)).
+- Those helper sandboxes also get `/dev/ntsync` and the machine ID on hosts that keep it
+  only in `/var/lib/dbus/machine-id`
+  ([spawn.md](docs/spawn.md#52-sandbox-mode-sandbox-zypak)).
+- Apps with `devices=all` can write to `/dev/shm` on a host where it is a link to
+  `/run/shm`. The launcher warns if it links to another place, and `flatnix info
+  --file-access` now agrees with a launch about `/dev/shm`.
+- A launch warns about an unknown name in an override file, such as `shared=!netwrk`, and
+  suggests the valid one. Override files are read only with
+  `security.flatnix.runtimeOverrides = true`
+  ([architecture](docs/architecture.md#611-hardening-beyond-flatpak-all-)).
+
+Configuration:
+
+- The Nix library refuses misspelled names and suggests the right one. This covers
+  arguments, settings, `overrides` and the fields of a bind. Before,
+  `overrides.swayimg.netwrok = "no-lan"` left the app on the host's network, and
+  `readonly` instead of `readOnly` in a bind left the paths writable. NixOS and Home
+  Manager options already refused such names
+  ([interfaces](docs/interfaces.md#4-nix-library-libdefaultnix)).
+- `binds` of a CLI sandbox no longer accept `/run`, `/run/user`, the runtime directory and
+  flatnix's own files below them as `dest`. Choose a path of your own there, such as
+  `/run/my-tool`. The build stops at a `dest` that the launcher would refuse. An `optional`
+  entry is checked only at the start. The launcher also refuses these places for
+  `extraBinds`, as the build did before
+  ([cli-sandbox.md](docs/cli-sandbox.md#55-base-context-sockets-and-buses)).
+- Brave, Vivaldi, Edge, Opera and other apps with a private `~/.pki` no longer cause a
+  warning about `/etc/pki/tls/certs/ca-bundle.crt` at each rebuild. They can read that
+  file.
+- The message about a desktop component names the right entry for `exclude`. It was wrong
+  for some packages whose `pname` is shorter than their name.
+
+Tools:
+
+- `flatnix list`, `flatnix info`, `flatnix cves` and the `flatpak` command know the apps of
+  [deferred-apps](https://github.com/WitteShadovv/deferred-apps) in recipe mode. After its
+  first start such an app counts like an installed one. Before that `flatnix list` shows it
+  as `not-started`
+  ([troubleshooting](docs/troubleshooting.md#inspecting-the-effective-permissions)).
+- Messages name `flatnix-migrate`, `flatnix doctor` and `flatnix list` only if you have
+  them. With the library alone you don't
+  ([library](docs/configuration.md#using-the-library-without-the-modules)).
+
+Documentation:
+
+- If you also use Flatpak, don't run `flatpak uninstall --delete-data`. It can delete the
+  data of your flatnix apps ([details](docs/migrating.md#flatpak-can-delete-the-data),
+  #337).
+
 ## [0.4.2] - 2026-12-31
 
 Update if you use browsers or Electron apps. Leftover processes of their helper sandboxes
