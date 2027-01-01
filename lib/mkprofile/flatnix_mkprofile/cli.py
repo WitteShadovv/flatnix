@@ -523,6 +523,7 @@ def compat_checks(g):
     return lines
 
 
+# The facts of an app in the report, in report.json's order
 GROUP_KEYS = (
     "appId",
     "method",
@@ -581,7 +582,63 @@ GROUP_KEYS = (
     "pname",
     "spawn",
     "spawnPerApp",
+    "removedServices",
 )
+
+# What the manifest says about an app and the report leaves out. Anything else
+# gets into the report.
+MANIFEST_ONLY = (
+    "owner",
+    "profile",
+    "closure",
+    "alias",
+    "bins",
+    "dbusServices",
+    "systemdUnits",
+    "autostart",
+)
+
+# The facts of a package in the report
+PACKAGE_KEYS = (
+    "package",
+    "pname",
+    "decision",
+    "reason",
+    "classified",
+    "groups",
+    "unwrappedBins",
+    "unwrappedMembers",
+    "systemUnits",
+    "udevRules",
+    "leftOut",
+    "unsandboxedGui",
+    "chromiumSandbox",
+    "desktopComponents",
+    "desktopComponentsMode",
+    "foreignWrappers",
+    "selfOptOut",
+)
+
+
+class GroupFacts(dict):
+    """An app in the report. Asking for a name that is not in the list is an
+    error, or the line of a misspelled one would never appear."""
+
+    names = GROUP_KEYS
+
+    def get(self, name):
+        if name not in self.names:
+            raise KeyError(name)
+        return super().get(name)
+
+
+class PackageFacts(GroupFacts):
+    """A package in the report, with its apps."""
+
+    names = PACKAGE_KEYS
+
+    def __init__(self, row):
+        super().__init__(row, groups=[GroupFacts(g) for g in row["groups"]])
 
 
 def _report_row(e, graph=None):
@@ -616,22 +673,22 @@ def _report_row(e, graph=None):
         decision=m["decision"],
         reason=m["reason"],
         groups=[
-            {k: g.get(k) for k in GROUP_KEYS}
-            | {"removedServices": g.get("dbusServices", {}).get("removed", [])}
+            {k: g.get(k) for k in dict.fromkeys((*GROUP_KEYS, *g)) if k not in MANIFEST_ONLY}
+            | {"removedServices": g["dbusServices"]["removed"]}
             for g in m["groups"]
         ],
         unwrappedBins=m["unwrappedBins"],
-        unwrappedMembers=m.get("unwrappedMembers", []),
-        systemUnits=m.get("systemUnits", []),
-        udevRules=m.get("udevRules", []),
-        leftOut=m.get("leftOut", []),
-        unsandboxedGui=m.get("unsandboxedGui", []),
-        chromiumSandbox=m.get("chromiumSandbox", []),
-        desktopComponents=m.get("desktopComponents", {}).get("detected", []),
-        desktopComponentsMode=m.get("desktopComponents", {}).get("mode"),
+        unwrappedMembers=m["unwrappedMembers"],
+        systemUnits=m["systemUnits"],
+        udevRules=m["udevRules"],
+        leftOut=m["leftOut"],
+        unsandboxedGui=m["unsandboxedGui"],
+        chromiumSandbox=m["chromiumSandbox"],
+        desktopComponents=m["desktopComponents"]["detected"],
+        desktopComponentsMode=m["desktopComponents"]["mode"],
         # flatnix wrappers left alone that this configuration did not make
         # (security-tradeoffs.md 5.6)
-        foreignWrappers=m.get("foreignWrappers", []),
+        foreignWrappers=m["foreignWrappers"],
     )
     if error is not None:
         row.update(decision="error", reason=error, classified=m["decision"])
@@ -1293,6 +1350,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
     that says it is likely not to start (StartCheck) is appended.
     `only_listed`: with onlyListedApps the user chose every package here,
     and the list is the way out (evaluation warns when `exclude` names one)."""
+    r = PackageFacts(r)
     drop, dropping = ("exclude it", "exclude")
     if only_listed:
         drop, dropping = ("take it off the list", "taking it off the list")
@@ -1725,7 +1783,7 @@ def cmd_report(argv):
     out = attrs["outputs"]["out"]
     # the exported reference graph, as Plan keeps it (path -> references)
     graph = {n["path"]: n.get("references", []) for n in attrs.get("closure") or []}
-    rows = [_report_row(e, graph) for e in entries]
+    rows = [PackageFacts(_report_row(e, graph)) for e in entries]
     # Wrapped apps that keep a home/host filesystem grant of their Flathub
     # entry (informational: Flatpak grants the same).
     broad = [
