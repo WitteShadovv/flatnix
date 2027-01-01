@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Print the warnings and the failed assertions of every NixOS and Home
+# Manager configuration that the evaluation checks build, for changes to
+# modules/ that must not change a message:
+#
+#   scripts/module-messages REF [CHECK...] > new
+#   scripts/module-messages "git+file://$PWD?rev=$(git merge-base HEAD origin/development)" > old
+#   diff old new
+#
+# REF is a flake reference of flatnix, `.` for the working tree. CHECK names
+# single checks (default: every check but the VM tests). The configurations
+# come in the order in which their check evaluates them, and one that throws
+# is printed as `throws`. Store paths of the flake itself are printed as
+# <flatnix>. A check that does not evaluate is named and the exit status is
+# 1, the others are still printed. Nothing is built. FLATNIX_EVAL_CHUNKS
+# (default 8) is the number of processes, one after the other, to keep the
+# memory of each small.
+set -euo pipefail
+
+[ $# -ge 1 ] || { sed -n '4,19s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+ref=$1
+shift
+[ "$ref" != . ] || ref="git+file://$(git rev-parse --show-toplevel)"
+chunks=${FLATNIX_EVAL_CHUNKS:-8}
+
+# The checks of tests/flake-checks.nix and tests/home-manager.nix with
+# constructors that trace what each configuration says.
+# shellcheck disable=SC2016
+checks='
+let
+  self = builtins.getFlake (builtins.getEnv "MESSAGES_REF");
+  inherit (self.inputs) nixpkgs home-manager;
+  system = builtins.currentSystem;
+  record =
+    r:
+    let
+      said = builtins.tryEval (
+        let
+          s = builtins.toJSON {
+            warnings = r.config.warnings or [ ];
+            failed = map (a: a.message) (builtins.filter (a: !a.assertion) (r.config.assertions or [ ]));
+          };
+        in
+        builtins.seq s s
+      );
+      text = if said.success then builtins.unsafeDiscardStringContext said.value else "throws";
+    in
+    builtins.trace "messages ${builtins.replaceStrings [ "${self}" ] [ "<flatnix>" ] text}" (
+      r // { extendModules = args: record (r.extendModules args); }
+    );
+  recorded = set: name: set // { ${name} = args: record (set.${name} args); };
+  pkgs = nixpkgs.legacyPackages.${system};
+  args = {
+    inherit self;
+    nixpkgs = nixpkgs // { lib = recorded nixpkgs.lib "nixosSystem"; };
+    pkgs = pkgs // { lib = recorded pkgs.lib "evalModules"; };
+  };
+in
+import (self + "/tests/flake-checks.nix") (args // { packages = self.packages.${system}; })
+// import (self + "/tests/home-manager.nix") (
+  args // { home-manager = home-manager // { lib = recorded home-manager.lib "homeManagerConfiguration"; }; }
+)'
+export MESSAGES_REF=$ref
+
+names=("$@")
+[ $# -gt 0 ] || mapfile -t names < <(nix eval --impure --json --expr "builtins.attrNames ($checks)" | jq -r '.[]')
+[ ${#names[@]} -gt 0 ] || { echo "$0: no checks in $ref" >&2; exit 1; }
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+
+messages() { # CHECK...: what their configurations say, nothing if one fails
+    local list
+    list=$(jq -cn '$ARGS.positional' --args "$@")
+    nix eval --impure --raw --expr "
+      let checks = $checks; in
+      builtins.foldl' (done: n: builtins.seq done (
+        builtins.trace \"check \${n}\" (builtins.seq checks.\${n}.drvPath \"\")
+      )) \"\" (builtins.fromJSON ''$list'')" 2> "$log" || return 1
+    jq -Rr '
+        if startswith("trace: check ") then "\n=== " + .[13:]
+        elif . == "trace: messages throws" then "--- throws"
+        elif startswith("trace: messages ") then
+            .[16:] | fromjson | "--- configuration", (.warnings[] | "warning: " + .), (.failed[] | "failed: " + .)
+        else empty end' "$log"
+}
+
+failed=""
+for ((i = 0; i < chunks && i < ${#names[@]}; i++)); do
+    share=()
+    for ((j = i; j < ${#names[@]}; j += chunks)); do share+=("${names[j]}"); done
+    messages "${share[@]}" && continue
+    # each alone, so that only the one that fails is missing
+    for name in "${share[@]}"; do
+        messages "$name" && continue
+        failed=1
+        echo "$0: $name does not evaluate:" >&2
+        grep -v '^trace: ' "$log" | tail -n 40 >&2
+    done
+done
+[ -z "$failed" ]
