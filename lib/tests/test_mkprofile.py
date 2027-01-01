@@ -3228,6 +3228,7 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(field_codes("%c"), ["c"])
         self.assertEqual(field_codes("--title=%c"), ["c"])
         self.assertEqual(field_codes("100%%"), ["%"])
+        self.assertEqual(field_codes("%%f"), ["%"])
         self.assertEqual(field_codes("%U"), ["U"])
         self.assertEqual(field_codes("plain"), [])
         self.assertEqual(field_codes("50%"), [])
@@ -7806,10 +7807,13 @@ class UsernsPipewireLayer(unittest.TestCase):
         self.assertEqual(g.userns_withheld, [])
 
     def test_no_grant_no_layer(self):
-        # nothing grants a PipeWire socket: the profile stays as it was
-        for entry in (None, {"arches": ["x86_64"], "context": {"sockets": ["pulseaudio"]}}):
-            _g0, layers0, pctx0, _ = self.build(False, entry=entry)
-            g, layers, pctx, _ = self.build(True, entry=entry)
+        # nothing grants a PipeWire socket: the profile stays as it was, also
+        # when a lower layer has revoked the socket already
+        pulse = {"arches": ["x86_64"], "context": {"sockets": ["pulseaudio"]}}
+        gone = ["--nofilesystem=xdg-run/pipewire-0"]
+        for entry, nix_ov in ((None, None), (pulse, None), (self.FLATHUB, gone)):
+            _g0, layers0, pctx0, _ = self.build(False, entry=entry, nix_ov=nix_ov)
+            g, layers, pctx, _ = self.build(True, entry=entry, nix_ov=nix_ov)
             self.assertEqual(layers, layers0)
             self.assertEqual(pctx, pctx0)
             self.assertEqual(g.userns_withheld, [])
@@ -11335,7 +11339,7 @@ class OnePackage(unittest.TestCase):
         os.makedirs(os.path.dirname(p), exist_ok=True)
         os.symlink(target, p)
 
-    def plan(self, exclude=(), full=True, outputs=None, force=False, overrides=None):
+    def plan(self, exclude=(), full=True, outputs=None, force=False, overrides=None, **spec):
         outputs = outputs or {"out": self.pkg}
         p = W.Plan(
             {
@@ -11351,6 +11355,7 @@ class OnePackage(unittest.TestCase):
                 "force": force,
                 "overrides": overrides or {},
                 "shell": "/bin/sh",
+                **spec,
             }
         )
         p.classify()
@@ -11385,6 +11390,23 @@ class OnePackage(unittest.TestCase):
         with mock.patch.object(W.Plan, "manifest", lambda _s: {}):
             W.write_outputs(p)
         return p.out[p.primary]
+
+
+class FhsLauncherOwner(OnePackage):
+    def test_bubblewrap_script_is_the_packages_own(self):
+        """It has a store path of its own, which is no other package."""
+        script = f"{self.store}/{'d' * 32}-app-bwrap"
+        init = self.put("init", "#!/bin/sh\nsource /etc/profile\nexec app\n", root=self.dep)
+        self.put(script, "#!/bin/sh\n", mode=0o755)
+        os.unlink(self.pkg + "/bin/app")
+        self.link("bin/app", script)
+        ln = {"path": script, "init": init, "packageInit": init}
+        self.put("launchers.json", json.dumps({"errors": [], "launchers": [ln]}), root=self.tool)
+        fhs = {"launchers": self.tool, "rootfs": self.dep, "triplet": "x86_64-linux-gnu"}
+        p, g = self.plan(full=False, fhsEnv=fhs)
+        self.assertEqual(g.owners, {W.SELF})
+        self.assertEqual(p.fhs.fhs_inits, {script: init})
+        self.assertTrue(p.fhs.is_fhs_group(g))
 
 
 class ManifestKeptGrants(OnePackage):
@@ -11989,6 +12011,13 @@ class SystemFiles(OnePackage):
         for rel in links:
             if rel != "libexec/x":  # no program of the host reads it
                 self.assertFalse(os.path.lexists(f"{out}/{rel}"), rel)
+
+    def test_unreadable_udev_rule(self):
+        """What cannot be read may start a program."""
+        self.link("lib/udev/rules.d/gone.rules", self.pkg + "/none")
+        self.put("lib/udev/rules.d/data.rules", 'MODE="0666"\n')
+        p, _g = self.plan(full=False)
+        self.assertEqual(p.udev_rules, ["lib/udev/rules.d/gone.rules"])
 
     def test_tryexec_of_service_menus(self):
         """TryExec names the wrapper's program or goes, in every group."""
@@ -12801,6 +12830,51 @@ class ForeignWrappers(unittest.TestCase):
         )
 
 
+class StorePaths(unittest.TestCase):
+    """store.py on a small store of its own."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.top = os.path.realpath(d.name)
+        self.addCleanup(set_store, S.STORE)
+        set_store(self.top + "/store")
+        self.pkg = S.STORE + "/" + "a" * 32 + "-app-1.0"
+        os.makedirs(self.pkg + "/lib")
+
+    def test_store_root(self):
+        self.assertEqual(S.store_root(self.pkg), self.pkg)
+        self.assertEqual(S.store_root(self.pkg + "/lib/x"), self.pkg)
+        for name in ("", "/x", "a b/x", "a%b", "\u00e4/x", "a\n"):
+            with self.subTest(name=name):
+                self.assertIsNone(S.store_root(f"{S.STORE}/{name}"))
+        self.assertIsNone(S.store_root(S.STORE + "x/" + os.path.basename(self.pkg)))
+
+    def test_link_through_a_link_that_leaves(self):
+        """The target ends in the store, but on the way there is a link that
+        the host can change."""
+        os.symlink(self.pkg, self.top + "/current")
+        os.symlink(self.top + "/current", self.pkg + "/by-host")
+        os.symlink("lib", self.pkg + "/inside")
+        for name, leaves in (("by-host", True), ("inside", False)):
+            p = f"{self.pkg}/to-{name}"
+            os.symlink(name + "/file", p)
+            with self.subTest(name=name):
+                real = self.pkg + ("/file" if leaves else "/lib/file")
+                self.assertEqual(S._link_end(p, {}), (real, leaves))
+
+    def test_is_executable_file(self):
+        p = self.pkg + "/x"
+        with open(p, "w"):
+            pass
+        for mode, want in ((0o644, False), (0o444, False), (0o755, True), (0o100, True)):
+            os.chmod(p, mode)
+            with self.subTest(mode=oct(mode)):
+                self.assertIs(S.is_executable_file(p), want)
+        for other in (self.pkg, p + "/none", "a\0b"):
+            self.assertFalse(S.is_executable_file(other))
+
+
 class OtherBubblewrap(unittest.TestCase):
     """bwrap_launcher (security-tradeoffs.md 7.3): a program that starts
     another tool's bubblewrap sandbox, from its own text only."""
@@ -12862,11 +12936,9 @@ class OtherBubblewrap(unittest.TestCase):
             "aaaa-named/bin/named", f"#!/bin/sh\n# {self.store}/1111-bubblewrap-0.11\n", 0o755
         )
         self.assertIsNone(W.bwrap_launcher(named))
-        # bin/bwrapper is not bin/bwrap
-        self.put("bbbb-b/bin/bwrapper", "x", 0o755)
-        other = self.put(
-            "cccc-o/bin/o", f"#!/bin/sh\nexec {self.store}/bbbb-b/bin/bwrapper\n", 0o755
-        )
+        # bin/bwrapper is not bin/bwrap, also next to it
+        self.put("1111-bubblewrap-0.11/bin/bwrapper", "x", 0o755)
+        other = self.put("cccc-o/bin/o", f"#!/bin/sh\nexec {self.bwrap}per\n", 0o755)
         self.assertIsNone(W.bwrap_launcher(other))
         # a script too large to be a launcher
         big = self.put(
@@ -13784,6 +13856,10 @@ class UrlOpener(unittest.TestCase):
             url_opener([b], {self.own}, name=lambda p: os.path.relpath(p, self.own)),
             ["bin/open is a shell script that hands its target to a URL opener (xdg-open)"],
         )
+        for line in (b"/usr/bin/env bash", b" /usr/bin/env -S sh -e"):
+            with self.subTest(line=line):
+                c = self.write("bin/env", b"#!" + line + b"\nexec xdg-open x\n")
+                self.assertIsNotNone(url_opener([c], {self.own}))
 
     def test_not_an_opener(self):
         from flatnix_mkprofile.wrap import url_opener
