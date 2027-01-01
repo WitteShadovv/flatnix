@@ -79,6 +79,9 @@
 #     records and instance directories are removed;
 #   * pass-through: a non-flatnix call reaches the real flatpak (a recording
 #     stub) with argv, environment and fds unchanged.
+#
+# Not covered here: relaunches in FHS mode (vm-steam-fhs) and zypak
+# (vm-zypak).
 {
   pkgs,
   flatnixModule,

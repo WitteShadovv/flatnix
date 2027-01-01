@@ -6,9 +6,9 @@
 #
 # flatnix has no user namespaces inside the sandbox (--disable-userns plus
 # the seccomp clone rule) and no setuid helper (NoNewPrivs), so Chromium's
-# own sandbox cannot start; Flathub's zypak needs the
-# org.freedesktop.portal.Flatpak Spawn sub-sandboxes, which flatnix does not
-# implement. The builder therefore adds ELECTRON_DISABLE_SANDBOX=1 to
+# own sandbox cannot start without zypak and its Spawn sub-sandboxes
+# (vm-zypak). This test sets chromiumSandbox = "disabled" for both kinds, so
+# the builder adds ELECTRON_DISABLE_SANDBOX=1 to
 # Electron apps (layer `nix-electron:*`) and `--no-sandbox` as
 # command.extraArgs to Chromium-family browsers (layer `nix-chromium:*`),
 # which have no environment switch. This test checks that:

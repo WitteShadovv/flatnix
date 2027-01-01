@@ -9,8 +9,9 @@
 #     /var/run/cups/cups.sock, `lpstat -H` names that socket, and `lp`
 #     queues a job that the host sees owned by alice with the app's data in
 #     the spool. With CUPS_SERVER naming another socket path on the host
-#     (a link to the same socket), that socket is the one bound. plain has
-#     no CUPS socket, and `lp` fails;
+#     (a bind mount of the same socket), that socket is the one bound. A
+#     symbolic link, a host:port and a client.conf are not followed: the
+#     default socket is bound. plain has no CUPS socket, and `lp` fails;
 #   * pcsc: pcscd with vsmartcard's virtual reader. An app with
 #     sockets=pcsc gets the socket at /run/pcscd/pcscd.comm
 #     (PCSCLITE_CSOCK_NAME) and lists the reader; plain has no socket and

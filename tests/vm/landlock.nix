@@ -26,14 +26,14 @@
 #   * ssh-agent and gpg-agent (path sockets) work under the domain;
 #   * x11 = "deny" with the network: denynet (landlock auto) cannot reach
 #     the X server's abstract socket; denyoff (landlock = "off") can, so its
-#     launcher warns on stderr and the report has a CHECK; the same warning
+#     launcher warns on stderr and the report has a NOTE; the same warning
 #     for the default policy's off app with a local DISPLAY;
 #   * TCP X displays (a documented gap, docs/security-tradeoffs.md 2.2): a
 #     second Xwayland :6 that also listens on TCP. Landlock keeps x11 = "deny"
 #     apps off its abstract socket, not off 127.0.0.1:6006: denyhome (deny,
 #     network, --filesystem=home) can read the cookie and gets X11 over
 #     TCP, denynet (no home) is refused by the X server for lack of the
-#     cookie; the report has a CHECK for denyhome only. The launcher warns
+#     cookie; the report has a NOTE for denyhome only. The launcher warns
 #     at start: "an X server listens on TCP" for denynet and denyhome
 #     (/tmp/.X11-unix/X6 exists), nothing for x11net (X11 granted) or x11
 #     (no network); bare python listeners on 127.0.0.1:6040 and [::1]:6041
