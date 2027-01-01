@@ -69,11 +69,11 @@ current numbers.
 | D-Bus proxy | 3 | about 1,800 |
 | Spawn and shim | 17 | about 4,700 |
 | Seccomp | 3 | about 900 |
-| Builder | 15 | about 11,300 |
+| Builder | 16 | about 11,300 |
 | Curated data | 6 | about 900 |
 | Module guards | 8 | about 6,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 91 | about 46,400 |
+| **Total** | 92 | about 46,400 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -242,6 +242,7 @@ Invariants: I8, and these:
 | `lib/mkprofile/flatnix_mkprofile/wrapcli.py` | a CLI sandbox's profile and the build-time refusal of its binds |
 | `lib/wrapPackage.nix` | the attribute signals read before the build (`flatnixSkip`, Home Manager paths) and the builder's inputs |
 | `lib/app-options.nix` | how the entries of `apps.<name>` that apply to one package are merged before the build |
+| `lib/unknown-names.nix` | which option names the Nix library refuses, so that a misspelled restriction is not lost |
 | `lib/wrapCli.nix` | a CLI sandbox's options turned into the builder's input |
 | `lib/imperative-run.nix` | the sandbox of `flatnix run <installable>`: its settings and app ID, and the `bwrap` and `xdg-dbus-proxy` it uses |
 | `lib/cli-host-executed.nix` | the default `protectHostExecuted` paths |

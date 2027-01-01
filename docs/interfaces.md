@@ -49,6 +49,7 @@ launcher/                         Cargo package, crate "flatnix"
 lib/default.nix                   the Nix library (section 4)
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
 lib/app-options.nix               the options of an `apps.<name>` entry and how two entries merge
+lib/unknown-names.nix             the messages for option names that the library does not know
 lib/wrapCli.nix                   CLI sandbox wrappers (cli-sandbox.md)
 lib/imperative-run.nix            what `flatnix run` evaluates (the modules apply it to their settings)
 lib/cli-host-executed.nix         default of the CLI sandbox option protectHostExecuted
@@ -565,7 +566,8 @@ zypak and FHS mode add.
     , desktopComponents ? "sandboxed"  # or "unsandboxed" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
     , userLauncher ? false        # the caller wrote this launcher package (as security.flatnix.userLaunchers; architecture.md 5.1.2)
-    , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or app ID)
+    , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or app ID);
+                                  #   an unknown option name in an entry that applies fails the evaluation
     , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true;
                                   #   documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true;
                                   #   x11 ? "wayland-preferred"; landlock ? "auto"; ioUring ? "allow"; extraEnvPassthrough ? [ ];
@@ -602,6 +604,7 @@ zypak and FHS mode add.
   # `imperativeRun = true`: app ID org.flatnix.run.<pname> unless `appId`.
   wrapImperative = { package, appId ? null, settings ? { } }: <derivation>;
   # Profiles only ($out/<appId>.profile.json, <appId>.closure, manifest.json at the top of $out).
+  # The arguments of wrapPackage. An unknown one fails the evaluation.
   mkProfile = args: <derivation>;
   resolveAppId = { package, appId ? null, overrides ? { }, policy ? "strict", desktopComponents ? "sandboxed", userLauncher ? false, force ? false }: <classification JSON derivation>;
   parseFinishArgs = [ "--share=network" ... ]: <context layer JSON derivation>;   # the build fails on invalid strings
