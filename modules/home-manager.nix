@@ -153,7 +153,6 @@ let
     inherit lib cfg glue;
     variant = "home-manager";
   };
-  candidates = glue.unwrapped config.home.packages;
 
   # Programs started by store path (warnings only, see findings.nix
   # rawReferences): user units, every home.file entry (xdg.configFile and
@@ -638,37 +637,6 @@ in
                 the portal. Under the strict default profile they cannot open or save
                 files outside ~/.var/app/<appId>.
               ''
-            # Inside NixOS the system packages and this user's
-            # users.users.<n>.packages count as installed too.
-            ++ diagnostics.rawReferences (
-              config.home.packages ++ lib.optionals insideNixOS osPackages
-            ) rawSources
-            ++ diagnostics.unusedApps {
-              candidates = candidates ++ glue.variantOrigins false config.home.packages;
-              sources = rawSources;
-            }
-            ++ diagnostics.unlistedAppIds config.home.packages
-            ++ diagnostics.listedUnwrapped config.home.packages
-            ++ diagnostics.plainCopies config.home.packages (
-              lib.optionals insideNixOS (
-                osPackages ++ glue.packagesOf osCfg (osConfig.services.dbus.packages ++ osConfig.systemd.packages)
-              )
-            )
-            ++ diagnostics.unusedExcludes candidates rawSources
-            ++ diagnostics.builtinExcluded candidates
-            ++ diagnostics.selfDeciding candidates
-            # Files written by home.file (xdg.configFile, xdg.dataFile and most
-            # `programs.*` end up there) into a sandboxed app's configuration
-            # directories, which the app does not read (docs/security-tradeoffs.md
-            # 4.20).
-            ++ diagnostics.ignoredConfig {
-              packages = config.home.packages;
-              homeFiles = lib.mapAttrsToList (_: f: f.target) (
-                lib.filterAttrs (_: f: f.enable or true) (config.home.file or { })
-              );
-              configDir = relHome (config.xdg.configHome or ".config") ".config";
-              dataDir = relHome (config.xdg.dataHome or ".local/share") ".local/share";
-            }
             ++ lib.optional (shadowedApps != [ ]) ''
               security.flatnix: these Home Manager `apps` entries replace the NixOS entry
               of the same key as a whole, so what the NixOS entry sets below does not
@@ -682,9 +650,6 @@ in
               user's choice. List items and attributes are named until the entry
               repeats them). See docs/security-tradeoffs.md 4.21.
             ''
-            ++ diagnostics.fhsDisabled config.home.packages
-            ++ diagnostics.fhsSpawnNone config.home.packages
-            ++ diagnostics.broadGrants config.home.packages
             # Inside NixOS with the NixOS module off, Spawn is unavailable
             # (the NixOS module wires it) and nothing else says what that
             # does to the automatic chromiumSandbox modes.
@@ -704,11 +669,27 @@ in
                   Enable security.flatnix in the NixOS configuration too, or set
                   security.flatnix.chromiumSandbox here to silence this warning.
                 ''
-            ++ lib.optional (cfg.defaultPolicy == "unsandboxed" && !cfg.onlyListedApps) ''
-              security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without a
-              Flathub entry run without any sandbox, unless `apps.<name>.appId` gives
-              them an app ID.
-            ''
+            ++ diagnostics.warnings {
+              inherit (config.home) packages;
+              # Inside NixOS the system packages and this user's
+              # users.users.<n>.packages count as installed too.
+              installed = lib.optionals insideNixOS osPackages;
+              copies = lib.optionals insideNixOS (
+                osPackages ++ glue.packagesOf osCfg (osConfig.services.dbus.packages ++ osConfig.systemd.packages)
+              );
+              sources = rawSources;
+              # Files written by home.file (xdg.configFile, xdg.dataFile and most
+              # `programs.*` end up there) into a sandboxed app's configuration
+              # directories, which the app does not read (docs/security-tradeoffs.md
+              # 4.20).
+              files = {
+                homeFiles = lib.mapAttrsToList (_: f: f.target) (
+                  lib.filterAttrs (_: f: f.enable or true) (config.home.file or { })
+                );
+                configDir = relHome (config.xdg.configHome or ".config") ".config";
+                dataDir = relHome (config.xdg.dataHome or ".local/share") ".local/share";
+              };
+            }
             # Inside NixOS an inherited value is the NixOS module's, which
             # already warns when it is enabled.
             ++ lib.optionals (

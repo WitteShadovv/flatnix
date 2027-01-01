@@ -555,7 +555,7 @@ in
       keys,
       candidates,
       sources,
-      wrapFns ? [ wrap ],
+      wrapFns,
     }:
     let
       refs =

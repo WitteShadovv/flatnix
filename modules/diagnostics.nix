@@ -184,46 +184,39 @@ let
     );
 in
 {
-  # ---------------------------------------------------------------------
-  # warnings
-
-  # Programs started by store path (glue.rawReferences).
-  rawReferences =
-    packages: sources:
+  # The warnings of both modules, in one order. A module puts its own in front.
+  # It also decides about `desktopComponents` below.
+  warnings =
+    {
+      packages, # the installed packages, as the hooks made them
+      # NixOS: the D-Bus service and unit packages that a hook wraps
+      services ? [ ],
+      # NixOS: every package list, also those that no hook wraps
+      everywhere ? packages,
+      # NixOS: the packages of the Home Manager users, whom its `apps` and
+      # `exclude` entries apply to as well
+      users ? [ ],
+      # packages of the other module: those installed next to `packages`, and
+      # those that can be a plain copy of one of them (glue.plainCopies)
+      installed,
+      copies ? [ ],
+      sources, # of glue.rawReferences
+      wrapFns ? [ glue.wrap ], # of glue.unmatchedAppKeys
+      files, # the files for glue.ignoredConfigFiles
+    }:
     let
-      refs = glue.rawReferences packages sources;
-    in
-    # "can": a copied desktop file may name its program without a path, which
-    # finds the wrapper
-    warn refs.sandboxed (
-      programs:
-      ''
-        security.flatnix: these programs are started by store path, bypassing the
-        sandbox wrapper of the package that is installed sandboxed:
-          ${lines programs}
-        They ${lib.optionalString cfg.onlyListedApps "can "}run UNSANDBOXED. Point the option at the wrapper, e.g.
-        `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
-        "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
-      ''
-      + lib.optionalString cfg.onlyListedApps ''
-        An autostart item takes the wrapper in `programs.<x>.package` or in
-        `makeAutostartItem { package = ...; }`.
-      ''
-    )
-    ++ warn refs.notInstalled (programs: ''
-      security.flatnix: these graphical apps are started by store path and are not
-      installed in this configuration, so nothing sandboxes them:
-        ${lines programs}
-      They run UNSANDBOXED. Use the wrapper instead, e.g.
-      "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>".
-    '');
-
-  # The module's own `apps` entries that no package uses. The arguments are
-  # those of glue.unmatchedAppKeys.
-  unusedApps =
-    args:
-    let
-      found = glue.unmatchedAppKeys ({ keys = builtins.attrNames cfg.apps; } // args);
+      refs = glue.rawReferences (packages ++ installed) sources;
+      candidates = glue.unwrapped packages;
+      hooked = candidates ++ glue.unwrapped services;
+      # Names only (a wrapper has the name of its package): the wrappers of the
+      # Home Manager module are not the NixOS module's to unwrap.
+      ofUsers = lib.filter (p: lib.isDerivation p && !(p ? flatnixCli)) users;
+      used = hooked ++ ofUsers;
+      keys = builtins.attrNames cfg.apps;
+      unmatched = glue.unmatchedAppKeys {
+        inherit keys sources wrapFns;
+        candidates = used ++ glue.variantOrigins false packages ++ glue.variantOrigins true ofUsers;
+      };
       # an app ID lists nothing, and the report has only the listed packages
       otherwise =
         if cfg.onlyListedApps then
@@ -238,53 +231,6 @@ in
             use the app ID as the key (e.g. "io.mpv.Mpv"), which is not checked here.
             If not, use the package name shown in `${report}`, or the app ID.
           '';
-    in
-    warn found.unmatched (entries: ''
-      security.flatnix: these `apps.<name>` entries ${matchNoPackage "keys without a dot are compared with"}
-        ${lines (map (e: "apps.\"${e.key}\"" + didYouMean e.hints) entries)}
-      An entry still applies to a package of that name that the configuration
-      wraps with `security.flatnix.wrapPackage` outside the package lists (in a
-      script or a unit). Evaluation cannot always see that. ${otherwise}'')
-    # A launcher without the package of its app (`nameOnly`) has a name for it
-    # that may not be the package name, and no wrapper can be made of it.
-    ++ warn found.launcherApps (
-      entries:
-      let
-        kinds = lib.partition (e: e.nameOnly) entries;
-        keys = es: commas (map (e: quoted e.key) es);
-      in
-      ''
-        security.flatnix: of the apps of these `apps.<name>` entries, only a launcher
-        is installed that fetches the app later and does not use the entry:
-          ${lines (map (e: "apps.\"${e.key}\" (installed: ${commas (map quoted e.launchers)})") entries)}
-      ''
-      + lib.optionalString (kinds.right != [ ]) ''
-        The launcher of ${keys kinds.right} knows only a name and not the package of
-        the app. flatnix cannot sandbox such an app, and its package name may be
-        another one. Give the launcher the app as a package. For deferred-apps move it
-        from `apps` to `packages` (from `cliApps` to `cliPackages`) or set
-        `extraApps.<name>.package`. Then use its package name (`lib.getName`) in the
-        entry.
-      ''
-      + lib.optionalString (kinds.wrong != [ ]) ''
-        Keep the name of the entry${
-          lib.optionalString (kinds.right != [ ]) " for ${keys kinds.wrong}"
-        }. An entry with the launcher's name does not reach
-        the app.
-      ''
-      + ''
-        The entry applies when the launcher starts the app through flatnix with this
-        configuration, or when the app itself is installed. For deferred-apps set
-        `programs.deferredApps.flatnix.enable = true` and take the app out of
-        `programs.deferredApps.flatnix.ignore`. If the app is meant to run without
-        flatnix, remove the entry.
-      ''
-    );
-
-  # The same for its `exclude` entries.
-  unusedExcludes =
-    candidates: sources:
-    let
       notAName = e: e.hints == [ ] && lib.hasInfix "." e.key;
       line =
         e:
@@ -292,109 +238,9 @@ in
         + didYouMean e.hints
         + lib.optionalString (notAName e) " (an app ID? `exclude` takes package names)";
     in
-    warn (glue.unmatchedExcludes cfg.exclude candidates sources) (entries: ''
-      security.flatnix: these `exclude` entries ${matchNoPackage "they are compared with"}
-        ${lines (map line entries)}
-      An entry still applies to a package of that name that the configuration
-      passes to `security.flatnix.wrapPackage` outside the package lists.
-      Evaluation cannot always see that. If that is not the case, use the
-      package name shown in `${report}`.
-    '');
-
-  # `onlyListedApps`
-  unlistedAppIds =
-    packages:
-    warn (glue.unlistedAppIds (builtins.attrNames cfg.apps) packages) (ids: ''
-      security.flatnix: with `onlyListedApps` an entry lists an app by its package
-      name. An app ID selects no package, so these entries sandbox nothing:
-        ${lib.concatMapStringsSep "\n  " (
-          u:
-          "apps.\"${u.key}\""
-          +
-            lib.optionalString (u.hints != [ ])
-              " (add ${lib.concatMapStringsSep " or " (n: "apps.${nixAttr n}.enable = true") u.hints})"
-        ) ids}
-      Add an entry with the package name (`lib.getName`) of each app. The settings
-      under its app ID apply to it then. If the app is sandboxed already, move the
-      settings to an entry with its package name.
-    '');
-  listedUnwrapped =
-    packages:
-    warn (glue.listedUnwrapped packages).skipped (names: ''
-      security.flatnix: these apps are listed (`onlyListedApps`) and still run
-      UNSANDBOXED:
-        ${lines names}
-      The reason is `security.flatnix.exclude` (excluded), the built-in list of
-      programs that need the host (builtin-exclude) or the package itself
-      (flatnixSkip). Remove the entry of an app that should stay as it is. To
-      sandbox one, take it out of `exclude` and add the package to
-      `security.flatnix.extraPackagesToWrap`.
-    '');
-  plainCopies =
-    own: other:
-    warn (glue.plainCopies own other) (names: ''
-      security.flatnix: these apps are installed sandboxed and as a plain package
-      too, which can run UNSANDBOXED:
-        ${lines names}
-      List them with `security.flatnix.apps.<name>.enable = true` where the plain
-      package is installed (NixOS entries also apply to Home Manager), or remove
-      it.
-    '');
-
-  builtinExcluded =
-    candidates:
-    warn (glue.builtinExcludedApps candidates) (names: ''
-      security.flatnix: these ${
-        byModule {
-          nixos = "installed packages are left UNSANDBOXED by the\nbuilt-in";
-          home-manager = "packages in `home.packages` are left UNSANDBOXED\nby the built-in";
-        }
-      } exclude list (editors/IDEs, FHS game launchers, system
-      administration tools):
-        ${commas names}
-      Flathub ships most such apps sandboxed. Editors and launchers can be
-      sandboxed by adding them to `security.flatnix.extraPackagesToWrap`
-      (administration tools usually need the system bus or devices and do
-      not work sandboxed). Add them to
-      `security.flatnix.exclude` to acknowledge and silence this warning.
-    '');
-
-  # Packages that decide their own sandbox (security-tradeoffs.md 5.6).
-  selfDeciding =
-    candidates:
-    warn (glue.selfOptOuts candidates) (names: ''
-      security.flatnix: these ${
-        byModule {
-          nixos = "installed packages (system, user, D-Bus service\nor unit packages) opt themselves out of sandboxing\n";
-          home-manager = "packages in `home.packages` opt themselves out\nof sandboxing ";
-        }
-      }(`passthru.flatnixSkip`) and run UNSANDBOXED:
-        ${commas names}
-      The package decides this, not your configuration. Add them to
-      `security.flatnix.exclude` to acknowledge and silence this warning, or
-      to `security.flatnix.extraPackagesToWrap` to sandbox them.
-    '')
-    ++ warn (glue.claimedWrappers candidates) (names: ''
-      security.flatnix: these ${
-        byModule {
-          nixos = "installed packages (system, user, D-Bus service\nor unit packages) say they are flatnix wrappers (`flatnixWrapped`) that\n";
-          home-manager = "packages in `home.packages` say they are flatnix\nwrappers (`flatnixWrapped`) that ";
-        }
-      }this configuration did not make:
-        ${commas names}
-      The build passes such a package through unchanged when its files have the
-      shape of a wrapper. Its own files, not your configuration, then decide its
-      sandbox, and the report marks it CHECK. Add them to
-      `security.flatnix.exclude` to acknowledge and silence this warning, or to
-      `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
-    '');
-
-  # The arguments are those of glue.ignoredConfigFiles.
-  ignoredConfig =
-    args:
     lib.optionals cfg.warnIgnoredConfig (
       # every file, and one example of a grant per app
-      warn (glue.ignoredConfigFiles args) (
+      warn (glue.ignoredConfigFiles ({ inherit packages; } // files)) (
         hits:
         let
           fixes = lib.unique (
@@ -429,11 +275,158 @@ in
           docs/troubleshooting.md, and docs/security-tradeoffs.md 4.20. Set `security.flatnix.warnIgnoredConfig = false` to silence this.
         ''
       )
-    );
-
-  fhsDisabled =
-    packages:
-    warn (glue.fhsDisabledApps packages) (names: ''
+    )
+    # Programs started by store path.
+    # "can": a copied desktop file may name its program without a path, which
+    # finds the wrapper
+    ++ warn refs.sandboxed (
+      programs:
+      ''
+        security.flatnix: these programs are started by store path, bypassing the
+        sandbox wrapper of the package that is installed sandboxed:
+          ${lines programs}
+        They ${lib.optionalString cfg.onlyListedApps "can "}run UNSANDBOXED. Point the option at the wrapper, e.g.
+        `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
+        "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
+      ''
+      + lib.optionalString cfg.onlyListedApps ''
+        An autostart item takes the wrapper in `programs.<x>.package` or in
+        `makeAutostartItem { package = ...; }`.
+      ''
+    )
+    ++ warn refs.notInstalled (programs: ''
+      security.flatnix: these graphical apps are started by store path and are not
+      installed in this configuration, so nothing sandboxes them:
+        ${lines programs}
+      They run UNSANDBOXED. Use the wrapper instead, e.g.
+      "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>".
+    '')
+    # `apps` and `exclude` entries that no package uses, and with
+    # `onlyListedApps` those that list nothing.
+    ++ warn unmatched.unmatched (entries: ''
+      security.flatnix: these `apps.<name>` entries ${matchNoPackage "keys without a dot are compared with"}
+        ${lines (map (e: "apps.\"${e.key}\"" + didYouMean e.hints) entries)}
+      An entry still applies to a package of that name that the configuration
+      wraps with `security.flatnix.wrapPackage` outside the package lists (in a
+      script or a unit). Evaluation cannot always see that. ${otherwise}'')
+    # A launcher without the package of its app (`nameOnly`) has a name for it
+    # that may not be the package name, and no wrapper can be made of it.
+    ++ warn unmatched.launcherApps (
+      entries:
+      let
+        kinds = lib.partition (e: e.nameOnly) entries;
+        keys = es: commas (map (e: quoted e.key) es);
+      in
+      ''
+        security.flatnix: of the apps of these `apps.<name>` entries, only a launcher
+        is installed that fetches the app later and does not use the entry:
+          ${lines (map (e: "apps.\"${e.key}\" (installed: ${commas (map quoted e.launchers)})") entries)}
+      ''
+      + lib.optionalString (kinds.right != [ ]) ''
+        The launcher of ${keys kinds.right} knows only a name and not the package of
+        the app. flatnix cannot sandbox such an app, and its package name may be
+        another one. Give the launcher the app as a package. For deferred-apps move it
+        from `apps` to `packages` (from `cliApps` to `cliPackages`) or set
+        `extraApps.<name>.package`. Then use its package name (`lib.getName`) in the
+        entry.
+      ''
+      + lib.optionalString (kinds.wrong != [ ]) ''
+        Keep the name of the entry${
+          lib.optionalString (kinds.right != [ ]) " for ${keys kinds.wrong}"
+        }. An entry with the launcher's name does not reach
+        the app.
+      ''
+      + ''
+        The entry applies when the launcher starts the app through flatnix with this
+        configuration, or when the app itself is installed. For deferred-apps set
+        `programs.deferredApps.flatnix.enable = true` and take the app out of
+        `programs.deferredApps.flatnix.ignore`. If the app is meant to run without
+        flatnix, remove the entry.
+      ''
+    )
+    ++ warn (glue.unlistedAppIds keys (packages ++ users)) (ids: ''
+      security.flatnix: with `onlyListedApps` an entry lists an app by its package
+      name. An app ID selects no package, so these entries sandbox nothing:
+        ${lib.concatMapStringsSep "\n  " (
+          u:
+          "apps.\"${u.key}\""
+          +
+            lib.optionalString (u.hints != [ ])
+              " (add ${lib.concatMapStringsSep " or " (n: "apps.${nixAttr n}.enable = true") u.hints})"
+        ) ids}
+      Add an entry with the package name (`lib.getName`) of each app. The settings
+      under its app ID apply to it then. If the app is sandboxed already, move the
+      settings to an entry with its package name.
+    '')
+    ++ warn (glue.listedUnwrapped everywhere).skipped (names: ''
+      security.flatnix: these apps are listed (`onlyListedApps`) and still run
+      UNSANDBOXED:
+        ${lines names}
+      The reason is `security.flatnix.exclude` (excluded), the built-in list of
+      programs that need the host (builtin-exclude) or the package itself
+      (flatnixSkip). Remove the entry of an app that should stay as it is. To
+      sandbox one, take it out of `exclude` and add the package to
+      `security.flatnix.extraPackagesToWrap`.
+    '')
+    ++ warn (glue.plainCopies everywhere copies) (names: ''
+      security.flatnix: these apps are installed sandboxed and as a plain package
+      too, which can run UNSANDBOXED:
+        ${lines names}
+      List them with `security.flatnix.apps.<name>.enable = true` where the plain
+      package is installed (NixOS entries also apply to Home Manager), or remove
+      it.
+    '')
+    ++ warn (glue.unmatchedExcludes cfg.exclude used sources) (entries: ''
+      security.flatnix: these `exclude` entries ${matchNoPackage "they are compared with"}
+        ${lines (map line entries)}
+      An entry still applies to a package of that name that the configuration
+      passes to `security.flatnix.wrapPackage` outside the package lists.
+      Evaluation cannot always see that. If that is not the case, use the
+      package name shown in `${report}`.
+    '')
+    ++ warn (glue.builtinExcludedApps candidates) (names: ''
+      security.flatnix: these ${
+        byModule {
+          nixos = "installed packages are left UNSANDBOXED by the\nbuilt-in";
+          home-manager = "packages in `home.packages` are left UNSANDBOXED\nby the built-in";
+        }
+      } exclude list (editors/IDEs, FHS game launchers, system
+      administration tools):
+        ${commas names}
+      Flathub ships most such apps sandboxed. Editors and launchers can be
+      sandboxed by adding them to `security.flatnix.extraPackagesToWrap`
+      (administration tools usually need the system bus or devices and do
+      not work sandboxed). Add them to
+      `security.flatnix.exclude` to acknowledge and silence this warning.
+    '')
+    # Packages that decide their own sandbox (security-tradeoffs.md 5.6).
+    ++ warn (glue.selfOptOuts hooked) (names: ''
+      security.flatnix: these ${
+        byModule {
+          nixos = "installed packages (system, user, D-Bus service\nor unit packages) opt themselves out of sandboxing\n";
+          home-manager = "packages in `home.packages` opt themselves out\nof sandboxing ";
+        }
+      }(`passthru.flatnixSkip`) and run UNSANDBOXED:
+        ${commas names}
+      The package decides this, not your configuration. Add them to
+      `security.flatnix.exclude` to acknowledge and silence this warning, or
+      to `security.flatnix.extraPackagesToWrap` to sandbox them.
+    '')
+    ++ warn (glue.claimedWrappers hooked) (names: ''
+      security.flatnix: these ${
+        byModule {
+          nixos = "installed packages (system, user, D-Bus service\nor unit packages) say they are flatnix wrappers (`flatnixWrapped`) that\n";
+          home-manager = "packages in `home.packages` say they are flatnix\nwrappers (`flatnixWrapped`) that ";
+        }
+      }this configuration did not make:
+        ${commas names}
+      The build passes such a package through unchanged when its files have the
+      shape of a wrapper. Its own files, not your configuration, then decide its
+      sandbox, and the report marks it CHECK. Add them to
+      `security.flatnix.exclude` to acknowledge and silence this warning, or to
+      `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
+    '')
+    ++ warn (glue.fhsDisabledApps packages) (names: ''
       security.flatnix: `fhs.enable = false`, so these FHS environments
       (`buildFHSEnv` packages) in ${
         byModule {
@@ -445,28 +438,8 @@ in
       Keep FHS mode on (the default) and add only a package that does not
       work in it to `security.flatnix.exclude`. That also acknowledges it and
       removes it from this warning.
-    '');
-  fhsSpawnNone =
-    packages:
-    warn (glue.fhsSpawnNoneApps packages) (names: ''
-      security.flatnix: these sandboxed multi-arch FHS environments
-      (`buildFHSEnv` packages with 32-bit libraries) have Spawn access `none`,
-      the default of `spawn.defaultAccess`:
-        ${commas names}
-      Game launchers and Wine front-ends packaged this way often start their
-      container runtime (such as the Steam Linux Runtime) through the Spawn
-      portal of `org.freedesktop.portal.Flatpak` once they see a Flatpak
-      sandbox. With access `none` the session-bus proxy refuses those calls,
-      and such an app can stop at its first start with its own error, for
-      example that it needs a working flatpak-portal service. If an app needs
-      Spawn, set `apps.<name>.spawn = "all"` for it (relaunches; "sandbox"
-      allows only sub-sandboxes, docs/spawn.md 5.1). To keep Spawn off for it,
-      set `apps.<name>.spawn = "none"`, which also silences this warning.
-    '');
-
-  broadGrants =
-    packages:
-    lib.optionals cfg.warnBroadGrants (
+    '')
+    ++ lib.optionals cfg.warnBroadGrants (
       warn (glue.broadGrants packages) (apps: ''
         security.flatnix (informational): these sandboxed apps ${
           byModule {
@@ -486,6 +459,28 @@ in
         build time. Set `security.flatnix.warnBroadGrants = false` to silence
         this.
       '')
+    )
+    ++ warn (glue.fhsSpawnNoneApps packages) (names: ''
+      security.flatnix: these sandboxed multi-arch FHS environments
+      (`buildFHSEnv` packages with 32-bit libraries) have Spawn access `none`,
+      the default of `spawn.defaultAccess`:
+        ${commas names}
+      Game launchers and Wine front-ends packaged this way often start their
+      container runtime (such as the Steam Linux Runtime) through the Spawn
+      portal of `org.freedesktop.portal.Flatpak` once they see a Flatpak
+      sandbox. With access `none` the session-bus proxy refuses those calls,
+      and such an app can stop at its first start with its own error, for
+      example that it needs a working flatpak-portal service. If an app needs
+      Spawn, set `apps.<name>.spawn = "all"` for it (relaunches; "sandbox"
+      allows only sub-sandboxes, docs/spawn.md 5.1). To keep Spawn off for it,
+      set `apps.<name>.spawn = "none"`, which also silences this warning.
+    '')
+    ++ lib.optional (cfg.defaultPolicy == "unsandboxed" && !cfg.onlyListedApps) (
+      "security.flatnix: `defaultPolicy = \"unsandboxed\"`: graphical apps without"
+      + byModule {
+        nixos = "\na Flathub entry run without any sandbox, unless `apps.<name>.appId` gives\nthem an app ID. See `${report}` for which ones.\n";
+        home-manager = " a\nFlathub entry run without any sandbox, unless `apps.<name>.appId` gives\nthem an app ID.\n";
+      }
     );
 
   desktopComponents =
