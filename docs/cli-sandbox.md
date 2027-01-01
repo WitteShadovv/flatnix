@@ -2140,217 +2140,25 @@ units of the package are not exported. The manifest has `"decision":
 ---------------------------------------------------------------------------
 ## 8. Tests
 
-All tests are NixOS VM tests or build-time checks. None touches a real
-session. The stand-in agent is `tests/vm/agent.py` (stdlib Python), wrapped
-under several entry names. There is one copy of the script per entry, so
-the `bin/` names differ.
+[`tests/vm/cli.nix`](../tests/vm/cli.nix) has two VM tests. `vm-cli` covers
+the defaults, the project, the network, the terminal and `portals`.
+`vm-cli-grants` covers the other grants. The tool is a stand-in
+(`tests/vm/agent.py`) that runs a list of operations and prints the results.
+The header and the subtests say what is checked. `vm-landlock` and
+`vm-landlock-unavailable` run networked entries with and without Landlock.
 
-`agent ops JSON` runs a list of operations in one sandbox and prints the
-results: read, write, mkdir, exists, listdir, env, id, http, Unix connect,
-run a program, the namespace syscalls and `setupterm`. `exit N`, `signal
-SIG`, `wait MARK` and `tty` (isatty, window size, `TIOCSTI`, reads a line)
-cover the terminal and process handling. A `python3 -m http.server` on
-`127.0.0.1` serves the network check.
+These tests need no VM:
 
-The tests are in `tests/vm/cli.nix` and described in `tests/vm/README.md`.
-`vm-cli` covers §8.1 and §8.2, `vm-cli-grants` §8.3 except `portals`.
+* The unit tests in `launcher/src/run/cli.rs`, `nixdaemon.rs`,
+  `mountpoints.rs` and `etcfiles.rs`: the project root, the protected paths,
+  the check at exit, binds and the daemon proxy.
+* `CliWrapper` in `lib/tests/test_mkprofile.py` and the `cli` checks in
+  `lib/tests/default.nix`: the profile and the report's `CHECK` lines.
+* `eval-cli` in `tests/flake-checks.nix`: the options, the warnings and the
+  refused binds, also in Home Manager.
+* `seccomp-filters` and `seccomp-behaviour`: the filters of
+  `allowUserNamespaces` allow the listed system calls and no others.
 
-### 8.1 `vm-cli` (defaults plus `network = true`)
-
-Setup for alice:
-
-* `~/proj`: a git repository with a commit, `sub/`, a `.env` file,
-  `.git/hooks/` with a sample, `.envrc` and `.direnv/profile.rc`
-* `~/proj-wt`, a linked worktree of `~/proj`
-* `~/other-repo/.git`, `~/.ssh/id_test`, `~/secret.txt`, `~/.gitconfig`
-  (`user.name = Alice Test`)
-* a session bus with `org.flatnix.HostSecret`, the nix-daemon, a running
-  `ssh-agent` with a key
-
-Entries:
-
-* `agent` has `package = agent; network = true;` plus the git example of
-  [Describing your projects](#describing-your-projects):
-  `projectRootMarkers = [ ".git" ]` and a bind of `~/.gitconfig`.
-  `protectHostExecuted` is at its default.
-* `agent-offline` is the same package with the defaults.
-* `agent-open` has `protectHostExecuted = [ ]`.
-
-| Check | Expected |
-|---|---|
-| run from `~/proj/sub` | The project root is `~/proj` (marker). The working directory inside is `~/proj/sub`. The tool reads `~/proj/README`, and a file written in `~/proj` appears on the host. |
-| `agent-offline` (defaults) from `~/proj/sub` | The project is `~/proj/sub`. `~/proj/.git` and a git configuration are not visible. |
-| `~/proj-wt` | The main checkout's git directory is not visible (no `.git` file is followed). `git status` fails. |
-| `.git/config`, `.git/hooks/pre-commit`, a new hook, `mv .git`, `.envrc`, `mv .envrc`, `.direnv/profile.rc`, a new file in `.direnv` (default `protectHostExecuted`) | `EROFS` (`EBUSY` for the renames). Host files are unchanged. `git add` and `git commit` work. |
-| `~/proj7` with `.claude/settings.json`, `.claude/hooks/check.sh`, `.claude/skills/mine` and `.mcp.json` | Writing them is `EROFS`. A temporary file renamed over them is `EBUSY`, and leaves them unchanged on the host. A new skill beside `mine` is `EROFS` too. Other files in `.claude` are writable. A new `.claude/skills` in a project without one is reported at exit. |
-| `~/proj-wt` and a submodule checkout `~/proj/mod` as the project | Their `.git` file is `EROFS` and cannot be moved. `.git/config` below it fails. |
-| a linked worktree `~/proj/wt-in` inside the project | `git config` there fails (common configuration read-only). `git commit` there works. |
-| `~/proj5` without any of the paths | Nothing appears in it on the host after a launch. The tool can create `.envrc` (§5.4). |
-| a link `~/proj5/.direnv -> /tmp` | Exit 125. The message names the link, says that it may have been planted, and says how to drop the entry. |
-| `~/ws` (no `.git`) with the repository `~/ws/repo1` and `~/ws/env1/.envrc` | `repo1/.git/config`, a new hook and `env1/.envrc` are `EROFS`, and `repo1` cannot be moved. Other files in `repo1`, `env1` and `notes` are writable. Host files are unchanged, and there is no notice. From `~/ws/repo1` its `.git/config` is `EROFS`. |
-| `~/proj6` without `.git` or `.envrc` | A session that only writes ordinary files prints nothing at exit. One that writes `.envrc` and runs `git init` and `git init sub` gets a line each for `.envrc`, `.git` and `sub/.git`. A new `.github` with only a workflow gets none. A new `late/.git` is reported also when `timeout -s TERM` ends the session. The next session finds them protected and reports nothing. |
-| `agent-open` (`protectHostExecuted = [ ]`) | a new hook, `.envrc` and `git config --local` are written to the host |
-| `cd ~/proj/notes` (a link to `~/.ssh`) and `flatnix-shell ~/proj/notes` | Exit 125. A link inside the project is accepted. |
-| `cd /tmp`, `cd /var/tmp`, `flatnix-shell /tmp`, `flatnix-shell /var` | Exit 125 (a directory every user can write, or one that holds such a directory). A directory of alice's own below `/tmp` is accepted. |
-| `~/other-repo`, `~/.ssh`, `~/secret.txt`, `~/.var/app`, other `~/.var/cli/*`, `/etc/nixos` | invisible |
-| writes to the real home path, `/etc`, `/nix/store`, `/` | They fail or vanish (tmpfs). The host is unchanged. |
-| `$HOME` | `/home/alice/.var/cli/agent`. `getpwuid` agrees. Run 2 reads a configuration file written by run 1. |
-| `/etc/hostname` | the host's name, equal to `uname -n` inside |
-| `system.build.flatnixReport` | a `cli sandboxes` section with one line per entry and its grants (`network`, binds with their `readOnly` paths, `CHECK` lines) in `report.txt` and `report.json` |
-| `git config user.name` | `Alice Test`. `git config --global x.y z` fails. |
-| `http://127.0.0.1:<port>` | reachable for `agent`, unreachable for `agent-offline` (only `lo`) |
-| a host abstract Unix socket that the host reaches | `EPERM` for `agent` (Landlock IPC scoping, `landlock = "auto"`, §5.12) while loopback TCP works |
-| session bus, system bus, a11y, Wayland, X11, PulseAudio, nix-daemon, ssh-agent, gpg-agent sockets | They are unreachable. `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `DISPLAY`, `WAYLAND_DISPLAY` and `NIX_REMOTE` are absent. |
-| environment | The keys are within the architecture.md §6.6 allowlist plus the terminal allowlist plus `envPassthrough`. A host `FOO_SECRET` is absent. A listed `MY_PASSTHROUGH` is present. `env` values are set. |
-| `/nix/store` | closure only (package, `extraPackages`, shell, sh/env providers) |
-| seccomp, NoNewPrivs, capabilities, `unshare(CLONE_NEWUSER)` | as `check_common_sandbox`, and `EPERM` for `unshare` |
-| run from `~/plain` (no marker above) | the working directory, with a notice |
-| run from a directory whose marker root is `~` (a `.git` planted in alice's home) | exit 125 naming `projectRootMarkers` |
-| `flatnix-shell ~/proj -- sh -c 'pwd'` | `~/proj`. `flatnix-shell /` and `flatnix-shell ~` exit 125. |
-| the `--print-bwrap-args` output | passes the existing bwrap option parser and `check_bwrap_argv` (I3 to I6), with the cli-specific allowances |
-
-### 8.2 Terminal, signals and exit codes (in `vm-cli`, with `vm-process` helpers)
-
-Under `script` on a pty, `agent tty` sees a terminal, is in the foreground
-group, reads `hello` and gets the window size. `TIOCSTI` fails. The shell
-has the terminal back afterwards. `agent exit 42` gives 42, and `agent
-signal TERM` gives 143. SIGINT to the launcher reaches the agent's handler.
-^Z stops and `SIGCONT` resumes. Nothing of the sandbox outlives the
-launcher. `agent leave 5` starts a process in a session of its own that
-ignores SIGTERM, and exits. The launcher returns 5 within seconds and names
-the process. A test package installs a `$TERM` entry that exists only in the
-system profile's terminfo. A TUI under that `$TERM` loads the entry through
-the rewritten `TERMINFO_DIRS`.
-
-### 8.3 `vm-cli-grants`
-
-| Entry | Check |
-|---|---|
-| `allowSshAgent` | `ssh-add -l` lists the VM agent's key. `~/.ssh` is still invisible. |
-| `allowNixDaemon` (alice is in `trusted-users`), trust | `nix store info --json` reports `"trusted": false` (the untrusted proxy), and no trusted-user warning is printed. No proxy process is left after the launch. The module warning is in the evaluation output (eval check). |
-| the same entry, use | `nix path-info` of a store path works. `nix-store --add` of a file succeeds and the path is visible. A trivial derivation whose builder is a store path in the VM builds. The whole store is listed. |
-| the same entry, configuration | `/etc/nix/nix.conf` (a link into `/etc/static` on the host) is the host's file and not a link. `nix config show` reports the host's `experimental-features` and substituters. A `/etc/nix/netrc` of mode 0600 and `/etc/static` are not visible. |
-| the same entry, search path | A `NIX_PATH` with a link in the home directory that leads into the store and an entry for a private file: the first arrives as the store path, and `nix-instantiate --find-file` finds it. The second is absent. |
-| `allowNixDaemon`, `nixDaemonTrust = "inherit"` | `nix store info --json` reports `"trusted": true`, and the launch prints the trusted-user warning |
-| `allowUserNamespaces` | `unshare -U true` works. A nested `bwrap --ro-bind / / --dev /dev true` (bwrap from the closure) succeeds, and so does the same with `--proc /proc` (§3.3). `clone3` is still `ENOSYS`, `setns` still `EPERM`. The outer mounts cannot be made writable from the nested namespace. |
-| `homePerProject` | Two projects get two homes. State written in one is not visible in the other. |
-| `inheritPath` | From a `nix shell`-style `PATH` with a VM store path, that program runs inside. A `/run/current-system/sw/bin` entry is dropped. |
-| `projectReadOnly = [ ".envrc" "missing-dir" "conf/run.sh" ]` | Writing them fails, and a missing one cannot be created. `conf` and `.envrc` cannot be renamed. `conf/other` is writable. A `.envrc` that is a symbolic link refuses the launch (125). |
-| `binds = [ { src = "~/.config/vmtool"; mode = "rw"; readOnly = [ "hooks" "settings.json" "plugins" ]; } ]` | A new file in the bind reaches the host. `settings.json`, an existing and a new hook are `EROFS`. The missing `plugins` cannot be created (an empty directory on the host). `hooks` and `settings.json` cannot be renamed. The host files are unchanged. |
-| the same entry, refusals | `hooks` as a symbolic link refuses the launch (125). So does starting the tool in `src` or in its parent, because the project root is read-write and would hold the `readOnly` paths (125). |
-| `binds = [ { src = "/etc/vmtool"; } ]` | The rules, a link into `/etc/static` on the host, are readable inside. A key of mode 0600 beside them is not there. The tool cannot change them, add a file or rename the directory. |
-| `binds` of `~/.local` read-write with `readOnly = [ "share/keep" ]` | Flatpak's user directory and the override directory are empty in it. Writes there do not reach the host. They and the directories above them cannot be renamed. `share/keep` is `EROFS`. |
-| `binds` of `~/tree` read-write at its own path and in the private home, or `permissions = [ "--filesystem=~/tree" ]`, started in `~/tree/group/proj` | Other files there and in the project are writable. The project's `.git/config`, hooks and `.envrc` are `EROFS` in both places. `.git`, `proj` and `group` cannot be renamed. The host files are unchanged. |
-
-`portals` has no VM test, because the test VM runs no portal stack (§9.7).
-
-### 8.4 Build and evaluation checks
-
-`launcher` (cargo test) covers:
-
-* The root search: markers, symlinked components, planted links that lead
-  out of their directory.
-* Every C1 refusal, with shared directories by their mode and a root
-  swapped after it was opened. The root is bound from its fd.
-* The `projectReadOnly` walk: ancestors, masks, links refused.
-* The if-present walk of `protectHostExecuted`: missing paths get no mount
-  and are listed, links are refused.
-* The directories directly below the root:
-  * `a/.git/{config,hooks}` and `b/.envrc` are read-only with `a` and `b`
-    writable.
-  * A `.git` file is handled.
-  * A link, an unsearchable directory and a root that cannot be listed are
-    refused.
-  * A non-UTF-8 name is in the notice.
-  * The cap is 32. The notice names every directory left unprotected,
-    whatever the root has.
-* Names are escaped in notices and refusals.
-* The check at exit:
-  * It reports a new `commondir`, `.envrc`, `.git` file, dangling link and
-    repository below the root.
-  * It reports a path that can no longer be checked, and a `.git` directory
-    replaced by a file.
-  * It names a root that cannot be listed first.
-  * It does not look into the root's own `.git`.
-  * It does not report changed existing paths or a link directly below the
-    root.
-* The environment build and terminfo farm walking.
-* `--project` is refused for GUI profiles, and removed options are unknown
-  profile keys.
-* The Nix daemon handshake against a fake daemon: trusted, untrusted,
-  unknown and malformed answers, read up to the daemon's end of the
-  handshake before hanging up.
-* The untrusted proxy's lifecycle. It is started in its own process group
-  and refused unless it answers "not trusted". It is killed on stop, when
-  its handle is dropped, by the launcher's cleanup and when its launcher is
-  killed.
-* `cli_networked_without_landlock_warns` in
-  `launcher/src/run/landlock.rs`: the launch warning for a networked cli
-  profile without the abstract-socket scope and with a local `DISPLAY`.
-  There is none without the network, with a remote display, with X11
-  granted, or with `landlock = "off"`.
-
-`launcher-tests` (`run::cli`) checks that the bind sources below are
-refused on the resolved path, before `create` makes a missing one.
-
-`seccomp-filters` and `seccomp-behaviour` check that the 16 Flatpak
-variants are unchanged byte for byte. Each `userns` variant allows exactly
-the listed syscalls and keeps every other rule. Each `nsnomount` variant
-allows only `unshare`, `chroot` and `clone(CLONE_NEWUSER)`. `mount`,
-`umount2` and `pivot_root` in a new namespace stay `EPERM`.
-
-`lib-tests` covers:
-
-* A CLI sandbox wrapper's profile passes `--check-profile`.
-* `programs` selection works, and completions are not exported.
-* No `lib/data` or Flathub database file is read (the spec has no such
-  paths).
-* The builder adds no path of its own. There is no `git` in a profile
-  built without `protectHostExecuted`. The module's default list reaches
-  `readOnlyIfPresent` unchanged.
-* The pinned Nix passes the build check of the untrusted daemon proxy.
-  `nixDaemonProxy` is in the profile, and absent with `nixDaemonTrust =
-  "inherit"`. `unit-lib` tests the check itself against fake `nix`
-  programs.
-
-`lib-tests` also has `CliWrapper` in `lib/tests/test_mkprofile.py`:
-
-* The report's `CHECK` lines from the generic classifiers: writable home
-  binds, host-escape, runtime-directory and user-namespace identity
-  grants, also for absolute home paths. A default entry has none.
-* The ssh-agent and `landlock = "off"` `CHECK`s from the merged grants
-  (`permissions` included), and `flatnix-mkprofile cli-report`.
-* An invalid `landlock` value is refused.
-* Bind sources are refused in or above the runtime directory, in `/nix`,
-  and at, under or above an `extraBinds` refused path.
-
-`eval-cli` covers:
-
-* Option types, the name regex, the `protectHostExecuted` default and
-  `hiPrio`.
-* The daemon warnings: the daemon, the daemon without network, the sandbox
-  setting of `nix.extraOptions` and its `include` lines.
-* The trusted-users warning, for `nixDaemonTrust = "inherit"` only. It is
-  read from `trusted-users` and `extra-trusted-users` in `nix.settings` and
-  `nix.extraOptions`. There is none for the default trust and none in Home
-  Manager.
-* No warning for `protectHostExecuted` at its default or `[ ]`.
-* The Home Manager module equivalent, and that the GUI hook leaves the
-  wrappers alone.
-* `cli.<name>.landlock` reaches the profile (`null` gives the global
-  value).
-* The report builder gets the entry's `landlock`, `network`,
-  `allowSshAgent`, permissions and binds.
-* Bind sources are refused like `extraBinds` sources, plus `/`, `~/` and
-  `~/.var`.
-
-`vm-landlock` and `vm-landlock-unavailable` run networked cli entries. With
-Landlock the X server's abstract socket is refused and nothing warns.
-Without it the entry reaches the socket and warns once per launch. It does
-not warn without `DISPLAY`, without the network or with `off`. `require`
-refuses to start, and the report marks `off` with the network.
-
----------------------------------------------------------------------------
 ## 9. Implementation notes
 
 ### 9.1 Where the code is

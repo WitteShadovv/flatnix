@@ -2179,6 +2179,10 @@ No VM test exercises:
   login, games, Proton and a real Steam Linux Runtime need the network.
   `vm-steam-fhs` covers the bootstrap and pressure-vessel-shaped
   relaunches.
+- controllers beyond their device nodes (`vm-steam-fhs` checks `/dev/input`
+  and `/dev/uinput`)
+- real Flathub apps through the Spawn pass-through. They cannot be installed
+  offline, so `vm-spawn` uses a stub that records the call.
 
 ## Steam: manual checklist
 
