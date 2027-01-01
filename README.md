@@ -68,6 +68,9 @@ You need:
 > data in `~/.var/app/<appId>`, as with Flatpak. Your old settings stay where
 > they are and `flatnix-migrate` can
 > [copy them over](docs/configuration.md#moving-existing-app-data).
+>
+> If you also use Flatpak, `flatpak uninstall --delete-data` can
+> [delete this data](docs/migrating.md#flatpak-can-delete-the-data).
 
 Add flatnix to your flake. Keep your own `nixpkgs` line and host name:
 

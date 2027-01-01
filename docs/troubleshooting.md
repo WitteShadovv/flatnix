@@ -189,6 +189,17 @@ and `flatnix doctor` lists the apps. It does not come when nothing is lost:
   `~/.config/user-dirs.conf`, and it does not mention the directory. Home Manager
   writes both files, so `xdg.userDirs.templates = null` turns that directory off.
 
+### An app has lost its settings
+
+If an app starts as if it were new, a clean-up of Flatpak may have deleted its
+directory `~/.var/app/<appId>`. [Flatpak can delete the
+data](migrating.md#flatpak-can-delete-the-data) says which commands do that. Only
+a backup brings the data back.
+
+If you have just turned on flatnix, nothing is lost. The app has a new directory
+and your old settings are where they were. `flatnix-migrate` can [copy them
+over](configuration.md#moving-existing-app-data).
+
 ### An app fails when it asks for a bus name
 
 On the session bus, an app may own the names under its app ID (`<appId>.*`) and
