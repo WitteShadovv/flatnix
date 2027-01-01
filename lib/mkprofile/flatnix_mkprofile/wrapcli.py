@@ -98,7 +98,8 @@ def refused_bind_source(src):
 
 def refused_bind_dest(dest, mode):
     """Why a cli bind may not be mounted at `dest`, or None, as the launcher
-    decides it (cli.rs user_bind, tests/fixtures/bind-destinations.json)."""
+    decides it (cli.rs user_bind, tests/fixtures/bind-destinations.json). Only
+    the launcher knows where a `~/..` leads."""
     if dest.startswith("~/"):
         return None
     dest = os.path.normpath("/" + dest.lstrip("/"))
@@ -116,7 +117,7 @@ def refused_bind_dest(dest, mode):
             return 'in /etc, where a bind has to be read-only (mode = "ro")'
         return None
     if is_reserved_destination(dest) or at_or_below(dest, *RESERVED_DIRS):
-        return "reserved (flatnix has files of its own there)"
+        return "reserved (flatnix sets it up itself)"
     return None
 
 
@@ -465,10 +466,16 @@ def plan(spec, graph, nix_probe=None):
         why = refused_bind_source(src)
         if why:
             raise BuildError(f"cli.{name}.binds: source {src} is refused: {why}")
-        at = src if dest is None else dest
-        why = refused_bind_dest(at, mode)
+        # An optional source may never exist on this machine, and the tool
+        # starts without it. So the launcher decides about those.
+        why = None if b.get("optional") else refused_bind_dest(dest or src, mode)
+        if why and dest is None:
+            raise BuildError(
+                f"cli.{name}.binds: {src} cannot have the same path in the sandbox,"
+                f" which is {why}. Set dest to another path"
+            )
         if why:
-            raise BuildError(f"cli.{name}.binds: destination {at} is {why}")
+            raise BuildError(f"cli.{name}.binds: destination {dest} is {why}")
         # paths below the bind made read-only (docs/cli-sandbox.md 5.5)
         bind_ro = list(b.get("readOnly") or [])
         for r in bind_ro:

@@ -1284,7 +1284,8 @@ The build refuses a `dest` at or under `/.flatpak-info`, `/proc`,
 `/run/flatpak`, `/run/host`, `/nix`, `/dev`, `/usr` and flatnix's own directories
 in the runtime directory. The same goes for `/`, `/run`, `/run/user` and the
 runtime directory as a whole. [`/etc`](#etc) has rules of its own. Without a
-`dest` they apply to `src`. The launcher checks them again.
+`dest` they apply to `src`. The launcher checks them again. An `optional` entry
+is checked only there, and only if its source exists.
 
 Use `{ src = "~/.ssh/known_hosts"; }` for `git push` over SSH and
 `{ src = "~/.gitconfig"; optional = true; }` for your git identity. The

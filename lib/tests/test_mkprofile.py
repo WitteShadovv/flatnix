@@ -8415,10 +8415,16 @@ class CliWrapper(unittest.TestCase):
                     self.assertEqual("refused" if got else "accepted", want, got)
                     if got:
                         self.assertIn(f"cli.t.binds: destination {dest} is ", got)
-        # without a dest the source is the place, and an optional entry is
-        # refused before anybody knows whether its source exists
-        self.assertIn("destination /usr/share/x is ", refusal(src="/usr/share/x") or "")
-        self.assertIn("destination /usr is ", refusal(dest="/usr", optional=True) or "")
+        # without a dest the source is the place, and the message says so
+        self.assertEqual(
+            "cli.t.binds: /usr/share/x cannot have the same path in the sandbox, which is"
+            " reserved (flatnix sets it up itself). Set dest to another path",
+            refusal(src="/usr/share/x"),
+        )
+        # the tool starts without an optional source, such as a device that is
+        # not plugged in, so only the launcher refuses those
+        self.assertIsNone(refusal(src="/dev/ttyUSB0", optional=True))
+        self.assertIsNone(refusal(dest="/usr", optional=True))
         self.assertIsNone(refusal(src="/usr/share/x", dest="/srv/x"))
         self.assertIsNone(refusal(src="~/x"))
 
