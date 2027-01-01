@@ -4621,7 +4621,7 @@ fn export_guard(h: &Host) -> Vec<String> {
 /// files that were not applied (Context::ignored_grants).
 fn apply_overrides(ctx: &mut Context, profile: &Profile, h: &Host) -> Result<Vec<String>> {
     let app_id = &profile.app_id;
-    // [+] Runtime overrides (docs/roadmap-v2.md section 5), merged like
+    // [+] Runtime overrides (docs/security-tradeoffs.md 4.7), merged like
     // `flatpak override` (admin, then user; global, then app) when the
     // profile enables them. A bad override file aborts the launch. The
     // user directory is masked in every sandbox either way
@@ -5244,7 +5244,7 @@ fn export_context(
             _ => crate::warn(&msg),
         }
     };
-    // [+] The runtime override dir (docs/roadmap-v2.md section 5) is masked
+    // [+] The runtime override dir (docs/security-tradeoffs.md 4.7) is masked
     // below; a grant of it or of anything inside it would undo the mask
     // (the more specific export wins), so such grants are refused.
     // It is below the passwd home, not $XDG_DATA_HOME (user_overrides_dir).

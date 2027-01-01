@@ -248,7 +248,7 @@ in
               out = alice(f"{closed} {run} --show-permissions --profile {prof_path}")
               check(out == "141\n", f"--show-permissions into a closed pipe: {out}")
 
-          with subtest("runtime overrides are off by default (roadmap-v2 section 5)"):
+          with subtest("runtime overrides are off by default"):
               for p in (prof, prof2):
                   check(not p["options"].get("runtimeOverrides", False), f"runtimeOverrides on by default in {p['appId']}")
               ovr = f"{HOME}/.local/share/flatnix/overrides"

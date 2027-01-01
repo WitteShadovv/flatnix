@@ -41,9 +41,8 @@ The verdicts are in `tests/apps/expected.json`. They start from the
 [full run of 2026-12-27](https://github.com/WitteShadovv/flatnix/actions/runs/52186662074)
 and include what later runs changed and confirmed. The weekly run
 compares itself with that file, and a pull request that changes a
-verdict changes the file. [`app-matrix-results.md`](app-matrix-results.md)
-has the raw tables of the full run, the cause of each failure, and
-which later runs changed what.
+verdict changes the file. The `app-matrix-results` artifact of a run
+has its raw tables for 90 days.
 
 ## Summary
 
@@ -96,7 +95,7 @@ are explained [below the warnings](#other-words-in-the-notes).
 | 24 | ProtonUp-Qt<br>`net.davidotek.pupgui2` | `protonup-qt` | starts, with warnings | [some D-Bus calls refused that Flatpak would allow](#dbus-denials) |
 | 25 | Obsidian<br>`md.obsidian.Obsidian` | `obsidian` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 26 | GNU Image Manipulation Program<br>`org.gimp.GIMP` | `gimp` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
-| 27 | RetroArch<br>`org.libretro.RetroArch` | `retroarch` | starts | fails now and then, with and without flatnix: RetroArch 1.22.2 segfaults in its Qt settings window (CheckBox::CheckBox) before its window opens, at 0.3.0 and 0.3.1 alike ([details](app-matrix-results.md#retroarch-crashes-now-and-then)) |
+| 27 | RetroArch<br>`org.libretro.RetroArch` | `retroarch` | starts | fails now and then, with and without flatnix: RetroArch 1.22.2 segfaults in its Qt settings window (CheckBox::CheckBox) before its window opens, at 0.3.0 and 0.3.1 alike ([details](app-matrix.md#retroarch)) |
 | 28 | Bitwarden Password Manager<br>`com.bitwarden.desktop` | `bitwarden-desktop` | starts, with warnings | [Chromium's GPU process did not start](#chromium-gpu-unusable) |
 | 29 | Lutris<br>`net.lutris.Lutris` | `lutris` | not sandboxed by default | a builtin exclude (lib/data/excludes.json): a buildFHSEnv launcher, excluded until it has a profile check and a VM test ([details](security-tradeoffs/05-what-stays-unsandboxed.md)) |
 | 30 | Dolphin Emulator<br>`org.DolphinEmu.dolphin-emu` | `dolphin-emu` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
@@ -301,7 +300,7 @@ are explained [below the warnings](#other-words-in-the-notes).
 | 229 | draw.io<br>`com.jgraph.drawio.desktop` | `drawio` | starts |  |
 | 230 | Apostrophe<br>`org.gnome.gitlab.somas.Apostrophe` | `apostrophe` | starts, with warnings | [can read your home folder, as on Flathub](#broad-grant) |
 | 231 | NAPS2<br>`com.naps2.Naps2` | `naps2` | starts |  |
-| 232 | FurMark<br>`com.geeks3d.furmark` | `furmark` | known issue | exits before a window: FurMark crashes when XDG_SESSION_TYPE is x11, and flatnix sets that for an app that has only X11. It needs environment.XDG_SESSION_TYPE = "wayland" ([details](app-matrix-results.md#the-failures)) |
+| 232 | FurMark<br>`com.geeks3d.furmark` | `furmark` | known issue | exits before a window: FurMark crashes when XDG_SESSION_TYPE is x11, and flatnix sets that for an app that has only X11. It needs environment.XDG_SESSION_TYPE = "wayland" ([details](architecture.md#66-environment-allowlist-deliberately-stricter-than-flatpak)) |
 | 233 | Popsicle<br>`com.system76.Popsicle` | `popsicle` | starts |  |
 | 234 | Stud<br>`io.github.catpieleaf.Stud` |  | not tested | no nixpkgs package |
 | 235 | Luanti<br>`org.luanti.luanti` | `luanti` | starts |  |

@@ -64,7 +64,7 @@ there.
 
 | Setup | CI | What you need |
 |---|---|---|
-| sway | VM-tested. All VM tests and the [app matrix](app-matrix-results.md) run in a headless sway session. | `xdg.portal` with a backend as in the [Quick start](../README.md#quick-start) |
+| sway | VM-tested. All VM tests and the [app matrix](app-matrix.md) run in a headless sway session. | `xdg.portal` with a backend as in the [Quick start](../README.md#quick-start) |
 | Hyprland, niri, labwc, river and similar | Not in CI. They have the Wayland security context, like sway. Each compositor decides which privileged features (screen capture, virtual input) it hides from sandboxed apps. CI checks that for sway only (`vm-wayland`). | `xdg.portal` with a backend |
 | GNOME | Not in CI. Its compositor has no Wayland security context, so apps get the raw Wayland socket and `flatnix doctor` warns ([trade-off 2.3](security-tradeoffs/02-display.md#23-wayland-security-context-falls-back-to-the-raw-socket)). | Nothing extra. Keep `wayland.securityContext` at `"auto"`. |
 | KDE Plasma | Not in CI. KWin has the security context and decides what to hide. | Nothing extra |

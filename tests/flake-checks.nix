@@ -700,6 +700,11 @@ in
         security.flatnix.apps.gimp.permissions = [ "--nofilesystem=host" ];
       };
       revoked = broadWarnings revokedSys;
+      # an entry under the ID that flatnix made up before the app had another
+      # (docs/updates.md 3.3) counts here as it does in the builder
+      underOldId = broadWarnings (broad {
+        security.flatnix.apps."org.flatnix.gimp".acknowledgedBroadGrants = [ "host" ];
+      });
       replaced = broadWarnings (broad {
         security.flatnix.apps."org.gimp.GIMP".replacePermissions = true;
       });
@@ -778,6 +783,7 @@ in
       !(lib.hasInfix "gnome-calculator" (builtins.head on))
     ) "eval-broad-grants: gnome-calculator listed";
     assert lib.assertMsg (revoked == [ ]) "eval-broad-grants: --nofilesystem=host not honoured";
+    assert lib.assertMsg (underOldId == [ ]) "eval-broad-grants: entry under the old ID not honoured";
     assert lib.assertMsg (replaced == [ ]) "eval-broad-grants: replacePermissions not honoured";
     # default false: no such warning (eval-nixos checks warnings == [ ])
     evalCheck "eval-broad-grants" (builtins.head on);

@@ -573,7 +573,8 @@ let
   # permissionOrigins (docs/configuration.md, "Where a permission comes
   # from"): absent from the spec by default (no wrapper is rebuilt)
   originsSpec = specFull (sysWith [ { permissionOrigins = true; } ]);
-  # apps.<name>.notifyBlocked (docs/roadmap-v2.md 6.3): absent while null
+  # apps.<name>.notifyBlocked (docs/configuration.md, "Notifications for
+  # refused D-Bus names"): absent while null
   notifySys = sysWith [ { apps.swayimg.notifyBlocked = true; } ];
   notifyEntry = (specFull notifySys).overrides.swayimg;
 in

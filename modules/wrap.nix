@@ -344,26 +344,36 @@ let
       context = if ov != null && ov ? context then ov.context else e.context or null;
     in
     if context == null then [ ] else context.filesystems or [ ];
+  # What the configuration says about a package, as far as the evaluation
+  # knows: its app ID (`apps.<name>.appId`, else the curated aliases) and the
+  # entries of `apps` that apply, in their order (wrap.py override_entries).
+  settingsOf =
+    p:
+    let
+      name = lib.getName p;
+      set = apps.${name}.appId or null;
+      appId =
+        if set != null then set else broadAliases.${name} or broadAliases.${stripSuffixes name} or null;
+      keys = lib.filter (k: k != null) [
+        "org.flatnix.${name}"
+        appId
+        name
+      ];
+    in
+    {
+      inherit name appId;
+      entries = map (k: apps.${k}) (lib.filter (k: apps ? ${k}) (lib.unique keys));
+    };
   broadGrantsOf =
     p:
     let
-      n = lib.getName p;
-      db = broadDb;
-      aliases = broadAliases;
-      nixOverrides = broadNixOverrides;
-      byName = apps.${n} or null;
-      appId = if byName != null && byName.appId != null then byName.appId else aliases.${n} or null;
-      byId = if appId == null then null else apps.${appId} or null;
-      entries = lib.filter (e: e != null) [
-        byId
-        byName
-      ];
+      inherit (settingsOf p) name appId entries;
       grants = lib.unique (
         lib.filter (f: builtins.elem (fsKey f) broadFilesystems && !(lib.hasPrefix "!" f)) (
-          entryFilesystems db.${appId}
+          entryFilesystems broadDb.${appId}
         )
       );
-      gone = revoked ((nixOverrides.${appId} or [ ]) ++ lib.concatMap (e: e.permissions) entries);
+      gone = revoked ((broadNixOverrides.${appId} or [ ]) ++ lib.concatMap (e: e.permissions) entries);
       # apps.<name>.acknowledgedBroadGrants: "home" covers any mode,
       # "home:ro" the read-only grant (wrap.py check_broad_grants)
       acked = lib.concatMap (e: e.acknowledgedBroadGrants) entries;
@@ -372,11 +382,11 @@ let
       kept = lib.filter (f: !(builtins.elem (fsKey f) gone) && !(ackedGrant f)) grants;
     in
     if
-      appId == null || !(db ? ${appId}) || lib.any (e: e.replacePermissions) entries || kept == [ ]
+      appId == null || !(broadDb ? ${appId}) || lib.any (e: e.replacePermissions) entries || kept == [ ]
     then
       null
     else
-      "${n} (${appId}): ${lib.concatStringsSep " " kept}";
+      "${name} (${appId}): ${lib.concatStringsSep " " kept}";
 
   # ---------------------------------------------------------------------
   # Updates and the Flathub DB (docs/updates.md). Pure evaluation has no
@@ -1744,22 +1754,7 @@ in
   fhsSpawnNoneApps =
     packages:
     let
-      spawnSet =
-        p:
-        let
-          n = lib.getName p;
-          byName = apps.${n} or null;
-          appId =
-            if byName != null && (byName.appId or null) != null then
-              byName.appId
-            else
-              broadAliases.${n} or null;
-          byId = if appId == null then null else apps.${appId} or null;
-        in
-        lib.any (e: e != null && (e.spawn or null) != null) [
-          byName
-          byId
-        ];
+      spawnSet = p: lib.any (e: (e.spawn or null) != null) (settingsOf p).entries;
     in
     lib.optionals ((cfg.spawn.defaultAccess or "none") == "none" && (cfg.spawn.available or true)) (
       lib.unique (
@@ -2078,18 +2073,7 @@ in
         p:
         let
           u = p.unwrapped;
-          n = lib.getName u;
-          byName = apps.${n} or null;
-          appId =
-            if byName != null && byName.appId != null then
-              byName.appId
-            else
-              broadAliases.${n} or broadAliases.${stripSuffixes n} or null;
-          byId = if appId == null then null else apps.${appId} or null;
-          entries = lib.filter (e: e != null) [
-            byId
-            byName
-          ];
+          inherit (settingsOf u) name appId entries;
           db = if appId == null then null else broadDb.${appId} or null;
           dbContext =
             if db == null || lib.any (e: e.replacePermissions) entries then { } else db.context or { };
@@ -2103,13 +2087,14 @@ in
           binds = map (b: b.src) (lib.concatMap (e: e.extraBinds) entries);
         in
         {
-          inherit n binds;
+          inherit binds;
+          n = name;
           granted = lib.unique granted;
           names = lib.unique (
             map lower (
               lib.filter (x: x != null && x != "") [
-                n
-                (stripSuffixes n)
+                name
+                (stripSuffixes name)
                 (u.meta.mainProgram or null)
                 (if appId == null then null else lib.last (lib.splitString "." appId))
               ]

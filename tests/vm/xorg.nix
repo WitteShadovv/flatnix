@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# vm-xorg: X11 on a real Xorg server (docs/roadmap-v2.md 6.14). The VM logs
+# vm-xorg: X11 on a real Xorg server (tests/vm/README.md). The VM logs
 # alice in to an X11 session through lightdm (Xorg :0, IceWM, no Wayland
 # compositor), as nixpkgs' own X11 tests do. The display manager writes
 # the cookie and exports DISPLAY and XAUTHORITY to the user manager; the

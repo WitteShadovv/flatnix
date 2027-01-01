@@ -206,7 +206,10 @@ that did not get X11 through `fallback-x11`, do not scan.
     but is not granted X11, it prints one warning that names every such
     address. It does so under every `x11` mode. It never refuses to start,
     because the listener may be another user's forwarded session whose cookie
-    the app can't read.
+    the app can't read. An app in a private network namespace
+    ([6.5](06-host-exposure.md#65-network-control-a-private-namespace-through-pasta))
+    gets no warning, because it cannot reach the addresses the host has at
+    launch.
 
     A CLI sandbox (`security.flatnix.cli.*`) prints the warning once per login
     session for the same listeners, because tools such as `git` run many times.

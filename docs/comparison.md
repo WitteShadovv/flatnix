@@ -75,9 +75,9 @@ there is nothing to configure and no sandbox that can break an app.
   been released since 2014 and nixpak has been developed since 2022. flatnix's
   first release was in December 2026.
 - **Nothing to break: plain nixpkgs.** Some apps need a setting under flatnix,
-  such as Steam and some X11 apps. The app matrix has also found
-  [apps that the sandbox broke](app-matrix-results.md#the-failures) until
-  flatnix was fixed.
+  such as Steam and some X11 apps ([tested apps](tested-apps.md)). The app
+  matrix has also found apps that the sandbox broke until flatnix was fixed
+  ([changelog](../CHANGELOG.md)).
 - **X11 apps: nix-bwrapper, jail.nix.** They can give each sandbox its own
   `xwayland-satellite`, which keeps X11 apps apart. nix-bwrapper's desktop
   preset does it by default and jail.nix has it as the `xwayland` combinator.
@@ -176,7 +176,7 @@ A person reviews each weekly update of the Flathub database
 ([`db/README.md`](../db/README.md)). When an update widens an app's
 permissions, activation
 [tells you](updates.md#2-permission-changes-between-generations). The weekly
-[app matrix](app-matrix-results.md) starts popular apps to catch those that
+[app matrix](app-matrix.md) starts popular apps to catch those that
 stop working.
 
 ## The rows in detail

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-//! Runtime permission overrides (docs/roadmap-v2.md section 5). PROTOTYPE.
+//! Runtime permission overrides ("Runtime overrides" in
+//! docs/profile-schema.md, docs/security-tradeoffs.md 4.7). PROTOTYPE.
 //!
 //! Flatpak reads, at every `flatpak run`, up to four override keyfiles and
 //! merges them over the app's metadata, in this order (flatpak-dir.c

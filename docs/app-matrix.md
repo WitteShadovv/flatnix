@@ -508,8 +508,8 @@ quarter of the apps below the top 300 has its number as `quarter`.
 
 This file has the verdict each app is expected to get, taken from a recorded
 full run. `source` is the run and its date.
-[`app-matrix-results.md`](app-matrix-results.md) explains each failure of
-the current one. The weekly baseline (7.4) is whatever the last good run
+[`tested-apps.md`](tested-apps.md) has the verdicts in plain words with the
+cause of each failure. The weekly baseline (7.4) is whatever the last good run
 saw. This file is the reviewed record and does not change when a run goes
 red. The example shows the format, not today's verdicts.
 
@@ -551,8 +551,8 @@ red. The example shows the format, not today's verdicts.
   an app is listed as known flaky with that evidence. It fails neither the
   comparison with this file (8.3) nor with the baseline (8.2). A sandbox
   violation, or the app no longer sandboxed, still does. Mark an app only
-  with evidence that it fails without flatnix too, as for RetroArch in
-  [app-matrix-results.md](app-matrix-results.md#retroarch-crashes-now-and-then).
+  with evidence that it fails without flatnix too, as for
+  [RetroArch](#retroarch).
 
 `scripts/app-matrix plan --check` (and `just json-lint`) checks that every
 entry is an app of `popular.json` and each known issue has a link. Each
@@ -1233,6 +1233,27 @@ These differ:
 | cache.nixos.org or Cachix errors | ERROR `infra`, retried, never a regression |
 | an unfree repack's vendor URL gone | ERROR `infra` if it looks like a network error, else FAIL `build`. A person can then set the skip `unfree-not-fetchable` in `apps.json`. |
 | timing-dependent warnings | warnings never fail, and the comparison looks at new kinds only |
+
+### RetroArch
+
+`expected.json` marks RetroArch as `flaky` (5.5). It crashes now and then
+before its window opens, with and without flatnix:
+
+- In the kernel logs every crash is at the same instruction, offset
+  `0x3a0f8f` of the RetroArch 1.22.2 binary. That is in
+  `CheckBox::CheckBox(rarch_setting*, QWidget*)` of its Qt settings window,
+  which reads a setting through a pointer that is null or not valid yet. The
+  fault addresses differ, which looks like uninitialized state or a race.
+- Both control runs of the
+  [v0.3.1 release run](https://github.com/WitteShadovv/flatnix/actions/runs/51371749993)
+  crashed there without flatnix.
+- The failures come in clusters, so a single run says little. In runs of
+  RetroArch alone on 2026-12-23, 0.3.0 and 0.3.1 failed about as often. A few
+  attempts showed no window and have no crash in their logs. The reason is not
+  known.
+
+A FAIL of RetroArch is flatnix's only if its log shows a crash somewhere else,
+or if repeated runs fail with flatnix where the control run passes.
 
 ### The xdg-dbus-proxy log
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # vm-host-services: forwarding paths that need a host service or a device
-# (docs/roadmap-v2.md 6.14), each with a granted app and one without the
+# (tests/vm/README.md), each with a granted app and one without the
 # grant (`plain`: ipc and wayland only):
 #   * cups: a CUPS daemon with a queue on a printer that is not there (the
 #     queue is disabled, so jobs wait in the spool). An app with

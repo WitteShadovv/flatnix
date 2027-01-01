@@ -2082,18 +2082,18 @@ in
       {
         type = types.bool;
         description = ''
-          Experimental (see "Per-user permission overrides (`flatpak override`,
-          Flatseal)" in docs/roadmap-v2.md). At every launch, merge
+          Experimental (see "`runtimeOverrides` (experimental)" in
+          docs/security-tradeoffs.md). At every launch, merge
           `/etc/flatnix/overrides/{global,<appId>}` and
           `~/.local/share/flatnix/overrides/{global,<appId>}` over the profile's
           permissions. The files use the `flatpak override` keyfile format and can
           grant as well as restrict.
 
           The user directory is hidden from every sandbox whether or not this is
-          on. An app with read-write `home` or `xdg-data` can still replace a
-          parent directory and plant files there (the "Limit of the mask" item of
-          "flatnix design" in docs/roadmap-v2.md). Turn this on only if no
-          sandboxed app you distrust has such a grant.
+          on. An app with read-write `home` or `xdg-data` can still plant files
+          there, for example if part of the path is a symbolic link that it can
+          replace. Turn this on only if no sandboxed app you distrust has such a
+          grant.
         '';
       }
       // dflt [ "runtimeOverrides" ] false null
