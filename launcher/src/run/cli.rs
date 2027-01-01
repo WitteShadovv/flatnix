@@ -1094,6 +1094,44 @@ pub fn refused_bind_source(real: &str, homes: &[String], runtime_dir: &str) -> O
     None
 }
 
+/// Where the source of the bind `b` leads now, or None if it does not exist.
+/// This is the answer that counts: a link can have changed since `user_bind`
+/// looked at it. `homes`: as in `refuse_root`, `store_ok`: as in
+/// `bind_sources`.
+fn source_now(
+    b: &CliBind,
+    homes: &[String],
+    ex: &Exports,
+    h: &Host,
+    store_ok: &dyn Fn(&str) -> Result<(), String>,
+) -> util::Result<Option<String>> {
+    let src = expand_bind_path(&b.src, h, false);
+    let mode = if b.mode == "rw" {
+        FsMode::ReadWrite
+    } else {
+        FsMode::ReadOnly
+    };
+    let check = |r: &str, app_made: bool| {
+        if let Some(why) = refused_bind_source(r, homes, &h.real_rt) {
+            return Err(format!("it is {}", why));
+        }
+        if app_made {
+            store_ok(r)
+        } else {
+            Ok(())
+        }
+    };
+    match ex.source(&src, mode, true, &check) {
+        Ok(s) => Ok(Some(s.path)),
+        Err(ExportError::NotFound(_)) => Ok(None),
+        Err(e) => Err(Error::usage(format!(
+            "binds: source {}: {}",
+            b.src,
+            bind_refusal(&e, h)
+        ))),
+    }
+}
+
 /// The `binds` of a tool whose sandbox has its home at `sandbox_home`, each
 /// with its bind from the real path of its source, which was checked. An
 /// optional one without its source is left out.
@@ -1109,32 +1147,6 @@ pub(super) fn bind_sources<'a>(
     let mut resolved = Vec::new();
     let homes = homes_real(h);
     for b in binds {
-        // before `create` makes a directory through a link
-        let src = expand_bind_path(&b.src, h, false);
-        let mode = if b.mode == "rw" {
-            FsMode::ReadWrite
-        } else {
-            FsMode::ReadOnly
-        };
-        let check = |r: &str, app_made: bool| {
-            if let Some(why) = refused_bind_source(r, &homes, &h.real_rt) {
-                return Err(format!("it is {}", why));
-            }
-            if app_made {
-                store_ok(r)
-            } else {
-                Ok(())
-            }
-        };
-        let follow = || match ex.source(&src, mode, true, &check) {
-            Ok(s) => Ok(Some(s.path)),
-            Err(ExportError::NotFound(_)) => Ok(None),
-            Err(e) => Err(Error::usage(format!(
-                "binds: source {}: {}",
-                b.src,
-                bind_refusal(&e, h)
-            ))),
-        };
         let create = |s: &str| {
             if let Err(e) = ex.create_dir(s, 0o700) {
                 crate::debug(&format!("Unable to create directory {}: {}", s, e));
@@ -1142,7 +1154,7 @@ pub(super) fn bind_sources<'a>(
         };
         match user_bind(b, &h.home, &homes, sandbox_home, &h.real_rt, &create).map_err(Error::usage)? {
             // bound where the checked links lead
-            Some((opt, _, dest)) => match follow()? {
+            Some((opt, _, dest)) => match source_now(b, &homes, ex, h, store_ok)? {
                 Some(path) => resolved.push((b, (opt, path, dest))),
                 None if b.optional => {}
                 None => return Err(Error::usage(format!("binds: source {} does not exist", b.src))),
@@ -2730,6 +2742,100 @@ mod tests {
         ] {
             assert_eq!(refused_bind_source(real, &homes, rt), None, "{}", real);
         }
+    }
+
+    /// A host with its home and its runtime directory below `d`, and a bind.
+    fn host_and_bind(d: &str, src: &str) -> (Host, CliBind) {
+        let h = Host {
+            home: format!("{}/home", d),
+            pw_home: format!("{}/home", d),
+            real_rt: format!("{}/rt", d),
+            ..crate::run::host_tests::test_user()
+        };
+        let b = CliBind {
+            src: src.into(),
+            dest: Some("/x".into()),
+            mode: "ro".into(),
+            optional: false,
+            create: false,
+            read_only: vec![],
+        };
+        (h, b)
+    }
+
+    /// A link into the store is followed even where the tool may have made
+    /// it, so `store_ok` has to agree to where it leads. The user's own link
+    /// may lead anywhere in the store.
+    #[test]
+    fn a_tools_link_into_the_store_needs_the_stores_consent() {
+        let Some(store) = std::fs::read_dir("/nix/store").ok().and_then(|rd| {
+            rd.flatten()
+                .map(|e| format!("/nix/store/{}", e.file_name().to_string_lossy()))
+                .find(|p| util::is_store_root(p) && util::is_dir(p))
+        }) else {
+            crate::test_skip("no directory in /nix/store");
+            return;
+        };
+        let d = tmp("storeok");
+        for dir in ["data", "other"] {
+            std::fs::create_dir_all(format!("{}/home/{}", d, dir)).unwrap();
+            std::os::unix::fs::symlink(&store, format!("{}/home/{}/link", d, dir)).unwrap();
+        }
+        let mut ex = Exports::new(vec![]);
+        // the sandbox can write ~/data
+        ex.settle(&[format!("{}/home/data", d)]);
+        ex.add_path_expose(FsMode::ReadWrite, &format!("{}/home/data", d))
+            .unwrap();
+        let bind = |src: &str, mode: &str, store_ok: &dyn Fn(&str) -> Result<(), String>| {
+            let (h, mut b) = host_and_bind(&d, src);
+            b.mode = mode.into();
+            bind_sources(&[b], "/sandbox", &ex, &h, store_ok)
+                .map(|r| r.into_iter().map(|(_, (_, path, _))| path).collect::<Vec<_>>())
+                .map_err(|e| e.to_string())
+        };
+        let no = |r: &str| Err(format!("no to {}", r));
+        for mode in ["ro", "rw"] {
+            let e = bind("~/data/link", mode, &no).expect_err(mode);
+            assert!(e.contains(&format!("~/data/link: no to {}", store)), "{}: {}", mode, e);
+            assert_eq!(bind("~/data/link", mode, &|_| Ok(())), Ok(vec![store.clone()]));
+            assert_eq!(bind("~/other/link", mode, &no), Ok(vec![store.clone()]));
+        }
+    }
+
+    /// A link that changes after `user_bind` accepted it is judged again,
+    /// where it leads then.
+    #[test]
+    fn a_link_that_changes_is_judged_where_it_leads_now() {
+        let d = tmp("bsnow");
+        for dir in ["home/notes", "home/.var/cli/other", "rt/app"] {
+            std::fs::create_dir_all(format!("{}/{}", d, dir)).unwrap();
+        }
+        let (h, b) = host_and_bind(&d, "~/link");
+        let (homes, ex) = (homes_real(&h), Exports::new(vec![]));
+        let link = |to: &str| {
+            let at = format!("{}/home/link", d);
+            let _ = std::fs::remove_file(&at);
+            std::os::unix::fs::symlink(to, at).unwrap();
+        };
+        let now = || source_now(&b, &homes, &ex, &h, &|_| Ok(())).map_err(|e| e.to_string());
+        link("notes");
+        let (_, before, _) = user_bind(&b, &h.home, "/sandbox", &h.real_rt).unwrap().unwrap();
+        assert_eq!(now(), Ok(Some(before)));
+        for (to, why) in [
+            (".var/cli/other", "sandbox data"),
+            ("../rt/app", "the runtime directory"),
+        ] {
+            link(to);
+            let e = now().expect_err(to);
+            assert!(
+                e.contains("source ~/link: it is in ") && e.contains(why),
+                "{}: {}",
+                to,
+                e
+            );
+        }
+        link("gone");
+        assert_eq!(now(), Ok(None));
     }
 
     #[test]
