@@ -1612,10 +1612,11 @@ in
         type = types.bool;
         description = ''
           Emit one informational warning listing the wrapped apps that keep a
-          `filesystems=home`, `host`, `host-os` or `host-root` grant of their
-          Flathub entry. About a quarter of Flathub uses one, and Flatpak grants the
-          same. Narrow one by revoking each grant it lists and adding
-          back what the app needs, e.g.
+          broad filesystem grant of their Flathub entry: `home`, `host`,
+          `host-os`, `host-root`, `xdg-config`, `xdg-data`, `~/.config`,
+          `~/.local` or `~/.local/share`. About a quarter of Flathub uses one,
+          and Flatpak grants the same. Narrow one by revoking each grant it
+          lists and adding back what the app needs, e.g.
           `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
           (revoking `host` leaves a separate `home` grant in place).
           The warning only knows app IDs that are fixed at evaluation time
