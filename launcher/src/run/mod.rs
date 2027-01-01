@@ -2574,61 +2574,7 @@ fn prepare_full(
     }
     add_time_zone(&mut bw, fhs_mode || has_custom_usr);
     seccomp.add_to(&mut bw);
-    // monitor
-    // A file the profile binds itself is no link here: bwrap cannot mount
-    // over one. An optional bind without its source is not mounted.
-    let bound = |f: &str| {
-        profile.permissions.extra_binds.iter().any(|b| {
-            let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), &h, true);
-            let skipped = b.optional && !util::exists(&expand_bind_path(&b.src, &h, false));
-            !skipped && util::canonicalize_filename(&dest) == f
-        })
-    };
-    let mut follow_resolv_conf = false;
-    match portal::request_session(&mut session).map(|sd| portal::checked_session_data(sd, &h.real_rt, h.uid)) {
-        Some(sd) => {
-            if let Some(mp) = &sd.monitor_path {
-                bw.add(&["--ro-bind", mp, "/run/host/monitor"]);
-                for f in ["resolv.conf", "host.conf", "hosts", "gai.conf"] {
-                    let dest = format!("/etc/{}", f);
-                    if (f == "resolv.conf" && private_net) || bound(&dest) {
-                        continue;
-                    }
-                    bw.add(&["--symlink", &format!("/run/host/monitor/{}", f), &dest]);
-                }
-            }
-            if let Some(p11) = &sd.pkcs11_socket {
-                bw.add_data(
-                    "p11-kit-trust",
-                    b"# This overrides the runtime p11-kit-trusted module with a client one talking to the trust module on the host\nmodule: p11-kit-client.so\n",
-                    "/etc/pkcs11/modules/p11-kit-trust.module",
-                );
-                bw.add(&["--ro-bind", p11, "/run/flatpak/p11-kit/pkcs11"]);
-                bw.unset_env("P11_KIT_SERVER_ADDRESS");
-                bw.add_runtime_dir_member("p11-kit");
-            }
-        }
-        None => {
-            for f in ["/etc/resolv.conf", "/etc/host.conf", "/etc/hosts", "/etc/gai.conf"] {
-                if f == monitor::RESOLV_CONF && (private_net || !bound(f)) {
-                    // [+] followed while the sandbox runs (step D)
-                    follow_resolv_conf = !private_net;
-                    continue;
-                }
-                if util::exists(f) {
-                    bw.add(&["--ro-bind", f, f]);
-                }
-            }
-        }
-    }
-    // [+] options.network: the resolvers pasta forwards (netns.rs)
-    if private_net {
-        bw.add_data(
-            "resolv-conf",
-            netns::resolv_conf(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()).as_bytes(),
-            "/etc/resolv.conf",
-        );
-    }
+    let follow_resolv_conf = portal::add_monitor(&mut bw, &mut session, &profile, &h, private_net);
 
     // ---- D: flatpak_run_add_app_info_args ----
     let inst = match early_inst.take() {

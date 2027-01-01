@@ -926,3 +926,50 @@ fn forwarded_arguments_keep_their_bytes() {
     assert_eq!(forward(false), [b"/gone/\xff", b"/gone/\xff"]);
     assert_eq!(forward(true), [&b"/run/flatpak/doc/{doc-id}/\xff"[..], b"/gone/\xff"]);
 }
+
+/// What flatpak-session-helper lends is mounted, the app finds its socket in
+/// the runtime directory, and the host's variable for it is gone.
+#[test]
+fn the_session_helper_lends_its_files() {
+    let Some(d) = short_tmp("lend") else { return };
+    let dir = format!("{}/.flatpak-helper", d.0);
+    let (monitor, socket) = (format!("{}/monitor", dir), format!("{}/pkcs11-flatpak-42", dir));
+    std::fs::create_dir_all(&monitor).unwrap();
+    let _l = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let mut entries = W(Vec::new());
+    for (k, v) in [("path", &monitor), ("pkcs11-socket", &socket)] {
+        entries.pad(8);
+        entries.str(k);
+        entries.sig("s");
+        entries.str(v);
+    }
+    let mut body = W(Vec::new());
+    body.u32(entries.0.len() as u32);
+    body.pad(8);
+    body.0.extend_from_slice(&entries.0);
+    let bus = FakeBus {
+        names: ok_names(&[]),
+        activatable: ok_names(&[]),
+    };
+    let mut s = bus.session_with(&d.0, vec![("RequestSession", "a{sv}", body.0)]);
+    let h = Host {
+        // SAFETY: getuid has no preconditions.
+        uid: unsafe { libc::getuid() },
+        real_rt: d.0.clone(),
+        ..crate::run::host_tests::test_user()
+    };
+    let p = Profile::from_json(include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json")).unwrap();
+    let mut bw = Bwrap::new(true);
+    bw.set_env("P11_KIT_SERVER_ADDRESS", "unix:path=/gone");
+    assert!(!add_monitor(&mut bw, &mut s, &p, &h, false));
+    assert_eq!(bw.runtime_dir_members, ["p11-kit"]);
+    assert!(!bw.env.contains_key("P11_KIT_SERVER_ADDRESS"));
+    let a = bw.render_dry();
+    for mount in [
+        ["--ro-bind", &monitor, "/run/host/monitor"],
+        ["--ro-bind", &socket, "/run/flatpak/p11-kit/pkcs11"],
+        ["--symlink", "/run/host/monitor/resolv.conf", "/etc/resolv.conf"],
+    ] {
+        assert!(a.windows(3).any(|w| w == mount), "{:?} {:?}", mount, a);
+    }
+}

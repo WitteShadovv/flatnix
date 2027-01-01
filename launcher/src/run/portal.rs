@@ -15,8 +15,11 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::time::{Duration, Instant};
 
+use super::bwrap::Bwrap;
 use super::exports::Exports;
+use super::{expand_bind_path, monitor, netns, Host};
 use crate::dbus::{Connection, DbusError, Value, SIGNAL};
+use crate::profile::Profile;
 use crate::util::{self, Error};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -164,6 +167,75 @@ pub fn checked_session_data(sd: SessionData, real_rt: &str, uid: u32) -> Session
                 .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
         }),
     }
+}
+
+/// The host's resolv.conf, host.conf, hosts and gai.conf (add_monitor_path_args):
+/// the copies of flatpak-session-helper, which also lends the host's
+/// certificates, or without it the files themselves. [+] With a private
+/// network the resolvers are the ones pasta forwards. Returns whether the
+/// launcher has to keep a copy of resolv.conf up to date.
+pub(super) fn add_monitor(
+    bw: &mut Bwrap,
+    session: &mut Session,
+    profile: &Profile,
+    h: &Host,
+    private_net: bool,
+) -> bool {
+    // A file the profile binds itself is no link here: bwrap cannot mount
+    // over one. An optional bind without its source is not mounted.
+    let bound = |f: &str| {
+        profile.permissions.extra_binds.iter().any(|b| {
+            let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), h, true);
+            let skipped = b.optional && !util::exists(&expand_bind_path(&b.src, h, false));
+            !skipped && util::canonicalize_filename(&dest) == f
+        })
+    };
+    let mut follow = false;
+    match request_session(session).map(|sd| checked_session_data(sd, &h.real_rt, h.uid)) {
+        Some(sd) => {
+            if let Some(mp) = &sd.monitor_path {
+                bw.add(&["--ro-bind", mp, "/run/host/monitor"]);
+                for f in ["resolv.conf", "host.conf", "hosts", "gai.conf"] {
+                    let dest = format!("/etc/{}", f);
+                    if (f == "resolv.conf" && private_net) || bound(&dest) {
+                        continue;
+                    }
+                    bw.add(&["--symlink", &format!("/run/host/monitor/{}", f), &dest]);
+                }
+            }
+            if let Some(p11) = &sd.pkcs11_socket {
+                bw.add_data(
+                    "p11-kit-trust",
+                    b"# This overrides the runtime p11-kit-trusted module with a client one talking to the trust module on the host\nmodule: p11-kit-client.so\n",
+                    "/etc/pkcs11/modules/p11-kit-trust.module",
+                );
+                bw.add(&["--ro-bind", p11, "/run/flatpak/p11-kit/pkcs11"]);
+                bw.unset_env("P11_KIT_SERVER_ADDRESS");
+                bw.add_runtime_dir_member("p11-kit");
+            }
+        }
+        None => {
+            for f in ["/etc/resolv.conf", "/etc/host.conf", "/etc/hosts", "/etc/gai.conf"] {
+                if f == monitor::RESOLV_CONF && (private_net || !bound(f)) {
+                    // [+] followed while the sandbox runs (monitor.rs)
+                    follow = !private_net;
+                    continue;
+                }
+                if util::exists(f) {
+                    bw.add(&["--ro-bind", f, f]);
+                }
+            }
+        }
+    }
+    // [+] options.network: the resolvers pasta forwards (netns.rs)
+    if private_net {
+        bw.add_data(
+            "resolv-conf",
+            netns::resolv_conf(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()).as_bytes(),
+            "/etc/resolv.conf",
+        );
+    }
+    follow
 }
 
 /// [+] The app ID in `/.flatpak-info` of process `pid`'s root, i.e. of the
