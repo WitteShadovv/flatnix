@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Are the committed flatnix captures (reference/flatnix-*.json) as new as
 the launcher? reference/launcher-src.sha256 holds a hash of launcher/src as
-it was when make-references.sh took them, and the flatnix version (VERSION)
+it was when parity.sh took them, and the flatnix version (VERSION)
 of that tree; this script hashes the tree as it is now and compares.
 
   launcher_stamp.py            print the hash of launcher/src
   launcher_stamp.py --write    write it to reference/launcher-src.sha256
-                               (make-references.sh does, after a capture)
+                               (parity.sh does, after a capture)
   launcher_stamp.py --check    exit 1, with the regeneration command, when
                                launcher/src changed after the captures
   launcher_stamp.py --check --warn
@@ -19,10 +19,10 @@ of that tree; this script hashes the tree as it is now and compares.
                                once VERSION is 0.5.0); --check does this
                                too, and --warn does not soften it
 
-A launcher change alone only warns, since only someone with a Flatpak
-installation can take the captures again; captures older than one release
-line fail (the flake check probe-compare and the lint job), so that every
-release line is compared with Flatpak at least once (docs/releasing.md).
+A launcher change alone only warns, so that it needs no new capture; captures
+older than one release line fail (`just hygiene`, the flake check
+probe-compare and the lint job), so that every release line is compared with
+Flatpak at least once (docs/releasing.md).
 
 The hash covers every file's path below launcher/src and its bytes, so a
 change anywhere in the launcher's source counts (tests/probe/README.md,
@@ -37,10 +37,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 SRC = os.path.join(ROOT, "launcher", "src")
 STAMP = os.path.join(HERE, "reference", "launcher-src.sha256")
 VERSION = os.path.join(ROOT, "VERSION")
-REGEN = (
-    "tests/probe/make-references.sh --flatnix APP_ID=PROFILE.json ... APP_ID@RUNTIME ... "
-    "(tests/probe/README.md)"
-)
+REGEN = "tests/probe/parity.sh (tests/probe/README.md)"
 
 
 def tree_hash(src: str = SRC) -> str:

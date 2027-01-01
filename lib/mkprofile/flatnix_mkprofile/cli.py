@@ -32,21 +32,15 @@ from .context import (
     parse_finish_args,
     x11_policy_conflict,
 )
-from .untrusted import printable, shown, to_json
+from .fhsmode import FHS_GLIBC_ETC_MAX, FHS_MULTIARCH_LAYER
+from .store import STORE_PATH_RE, BuildError, log, store_name, store_root
+from .untrusted import nix_attr_name, printable, shown, to_json
 from .wrap import (
     BINARY_SOURCE_TYPES,
-    FHS_GLIBC_ETC_MAX,
-    FHS_MULTIARCH_LAYER,
-    STORE_PATH_RE,
     UNKNOWN_METHODS,
     BroadGrantsError,
-    BuildError,
     Plan,
-    log,
-    nix_attr_name,
     source_types,
-    store_name,
-    store_root,
     write_outputs,
     write_profile_only,
 )
@@ -529,6 +523,7 @@ def compat_checks(g):
     return lines
 
 
+# The facts of an app in the report, in report.json's order
 GROUP_KEYS = (
     "appId",
     "method",
@@ -543,6 +538,7 @@ GROUP_KEYS = (
     "passthrough",
     "escapeGrantsDropped",
     "escapeTrayNamesKept",
+    "escapeGrantsKept",
     "broadGrants",
     "identitySignals",
     "identityConfirmed",
@@ -586,7 +582,63 @@ GROUP_KEYS = (
     "pname",
     "spawn",
     "spawnPerApp",
+    "removedServices",
 )
+
+# What the manifest says about an app and the report leaves out. Anything else
+# gets into the report.
+MANIFEST_ONLY = (
+    "owner",
+    "profile",
+    "closure",
+    "alias",
+    "bins",
+    "dbusServices",
+    "systemdUnits",
+    "autostart",
+)
+
+# The facts of a package in the report
+PACKAGE_KEYS = (
+    "package",
+    "pname",
+    "decision",
+    "reason",
+    "classified",
+    "groups",
+    "unwrappedBins",
+    "unwrappedMembers",
+    "systemUnits",
+    "udevRules",
+    "leftOut",
+    "unsandboxedGui",
+    "chromiumSandbox",
+    "desktopComponents",
+    "desktopComponentsMode",
+    "foreignWrappers",
+    "selfOptOut",
+)
+
+
+class GroupFacts(dict):
+    """An app in the report. Asking for a name that is not in the list is an
+    error, or the line of a misspelled one would never appear."""
+
+    names = GROUP_KEYS
+
+    def get(self, name):
+        if name not in self.names:
+            raise KeyError(name)
+        return super().get(name)
+
+
+class PackageFacts(GroupFacts):
+    """A package in the report, with its apps."""
+
+    names = PACKAGE_KEYS
+
+    def __init__(self, row):
+        super().__init__(row, groups=[GroupFacts(g) for g in row["groups"]])
 
 
 def _report_row(e, graph=None):
@@ -621,22 +673,22 @@ def _report_row(e, graph=None):
         decision=m["decision"],
         reason=m["reason"],
         groups=[
-            {k: g.get(k) for k in GROUP_KEYS}
-            | {"removedServices": g.get("dbusServices", {}).get("removed", [])}
+            {k: g.get(k) for k in dict.fromkeys((*GROUP_KEYS, *g)) if k not in MANIFEST_ONLY}
+            | {"removedServices": g["dbusServices"]["removed"]}
             for g in m["groups"]
         ],
         unwrappedBins=m["unwrappedBins"],
-        unwrappedMembers=m.get("unwrappedMembers", []),
-        systemUnits=m.get("systemUnits", []),
-        udevRules=m.get("udevRules", []),
-        leftOut=m.get("leftOut", []),
-        unsandboxedGui=m.get("unsandboxedGui", []),
-        chromiumSandbox=m.get("chromiumSandbox", []),
-        desktopComponents=m.get("desktopComponents", {}).get("detected", []),
-        desktopComponentsMode=m.get("desktopComponents", {}).get("mode"),
+        unwrappedMembers=m["unwrappedMembers"],
+        systemUnits=m["systemUnits"],
+        udevRules=m["udevRules"],
+        leftOut=m["leftOut"],
+        unsandboxedGui=m["unsandboxedGui"],
+        chromiumSandbox=m["chromiumSandbox"],
+        desktopComponents=m["desktopComponents"]["detected"],
+        desktopComponentsMode=m["desktopComponents"]["mode"],
         # flatnix wrappers left alone that this configuration did not make
         # (security-tradeoffs.md 5.6)
-        foreignWrappers=m.get("foreignWrappers", []),
+        foreignWrappers=m["foreignWrappers"],
     )
     if error is not None:
         row.update(decision="error", reason=error, classified=m["decision"])
@@ -777,6 +829,20 @@ def cves_lines(cves):
     ]
 
 
+def only_listed_lines(only_listed):
+    """The report's line for `onlyListedApps` (docs/configuration.md,
+    "Sandbox only some apps"): how many installed packages it leaves alone,
+    which are not among the rows. `only_listed`: {leftAlone}, or None: no
+    line."""
+    if not only_listed:
+        return []
+    return [
+        f"Only listed apps are sandboxed (onlyListedApps): {only_listed['leftAlone']} other"
+        " packages are left as they are, unsandboxed, and not shown here. To sandbox one, set"
+        " apps.<package name>.enable = true"
+    ]
+
+
 # what Spawn is, in the report's Spawn line (docs/spawn.md)
 SPAWN_LABEL = "Spawn (apps starting sandboxed helper processes)"
 
@@ -840,12 +906,28 @@ def eol_flags(g):
             " still uses {0}, so it keeps {0}, that entry's permissions and"
             " ~/.var/app/{0}".format(g["appId"], e["rebasedTo"])
         )
+    for key in e.get("unusedEntries") or []:
+        out.append(
+            'CHECK: the settings in apps."{}" do not apply to this app. Flathub moved that ID to'
+            " {}. Move them to apps.<name>".format(key, g["appId"])
+        )
     if e.get("message"):
         out.append(
             "NOTE: end-of-life on Flathub: {}. Its Flathub permissions are no"
             " longer updated".format(e["message"])
         )
     return out
+
+
+def drop_used_entries(rows):
+    """Take the entries out of `eol.unusedEntries` that are for another app of
+    the report: one that still has the old ID."""
+    groups = [g for r in rows for g in r["groups"]]
+    ids = {g["appId"] for g in groups}
+    for g in groups:
+        eol = g.get("eol")
+        if eol and eol.get("unusedEntries"):
+            eol["unusedEntries"] = [k for k in eol["unusedEntries"] if k not in ids]
 
 
 def database_lines(db):
@@ -1276,24 +1358,35 @@ def concrete_key(line, key):
     return line.replace("apps.<name>.", f"apps.{key}.")
 
 
-def _row_lines(r, spawn=None, shim=None, starts=None):
+def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
     """The report.txt lines of one package. `spawn`: the module's Spawn
     availability and default access ({available, status, defaultAccess})
     or None; `shim`: the module's `flatpak` shim ({active}) or None.
     `starts`: a list, or None; the apps.<key> of each app with a line
-    that says it is likely not to start (StartCheck) is appended."""
+    that says it is likely not to start (StartCheck) is appended.
+    `only_listed`: with onlyListedApps the user chose every package here,
+    and the list is the way out (evaluation warns when `exclude` names one)."""
+    r = PackageFacts(r)
+    drop, dropping = ("exclude it", "exclude")
+    if only_listed:
+        drop, dropping = ("take it off the list", "taking it off the list")
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "").rstrip()]
+    if only_listed and r["reason"] == "no-gui-entry":
+        out.append(
+            "    (CHECK: no desktop entry of an app, so it runs UNSANDBOXED."
+            " extraPackagesToWrap sandboxes it all the same, cli a command-line tool)"
+        )
     if r.get("selfOptOut"):
         out.append(
             "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip)."
-            " List it in exclude to acknowledge)"
+            " {} to acknowledge)".format(drop.capitalize() if only_listed else "List it in exclude")
         )
     foreign = r.get("foreignWrappers") or []
     if r["package"] in foreign:
         out.append(
             "    (CHECK: passed through as a flatnix wrapper that this configuration did"
             " not make. Its own files decide its sandbox. extraPackagesToWrap wraps it,"
-            " exclude acknowledges it)"
+            f" {dropping} acknowledges it)"
         )
     members = [x for x in foreign if x != r["package"]]
     if members:
@@ -1367,7 +1460,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
         if files:
             line += ". systemd or a browser can start these files of it: " + names(files)
         if why.startswith("system-component:"):
-            line += ". exclude acknowledges it"
+            line += f". {dropping} acknowledges it"
         out.append(f"    ({line})")
     for c in r.get("desktopComponents") or []:
         if r["reason"] == "desktop-component" and c["owner"] == r["package"]:
@@ -1396,8 +1489,10 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
                     ""
                     if forced
                     else ". If it is your panel or launcher and you trust it,"
-                    ' exclude = [ "{}" ] runs it unsandboxed'.format(
-                        c.get("pname") or exempt_name(c["owner"])
+                    " {} runs it unsandboxed".format(
+                        dropping
+                        if only_listed
+                        else 'exclude = [ "{}" ]'.format(c.get("pname") or exempt_name(c["owner"]))
                     ),
                 )
             )
@@ -1469,7 +1564,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             flags.append("launcher: " + "; ".join(g["evidence"]))
         if unknown_app(g) and g.get("urlOpener"):
             # a package whose programs only hand a link or file to the
-            # desktop's URL opener (wrap.url_opener): nothing of its own
+            # desktop's URL opener (scripts.url_opener): nothing of its own
             # runs in the sandbox, the opener reaches the host's apps
             # through the OpenURI portal, which the strict profile allows
             flags.append(
@@ -1483,11 +1578,12 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             flags.append(
                 "CHECK: unknown app sandboxed with the strict profile (no network, no bus"
                 f" names, no host files): grant permissions with apps.{key}.permissions or"
-                " exclude it{}".format(
+                " {}{}".format(
+                    drop,
                     ". If your configuration wrote this launcher, list its package in"
                     " security.flatnix.userLaunchers"
                     if g.get("launcherDefault")
-                    else ""
+                    else "",
                 )
             )
         if g.get("source") == "strict" and g.get("heuristicCandidates"):
@@ -1513,7 +1609,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
                         "CHECK: own ID {c} refused ({why}). The app runs as {a}, and an app that"
                         " registers {c} on D-Bus (GApplication, KDBusService) cannot start. Set"
                         " apps.<name>.appId to an ID the app uses that is not refused, or"
-                        " exclude it".format(c=ref["id"], why=ref["reason"], a=g["appId"])
+                        " {drop}".format(c=ref["id"], why=ref["reason"], a=g["appId"], drop=drop)
                     )
                 )
             for c in g.get("declaredIdsNotOwned") or []:
@@ -1553,6 +1649,13 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             if host:
                 flags.append(host)
             flags += broad_grant_notes(g.get("broadGrants"))
+            if g.get("escapeGrantsKept"):
+                flags.append(
+                    "NOTE: write access to files of other programs ({}): those programs may"
+                    " run code from there (as under Flatpak). Narrow it with"
+                    " apps.<name>.permissions if not needed (a game launcher needs"
+                    " xdg-data/umu for its runtime)".format(" ".join(g["escapeGrantsKept"]))
+                )
             flags += secret_service_notes(g.get("secretService"))
             flags += narrowing_notes(g.get("narrowing"))
             note = binary_broad_note(g, host_grants)
@@ -1580,7 +1683,8 @@ def _row_lines(r, spawn=None, shim=None, starts=None):
             )
         if g.get("innerSandbox") == "zypak":
             flags.append(
-                "NOTE: Chromium's own sandbox kept through zypak (renderers in Spawn sub-sandboxes)"
+                "NOTE: Chromium's own sandbox kept through zypak"
+                " (renderers share a Spawn sub-sandbox)"
             )
         if g.get("gecko") and g.get("userNamespaces"):
             flags.append(
@@ -1686,6 +1790,8 @@ def cmd_report(argv):
     shim = attrs["flatnix"].get("flatpakShim")
     # `flatnix cves` installed ({command}; docs/cves.md), or None
     cves = attrs["flatnix"].get("cves")
+    # security.flatnix.onlyListedApps ({leftAlone}), or None
+    only_listed = attrs["flatnix"].get("onlyListedApps")
     # the Flathub DB's generation and age (docs/updates.md 1), or None
     database = attrs["flatnix"].get("database")
     # options.runtimeOverrides of the configuration (security-tradeoffs.md 4.7)
@@ -1693,7 +1799,8 @@ def cmd_report(argv):
     out = attrs["outputs"]["out"]
     # the exported reference graph, as Plan keeps it (path -> references)
     graph = {n["path"]: n.get("references", []) for n in attrs.get("closure") or []}
-    rows = [_report_row(e, graph) for e in entries]
+    rows = [PackageFacts(_report_row(e, graph)) for e in entries]
+    drop_used_entries(rows)
     # Wrapped apps that keep a home/host filesystem grant of their Flathub
     # entry (informational: Flatpak grants the same).
     broad = [
@@ -1819,6 +1926,7 @@ def cmd_report(argv):
                     "host": host,
                     "flatpakShim": shim,
                     "cves": cves,
+                    "onlyListedApps": only_listed,
                     "database": database_json(database),
                     "runtimeOverrides": runtime_overrides,
                     "packages": rows,
@@ -1841,6 +1949,7 @@ def cmd_report(argv):
                 spawn=spawn,
                 shim=shim,
                 cves=cves,
+                only_listed=only_listed,
                 database=database,
                 runtime_overrides=runtime_overrides,
                 shared=shared,
@@ -1929,6 +2038,7 @@ def report_text(
     spawn=None,
     shim=None,
     cves=None,
+    only_listed=None,
     database=None,
     runtime_overrides=False,
     shared=None,
@@ -1940,7 +2050,8 @@ def report_text(
     included=(),
     sandboxed_components=(),
 ):
-    """report.txt: a summary line, the `Likely not to start:` line
+    """report.txt: a summary line, the onlyListedApps line
+    (only_listed_lines), the `Likely not to start:` line
     (likely_not_to_start), the Spawn, host, Flathub database, `flatnix
     cves` and runtimeOverrides lines (spawn_header, host_lines,
     database_lines, cves_lines, runtime_override_lines), a blank line, a
@@ -1948,8 +2059,9 @@ def report_text(
     unsandboxed desktop component or an error first,
     then the other sandboxed ones, then the unsandboxed ones with their
     reasons; packages without a GUI entry only as a count, report.json lists
-    them), the summaries and the appended reports (`included`: [(label,
-    text)]). Identical rows (a package listed twice) are shown once."""
+    them, but with onlyListedApps each with a CHECK), the summaries and the
+    appended reports (`included`: [(label, text)]). Identical rows (a package
+    listed twice) are shown once."""
     seen = set()
     starts = []
     # packages with an unsandboxed desktop component: their own lines say
@@ -1961,7 +2073,7 @@ def report_text(
         if key in seen:
             continue
         seen.add(key)
-        lines = _row_lines(r, spawn, shim, starts)
+        lines = _row_lines(r, spawn, shim, starts, only_listed)
         if r["decision"] == "error" or r["package"] in component_packages or _needs_look(lines):
             look.append((r, lines))
         elif r["decision"] == "wrapped":
@@ -1986,6 +2098,7 @@ def report_text(
             n_skipped,
             f", errors {n_errors}" if n_errors else "",
         ),
+        *only_listed_lines(only_listed),
         "Likely not to start: {}".format(" ".join(dict.fromkeys(starts)) or "none"),
     ]
     if spawn is not None:
@@ -2081,13 +2194,18 @@ def report_text(
             "CHECK: Sandboxed: desktop components",
             "package-declared signals of a bar, launcher, notification daemon or other"
             ' part of the session. Sandboxed (desktopComponents = "sandboxed", the'
-            " default), they may not work. Exempt one you trust with `exclude`: it then"
-            " runs unsandboxed",
+            " default), they may not work. {}: it then runs unsandboxed".format(
+                "Take one you trust off the list"
+                if only_listed
+                else "Exempt one you trust with `exclude`"
+            ),
         )
         for c in sandboxed_components:
             out.append(
-                '    {!s:<40} {}, exempt: exclude = [ "{}" ]'.format(
-                    c["owner"], "; ".join(c["evidence"]), c["pname"]
+                "    {!s:<40} {}{}".format(
+                    c["owner"],
+                    "; ".join(c["evidence"]),
+                    "" if only_listed else ', exempt: exclude = [ "{}" ]'.format(c["pname"]),
                 )
             )
     if components:

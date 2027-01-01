@@ -73,9 +73,10 @@ in
       '';
 
   # The list of the apps that a launcher fetches and sandboxes at their first
-  # start (modules/wrap.nix deferredApps), with the sections of the index. A
-  # file of its own: other readers of the index refuse fields they do not
-  # know, also those of an older generation.
+  # start (modules/wrap.nix deferredApps), with the sections of the index,
+  # for flatnix-migrate, the `flatnix` command and the `flatpak` shim. A file
+  # of its own: readers of the index refuse fields they do not know, also
+  # those of an older generation.
   deferred =
     {
       apps,
@@ -101,7 +102,8 @@ in
 
   # The `flatnix` command (`flatnix list`, `flatnix info`, `flatnix report`;
   # launcher/src/bin/flatnix.rs) of `launcher`, reading `indexes` (as the
-  # `flatpak` shim) and the reports in `reportDirs` (directories with
+  # `flatpak` shim), the lists `deferred` with `nixInstantiate` (as
+  # flatnix-migrate) and the reports in `reportDirs` (directories with
   # report.txt and report.json). All are fixed paths, never store paths
   # of the configuration's packages: the command is one of those packages.
   # `vulnix`: the package `flatnix cves` runs (security.flatnix.cves,
@@ -114,6 +116,8 @@ in
     {
       launcher,
       indexes,
+      deferred,
+      nixInstantiate,
       reportDirs,
       vulnix ? null,
       imperativeRun ? null,
@@ -124,7 +128,13 @@ in
         config = builtins.toJSON (
           {
             schemaVersion = 1;
-            inherit indexes reportDirs storeDir;
+            inherit
+              indexes
+              deferred
+              nixInstantiate
+              reportDirs
+              storeDir
+              ;
           }
           // lib.optionalAttrs (vulnix != null) { vulnix = lib.getExe vulnix; }
           // lib.optionalAttrs (imperativeRun != null) { inherit imperativeRun; }
@@ -132,7 +142,12 @@ in
         passAsFile = [ "config" ];
         preferLocalBuild = true;
         passthru = {
-          inherit indexes reportDirs vulnix;
+          inherit
+            indexes
+            deferred
+            reportDirs
+            vulnix
+            ;
           # never wrapped by the flatnix package hooks (no desktop entry anyway)
           flatnixSkip = true;
         };

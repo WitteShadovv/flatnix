@@ -12,9 +12,11 @@
 pub mod advice;
 pub mod appdata;
 pub mod audit;
+mod base;
 pub mod busconf;
 pub mod bwrap;
 pub mod cli;
+pub mod covered;
 pub mod env;
 pub mod ephemeral;
 pub mod etcfiles;
@@ -45,23 +47,32 @@ pub mod storelinks;
 pub mod sub;
 pub mod supervise;
 pub mod theming;
+pub mod userdirs;
 pub mod wayland;
 pub mod x11;
 pub mod x11tcp;
 
 #[cfg(test)]
+mod host_tests;
+#[cfg(test)]
+mod launch_tests;
+#[cfg(test)]
 mod refusal_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CString, OsString};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 
 use crate::context::*;
 use crate::keyfile::KeyFile;
-use crate::profile::Profile;
+use crate::profile::{Profile, SHARED_LISTS};
 use crate::util::{self, Error, Result};
 
+use self::base::{
+    add_closure, add_devices, add_etc, add_instance_dir, add_instance_files, add_passwd, add_sysfs, add_time_zone,
+    alsa_files, dry_command_line, gpu_drivers, landlock_ruleset, launch_argv, open_instance_file,
+};
 use self::bwrap::{Bwrap, FdSource};
 use self::exports::{ExportError, Exports, Source};
 use self::host::HostClosures;
@@ -89,29 +100,6 @@ pub struct Options {
     /// `command.default` with these arguments (`command` is then empty).
     pub default_command_args: Option<Vec<OsString>>,
 }
-
-const NSSWITCH: &str = "passwd: files\ngroup: files\nshadow: files\nhosts: files dns\nnetworks: files\nprotocols: files\nservices: files\nethers: files\nrpc: files\n";
-const PKCS11_CONF: &str =
-    "# Disable user pkcs11 config, because the host modules don't work in the runtime\nuser-config: none\n";
-const DEFAULT_SHELL: &str = "/bin/sh";
-const SYSFS_DIRS: &[&str] = &["/sys/block", "/sys/bus", "/sys/class", "/sys/dev", "/sys/devices"];
-const DRI_DEVICES: &[&str] = &[
-    "/dev/dri",
-    "/dev/udmabuf",
-    "/dev/mali",
-    "/dev/mali0",
-    "/dev/umplock",
-    "/dev/nvidiactl",
-    "/dev/nvidia-modeset",
-    "/dev/nvidia-uvm",
-    "/dev/nvidia-uvm-tools",
-    "/dev/kfd",
-];
-const CA_BUNDLES: &[&str] = &[
-    "/etc/ssl/certs/ca-certificates.crt",
-    "/etc/ssl/certs/ca-bundle.crt",
-    "/etc/pki/tls/certs/ca-bundle.crt",
-];
 
 /// User identity and host directories.
 struct Host {
@@ -170,24 +158,6 @@ pub(crate) fn getpw(uid: u32) -> (String, String, String) {
         real = "Unknown".into();
     }
     (name, real, cs(pw.pw_dir))
-}
-
-fn group_name(gid: u32) -> Option<String> {
-    let mut buf = vec![0u8; 16384];
-    // SAFETY: zeroed group is a valid out-parameter.
-    let mut gr: libc::group = unsafe { std::mem::zeroed() };
-    let mut res: *mut libc::group = std::ptr::null_mut();
-    // SAFETY: valid buffers.
-    let r = unsafe { libc::getgrgid_r(gid, &mut gr, buf.as_mut_ptr() as *mut libc::c_char, buf.len(), &mut res) };
-    if r != 0 || res.is_null() {
-        return None;
-    }
-    // SAFETY: gr_name points into buf.
-    Some(
-        unsafe { std::ffi::CStr::from_ptr(gr.gr_name) }
-            .to_string_lossy()
-            .into_owned(),
-    )
 }
 
 fn host_info() -> Result<Host> {
@@ -419,47 +389,6 @@ fn write_dconf_keyfile(app_dir: i32, data: &[u8]) -> std::result::Result<bool, S
         };
     }
     Ok(true)
-}
-
-/// `flatpak_get_timezone`.
-fn host_timezone() -> String {
-    if let Some(link) = util::resolve_link("/etc/localtime") {
-        let canonical = util::canonicalize_filename(&link);
-        let mut tzdirs: Vec<String> = Vec::new();
-        if let Ok(t) = std::env::var("TZDIR") {
-            tzdirs.push(t);
-        }
-        tzdirs.push("/usr/share/zoneinfo".into());
-        tzdirs.push("/etc/zoneinfo".into());
-        for tzdir in tzdirs {
-            if let Some(rest) = canonical.strip_prefix(&tzdir) {
-                let rest = rest.trim_start_matches('/');
-                if !rest.is_empty() {
-                    return rest.to_string();
-                }
-            }
-        }
-        // NixOS: /etc/localtime -> /etc/zoneinfo/Area/City (chain)
-        if let Some(i) = canonical.find("/zoneinfo/") {
-            return canonical[i + 10..].to_string();
-        }
-    }
-    if let Some(s) = util::read_to_string("/etc/timezone") {
-        return s.trim_end().to_string();
-    }
-    "UTC".into()
-}
-
-fn host_tzdir() -> Option<String> {
-    let cands = [
-        std::env::var("TZDIR").ok(),
-        Some("/etc/zoneinfo".into()),
-        Some("/usr/share/zoneinfo".into()),
-    ];
-    cands
-        .into_iter()
-        .flatten()
-        .find_map(|d| util::realpath(&d).filter(|r| util::is_dir(r)))
 }
 
 /// [+] Open a seccomp filter of the profile's `seccomp.filtersDir`. A
@@ -700,46 +629,23 @@ fn expand_bind_path(s: &str, h: &Host, sandbox: bool) -> String {
     }
 }
 
-/// Entries of the runtime directory an extraBinds source may not be at or
-/// under (`bindRules.runtimeSecret` and `runtimeSecretPrefixes` of
-/// modules/common-options.nix): instance data, other apps' data and the raw
-/// sockets the launcher only exposes filtered.
-const RUNTIME_SECRETS: &[&str] = &[
-    ".flatpak",
-    ".flatpak-helper",
-    ".dbus-proxy",
-    ".flatnix",
-    "bus",
-    "systemd",
-    "at-spi",
-    "doc",
-    "app",
-];
-const RUNTIME_SECRET_PREFIXES: &[&str] = &["wayland-"];
-/// Host paths an extraBinds source may not be at, under or above
-/// (`bindRules.sysSecret`).
-const SYSTEM_SECRETS: &[&str] = &[
-    "/run/dbus",
-    "/run/systemd",
-    "/run/flatpak",
-    "/proc",
-    "/nix/var",
-    "/tmp/.X11-unix",
-];
+/// /var/run is /run (also where /var/run does not exist).
+fn without_var_run(path: &str) -> String {
+    match path.strip_prefix("/var/run") {
+        Some(r) if r.is_empty() || r.starts_with('/') => format!("/run{}", r),
+        _ => path.to_string(),
+    }
+}
 
 /// [+] The launch-time half of the modules' extraBinds source rules
-/// (`bindRules`; the evaluation-time check is lexical and cannot see
-/// symbolic links or an absolute spelling of `$HOME` or
+/// (`bindErrors` in modules/common-options.nix; that check is lexical and
+/// cannot see symbolic links or an absolute spelling of `$HOME` or
 /// `$XDG_RUNTIME_DIR`). `src_real` is the source's realpath. Returns the
-/// protected path it reaches: one of the paths above or `~/.var/app`, by
+/// protected path it reaches: a secret of SHARED_LISTS or `~/.var/app`, by
 /// being at or under it, or by being above it (a bind of a parent shows
 /// everything below).
 fn secret_bind_source(src_real: &str, h: &Host) -> Option<String> {
-    // /var/run is /run (also where /var/run does not exist)
-    let src_real = &match src_real.strip_prefix("/var/run") {
-        Some(r) if r.is_empty() || r.starts_with('/') => format!("/run{}", r),
-        _ => src_real.to_string(),
-    };
+    let src_real = &without_var_run(src_real);
     let reaches = |p: &str| util::has_path_prefix(src_real, p) || util::has_path_prefix(p, src_real);
     // the whole runtime directory, or above it
     let rts: Vec<String> = [h.real_rt.clone(), h.runtime_dir.clone()]
@@ -759,11 +665,16 @@ fn secret_bind_source(src_real: &str, h: &Host) -> Option<String> {
         else {
             continue;
         };
-        if RUNTIME_SECRETS.contains(&first) || RUNTIME_SECRET_PREFIXES.iter().any(|p| first.starts_with(p)) {
+        if SHARED_LISTS.runtime_secrets.contains(&first)
+            || SHARED_LISTS
+                .runtime_secret_prefixes
+                .iter()
+                .any(|p| first.starts_with(p))
+        {
             return Some(format!("{}/{}", rt, first));
         }
     }
-    for s in SYSTEM_SECRETS {
+    for s in &SHARED_LISTS.system_secrets {
         for p in std::iter::once(s.to_string()).chain(util::realpath(s)) {
             if reaches(&p) {
                 return Some(p);
@@ -795,31 +706,45 @@ fn homes_real(h: &Host) -> Vec<String> {
     v
 }
 
-/// architecture.md 6.11: forbidden extraBinds destinations / sources.
-fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTreeSet<String>) -> Result<()> {
+/// Whether neither an extraBinds nor a cli `binds` entry may be mounted at
+/// `dest`: `/`, the `reserved_destinations` of SHARED_LISTS, `/run`,
+/// `/run/user` and the runtime directory themselves, and in the runtime
+/// directory the `refused_runtime_subdirs` and `flatpak-info`. Any uid counts,
+/// as for a filesystem grant. The builder has the same function
+/// (lib/mkprofile/flatnix_mkprofile/context.py).
+fn is_reserved_destination(dest: &str) -> bool {
+    let dest = without_var_run(&util::canonicalize_filename(dest));
+    let in_runtime_dir = dest.strip_prefix("/run/user/").and_then(|r| r.split_once('/'));
+    dest == "/"
+        || SHARED_LISTS
+            .reserved_destinations
+            .iter()
+            .any(|r| util::has_path_prefix(&dest, r))
+        || crate::profile::run_path_is_refused(&dest)
+        || in_runtime_dir.is_some_and(|(_, sub)| sub == "flatpak-info")
+}
+
+/// architecture.md 6.11: forbidden extraBinds destinations / sources. The
+/// builder's `check_bind` (lib/mkprofile/flatnix_mkprofile/wrap.py) refuses
+/// the same destinations, tests/fixtures/bind-destinations.json has them.
+fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host) -> Result<()> {
+    let refuse = |why: &str| Err(Error::usage(format!("extraBinds: destination {} {}", dest, why)));
     let dest_c = util::canonicalize_filename(dest);
-    let fl_rt = format!("/run/user/{}/.flatpak", h.uid);
-    if dest_c == "/" {
-        return Err(Error::usage("extraBinds: destination / is forbidden"));
-    }
-    for f in ["/.flatpak-info", "/proc", "/run/flatpak", "/run/host", fl_rt.as_str()] {
-        if util::has_path_prefix(&dest_c, f) {
-            return Err(Error::usage(format!("extraBinds: destination {} is forbidden", dest)));
-        }
+    // the home directory itself may have any name
+    let in_home = util::has_path_prefix(dest, &h.home);
+    let given = dest.strip_prefix(h.home.as_str()).filter(|_| in_home).unwrap_or(dest);
+    let forbidden = |c: &str| c == ".." || SHARED_LISTS.refused_runtime_subdirs.contains(&c);
+    if is_reserved_destination(dest) || dest_c == "/var" || given.split('/').any(forbidden) {
+        return refuse("is forbidden, choose another one");
     }
     if util::has_path_prefix(&dest_c, "/nix") {
-        let ok = mode == "ro"
-            && util::store_root(&dest_c)
-                .map(|r| closure.contains(&r) || dest_c == src)
-                .unwrap_or(false);
-        if !ok {
-            return Err(Error::usage(format!(
-                "extraBinds: destination {} under /nix is forbidden",
-                dest
-            )));
+        // only a store path at its own place
+        let itself = util::store_root(&dest_c).is_some() && dest_c == util::canonicalize_filename(src);
+        if mode != "ro" || !itself {
+            return refuse("under /nix is forbidden");
         }
     }
-    if mode == "dev" && !util::has_path_prefix(&dest_c, "/dev") {
+    if mode == "dev" && !dest_c.starts_with("/dev/") {
         return Err(Error::usage("extraBinds: mode dev is only allowed for /dev/*"));
     }
     // A source that does not exist yet (`create`) is judged by where it
@@ -870,9 +795,15 @@ fn bind_source(
     }
 }
 
-/// Tell the exports which host paths the profile's binds make writable.
-/// And which paths later read-only mounts cover (`Exports::shows_all`).
-fn writable_binds(p: &Profile, h: &Host, ex: &mut Exports) {
+/// Tell the exports which host paths the profile's binds and the devices of
+/// `ctx` make writable. And which paths later read-only mounts cover
+/// (`Exports::shows_all`).
+fn writable_binds(ctx: &Context, p: &Profile, h: &Host, ex: &mut Exports) {
+    // whatever their conditions say now: they may have held in an earlier launch
+    let devices = |met: bool| ctx.compute_allowed(&mut |_| met).devices;
+    if (devices(true) | devices(false)) & (DEVICE_SHM | DEVICE_ALL) != 0 {
+        ex.also_writable("/dev/shm");
+    }
     // a bind shows something else than an export of its destination would,
     // unless it is a writable one of the same path
     let mut overlay = |dest: &Option<String>, src: &str, same: bool| {
@@ -1170,6 +1101,63 @@ fn holds_mounts(bw: &Bwrap, ex: &Exports, h: &Host, path: &str) -> bool {
         || bw.mounts().iter().any(|m| util::has_path_prefix(&m.dest, path))
 }
 
+/// The `persistent` paths of an app without access to the home: each is a
+/// directory of its own data (`app_dir`) where the app looks for it in the
+/// home. One that cannot be created is left out with a warning.
+fn add_persistent(
+    bw: &mut Bwrap,
+    persistent: &[String],
+    ex: &mut Exports,
+    h: &Host,
+    app_dir: &str,
+    app_dir_fd: Option<&OwnedFd>,
+) {
+    for persist in persistent {
+        // checked before the dry-run shortcut, so that a dry run shows
+        // what a launch binds (mkdir_open_beneath refuses the same)
+        if persist.split('/').any(|c| c == "..") {
+            crate::warn(&format!(
+                "Failed to create persist path {}: '..' not supported in --persist paths",
+                persist
+            ));
+            continue;
+        }
+        let dest = util::build_filename(&h.home, persist);
+        let path = util::build_filename(app_dir, persist);
+        let src = match app_dir_fd {
+            Some(dfd) => match mkdir_open_beneath(dfd.as_raw_fd(), persist, 0o755) {
+                Ok(fd) => FdSource::Owned(fd),
+                Err(e) => {
+                    crate::warn(&format!("Failed to create persist path {}: {}", persist, e));
+                    continue;
+                }
+            },
+            None => FdSource::Dry,
+        };
+        // flatpak_bwrap_add_bind_arg: realpath of the destination's
+        // parent. [+] As the sandbox resolves it: a link that only the
+        // host's home has does not lead there. bwrap creates a missing
+        // directory in the sandbox's own home.
+        let at = util::build_filename(&ex.follow_inside(&util::dirname(&dest)), &util::basename(&dest));
+        // [+] A grant can bring a link along that stands there. The
+        // app finds the directory where the link leads.
+        let dest_real = match ex.makes_link(&at).then(|| ex.follow_inside(&at)) {
+            Some(to) if holds_mounts(bw, ex, h, &to) => {
+                crate::warn(&format!(
+                    "{} is a symbolic link to {}, where nothing else can be mounted. This app keeps its own \
+                     {} and does not see the link",
+                    at, to, persist
+                ));
+                ex.leave_out_link(&at);
+                at
+            }
+            Some(to) => to,
+            None => at,
+        };
+        bw.add_host_fd("--bind-fd", &format!("persist:{}", persist), src, &path, &dest_real);
+    }
+}
+
 /// The deepest directory that `a` and `b` are both in or at.
 fn common_dir(a: &str, b: &str) -> String {
     let mut p = util::canonicalize_filename(a);
@@ -1205,7 +1193,7 @@ impl<'a> Trial<'a> {
         own: &Own,
     ) -> Trial<'a> {
         let mut ex = Exports::new(export_guard(h));
-        writable_binds(profile, h, &mut ex);
+        writable_binds(ctx, profile, h, &mut ex);
         own.also.iter().for_each(|p| ex.also_writable(p));
         settle_exports(ctx, &mut ex, h, special, own.dir, own.previous);
         Trial { ex, h, special }
@@ -1820,6 +1808,8 @@ fn prepare_cli(c: &crate::profile::Cli, opts: &Options, h: &Host) -> Result<CliS
     })
 }
 
+/// Without a default or a constructor: whoever starts a sandbox names every
+/// field, so a new protection cannot be left out unnoticed.
 pub struct Launch {
     pub argv: Vec<Vec<u8>>,
     pub inherit: Vec<OwnedFd>,
@@ -2209,9 +2199,8 @@ fn prepare_full(
         if is_cli {
             passthrough.extend(cli::TERMINAL_ENV.iter().map(|s| s.to_string()));
         }
-        bw.env = env::filter_host_env(&env::host_env(), &passthrough, probe.is_some());
+        bw.env = env::from_host(&passthrough, probe.is_some()).0;
     }
-    env::sandbox_locale_archives(&mut bw.env, util::realpath);
     // 2. Flatpak defaults (adapted)
     let inherited_path = match (&cli_cfg, std::env::var("PATH")) {
         (Some(c), Ok(p)) if c.inherit_path => cli::inherited_path(&p),
@@ -2455,34 +2444,15 @@ fn prepare_full(
     if !want_alsa {
         crate::debug("no sound access (pulseaudio socket, devices=all, run-dir filesystem, extra binds): not binding ALSA configuration");
     }
-    for (host_path, is_gpu) in [
-        ("/run/opengl-driver", true),
-        ("/run/opengl-driver-32", true),
-        ("/etc/fonts", false),
-        ("/etc/asound.conf", false),
-    ] {
-        if host_path == "/etc/asound.conf" && !want_alsa {
-            continue;
-        }
-        if !gui && host_path != "/etc/asound.conf" {
-            continue;
-        }
-        if let Some(root) = HostClosures::root_of(host_path) {
-            binds.extend(hc.closure_of(&root));
-            if is_gpu {
-                gpu.push((host_path.to_string(), util::realpath(host_path).unwrap_or(root)));
-            }
-        }
+    if gui {
+        gpu = gpu_drivers(&hc, &mut binds);
+        add_closure(&hc, "/etc/fonts", &mut binds);
     }
-    // [+] /etc/alsa on NixOS is a real directory of links into /etc/static
-    // and the store: each entry is bound at its own name (step C) and the
-    // closures of the store roots behind them are bound here.
-    let alsa = if want_alsa { alsa_entries() } else { Vec::new() };
-    for (_, real) in &alsa {
-        if let Some(root) = util::store_root(real) {
-            binds.extend(hc.closure_of(&root));
-        }
-    }
+    let alsa = if want_alsa {
+        alsa_files(&hc, &mut binds)
+    } else {
+        Vec::new()
+    };
     let host_fonts = if gui {
         host_fonts(&h, &hc, &mut binds)
     } else {
@@ -2623,22 +2593,8 @@ fn prepare_full(
         "/run/.userns",
     ]);
     bw.add(&["--symlink", "/etc/timezone", "/var/db/zoneinfo"]);
-    for d in SYSFS_DIRS {
-        if util::access_rx(d) {
-            bw.add(&["--ro-bind", d, d]);
-        }
-    }
-    let passwd_home = cli_st.as_ref().map(|c| c.home.as_str()).unwrap_or(&h.home);
-    let passwd = format!(
-        "{}:x:{}:{}:{}:{}:{}\nnfsnobody:x:65534:65534:Unmapped user:/:/sbin/nologin\n",
-        h.user, h.uid, h.gid, h.real_name, passwd_home, DEFAULT_SHELL
-    );
-    let mut group = String::new();
-    if let Some(g) = group_name(h.gid) {
-        group.push_str(&format!("{}:x:{}:{}\n", g, h.gid, h.user));
-    }
-    group.push_str("nfsnobody:x:65534:\n");
-    bw.add_data("passwd", passwd.as_bytes(), "/etc/passwd");
+    add_sysfs(&mut bw);
+    add_passwd(&mut bw, &h, cli_st.as_ref().map_or(&h.home, |c| &c.home));
     if is_cli {
         // [+] cli mode: the host name, which uname() shows anyway (the UTS
         // namespace is shared, as in Flatpak); tools that read the file
@@ -2648,30 +2604,7 @@ fn prepare_full(
             bw.add_data("hostname", format!("{}\n", node).as_bytes(), "/etc/hostname");
         }
     }
-    bw.add_data("group", group.as_bytes(), "/etc/group");
-    bw.add_data("pkcs11-conf", PKCS11_CONF.as_bytes(), "/etc/pkcs11/pkcs11.conf");
-    if util::exists("/etc/machine-id") {
-        bw.add(&["--ro-bind", "/etc/machine-id", "/etc/machine-id"]);
-    } else if util::exists("/var/lib/dbus/machine-id") {
-        bw.add(&["--ro-bind", "/var/lib/dbus/machine-id", "/etc/machine-id"]);
-    }
-    // flatnix /etc set (replaces the runtime's /etc)
-    bw.add_data("nsswitch", NSSWITCH.as_bytes(), "/etc/nsswitch.conf");
-    if let Some(r) = util::realpath("/etc/fonts").filter(|r| gui && util::is_dir(r)) {
-        bw.add(&["--ro-bind", &r, "/etc/fonts"]);
-    }
-    for f in CA_BUNDLES {
-        if let Some(r) = util::realpath(f) {
-            bw.add(&["--ro-bind", &r, f]);
-        }
-    }
-    if let Some(r) = util::realpath("/etc/asound.conf").filter(|_| want_alsa) {
-        bw.add(&["--ro-bind", &r, "/etc/asound.conf"]);
-    }
-    for (dest, real) in &alsa {
-        bw.add(&["--ro-bind", real, dest]);
-    }
-    bw.add(&["--symlink", "../run/host/os-release", "/etc/os-release"]);
+    add_etc(&mut bw, &h, gui, &alsa);
     for (src, dst) in [
         ("cache", "/var/cache"),
         ("data", "/var/data"),
@@ -2692,72 +2625,9 @@ fn prepare_full(
         };
         bw.add_host_fd("--bind-fd", &role, fd, &util::build_filename(&app_dir, src), dst);
     }
-    // tzdata
-    let tz = host_timezone();
-    if let Some(tzdir) = host_tzdir().filter(|_| fhs_mode || has_custom_usr) {
-        fhs::add_tz_args(&mut bw, &tzdir, &tz);
-    } else if let Some(tzdir) = host_tzdir() {
-        bw.add(&["--ro-bind", &tzdir, "/usr/share/zoneinfo"]);
-        bw.add(&["--symlink", &format!("../usr/share/zoneinfo/{}", tz), "/etc/localtime"]);
-        bw.add(&["--symlink", "../usr/share/zoneinfo", "/etc/zoneinfo"]);
-    }
-    bw.add_data("timezone", format!("{}\n", tz).as_bytes(), "/etc/timezone");
+    add_time_zone(&mut bw, fhs_mode || has_custom_usr);
     seccomp.add_to(&mut bw);
-    // monitor
-    // A file the profile binds itself is no link here: bwrap cannot mount
-    // over one. An optional bind without its source is not mounted.
-    let bound = |f: &str| {
-        profile.permissions.extra_binds.iter().any(|b| {
-            let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), &h, true);
-            let skipped = b.optional && !util::exists(&expand_bind_path(&b.src, &h, false));
-            !skipped && util::canonicalize_filename(&dest) == f
-        })
-    };
-    let mut follow_resolv_conf = false;
-    match portal::request_session(&mut session).map(|sd| portal::checked_session_data(sd, &h.real_rt, h.uid)) {
-        Some(sd) => {
-            if let Some(mp) = &sd.monitor_path {
-                bw.add(&["--ro-bind", mp, "/run/host/monitor"]);
-                for f in ["resolv.conf", "host.conf", "hosts", "gai.conf"] {
-                    let dest = format!("/etc/{}", f);
-                    if (f == "resolv.conf" && private_net) || bound(&dest) {
-                        continue;
-                    }
-                    bw.add(&["--symlink", &format!("/run/host/monitor/{}", f), &dest]);
-                }
-            }
-            if let Some(p11) = &sd.pkcs11_socket {
-                bw.add_data(
-                    "p11-kit-trust",
-                    b"# This overrides the runtime p11-kit-trusted module with a client one talking to the trust module on the host\nmodule: p11-kit-client.so\n",
-                    "/etc/pkcs11/modules/p11-kit-trust.module",
-                );
-                bw.add(&["--ro-bind", p11, "/run/flatpak/p11-kit/pkcs11"]);
-                bw.unset_env("P11_KIT_SERVER_ADDRESS");
-                bw.add_runtime_dir_member("p11-kit");
-            }
-        }
-        None => {
-            for f in ["/etc/resolv.conf", "/etc/host.conf", "/etc/hosts", "/etc/gai.conf"] {
-                if f == monitor::RESOLV_CONF && (private_net || !bound(f)) {
-                    // [+] followed while the sandbox runs (step D)
-                    follow_resolv_conf = !private_net;
-                    continue;
-                }
-                if util::exists(f) {
-                    bw.add(&["--ro-bind", f, f]);
-                }
-            }
-        }
-    }
-    // [+] options.network: the resolvers pasta forwards (netns.rs)
-    if private_net {
-        bw.add_data(
-            "resolv-conf",
-            netns::resolv_conf(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()).as_bytes(),
-            "/etc/resolv.conf",
-        );
-    }
+    let follow_resolv_conf = portal::add_monitor(&mut bw, &mut session, &profile, &h, private_net);
 
     // ---- D: flatpak_run_add_app_info_args ----
     let inst = match early_inst.take() {
@@ -2768,20 +2638,7 @@ fn prepare_full(
     if !dry {
         crate::spawn::record::gc(&h.real_rt);
     }
-    let instance_id = inst
-        .as_ref()
-        .map(|i| i.id.clone())
-        .unwrap_or_else(|| "{instance-id}".into());
-    let instance_dir = format!("{}/{}", base, instance_id);
-    let sandbox_inst = format!("/run/flatpak/.flatpak/{}", instance_id);
-    bw.add(&[
-        "--ro-bind",
-        &instance_dir,
-        &sandbox_inst,
-        "--lock-file",
-        &format!("{}/.ref", sandbox_inst),
-    ]);
-    bw.add_runtime_dir_member(".flatpak");
+    let (instance_id, instance_dir) = add_instance_dir(&mut bw, &base, inst.as_ref());
     let resolv_monitor = if follow_resolv_conf {
         add_resolv_conf(&mut bw, &instance_dir)
     } else {
@@ -2811,65 +2668,15 @@ fn prepare_full(
         kf.set_boolean("Instance", instance::EPHEMERAL_KEY, true);
     }
     ctx.save_metadata(true, &mut kf);
-    let info_data = kf.to_data();
-    let info_path = format!("{}/info", instance_dir);
-
-    let mut owned_inst_lock = None;
-    let (info_fd1, info_fd2, info_fd3, bwrapinfo_fd) = if let Some(i) = inst {
-        let tmp = format!("{}/.info.tmp", instance_dir);
-        std::fs::write(&tmp, &info_data).map_err(|e| Error::setup(format!("{}: {}", tmp, e)))?;
-        std::fs::rename(&tmp, &info_path).map_err(|e| Error::setup(format!("{}: {}", info_path, e)))?;
-        let o = |p: &str, fl: i32| {
-            util::open_fd(p, fl, 0o644).map_err(|e| Error::setup(format!("Failed to open {}: {}", p, e)))
-        };
-        let f1 = o(&info_path, libc::O_RDONLY | libc::O_CLOEXEC)?;
-        let f2 = o(&info_path, libc::O_RDONLY | libc::O_CLOEXEC)?;
-        let f3 = o(&info_path, libc::O_RDONLY | libc::O_CLOEXEC)?;
-        let bi = o(
-            &format!("{}/bwrapinfo.json", instance_dir),
-            libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
-        )?;
-        // run-environ (flatpak_run_save_environ)
-        // [+] FLATNIX_INSTANCE_ID names this instance to flatnix-spawn,
-        // which flatpak-portal starts with this file as its environment
-        // (docs/spawn.md 3.1); an inherited value is dropped first.
-        let mut environ = Vec::new();
-        for (k, v) in std::env::vars_os() {
-            use std::os::unix::ffi::OsStrExt;
-            if k == "FLATNIX_INSTANCE_ID" {
-                continue;
-            }
-            environ.extend_from_slice(k.as_bytes());
-            environ.push(b'=');
-            environ.extend_from_slice(v.as_bytes());
-            environ.push(0);
-        }
-        environ.extend_from_slice(format!("FLATNIX_INSTANCE_ID={}", i.id).as_bytes());
-        environ.push(0);
-        let re = format!("{}/run-environ", i.private_dir);
-        let fd = util::open_fd(
-            &re,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
-            0o400,
-        )
-        .map_err(|e| Error::setup(format!("{}: {}", re, e)))?;
-        util::write_all(fd.as_raw_fd(), &environ).map_err(|e| Error::setup(format!("{}: {}", re, e)))?;
-        owned_inst_lock = Some(i.lock);
-        (
-            FdSource::Owned(f1),
-            FdSource::Owned(f2),
-            FdSource::Owned(f3),
-            FdSource::Owned(bi),
-        )
+    let (bwrapinfo, inst_lock) = add_instance_files(&mut bw, inst, &kf.to_data())?;
+    let proxy_info = if dry {
+        FdSource::Dry
     } else {
-        (FdSource::Dry, FdSource::Dry, FdSource::Dry, FdSource::Dry)
+        FdSource::Owned(open_instance_file(&instance_dir, "info", libc::O_RDONLY)?)
     };
-    bw.add(&["--perms", "0600"]);
-    bw.add_fd_arg("--file", "flatpak-info-file", info_fd1, Some("/.flatpak-info"));
-    bw.add_fd_arg("--ro-bind-data", "flatpak-info-data", info_fd2, Some("/.flatpak-info"));
     bw.add(&["--setenv", "container", "flatpak"]);
     bw.add_data("container-manager", b"flatpak\n", "/run/host/container-manager");
-    bw.add_fd_arg("--info-fd", "info", bwrapinfo_fd, None);
+    bw.add_fd_arg("--info-fd", "info", bwrapinfo, None);
 
     // ---- E: per-app shared xdg runtime dir ----
     let per_app = if dry {
@@ -2953,80 +2760,21 @@ fn prepare_full(
     } else {
         None
     };
-    let per_app_dev_shm = |bw: &mut Bwrap, dest: &str| -> Result<()> {
-        let p = match &per_app {
-            Some(pa) => instance::ensure_per_app_dev_shm(pa, &app_id)?,
-            None => "{per-app-dev-shm}".to_string(),
-        };
-        bw.add(&["--bind", &p, dest]);
-        Ok(())
+    let per_app_dev_shm = || match &per_app {
+        Some(pa) => instance::ensure_per_app_dev_shm(pa, &app_id),
+        None => Ok("{per-app-dev-shm}".to_string()),
     };
-    if devices & DEVICE_ALL != 0 {
-        bw.add(&["--dev-bind", "/dev", "/dev"]);
-        if util::lstat("/dev/shm")
-            .map(|s| util::is_type(&s, libc::S_IFDIR))
-            .unwrap_or(false)
-        {
-            if devices & DEVICE_SHM != 0 {
-            } else if features & FEATURE_PER_APP_DEV_SHM != 0 {
-                per_app_dev_shm(&mut bw, "/dev/shm")?;
-            } else {
-                bw.add(&["--tmpfs", "/dev/shm"]);
-            }
-        } else if util::readlink("/dev/shm").as_deref() == Some("/run/shm") {
-            if devices & DEVICE_SHM != 0 && util::is_dir("/run/shm") {
-                bw.add(&["--bind", "/run/shm", "/run/shm"]);
-            } else if features & FEATURE_PER_APP_DEV_SHM != 0 {
-                per_app_dev_shm(&mut bw, "/run/shm")?;
-            } else {
-                bw.add(&["--dir", "/run/shm"]);
-            }
-        }
-    } else {
-        bw.add(&["--dev", "/dev"]);
-        bw.add(&["--dev-bind-try", "/dev/ntsync", "/dev/ntsync"]);
-        if devices & DEVICE_USB != 0 && util::is_dir("/dev/bus/usb") {
-            bw.add(&["--dev-bind", "/dev/bus/usb", "/dev/bus/usb"]);
-        }
-        if devices & DEVICE_DRI != 0 {
-            for d in DRI_DEVICES {
-                if util::exists(d) {
-                    bw.add(&["--dev-bind", d, d]);
-                }
-            }
-            for i in 0..20 {
-                let d = format!("/dev/nvidia{}", i);
-                if util::exists(&d) {
-                    bw.add(&["--dev-bind", &d, &d]);
-                }
-            }
-        }
-        if devices & DEVICE_INPUT != 0 && util::is_dir("/dev/input") {
-            bw.add(&["--dev-bind", "/dev/input", "/dev/input"]);
-        }
-        if devices & DEVICE_KVM != 0 && util::exists("/dev/kvm") {
-            bw.add(&["--dev-bind", "/dev/kvm", "/dev/kvm"]);
-        }
-        if devices & DEVICE_SHM != 0 {
-            if let Some(r) = util::realpath("/dev/shm") {
-                bw.add(&["--bind", &r, "/dev/shm"]);
-            }
-        } else if features & FEATURE_PER_APP_DEV_SHM != 0 {
-            per_app_dev_shm(&mut bw, "/dev/shm")?;
-        }
-    }
+    let shared_shm = features & FEATURE_PER_APP_DEV_SHM != 0;
+    add_devices(&mut bw, devices, shared_shm.then_some(&per_app_dev_shm))?;
 
     // exports (flatpak_context_get_exports_full)
     let mut ex = Exports::new(export_guard(&h));
     // what the sandbox can write other than through an export
-    writable_binds(&profile, &h, &mut ex);
+    writable_binds(&ctx, &profile, &h, &mut ex);
     also.iter().for_each(|p| ex.also_writable(p));
     if let Some(c) = &cli_st {
         // projectReadOnly and protectHostExecuted
         ex.add_overlaid(&c.project.root);
-    }
-    if devices & (DEVICE_SHM | DEVICE_ALL) != 0 {
-        ex.also_writable("/dev/shm");
     }
     ex.keep_visible(kept.clone());
     let (xdg_dirs_conf, home_access) = export_context(
@@ -3039,6 +2787,14 @@ fn prepare_full(
         is_cli,
         !dry,
     );
+    // a relaunch is part of a launch that has said it
+    let lost = match &rl {
+        None => userdirs::lost(&ctx, &profile, &h, &special, &ex, home_access, dry),
+        Some(_) => Vec::new(),
+    };
+    if let Some(m) = userdirs::message(&lost) {
+        crate::warn(&m);
+    }
     if let Some(e) = ex.not_pinned.take() {
         return Err(Error::usage(format!(
             "This app could move a directory that flatnix hides: {}. Refusing to start",
@@ -3156,50 +2912,7 @@ fn prepare_full(
         None
     };
     if !home_access && !is_cli {
-        for persist in &ctx.persistent {
-            // checked before the dry-run shortcut, so that a dry run shows
-            // what a launch binds (mkdir_open_beneath refuses the same)
-            if persist.split('/').any(|c| c == "..") {
-                crate::warn(&format!(
-                    "Failed to create persist path {}: '..' not supported in --persist paths",
-                    persist
-                ));
-                continue;
-            }
-            let dest = util::build_filename(&h.home, persist);
-            let path = util::build_filename(&app_dir, persist);
-            let src = match &app_dir_fd {
-                Some(dfd) => match mkdir_open_beneath(dfd.as_raw_fd(), persist, 0o755) {
-                    Ok(fd) => FdSource::Owned(fd),
-                    Err(e) => {
-                        crate::warn(&format!("Failed to create persist path {}: {}", persist, e));
-                        continue;
-                    }
-                },
-                None => FdSource::Dry,
-            };
-            // flatpak_bwrap_add_bind_arg: realpath of the destination's
-            // parent. [+] As the sandbox resolves it: a link that only the
-            // host's home has does not lead there. bwrap creates a missing
-            // directory in the sandbox's own home.
-            let at = util::build_filename(&ex.follow_inside(&util::dirname(&dest)), &util::basename(&dest));
-            // [+] A grant can bring a link along that stands there. The
-            // app finds the directory where the link leads.
-            let dest_real = match ex.makes_link(&at).then(|| ex.follow_inside(&at)) {
-                Some(to) if holds_mounts(&bw, &ex, &h, &to) => {
-                    crate::warn(&format!(
-                        "{} is a symbolic link to {}, where nothing else can be mounted. This app keeps its own \
-                         {} and does not see the link",
-                        at, to, persist
-                    ));
-                    ex.leave_out_link(&at);
-                    at
-                }
-                Some(to) => to,
-                None => at,
-            };
-            bw.add_host_fd("--bind-fd", &format!("persist:{}", persist), src, &path, &dest_real);
-        }
+        add_persistent(&mut bw, &ctx.persistent, &mut ex, &h, &app_dir, app_dir_fd.as_ref());
     }
     {
         let src = format!("{}/app/{}", h.real_rt, app_id);
@@ -3485,7 +3198,7 @@ fn prepare_full(
     let mut bus_proxy: Option<Box<proxy::Watch>> = None;
     if !px.is_empty() {
         let mut pw = Bwrap::new(dry);
-        proxy::wrapper_args(&mut pw, &h.real_rt, info_fd3)?;
+        proxy::wrapper_args(&mut pw, &h.real_rt, proxy_info)?;
         let sync = bw.add_sync_fd()?;
         if dry {
             proxy_dry = Some(proxy::render_dry(&pw, &bwrap_path, &profile.tools.xdg_dbus_proxy, &px));
@@ -3649,7 +3362,7 @@ fn prepare_full(
     for b in &profile.permissions.extra_binds {
         let src = expand_bind_path(&b.src, &h, false);
         let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), &h, true);
-        check_extra_bind(&src, &dest, &b.mode, &h, &closure)?;
+        check_extra_bind(&src, &dest, &b.mode, &h)?;
         if b.create && !dry {
             if let Err(e) = ex.create_dir(&src, 0o755) {
                 crate::debug(&format!("Unable to create directory {}: {}", src, e));
@@ -3762,50 +3475,7 @@ fn prepare_full(
             // the directories above the project show them again
             mask_dirs(&mut bw, masked, dest);
         }
-        let mut resolved = Vec::new();
-        let homes = homes_real(&h);
-        for b in &cfg.binds {
-            // before `create` makes a directory through a link
-            let src = expand_bind_path(&b.src, &h, false);
-            let mode = if b.mode == "rw" {
-                FsMode::ReadWrite
-            } else {
-                FsMode::ReadOnly
-            };
-            let check = |r: &str, app_made: bool| {
-                if let Some(why) = cli::refused_bind_source(r, &homes, &h.real_rt) {
-                    return Err(format!("it is {}", why));
-                }
-                if app_made {
-                    store_ok(r)
-                } else {
-                    Ok(())
-                }
-            };
-            let follow = || match ex.source(&src, mode, true, &check) {
-                Ok(s) => Ok(Some(s.path)),
-                Err(ExportError::NotFound(_)) => Ok(None),
-                Err(e) => Err(Error::usage(format!(
-                    "binds: source {}: {}",
-                    b.src,
-                    bind_refusal(&e, &h)
-                ))),
-            };
-            let create = |s: &str| {
-                if let Err(e) = ex.create_dir(s, 0o700) {
-                    crate::debug(&format!("Unable to create directory {}: {}", s, e));
-                }
-            };
-            match cli::user_bind(b, &h.home, &homes, &c.home, &h.real_rt, &create).map_err(Error::usage)? {
-                // bound where the checked links lead
-                Some((opt, _, dest)) => match follow()? {
-                    Some(path) => resolved.push((b, (opt, path, dest))),
-                    None if b.optional => {}
-                    None => return Err(Error::usage(format!("binds: source {} does not exist", b.src))),
-                },
-                None => crate::debug(&format!("optional bind {} does not exist", b.src)),
-            }
-        }
+        let resolved = cli::bind_sources(&cfg.binds, &c.home, &ex, &h, &store_ok)?;
         // Every host directory the sandbox can write, other than through a
         // bind itself: readOnly is refused below one (5.5).
         let real = |p: &str| util::realpath(p).unwrap_or_else(|| p.to_string());
@@ -3833,7 +3503,7 @@ fn prepare_full(
         }
         for (i, (b, (opt, src, dest))) in resolved.iter().enumerate() {
             let ro = opt.starts_with("--ro-bind");
-            check_extra_bind(src, dest, if ro { "ro" } else { "rw" }, &h, &closure)?;
+            check_bind_source(src, &realpath_existing_prefix(src), &h).map_err(Error::usage)?;
             // what the launcher hides in it, its readOnly paths and the
             // project's protected paths where it shows them again
             let hidden = hidden_below(&h, src, !ro, dry, &kept)
@@ -3918,85 +3588,7 @@ fn prepare_full(
             mask_dirs(&mut bw, &hidden, dest);
         }
         if cfg.nix_daemon {
-            let sock_dir = nixdaemon::HOST_SOCKET_DIR;
-            if !util::is_dir(sock_dir) {
-                crate::warn("allowNixDaemon: /nix/var/nix/daemon-socket does not exist");
-            } else {
-                // With a proxy the tool reaches the daemon as an untrusted
-                // client, through a per-instance `nix daemon
-                // --force-untrusted` (docs/cli-sandbox.md 5.9). A proxy
-                // that does not start or does not answer "untrusted"
-                // refuses the launch: it never falls back to the socket
-                // with the user's trust.
-                let socket = nixdaemon::choose(
-                    cfg.nix_daemon_proxy.as_deref(),
-                    cfg.nix_daemon_trust.as_deref(),
-                    &format!("{}-private/nix-daemon", instance_dir),
-                    |nix, dir| {
-                        if dry {
-                            return Ok(None);
-                        }
-                        util::mkdir_p(dir, 0o700).map_err(|e| format!("{}: {}", dir, e))?;
-                        let conf = etcfiles::nix_config("/etc/nix", "/").files();
-                        let argv = nixdaemon::proxy_argv(&bwrap_path, nix, dir, &conf);
-                        crate::debug(&format!(
-                            "allowNixDaemon: starting the untrusted daemon proxy: {}",
-                            argv.join(" ")
-                        ));
-                        let sock = format!("{}/socket", dir);
-                        nixdaemon::Proxy::start(&argv, &sock, nixdaemon::START_TIMEOUT).map(Some)
-                    },
-                )
-                .map_err(|e| Error::setup(nixdaemon::refusal(&cfg.name, &e)))?;
-                bw.add(&["--ro-bind", socket.source(), sock_dir]);
-                bw.set_env("NIX_REMOTE", "daemon");
-                match socket {
-                    nixdaemon::Socket::Proxy { proxy, .. } => nix_proxy = proxy.map(Box::new),
-                    nixdaemon::Socket::Direct { why } => {
-                        if !dry {
-                            nixdaemon::warn_if_trusted(&format!("{}/socket", sock_dir), why);
-                        }
-                    }
-                }
-            }
-            // the host's Nix configuration, file by file at its resolved
-            // target: on NixOS /etc/nix/* are links into /etc/static, which
-            // the sandbox does not have (docs/cli-sandbox.md 5.9)
-            let conf = etcfiles::nix_config("/etc/nix", "/");
-            let files = conf.files();
-            for (real, dest) in &files {
-                bw.add(&["--ro-bind", real, dest]);
-            }
-            for w in etcfiles::nix_config_warnings(&conf, "/", &util::may_read) {
-                crate::warn(&format!("allowNixDaemon: {}", w));
-            }
-            if !conf.left.is_empty() {
-                let left: Vec<&str> = conf.left.iter().map(|(p, _)| p.as_str()).collect();
-                crate::debug(&format!(
-                    "allowNixDaemon: not bound (not a file every user can read): {}",
-                    left.join(" ")
-                ));
-            }
-            // the search path of nix-shell and <nixpkgs>, unless the user
-            // set or unset it (env, envPassthrough)
-            if !bw.env.contains_key("NIX_PATH") && !ctx.env.contains_key("NIX_PATH") {
-                let host = match std::env::var("NIX_PATH") {
-                    Ok(v) => Some(v),
-                    Err(std::env::VarError::NotPresent) => None,
-                    // nothing of it is kept
-                    Err(std::env::VarError::NotUnicode(_)) => Some(":".into()),
-                };
-                let (value, dropped) = cli::nix_path(host.as_deref(), cli::nix_conf_sets_path(&files), &util::realpath);
-                if let Some(v) = value {
-                    bw.set_env("NIX_PATH", &v);
-                }
-                if !dropped.is_empty() {
-                    crate::debug(&format!(
-                        "allowNixDaemon: left out of NIX_PATH (not in the store or the flake registry): {}",
-                        cli::nix_path_names(&dropped)
-                    ));
-                }
-            }
+            nix_proxy = nixdaemon::add_daemon(&mut bw, cfg, &ctx, &bwrap_path, &instance_dir)?;
         }
         if !whole_store {
             for d in &c.terminfo {
@@ -4066,82 +3658,19 @@ fn prepare_full(
 
     // command + file forwarding (add_rest_args). Arguments are kept as raw
     // bytes: filenames from `@@ %F @@` need not be UTF-8.
-    let mut rest: Vec<Vec<u8>> = Vec::new();
-    if let Some(r) = &rl {
+    let rest: Vec<Vec<u8>> = match &rl {
         // never file forwarding for sub-instances (CVE-2021-21381 class)
-        rest = r.args.clone();
-    } else {
-        let mut forwarding = false;
-        let mut forwarding_uri = false;
-        let can_forward = opts.file_forwarding && doc_portal_available;
-        if opts.file_forwarding && !doc_portal_available {
-            crate::warn("Can't get document portal mount path");
+        Some(r) => r.args.clone(),
+        None if opts.file_forwarding => {
+            portal::forward_files(&command_args, doc_portal_available, &ex, &mut session, &app_id, dry)?
         }
-        for a in &command_args {
-            let ab = a.as_bytes();
-            if opts.file_forwarding && (ab == b"@@" || ab == b"@@u") {
-                forwarding_uri = ab == b"@@u";
-                forwarding = !forwarding;
-                continue;
-            }
-            let mut file: Option<Vec<u8>> = None;
-            if can_forward && forwarding {
-                if forwarding_uri {
-                    if let Some(p) = ab.strip_prefix(b"file:") {
-                        file =
-                            Some(file_uri_to_path(p).ok_or_else(|| {
-                                Error::usage(format!("Invalid path ‘{}’", String::from_utf8_lossy(ab)))
-                            })?);
-                    } else if ab.starts_with(b"/") {
-                        file = Some(ab.to_vec());
-                    }
-                } else {
-                    let p = if ab.starts_with(b"/") {
-                        ab.to_vec()
-                    } else {
-                        let mut cwd = std::env::current_dir()
-                            .map(|p| p.into_os_string().into_vec())
-                            .unwrap_or_else(|_| b"/".to_vec());
-                        cwd.push(b'/');
-                        cwd.extend_from_slice(ab);
-                        cwd
-                    };
-                    file = Some(canonicalize_bytes(&p));
-                }
-            }
-            // Visibility is decided on the lossy form: a wrong answer either
-            // forwards a visible file (harmless) or passes an invisible
-            // path unchanged (the app cannot open it).
-            match file {
-                Some(f) if !ex.path_is_visible(&String::from_utf8_lossy(&f)) => {
-                    let doc_id = if dry {
-                        "{doc-id}".to_string()
-                    } else {
-                        portal::forward_file(&mut session, &app_id, std::path::Path::new(OsStr::from_bytes(&f)))
-                            .map_err(Error::setup)?
-                    };
-                    let mut doc_path = format!("/run/flatpak/doc/{}/", doc_id).into_bytes();
-                    doc_path.extend_from_slice(basename_bytes(&f));
-                    rest.push(if forwarding_uri {
-                        path_to_file_uri(&doc_path).into_bytes()
-                    } else {
-                        doc_path
-                    });
-                }
-                _ => rest.push(ab.to_vec()),
-            }
-        }
-    }
+        None => command_args.iter().map(|a| a.as_bytes().to_vec()).collect(),
+    };
 
     if dry {
-        let mut v = vec![bwrap_path.clone()];
-        v.extend(bw.render_dry());
-        v.push("--".into());
-        v.push(command0.clone());
-        v.extend(rest.iter().map(|r| String::from_utf8_lossy(r).into_owned()));
         return Ok((
             Outcome::Printed(DryRun {
-                bwrap: v,
+                bwrap: dry_command_line(&bw, &bwrap_path, &command0, &rest),
                 proxy: proxy_dry,
                 env: env_snapshot,
                 landlock: landlock_plan,
@@ -4151,17 +3680,8 @@ fn prepare_full(
         ));
     }
 
-    // The ruleset is created here; the child restricts itself with it
-    // right before it execs bwrap (supervise.rs).
-    let landlock = match &landlock_plan {
-        Some(p) => Some(landlock::Ruleset {
-            fd: landlock::create_ruleset(p.scoped)
-                .map_err(|e| Error::setup(format!("Landlock ruleset: {}", std::io::Error::from_raw_os_error(e))))?,
-            flags: p.flags,
-        }),
-        None => None,
-    };
-    let locks: Vec<OwnedFd> = owned_inst_lock.into_iter().chain(per_app.map(|pa| pa.lock)).collect();
+    let landlock = landlock_ruleset(landlock_plan.as_ref())?;
+    let locks: Vec<OwnedFd> = inst_lock.into_iter().chain(per_app.map(|pa| pa.lock)).collect();
     // [+] for the advice after a failed start (advice.rs)
     let advice_facts = advice::Facts {
         app_id: app_id.clone(),
@@ -4181,6 +3701,7 @@ fn prepare_full(
             .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
         command: command0.clone(),
         first_start,
+        lost,
         wayland_context_failure,
     };
     // [+] the mount points on the host, once this instance is visible to
@@ -4200,14 +3721,40 @@ fn prepare_full(
     mountpoints::prepare(&bw.mount_args(), (!ephemeral).then_some(&own), &h.real_rt);
     let info = bw.info()?;
     let fin = bw.finish(&bwrap_path, files)?;
-    let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
-    argv.push(b"--".to_vec());
-    match &rl {
-        Some(r) => argv.push(r.command.clone()),
-        None => argv.push(command0.into_bytes()),
-    }
-    argv.extend(rest);
-    check_arg_count(fin.n_args, &argv, (!whole_store).then_some(closure.len()), is_cli)?;
+    let n_args = fin.n_args;
+    let command = match &rl {
+        Some(r) => r.command.clone(),
+        None => command0.into_bytes(),
+    };
+    // `notify` and `spare_outer` of a relaunch, `audit` and `advice` of another
+    // launch are set below
+    let mut launch = Launch {
+        argv: launch_argv(fin.argv, command, rest),
+        inherit: fin.inherit,
+        noinherit: fin.noinherit,
+        info,
+        pid1,
+        locks,
+        monitor: resolv_monitor,
+        pid_file: Some(format!("{}/pid", instance_dir)),
+        notify: None,
+        cleanup: eph_dir.iter().map(|e| e.backing.clone()).collect(),
+        spare_outer: false,
+        stop_leftovers: is_cli,
+        // flatnix-spawn runs outside the caller's Landlock domain: a relaunch
+        // gets the profile's own decision, as a normal launch of it would
+        // (sub.rs does the same)
+        landlock,
+        pending,
+        nix_proxy,
+        bus_proxy,
+        audit: None,
+        // a relaunched cli profile is checked at exit as well
+        watch: cli_st.as_mut().and_then(|c| c.watch.take()),
+        advice: None,
+    };
+    let closure_size = (!whole_store).then_some(closure.len());
+    check_arg_count(n_args, &launch.argv, closure_size, is_cli)?;
     if let Some(fd) = app_dir_fd {
         drop(fd);
     }
@@ -4233,106 +3780,24 @@ fn prepare_full(
         rec.kind = crate::spawn::record::Kind::Relaunch;
         rec.parent = Some(r.caller_id.to_string());
         rec.root = r.caller_root_id.to_string();
-        crate::debug(&messages::exec_line(&argv));
+        launch.notify = r.notify_fd.take().map(|fd| (fd, instance_id));
+        launch.spare_outer = true;
+        crate::debug(&messages::exec_line(&launch.argv));
         eph_guard.disarm();
-        return Ok((
-            Outcome::Exec(Box::new(Launch {
-                argv,
-                inherit: fin.inherit,
-                noinherit: fin.noinherit,
-                info,
-                pid1,
-                locks,
-                monitor: resolv_monitor,
-                pid_file: Some(format!("{}/pid", instance_dir)),
-                notify: r.notify_fd.take().map(|fd| (fd, instance_id.clone())),
-                cleanup: eph_dir.iter().map(|e| e.backing.clone()).collect(),
-                spare_outer: true,
-                stop_leftovers: profile.cli.is_some(),
-                // flatnix-spawn runs outside the caller's Landlock domain:
-                // the relaunch gets the profile's own decision, as a normal
-                // launch of it would (sub.rs does the same)
-                landlock,
-                pending,
-                nix_proxy,
-                bus_proxy,
-                audit: None,
-                // a relaunched cli profile is checked at exit as well
-                watch: cli_st.as_mut().and_then(|c| c.watch.take()),
-                advice: None,
-            })),
-            Some(rec),
-        ));
+        return Ok((Outcome::Exec(Box::new(launch)), Some(rec)));
     }
     eph_guard.disarm();
-    let mut cleanup: Vec<String> = eph_dir.iter().map(|e| e.backing.clone()).collect();
     match crate::spawn::record::write(&h.real_rt, &rec) {
-        Ok(p) => cleanup.push(p),
+        Ok(p) => launch.cleanup.push(p),
         Err(e) => crate::warn(&format!(
             "instance record not written (Spawn will refuse this instance): {}",
             e
         )),
     }
-    crate::debug(&messages::exec_line(&argv));
-    Ok((
-        Outcome::Exec(Box::new(Launch {
-            argv,
-            inherit: fin.inherit,
-            noinherit: fin.noinherit,
-            info,
-            pid1: None,
-            locks,
-            monitor: resolv_monitor,
-            pid_file: Some(format!("{}/pid", instance_dir)),
-            notify: None,
-            cleanup,
-            spare_outer: false,
-            stop_leftovers: profile.cli.is_some(),
-            landlock,
-            pending,
-            nix_proxy,
-            bus_proxy,
-            audit: audit_pending,
-            watch: cli_st.as_mut().and_then(|c| c.watch.take()),
-            advice: Some(Box::new(advice_facts)),
-        })),
-        None,
-    ))
-}
-
-/// `g_canonicalize_filename` on raw bytes (absolute input).
-fn canonicalize_bytes(path: &[u8]) -> Vec<u8> {
-    let mut out: Vec<&[u8]> = Vec::new();
-    for comp in path.split(|b| *b == b'/') {
-        match comp {
-            b"" | b"." => {}
-            b".." => {
-                out.pop();
-            }
-            c => out.push(c),
-        }
-    }
-    if out.is_empty() {
-        return b"/".to_vec();
-    }
-    let mut v = Vec::new();
-    for c in out {
-        v.push(b'/');
-        v.extend_from_slice(c);
-    }
-    v
-}
-
-fn basename_bytes(path: &[u8]) -> &[u8] {
-    let mut end = path.len();
-    while end > 1 && path[end - 1] == b'/' {
-        end -= 1;
-    }
-    let t = &path[..end];
-    match t.iter().rposition(|b| *b == b'/') {
-        Some(i) if t.len() > 1 => &t[i + 1..],
-        _ => t,
-    }
+    launch.audit = audit_pending;
+    launch.advice = Some(Box::new(advice_facts));
+    crate::debug(&messages::exec_line(&launch.argv));
+    Ok((Outcome::Exec(Box::new(launch)), None))
 }
 
 /// `flatpak_bwrap_add_bind_arg`: resolve the destination's parent on the
@@ -4412,54 +3877,6 @@ fn mirror_refusal(real: &str, base_dir: &str, hidden: &[String], rt_guard: &[Str
         return Some(format!("{} is never exported", hp));
     }
     None
-}
-
-/// `file:` URI (after the scheme) to raw path bytes. Accepts the forms
-/// GLib accepts: `file:///p`, `file://localhost/p` and `file:/p`.
-fn file_uri_to_path(rest: &[u8]) -> Option<Vec<u8>> {
-    let p: &[u8] = if let Some(r) = rest.strip_prefix(b"//") {
-        if r.starts_with(b"/") {
-            r
-        } else {
-            r.strip_prefix(b"localhost")?
-        }
-    } else if rest.starts_with(b"/") {
-        rest
-    } else {
-        return None;
-    };
-    if !p.starts_with(b"/") {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < p.len() {
-        if p[i] == b'%' {
-            let h = std::str::from_utf8(p.get(i + 1..i + 3)?).ok()?;
-            let v = u8::from_str_radix(h, 16).ok()?;
-            if v == 0 || v == b'/' {
-                return None;
-            }
-            out.push(v);
-            i += 3;
-        } else {
-            out.push(p[i]);
-            i += 1;
-        }
-    }
-    Some(out)
-}
-
-fn path_to_file_uri(p: &[u8]) -> String {
-    let mut s = String::from("file://");
-    for &b in p {
-        if b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b) {
-            s.push(b as char);
-        } else {
-            s.push_str(&format!("%{:02X}", b));
-        }
-    }
-    s
 }
 
 /// Other Nix profiles whose `share/icons` (and, with host theming,
@@ -5191,7 +4608,8 @@ pub fn flatpak_installations(data_home: &str) -> Vec<String> {
 /// the real and the logical `$XDG_RUNTIME_DIR`. Shared with `--file-access`
 /// (run/info.rs).
 fn export_guard(h: &Host) -> Vec<String> {
-    [".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"]
+    SHARED_LISTS
+        .refused_runtime_subdirs
         .iter()
         .flat_map(|g| [format!("{}/{}", h.real_rt, g), format!("{}/{}", h.runtime_dir, g)])
         .collect()
@@ -5344,9 +4762,7 @@ fn apply_flatpak_overrides(
         let data = String::from_utf8(data).map_err(|_| (i, format!("{}: not valid UTF-8", file)))?;
         let mut dropped = Vec::new();
         let o = crate::overrides::load_layer(file, &data, &mut dropped).map_err(|e| (i, e))?;
-        for x in dropped {
-            crate::warn(&format!("Flatpak override file {}: ignoring unknown entry {}", file, x));
-        }
+        crate::overrides::warn_dropped("Flatpak override file", file, &dropped);
         f.merge(&o);
         any = true;
     }
@@ -5487,34 +4903,6 @@ fn fs_may_reach_sound_server(filesystems: &[(String, FsMode)]) -> bool {
                 || fs == "/run"
                 || fs.starts_with("/run/"))
     })
-}
-
-/// [+] Files below /etc/alsa (depth <= 3) with their real paths.
-fn alsa_entries() -> Vec<(String, String)> {
-    fn rec(dir: &str, depth: u32, out: &mut Vec<(String, String)>) {
-        if depth > 3 {
-            return;
-        }
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        let mut names: Vec<String> = rd
-            .flatten()
-            .filter_map(|e| e.path().to_str().map(str::to_string))
-            .collect();
-        names.sort();
-        for p in names {
-            let Some(r) = util::realpath(&p) else { continue };
-            if util::is_dir(&r) {
-                rec(&p, depth + 1, out);
-            } else if util::is_regular(&r) {
-                out.push((p, r));
-            }
-        }
-    }
-    let mut v = Vec::new();
-    if util::is_dir("/etc/alsa") {
-        rec("/etc/alsa", 0, &mut v);
-    }
-    v
 }
 
 /// [+] Bind a directory of the user's that a sandboxed app may be allowed
@@ -5944,12 +5332,22 @@ fn export_context(
     }
     for (fs, mode) in &ctx.filesystems {
         let mode = *mode;
-        let create = |mode: FsMode, path: &str| {
-            if mode == FsMode::Create && do_create {
-                if let Err(e) = ex.create_dir(path, 0o755) {
-                    crate::debug(&format!("Unable to create directory {}: {}", path, e));
-                }
-            }
+        let create = |mode: FsMode, path: &str| match mode {
+            FsMode::Create if do_create => ex.create_dir(path, 0o755).err(),
+            _ => None,
+        };
+        // [+] said, unlike in Flatpak: the app saves to a home that is deleted
+        // when it closes
+        let not_created = |path: &str, why: &str| {
+            crate::warn(&format!(
+                "Not sharing \"{}\" with sandbox: flatnix cannot create it: {}",
+                path, why
+            ));
+        };
+        // the export refuses a link with a message of its own
+        let not_shared = |path: &str, e: &ExportError, failed: Option<String>| match (e, failed) {
+            (ExportError::NotFound(_), Some(why)) => not_created(path, &why),
+            _ => log(mode, path, e),
         };
         if SPECIAL_FILESYSTEMS.contains(&fs.as_str()) {
             continue;
@@ -5985,16 +5383,19 @@ fn export_context(
                              up, undo it",
                             user_dirs, real
                         ),
-                        real,
+                        real.clone(),
                         suggest,
                     ))
                 };
                 if let Err(e) = refused {
                     log(mode, &subpath, &e);
+                    ex.refused_user_dirs.insert(subpath, real);
                     continue;
                 }
             }
-            create(mode, &subpath);
+            if let Some(why) = create(mode, &subpath) {
+                not_created(&subpath, &why);
+            }
             if util::exists(&subpath) {
                 if let Some(k) = config_key {
                     xdg_conf.push_str(&format!("{}=\"{}\"\n", k, path));
@@ -6008,17 +5409,17 @@ fn export_context(
             if reaches_overrides(mode, &path) {
                 continue;
             }
-            create(mode, &path);
+            let failed = create(mode, &path);
             if let Err(e) = ex.add_path_expose_or_hide(mode, &path) {
-                log(mode, &path, &e);
+                not_shared(&path, &e, failed);
             }
         } else if fs.starts_with('/') {
             if reaches_overrides(mode, fs) {
                 continue;
             }
-            create(mode, fs);
+            let failed = create(mode, fs);
             if let Err(e) = ex.add_path_expose_or_hide(mode, fs) {
-                log(mode, fs, &e);
+                not_shared(fs, &e, failed);
             }
         } else {
             crate::warn(&format!("Unexpected filesystem arg {}", fs));
@@ -6570,6 +5971,30 @@ mod tests {
     }
 
     #[test]
+    fn a_flatpak_override_warns_about_unknown_names() {
+        let d = std::env::temp_dir().join(format!("flatnix-fpnames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("global").to_str().unwrap().to_string();
+        std::fs::write(&file, "[Context]\nshared=!netwrk;\n[Contxt]\nshared=!network;\n").unwrap();
+        let mut ctx = Context::new();
+        ctx.shares.set_allowed("network");
+        crate::TEST_WARNINGS.take();
+        let fo = apply_flatpak_overrides(&mut ctx, std::slice::from_ref(&file)).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(fo.restricted.is_empty(), "{:?}", fo);
+        assert!(ctx.shares.allows_unconditionally("network"));
+        let start = format!("Flatpak override file {}: ignoring unknown entry ", file);
+        assert_eq!(
+            crate::TEST_WARNINGS.take(),
+            [
+                format!("{}\"netwrk\" in \"shared=!netwrk;\" (did you mean \"network\"?)", start),
+                format!("{}[Contxt] (did you mean [Context]?)", start),
+            ]
+        );
+    }
+
+    #[test]
     fn alsa_only_with_sound_access() {
         assert!(!wants_alsa(SOCKET_WAYLAND | SOCKET_FALLBACK_X11, DEVICE_DRI, false));
         assert!(wants_alsa(SOCKET_WAYLAND | SOCKET_PULSEAUDIO, DEVICE_DRI, false));
@@ -6652,15 +6077,5 @@ mod tests {
         // another program of the closure is left alone
         let sh = p.fhs.bin_sh.clone();
         assert_eq!(with_wrapper(&p, sh.clone(), args(), &closure).unwrap(), (sh, args()));
-    }
-
-    #[test]
-    fn file_uris() {
-        assert_eq!(file_uri_to_path(b"///a/b%20c").unwrap(), b"/a/b c");
-        assert_eq!(file_uri_to_path(b"//localhost/a").unwrap(), b"/a");
-        assert_eq!(file_uri_to_path(b"/a/%E9.txt").unwrap(), b"/a/\xe9.txt");
-        assert!(file_uri_to_path(b"//host/a").is_none());
-        assert!(file_uri_to_path(b"/a%2Fb").is_none());
-        assert!(file_uri_to_path(b"a").is_none());
     }
 }

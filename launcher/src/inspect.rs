@@ -8,11 +8,14 @@
 //! the shim's `flatpak run`; permissions come from run/info.rs, the code
 //! behind `flatnix-run --show-permissions` and `--file-access`.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::context;
+use crate::deferred;
 use crate::gshell;
 use crate::keyfile::KeyFile;
 use crate::profile::Profile;
@@ -35,6 +38,12 @@ pub struct CommandConfig {
     pub schema_version: u32,
     /// App indexes, in order (as the shim's `indexes`).
     pub indexes: Vec<String>,
+    /// Lists of the apps that a launcher sandboxes at their first start, and
+    /// nix-instantiate (as the shim's `deferred` and `nixInstantiate`).
+    #[serde(default)]
+    pub deferred: Vec<String>,
+    #[serde(default)]
+    pub nix_instantiate: String,
     #[serde(default = "default_store")]
     pub store_dir: String,
     /// Directories with a `report.txt` and `report.json` (links into the
@@ -61,6 +70,8 @@ impl Default for CommandConfig {
         CommandConfig {
             schema_version: 1,
             indexes: vec!["/etc/flatnix/apps.json".into()],
+            deferred: vec!["/etc/flatnix/deferred-apps.json".into()],
+            nix_instantiate: "/run/current-system/sw/bin/nix-instantiate".into(),
             store_dir: default_store(),
             report_dirs: vec!["/etc/flatnix".into()],
             vulnix: None,
@@ -89,7 +100,17 @@ impl CommandConfig {
         if c.imperative_run.as_ref().is_some_and(|p| !p.starts_with('/')) {
             return Err(format!("{}: imperativeRun must be absolute", path));
         }
+        c.deferred().check().map_err(|e| format!("{}: {}", path, e))?;
         Ok(c)
+    }
+
+    /// Where the apps that a launcher sandboxes at their first start are.
+    pub fn deferred(&self) -> deferred::Source<'_> {
+        deferred::Source {
+            lists: &self.deferred,
+            store_dir: &self.store_dir,
+            nix_instantiate: &self.nix_instantiate,
+        }
     }
 }
 
@@ -213,14 +234,61 @@ fn runtime_ref(p: &Profile) -> String {
     r.strip_prefix("runtime/").unwrap_or(r).to_string()
 }
 
-/// The rows of `list` with columns `cols`: every app `user` has in the
-/// indexes whose profile passes the shim's checks; the others are named
-/// through `warn`. With `header`, the column names first (as flatpak's on
-/// a terminal).
+/// The value of `col` for an app without a sandbox (yet). `-`: known only
+/// from the sandbox.
+fn waiting_column(col: &str, w: &deferred::Waiting) -> String {
+    match col {
+        "name" => &w.label,
+        "application" => w.app_id.as_deref().unwrap_or("-"),
+        "version" => w.version().unwrap_or("-"),
+        "installation" => w.state(),
+        _ => "-",
+    }
+    .to_string()
+}
+
+/// Every app that `user` has in the indexes, or in `deferred` with a
+/// sandbox, in app ID order: the ID, its profile's path and the profile, as
+/// the shim checks it. The others are named through `warn`, which adds what
+/// they are left out of. An installed app comes before one of `deferred`.
+pub fn sandboxed_apps(
+    indexes: &[String],
+    store_dir: &str,
+    user: Option<&str>,
+    deferred: &deferred::Apps,
+    warn: &mut dyn FnMut(String),
+    left_out: &dyn Fn(String) -> String,
+) -> Vec<(String, String, Box<Profile>)> {
+    let installed = shim::indexed_apps(indexes, store_dir, user, warn);
+    let ids: BTreeSet<&String> = installed.keys().chain(deferred.ready.keys()).collect();
+    let mut apps = vec![];
+    for id in ids {
+        let found = match installed.get(id) {
+            Some(Some(p)) => shim::check_profile(store_dir, id, p),
+            Some(None) => Lookup::Refused(format!(
+                "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ)",
+                id
+            )),
+            None => deferred.lookup(store_dir, id),
+        };
+        match found {
+            Lookup::Found(path, p) => apps.push((id.clone(), path, p)),
+            Lookup::Refused(e) => warn(left_out(e)),
+            Lookup::NotFlatnix => {}
+        }
+    }
+    apps
+}
+
+/// The rows of `list` with columns `cols`: `sandboxed_apps`, then the apps
+/// of `deferred` without a sandbox (`waiting_column`) that are not installed
+/// as well. With `header`, the column names first (as flatpak's on a
+/// terminal).
 pub fn list(
     indexes: &[String],
     store_dir: &str,
     user: Option<&str>,
+    deferred: &deferred::Apps,
     cols: &[String],
     header: bool,
     warn: &mut dyn FnMut(String),
@@ -229,26 +297,27 @@ pub fn list(
     if cols.is_empty() {
         return out;
     }
-    if header {
-        out.push_str(&cols.join("\t"));
+    let mut row = |value: &dyn Fn(&str) -> String| {
+        let values: Vec<String> = cols.iter().map(|c| value(c)).collect();
+        out.push_str(&values.join("\t"));
         out.push('\n');
+    };
+    if header {
+        row(&|c| c.to_string());
     }
-    for (id, p) in shim::indexed_apps(indexes, store_dir, user, warn) {
-        let Some(p) = p else {
-            warn(format!(
-                "{} has more than one sandbox in the app index (launcher entries whose sandboxes differ). Not listed",
-                id
-            ));
-            continue;
-        };
-        match shim::check_profile(store_dir, &id, &p) {
-            Lookup::Found(path, prof) => {
-                let row: Vec<String> = cols.iter().map(|c| column(c, &id, &path, &prof)).collect();
-                out.push_str(&row.join("\t"));
-                out.push('\n');
-            }
-            Lookup::Refused(e) => warn(format!("{}. Not listed", e)),
-            Lookup::NotFlatnix => {}
+    let apps = sandboxed_apps(indexes, store_dir, user, deferred, warn, &|e| {
+        format!("{}. Not listed", e)
+    });
+    for (id, path, p) in &apps {
+        row(&|c| column(c, id, path, p));
+    }
+    for w in &deferred.waiting {
+        let installed = apps.iter().any(|(id, _, p)| match &w.app_id {
+            Some(expected) => expected == id,
+            None => w.pname.is_some() && w.pname == p.match_.package.pname,
+        });
+        if !installed {
+            row(&|c| waiting_column(c, w));
         }
     }
     out
@@ -464,6 +533,90 @@ pub fn installed_names(
         .collect()
 }
 
+/// An app that `flatnix` was asked for.
+#[derive(Debug)]
+pub enum Found {
+    /// Its profile's path and the profile.
+    App(String, Box<Profile>),
+    /// An app of `deferred` without a sandbox (yet).
+    Waiting(deferred::Waiting),
+}
+
+/// The app of `deferred` that `name` is the app ID or a name of (`None`: no
+/// app). A launcher next to the sandbox of the same package is no second app.
+pub fn find_deferred(name: &str, deferred: &deferred::Apps, store_dir: &str) -> Result<Option<Found>, Error> {
+    let load = |id: &str| match deferred.lookup(store_dir, id) {
+        Lookup::Found(path, p) => Ok(Some(Found::App(path, p))),
+        Lookup::Refused(e) => Err(Error::usage(e)),
+        Lookup::NotFlatnix => Ok(None),
+    };
+    if let Some(app) = load(name)? {
+        return Ok(Some(app));
+    }
+    let mut ids = vec![];
+    let mut pnames = vec![];
+    for (id, r) in &deferred.ready {
+        let Lookup::Found(_, p) = deferred.lookup(store_dir, id) else {
+            continue;
+        };
+        if r.names.contains(name) || app_names(&p).iter().any(|n| n == name) {
+            ids.push(id.as_str());
+            pnames.extend(p.match_.package.pname.clone());
+        }
+    }
+    let waiting: Vec<&deferred::Waiting> = deferred
+        .waiting
+        .iter()
+        .filter(|w| {
+            w.app_id.as_deref() == Some(name)
+                || w.names.contains(name) && !w.pname.as_ref().is_some_and(|p| pnames.contains(p))
+        })
+        .collect();
+    match (ids.as_slice(), waiting.as_slice()) {
+        ([], []) => Ok(None),
+        ([id], []) => load(id),
+        ([], [w]) if matches!(w.missing, deferred::Missing::Conflict(_)) => Err(Error::usage(w.message())),
+        ([], [w]) => Ok(Some(Found::Waiting((*w).clone()))),
+        _ => Err(Error {
+            code: 1,
+            msg: format!(
+                "{} is a name of more than one app ({}). Give the app ID or the package name",
+                name,
+                ids.into_iter()
+                    .chain(waiting.iter().map(|w| w.app_id.as_deref().unwrap_or(&w.label)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }),
+    }
+}
+
+/// What `info` prints for an app without a sandbox (yet): what evaluation
+/// knows. The parts a request can ask for come from the sandbox.
+pub fn info_waiting(r: &InfoRequest, w: &deferred::Waiting) -> Result<String, Error> {
+    if r.shows_parts() || r.arch.is_some() {
+        return Err(Error {
+            code: 1,
+            msg: w.message(),
+        });
+    }
+    let expected = w.app_id.as_ref().map(|id| format!("{} (expected)", id));
+    let lines = [
+        ("ID", expected.as_deref()),
+        ("Version", w.version()),
+        ("Installation", Some(w.state())),
+        ("Package", w.package.as_deref()),
+        (
+            "Permissions",
+            (w.missing == deferred::Missing::NotStarted).then_some("known after the first start"),
+        ),
+    ];
+    Ok(lines
+        .iter()
+        .filter_map(|(k, v)| Some(format!("{:>12}: {}\n", k, (*v)?)))
+        .collect())
+}
+
 /// What a name on the command line stands for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Resolved {
@@ -502,19 +655,6 @@ fn loose(s: &str) -> String {
         .collect()
 }
 
-fn edit_distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = vec![i + 1];
-        for (j, cb) in b.iter().enumerate() {
-            cur.push((prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1));
-        }
-        prev = cur;
-    }
-    prev[b.len()]
-}
-
 /// The installed app ID closest to the unknown `name`: one whose ID, last
 /// ID part or name equals it loosely (`loose`); else whose last ID part or
 /// name contains it or is contained in it, the shorter at least half the
@@ -538,7 +678,7 @@ pub fn suggest(name: &str, apps: &[(String, Vec<String>)]) -> Option<String> {
             } else if short && lo.len() >= 3 && lo.len() * 2 >= hi.len() && hi.contains(lo.as_str()) {
                 1
             } else {
-                let d = edit_distance(&q, &k);
+                let d = util::edit_distance(&q, &k);
                 if d > (q.len() / 4).max(1) {
                     continue;
                 }
@@ -613,10 +753,10 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
         .clone()
         .or_else(|| p.match_.package.outputs.get("out").cloned())
         .unwrap_or_default();
-    // [+] What the ID shares with an installed Flatpak (security-tradeoffs.md
-    // 4.5), on stderr; run::info::info says it for the permission parts
+    // [+] What a launch warns about, on stderr; run::info::info says it for
+    // the permission parts
     if !(r.show_permissions || r.file_access.is_some()) {
-        run::info::warn_same_id_flatpak_of(p);
+        run::info::warn_as_launch_of(p);
     }
     let mut out = String::new();
     if !r.shows_parts() {
@@ -661,6 +801,24 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
 
 // ---------------------------------------------------------------------------
 // report
+
+/// How many installed packages `security.flatnix.onlyListedApps` leaves
+/// alone, by the report.json files `reports` and the Home Manager users'
+/// reports in them. `None`: the mode is off.
+pub fn left_alone(reports: &[(String, String)]) -> Option<u64> {
+    fn count(v: &Value) -> Option<u64> {
+        let users = v["sections"].as_array().into_iter().flatten();
+        v["onlyListedApps"]["leftAlone"]
+            .as_u64()
+            .into_iter()
+            .chain(users.filter_map(|s| count(&s["report"])))
+            .reduce(|a, b| a + b)
+    }
+    reports
+        .iter()
+        .filter_map(|(_, t)| count(&serde_json::from_str(t).ok()?))
+        .reduce(|a, b| a + b)
+}
 
 /// The reports in `dirs` (`report.txt`, or `report.json` with `json`) that
 /// exist and resolve into the store `store_dir`, as `(path, text)`. A file
@@ -850,7 +1008,7 @@ impl Checker<'_> {
             .bin_dirs
             .iter()
             .map(|d| format!("{}/{}", d, name))
-            .find(|p| is_executable(p))
+            .find(|p| util::is_executable(p))
     }
 
     /// coreutils' env, not any program with that name.
@@ -945,11 +1103,6 @@ fn read_key_file(path: &str) -> Option<KeyFile> {
     std::fs::read_to_string(path).ok().map(|d| KeyFile::parse(&d))
 }
 
-fn is_executable(p: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
 fn sorted_names(dir: &str) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
         .map(|rd| rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
@@ -965,7 +1118,7 @@ fn copies_in(kind: Kind, dir: &str, out: &mut Vec<(String, String)>) {
         Kind::Program => {
             for n in sorted_names(dir) {
                 let p = format!("{}/{}", dir, n);
-                if is_executable(&p) {
+                if util::is_executable(&p) {
                     out.push((n, p));
                 }
             }

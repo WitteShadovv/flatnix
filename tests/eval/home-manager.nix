@@ -368,13 +368,21 @@ let
             // passthru;
           } "mkdir $out";
         wrapper = config.security.flatnix.wrapPackage pkgs.vlc;
+        deferredFlatnixRecipe = pkgs.writeText "deferred-recipe" (json {
+          wrapper = wrapper.drvAttrs;
+        });
       in
       {
         home.packages = [
+          (launcher pkgs.vlc { inherit deferredFlatnixRecipe; })
+          # another program of the same app
           (launcher pkgs.vlc {
-            deferredFlatnixRecipe = pkgs.writeText "deferred-recipe" (json {
-              wrapper = wrapper.drvAttrs;
-            });
+            inherit deferredFlatnixRecipe;
+            deferred = {
+              name = "vlc-terminal";
+              exe = "cvlc";
+              package = pkgs.vlc;
+            };
           })
           (launcher pkgs.flameshot { })
         ];
@@ -511,19 +519,29 @@ in
         let
           file = nixosAppForHm.config.environment.etc."flatnix/deferred-apps.json".source;
           list = builtins.fromJSON (builtins.unsafeDiscardStringContext file.text);
+          vlc = {
+            name = "vlc";
+            package = {
+              inherit (pkgs.vlc) name;
+              pname = "vlc";
+            };
+            program = "vlc";
+            # by alice's settings, and the same for both programs
+            sandbox = builtins.unsafeDiscardStringContext "${(alice nixosAppForHm).security.flatnix.wrapPackage pkgs.vlc}";
+            appId = "org.videolan.VLC";
+          };
         in
         list.apps == [ ]
         &&
           map (e: removeAttrs e [ "recipe" ]) list.users.alice == [
-            {
-              name = "vlc";
-              package = {
-                inherit (pkgs.vlc) name;
-                pname = "vlc";
-              };
-              program = "vlc";
-              appId = "org.videolan.VLC";
-            }
+            vlc
+            (
+              vlc
+              // {
+                name = "vlc-terminal";
+                program = "cvlc";
+              }
+            )
           ]
       )
       "eval-home-manager-guards: flatnix-migrate does not get the apps that launchers in home.packages fetch";

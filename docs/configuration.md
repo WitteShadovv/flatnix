@@ -58,6 +58,9 @@ app, set the line the report gives
 **Leave one app unsandboxed.** Set `apps.<name>.enable = false` or list the
 app in `exclude`.
 
+**Sandbox only some apps.** Set `onlyListedApps = true` and list each app with
+`apps.<name>.enable = true` ([Sandbox only some apps](#sandbox-only-some-apps)).
+
 **Give an app X11 back** on a Wayland session. Set
 `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)).
 
@@ -74,7 +77,8 @@ app in `exclude`.
 | Option | Default | Meaning |
 |---|---|---|
 | `enable` | `false` | Wrap GUI apps. |
-| `defaultPolicy` | `"strict"` | What apps without a Flathub match get. `strict` gives them the strict profile. `unsandboxed` leaves them unwrapped. |
+| `onlyListedApps` | `false` | Wrap only the apps that `apps.<name>` or `extraPackagesToWrap` lists. See [Sandbox only some apps](#sandbox-only-some-apps). |
+| `defaultPolicy` | `"strict"` | What apps without a Flathub match get. `strict` gives them the strict profile. `unsandboxed` leaves them unwrapped, but not those you list with `onlyListedApps`. |
 | `apps.<name>` | `{ }` | Per-app overrides, see [Per-app overrides](#per-app-overrides). |
 | `exclude` | `[ ]` | Never wrap these (package names or packages). |
 | `useBuiltinExcludes` | `true` | Apply the curated list `lib/data/excludes.json`. |
@@ -157,7 +161,7 @@ turns it off without a warning. Standalone Home Manager with the default
 |---|---|---|
 | `chromiumSandbox.browsers` | `null` | Chromium-family browsers: `zypak`, `disabled` or `unsandboxed-app`. `null` means `zypak` when Spawn is available (`spawn.available`) and `unsandboxed-app` otherwise. |
 | `chromiumSandbox.electron` | `null` | Electron apps, same values. `null` means `zypak` when Spawn is available and `disabled` otherwise. |
-| `zypakPackage` | `flatnix.packages.<system>.zypak` | zypak, for apps in zypak mode. |
+| `zypakPackage` | built from flatnix's source with your `pkgs` | zypak, for apps in zypak mode. |
 
 [Chromium and Electron apps](apps.md#chromium-and-electron-apps) explains
 the three modes.
@@ -192,12 +196,83 @@ See [Theming](desktop-integration.md#theming).
 
 | Option | Default | Meaning |
 |---|---|---|
-| `package`, `database`, `seccompFilters` | from this flake | The launcher, the Flathub database and the seccomp filters. |
+| `package`, `database`, `seccompFilters` | built from flatnix's source with your `pkgs` | The launcher, the Flathub database and the seccomp filters. |
 | `wrapPackage` | read-only | The configured wrap function, for packages set elsewhere. |
 | `flatpakShim.active` | read-only | Whether the shim serves flatnix apps. |
 | `spawn.available` | read-only | Whether Spawn is wired. `false` when flatnix gave way to Flatpak. `apps.<name>.spawn`, such as Steam's `"all"`, works only when this is `true`. |
 | `spawn.status` | read-only | The reason, as the report prints it. |
 | `spawn.yielded` | read-only | Whether Spawn is off because flatnix gave way to Flatpak. `flatnix doctor` warns then. |
+
+## Sandbox only some apps
+
+By default flatnix sandboxes every GUI app in your package lists. With
+`onlyListedApps` it sandboxes the apps you list and leaves the rest alone.
+This is a complete configuration for one browser:
+
+```nix
+{ pkgs, ... }:
+{
+  security.flatnix = {
+    enable = true;
+    onlyListedApps = true;
+    apps.firefox.enable = true;
+  };
+
+  environment.systemPackages = [ pkgs.firefox ];
+
+  # leave this out on GNOME and KDE Plasma, which set up the portal
+  xdg.portal = {
+    enable = true;
+    extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+    config.common.default = "*";
+  };
+}
+```
+
+An app is listed when `apps` has an entry with its package name. Any entry
+counts, so `apps.firefox.permissions = [ ... ];` lists Firefox too. An entry
+with `enable = false` does not. Packages in `extraPackagesToWrap` are listed
+as well.
+
+Every other package stays the same derivation as without flatnix and runs
+unsandboxed. That includes the apps you install later. The exceptions are the
+packages that a listed one installs along with itself
+(`propagatedUserEnvPkgs`), which are sandboxed too. flatnix still installs its
+own parts, such as the `flatnix` command and the Spawn portal. `flatnix report`
+shows the listed apps and how many packages were left alone.
+
+What to know about the list:
+
+- Use the package name, such as `firefox`. An app ID such as
+  `org.mozilla.firefox` lists nothing, because Nix doesn't know it before the
+  build. Evaluation warns about it and names the package if it finds one.
+- The entry covers the app wherever it is installed, for example by
+  `programs.firefox.enable`. Other versions and overrides keep the package
+  name. `firefox-bin` is another name and needs its own entry. An entry that
+  matches no installed package gives a warning.
+- `exclude` and the [built-in excludes](#built-in-excludes) still apply. If you
+  list an app that one of them leaves out, evaluation warns.
+  `extraPackagesToWrap` sandboxes a program of the built-in list.
+- flatnix looks for a desktop entry. A listed package without one, such as a
+  terminal program, runs unsandboxed and has a `CHECK` in the report. Add it to
+  `extraPackagesToWrap` or give it a [CLI sandbox](cli-sandbox.md).
+- A launcher, script or user unit that starts the app by its store path runs it
+  unsandboxed. An autostart item made from the plain package can do so too. Use
+  [the wrapper](#packages-installed-through-other-options) there. Evaluation
+  warns about those it finds. It doesn't look into a `pkgs.writeShellScript`
+  that a unit or script runs and doesn't recognize another build of the app.
+  An entry in `exclude` silences the warning about a package.
+- With Home Manager inside NixOS, the NixOS entries also count for
+  `home.packages`. An entry in Home Manager counts only for that user's
+  `home.packages`. If a user sets `security.flatnix.enable = false` in Home
+  Manager, the listed apps in that user's `home.packages` stay unsandboxed.
+
+`config.security.flatnix.wrapPackage` still wraps every package you pass to
+it. It needs no entry. If the same app is also installed as a plain package,
+for example by a NixOS module, evaluation warns. An entry covers both.
+
+[Trade-off 5.9](security-tradeoffs/05-what-stays-unsandboxed.md#59-only-listed-apps-onlylistedapps)
+helps you choose between the two modes.
 
 ## Per-app overrides
 
@@ -210,7 +285,8 @@ Prefer package-name keys. App IDs are only known when a wrapper is built, so
 every app-ID key is passed to every wrapper, even one that matches nothing.
 Adding or changing one rebuilds all wrappers. On a desktop that is about 200
 small derivations, against about 15 for a package-name key. An unknown
-package-name key gets a "did you mean" warning. App-ID keys are not checked.
+package-name key gets a "did you mean" warning. App-ID keys are not checked,
+except [with `onlyListedApps`](#sandbox-only-some-apps).
 
 ```nix
 security.flatnix.apps = {
@@ -314,7 +390,9 @@ one string `--<option>=<value>`:
 - `--share`, `--socket`, `--device`, `--allow`, their negations
   (`--unshare`, `--nosocket`, `--nodevice`, `--disallow`) and their `-if`
   forms (`--share-if`, `--socket-if`, `--device-if`, `--allow-if`).
-- `--filesystem`, `--nofilesystem` and `--persist`.
+- `--filesystem`, `--nofilesystem` and `--persist`. `xdg-download` and the other
+  user directories need your `~/.config/user-dirs.dirs`
+  ([Saved files are gone](troubleshooting.md#saved-files-are-gone)).
 - `--env` and `--unset-env`.
 - `--own-name`, `--talk-name` and `--no-talk-name`, plus the `--system-*`
   and `--a11y-own-name` forms.
@@ -379,6 +457,11 @@ above it. If the directory is a symbolic link, a read-write bind above it is
 refused. Use a bind mount instead of the link. Filesystem grants follow the same
 rule
 ([security-tradeoffs.md 6.12](security-tradeoffs/06-host-exposure.md#612-flatpaks-directory-is-hidden-below-broader-grants)).
+
+A bind can also replace a file that every sandbox has, such as
+`/etc/machine-id`. The helper sandboxes that browsers and Electron apps start
+get neither your binds nor the file you replaced
+([spawn.md 5.4](spawn.md#54-narrowing-invariant-i9)).
 
 ### Confirming an app ID
 
@@ -863,8 +946,8 @@ default.
   `Delegate=cpu cpuset io memory pids`.
 
 The scope holds the app, the launcher and its D-Bus proxy. Each Spawn
-sub-sandbox, such as a browser's renderer process under zypak, gets its own
-scope with the same limits. The limits apply to each scope, not to their
+sub-sandbox, such as the one a browser's renderers share under zypak, gets its
+own scope with the same limits. The limits apply to each scope, not to their
 sum. Services that the app starts through D-Bus or a portal run outside the
 scope.
 
@@ -1430,7 +1513,7 @@ from a fetched copy of the repository:
 let
   flatnix = fetchTarball {
     # use the latest release
-    url = "https://github.com/WitteShadovv/flatnix/archive/v0.4.2.tar.gz";
+    url = "https://github.com/WitteShadovv/flatnix/archive/v0.5.0.tar.gz";
     # sha256 = "...";  # pin it: Nix prints the hash on the first build
   };
 in
@@ -1480,16 +1563,17 @@ without `sudo`.
 
 The modules build the launcher, the seccomp filters and zypak from your
 system's `pkgs`. A store path is in the cache only if CI built it from
-the same nixpkgs revision. CI builds two (`.github/workflows/ci.yml`,
-`scripts/ci-build`):
+the same nixpkgs revision. With `inputs.nixpkgs.follows = "nixpkgs"`, as in
+the quick start, that is the revision in your own lock. CI builds three
+(`.github/workflows/ci.yml`, `scripts/ci-build`) and pull requests do not push
+to the cache:
 
-- **The flake's own `flake.lock`** (nixos-unstable), on every push to `main`,
-  in the daily run and in manual runs on `main` or `development`. Pull requests
-  do not push to the cache. flatnix's lock is updated about once a
+- **The head of nixos-unstable**, in the daily run. The cache hits if your lock
+  points at the commit that a daily run built.
+- **The flake's own `flake.lock`** (nixos-unstable), on every push to `main`
+  and in manual runs on `main` or `development`. It is updated about once a
   month (`.github/dependabot.yml`), so it is usually older than the
-  nixos-unstable you update to. With `inputs.nixpkgs.follows = "nixpkgs"`,
-  as in the quick start, flatnix uses your own lock's nixpkgs. On
-  nixos-unstable the cache then rarely hits.
+  nixos-unstable you update to.
 - **The head of the NixOS release CI tests**, currently nixos-26.11 ([Platforms
   and NixOS releases](compatibility.md#platforms-and-nixos-releases)). Each
   run, including the daily one, resolves it at the start. The cache hits if
@@ -1752,8 +1836,23 @@ flatnix.lib.wrapPackage { inherit pkgs; package = pkgs.gnome-calculator; }
 }
 ```
 
+The library does not install `flatnix` and `flatnix-migrate`. Only the modules
+do. To give an app its old settings, close it and copy them by hand, from
+`~/.config/<dir>` to `~/.var/app/<appId>/config/<dir>` and from
+`~/.local/share/<dir>` to `~/.var/app/<appId>/data/<dir>`. A directory that the
+app's permissions persist (`--persist`) keeps its name. Firefox's `~/.mozilla`
+goes to `~/.var/app/<appId>/.mozilla`.
+
 `overlays.default` adds `flatnix-run`, `flatnix-mkprofile`,
 `flatnix-seccomp-filters`, `flatnix-flathub-db` and `flatnixLib` to a
-package set. The modules do not need the overlay. The library's arguments
-are documented in [`lib/README.md`](../lib/README.md) and
-[`interfaces.md`](interfaces.md) §4.
+package set. The modules do not need the overlay.
+
+On NixOS with the module imported and `security.flatnix.enable = false`,
+evaluation warns about wrappers of the library in
+`environment.systemPackages` and lists what the module would add. Wrappers
+made with `config.security.flatnix.wrapPackage` give no warning. To get the
+rest of the module for the same few apps, use
+[`onlyListedApps`](#sandbox-only-some-apps).
+
+The library's arguments are documented in [`lib/README.md`](../lib/README.md)
+and [`interfaces.md`](interfaces.md) §4.

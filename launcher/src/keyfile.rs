@@ -194,7 +194,8 @@ impl KeyFile {
             .unwrap_or_default()
     }
 
-    fn raw(&self, group: &str, key: &str) -> Option<&str> {
+    /// The value as it is in the file, with its escapes.
+    pub fn raw(&self, group: &str, key: &str) -> Option<&str> {
         self.groups
             .iter()
             .find(|(g, _)| g == group)

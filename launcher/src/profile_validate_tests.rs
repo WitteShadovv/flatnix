@@ -38,6 +38,66 @@ fn examples_are_valid() {
     accepted(EX_CLI, &|_| {});
 }
 
+/// The permissions, conditions and filesystems that the profile schema spells
+/// out are the ones the launcher knows, and the launcher takes every option
+/// value it lists. lib/tests/test_mkprofile.py `test_schema_names` compares it
+/// with the builder, so a name that only one of the two knows fails.
+#[test]
+fn schema_names() {
+    let schema: Value = serde_json::from_str(include_str!("../profile.schema.json")).unwrap();
+    let defs = &schema["$defs"];
+    // the (a|b|c) groups of a pattern
+    let groups = |v: &Value| -> Vec<Vec<String>> {
+        v["pattern"]
+            .as_str()
+            .unwrap()
+            .split(['(', ')'])
+            .filter(|g| g.contains(|c: char| c.is_ascii_lowercase()) && !g.contains(':'))
+            .map(|g| g.split('|').filter(|n| !n.is_empty()).map(str::to_string).collect())
+            .collect()
+    };
+    let same = |what: &str, a: &[String], b: &[&str]| {
+        let mut diff: Vec<&str> = a.iter().map(String::as_str).filter(|x| !b.contains(x)).collect();
+        diff.extend(b.iter().filter(|x| !a.iter().any(|y| y == *x)));
+        assert!(
+            diff.is_empty(),
+            "{}: {:?} only in one of launcher/profile.schema.json and launcher/src/context/mod.rs",
+            what,
+            diff
+        );
+    };
+    let ctx = &defs["context"]["properties"];
+    for (key, names) in [
+        ("shared", context::SHARES),
+        ("sockets", context::SOCKETS),
+        ("devices", context::DEVICES),
+        ("features", context::FEATURES),
+    ] {
+        let g = groups(&ctx[key]["items"]);
+        assert_eq!(g.len(), 3, "{}: {:?}", key, g);
+        same(key, &g[0], names);
+        same(key, &g[1], names);
+        same(key, &g[2], context::CONDITIONS);
+    }
+    same("condition", &groups(&defs["condition"])[0], context::CONDITIONS);
+    let fs = groups(&ctx["filesystems"]["items"]);
+    let special: Vec<String> = fs[0].iter().filter(|n| *n != "xdg-").cloned().collect();
+    same("filesystems", &special, context::SPECIAL_FILESYSTEMS);
+    let xdg: Vec<String> = fs[1].iter().map(|n| format!("xdg-{}", n)).collect();
+    same("filesystems", &xdg, &[context::XDG_DIRS, &["xdg-run"]].concat());
+    for (key, o) in defs["options"]["properties"].as_object().unwrap() {
+        for val in o["enum"].as_array().into_iter().flatten() {
+            if let Err(e) = check(EX1, &|v| v["options"][key] = val.clone()) {
+                assert!(
+                    !e.starts_with(&format!("invalid options.{} ", key)),
+                    "{} (launcher/profile.schema.json has it, launcher/src/profile.rs does not)",
+                    e
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn extra_env_passthrough_names() {
     for bad in ["", "1A", "A-B", "A=B", "A B", "\u{e9}"] {

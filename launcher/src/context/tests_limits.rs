@@ -18,6 +18,22 @@ fn err_of(args: &[&str]) -> String {
     parse_finish_args(args).unwrap_err().to_string()
 }
 
+/// The options that the builder and the modules accept (`finishArgs`) are
+/// known here too.
+#[test]
+fn every_accepted_option_is_known() {
+    let lists: serde_json::Value = serde_json::from_str(include_str!("../../../lib/data/shared-lists.json")).unwrap();
+    for o in lists["finishArgs"].as_array().unwrap() {
+        if let Err(e) = parse_finish_args(&[format!("--{}=", o.as_str().unwrap())]) {
+            assert!(
+                !e.msg.starts_with("unsupported option"),
+                "{} (lib/data/shared-lists.json has it, launcher/src/context/finish_args.rs does not)",
+                e.msg
+            );
+        }
+    }
+}
+
 /// The three system-bus finish-args land in the system bus map with their
 /// own policy, and nowhere else (each one's match arm deleted fell through
 /// to the a11y bus's `own`).

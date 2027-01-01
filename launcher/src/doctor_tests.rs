@@ -24,6 +24,7 @@ struct Fake {
     reports: Vec<(String, String)>,
     manifests: Vec<(String, String)>,
     shadows: Vec<crate::inspect::Shadow>,
+    lost: Vec<(String, Vec<userdirs::Lost>)>,
     mtimes: BTreeMap<String, u64>,
     pw_home: Option<String>,
     /// path -> resolved path; others do not resolve
@@ -97,6 +98,9 @@ impl Host for Fake {
     fn shadows(&self) -> Vec<crate::inspect::Shadow> {
         self.shadows.clone()
     }
+    fn lost_user_dirs(&self) -> Vec<(String, Vec<userdirs::Lost>)> {
+        self.lost.clone()
+    }
     fn mtime(&self, path: &str) -> Option<u64> {
         self.mtimes.get(path).copied()
     }
@@ -110,6 +114,33 @@ impl Host for Fake {
 
 fn has_fix(i: &Item, needle: &str) -> bool {
     i.fix.as_deref().is_some_and(|f| f.contains(needle))
+}
+
+// --- user directories
+
+#[test]
+fn lost_user_directories_warn_once_for_all_apps() {
+    use userdirs::{Lost, Why};
+    let mut f = Fake::default();
+    assert_eq!(user_dirs(&f).status, Status::Pass);
+    let lost = |grant: &str, why| Lost {
+        grant: grant.into(),
+        why,
+    };
+    let file = || Why::Unnamed("/home/u/.config/user-dirs.dirs".into());
+    let music = lost("xdg-music", Why::Missing("/home/u/Music".into()));
+    f.lost = vec![
+        ("org.example.A".into(), vec![lost("xdg-download", file())]),
+        ("org.example.B".into(), vec![music, lost("xdg-download", file())]),
+    ];
+    let i = user_dirs(&f);
+    assert_eq!(i.status, Status::Warn);
+    assert_eq!(
+        i.detail,
+        "files saved in xdg-download, xdg-music are lost when the app closes (org.example.A, org.example.B): \
+         there is no \"/home/u/Music\", and /home/u/.config/user-dirs.dirs does not name xdg-download"
+    );
+    assert!(has_fix(&i, "create it, then run `xdg-user-dirs-update`"), "{:?}", i);
 }
 
 // --- user namespaces
@@ -801,6 +832,55 @@ fn desktop_components_states() {
     assert!(has_fix(&i, "security.flatnix.exclude"));
 }
 
+// --- onlyListedApps
+
+#[test]
+fn only_listed_apps() {
+    let bar = |name: &str| serde_json::json!([{ "owner": format!("{}-1", name), "pname": name, "evidence": ["x"] }]);
+    // the system's report and a Home Manager user's, each with a component
+    let host = |key: &str, system: Option<u64>, user: Option<u64>| {
+        let report = |mode: Option<u64>, name: &str| {
+            let mode = mode.map(|n| serde_json::json!({ "leftAlone": n }));
+            serde_json::json!({ "onlyListedApps": mode, key: bar(name) })
+        };
+        let mut v = report(system, "bar");
+        v["sections"] = serde_json::json!([{ "label": "Home Manager user a", "report": report(user, "osd") }]);
+        let mut f = Fake::default();
+        f.reports = vec![("/etc/flatnix/report.json".into(), v.to_string())];
+        f
+    };
+    for (system, user, left, exclude) in [
+        // the default has no line
+        (None, None, None, r#"exclude = [ "bar" "osd" ]"#),
+        (Some(400), None, Some("400"), r#"exclude = [ "osd" ]"#),
+        (None, Some(12), Some("12"), r#"exclude = [ "bar" ]"#),
+        (Some(400), Some(12), Some("412"), ""),
+    ] {
+        // the user chose the mode: no warning
+        let f = host("sandboxedComponents", system, user);
+        let line = run(&f).into_iter().find(|i| i.name == "listed apps");
+        assert_eq!(line.is_some(), left.is_some());
+        if let (Some(i), Some(n)) = (line, left) {
+            assert_eq!((i.status, i.fix.as_ref()), (Status::Pass, None), "{:?}", i);
+            assert!(
+                i.detail.contains("onlyListedApps") && i.detail.ends_with(&format!(" {}", n)),
+                "{:?}",
+                i
+            );
+        }
+        // evaluation warns about a listed app that `exclude` names
+        let all = exclude.is_empty();
+        let i = desktop_components(&f);
+        assert!(has_fix(&i, exclude) && has_fix(&i, "off the list") == all, "{:?}", i);
+        let i = desktop_components(&host("unsandboxedComponents", system, user));
+        assert!(
+            has_fix(&i, "flatnix.exclude") != all && has_fix(&i, "off the list") == all,
+            "{:?}",
+            i
+        );
+    }
+}
+
 // --- flatnix check
 
 #[test]
@@ -869,12 +949,13 @@ fn run_and_format() {
             "Spawn portal",
             "desktop components",
             "unsandboxed copies",
-            "runtime override files"
+            "runtime override files",
+            "user directories"
         ]
     );
     let out = format(&items);
     assert!(out.starts_with("PASS  user namespaces: "), "{}", out);
-    assert!(out.ends_with("9 passed, 0 warnings, 0 failed, 5 skipped\n"), "{}", out);
+    assert!(out.ends_with("10 passed, 0 warnings, 0 failed, 5 skipped\n"), "{}", out);
 
     f.userns = Some("unshare(CLONE_NEWUSER) failed".into());
     let items = run(&f);

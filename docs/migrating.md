@@ -152,6 +152,10 @@ For each app:
 | `no3d` | `--nodevice=dri` |
 | `x11 none` | `apps.<name>.x11 = "deny"` |
 
+`xdg-download` is the folder that your `~/.config/user-dirs.dirs` names. Without
+that file the app does not get it
+([Saved files are gone](troubleshooting.md#saved-files-are-gone)).
+
 [firejail(1)][fj-man] lists firejail's own options. No test covers how flatnix
 treats the package that `programs.firejail` generates for `wrappedBinaries`.
 Check the report if you keep firejail for other programs.
@@ -207,7 +211,25 @@ flatnix changes these defaults:
   Flatpak](flatpak-comparison.md#same-app-id-as-an-installed-flatpak).
 
 Remove the Flatpak (or its `services.flatpak.packages` entry) once the flatnix
-app works. Its data stays in `~/.var/app/<appId>`.
+app works. Use `flatpak uninstall <appId>` without `--delete-data`. The data
+stays in `~/.var/app/<appId>`, where the flatnix app uses it.
+
+### Flatpak can delete the data
+
+Flatpak doesn't know the apps that flatnix runs. To Flatpak their directories in
+`~/.var/app` look like the leftovers of an app that you removed:
+
+- `flatpak uninstall --delete-data` without an app ID, also together with
+  `--unused`, goes through `~/.var/app`. It offers to delete every directory that
+  has no installed Flatpak. With `-y` it doesn't ask.
+- `flatpak uninstall --delete-data <appId>` deletes the directory of that app,
+  also if the flatnix app uses it now.
+- Clean-up tools such as Warehouse list these directories as leftover data.
+
+Flatpak deletes the app's portal permissions as well. There is no undo, so leave
+out `--delete-data`. `flatpak uninstall --unused` alone is safe. If you want to
+delete the data of one app that you no longer have, remove its directory in
+`~/.var/app` by hand.
 
 
 ## Undoing flatnix

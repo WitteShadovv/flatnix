@@ -147,7 +147,7 @@ impl ProxyArgs {
             )));
         }
         // [+] no layer may own a portal's, a portal backend's or the
-        // accessibility bus launcher's name (profile::REFUSED_OWN_NAMES):
+        // accessibility bus launcher's name (SharedLists::refused_own_names):
         // the owner would answer the launcher's document-portal and
         // accessibility-bus queries in their place
         let implicit = format!("{}.*", app_id);

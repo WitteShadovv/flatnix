@@ -18,14 +18,13 @@
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::profile::SHARED_LISTS;
+
 pub const MANIFEST_KIND: &str = "flatnix-permissions";
 pub const MANIFEST_SCHEMA: u64 = 1;
 /// Where a manifest lives inside a NixOS system and a Home Manager generation.
 pub const SYSTEM_MANIFEST: &str = "etc/flatnix/permissions.json";
 pub const HOME_MANIFEST: &str = "flatnix-permissions.json";
-/// The Flathub entry keys copied into `apps.<id>.flathub` (the modules'
-/// baseline check reads the same keys, modules/wrap.nix).
-pub const FLATHUB_KEYS: [&str; 5] = ["context", "sessionBus", "systemBus", "usb", "policy"];
 const STORE: &str = "/nix/store/";
 const STORE_PLACEHOLDER: &str = "/nix/store/<path>";
 
@@ -79,7 +78,7 @@ pub fn flathub_permissions(entry: &Value, arch: &str) -> Value {
         .and_then(|o| o.get(arch))
         .and_then(Value::as_object);
     let mut out = Map::new();
-    for k in FLATHUB_KEYS {
+    for &k in &SHARED_LISTS.flathub_keys {
         let v = match ov.and_then(|o| o.get(k)) {
             Some(v) => Some(v),
             None => entry.get(k),
@@ -867,11 +866,19 @@ fn entry_app_id<'a>(key: &'a str, v: &'a Value) -> &'a str {
 /// The change line of an app ID change: where the data is, and the two
 /// ways to keep it (docs/updates.md, "When an app's ID changes").
 fn id_change_line(old_id: &str, new_id: &str) -> Change {
+    // an ID that flatnix made up for the package still means it
+    // (override_entries in lib/mkprofile/flatnix_mkprofile/wrap.py)
+    let settings = if old_id.starts_with("org.flatnix.") {
+        String::new()
+    } else {
+        format!("Settings in apps.\"{old_id}\" no longer apply, so move them to apps.<name>. ")
+    };
     change(
         Dir::Other,
         format!(
             "~ app ID: {o} -> {n}. Its data stays in ~/.var/app/{o}, and under the new ID it \
-             starts from ~/.var/app/{n}. To keep the old ID, set apps.<name>.appId = \"{o}\". \
+             starts from ~/.var/app/{n}. {settings}To keep the old ID, set \
+             apps.<name>.appId = \"{o}\". \
              To copy the data, run flatnix-migrate --from-app-id {o} {n} (portal permissions, \
              stored by app ID, are not copied)",
             o = old_id,
@@ -982,7 +989,8 @@ pub fn diff(old: &Value, new: &Value) -> Vec<AppDiff> {
                             Dir::Widen,
                             format!(
                                 "! sandbox removed: {} is still installed and now runs unsandboxed \
-                                 (excluded, not wrapped, or flatnix switched off)",
+                                 (excluded, not listed with onlyListedApps, not wrapped, or flatnix \
+                                 switched off)",
                                 p
                             ),
                         )]
@@ -1169,6 +1177,7 @@ mod tests {
         let text = format(&d);
         assert!(text.contains("org.a.A (firefox-133.0): SANDBOX REMOVED"), "{}", text);
         assert!(text.contains("2 sandbox removed, 1 widened"), "{}", text);
+        assert!(text.contains("not listed with onlyListedApps"), "{}", text);
         let j = to_json(&d);
         assert_eq!(j[0]["status"], "unsandboxed");
         assert_eq!(j[0]["changes"][0]["direction"], "widen");
@@ -1245,6 +1254,15 @@ mod tests {
             "{}",
             text
         );
+        assert!(
+            text.contains("Settings in apps.\"org.example.Foo\" no longer apply"),
+            "{}",
+            text
+        );
+        // settings under an ID that flatnix made up still apply
+        let back = format(&diff(&new, &old));
+        assert!(back.contains("app ID changed from org.flatnix.foo"), "{}", back);
+        assert!(!back.contains("no longer apply"), "{}", back);
         assert!(text.contains("0 new, 0 removed"), "{}", text);
         let j = to_json(&d);
         assert_eq!(j[0]["renamedFrom"], "org.example.Foo");
@@ -1615,6 +1633,9 @@ mod tests {
             json!({"context": {"shared": ["network"]}, "sessionBus": {"org.x": "talk"}})
         );
         assert_eq!(flathub_permissions(&e, "aarch64"), json!({"context": {"shared": []}}));
+        // every kind of permission is taken over
+        let all = json!({"context": {}, "sessionBus": {}, "systemBus": {}, "usb": {}, "policy": {}});
+        assert_eq!(flathub_permissions(&all, "x86_64"), all);
     }
 
     #[test]

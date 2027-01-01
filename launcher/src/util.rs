@@ -570,6 +570,11 @@ pub fn is_socket(path: &str) -> bool {
     stat(path).map(|s| is_type(&s, libc::S_IFSOCK)).unwrap_or(false)
 }
 
+/// Whether `path` is a file with an execute permission.
+pub fn is_executable(path: &str) -> bool {
+    stat(path).is_some_and(|s| is_type(&s, libc::S_IFREG) && s.st_mode & 0o111 != 0)
+}
+
 /// Whether this process may read `path`.
 pub fn may_read(path: &str) -> bool {
     // SAFETY: valid C string.
@@ -655,6 +660,20 @@ pub fn one_line(msg: &str) -> String {
         }
     }
     out
+}
+
+/// The number of characters to add, drop or change to get from `a` to `b`.
+pub fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur.push((prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
 }
 
 /// Shell-style quoting used for debug output only.

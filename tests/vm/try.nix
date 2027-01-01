@@ -17,6 +17,9 @@
 #   * `demo` can use sudo with the password the welcome text gives.
 # A screenshot of the welcome terminal and one with both apps are in the
 # test's output.
+#
+# Not covered: the `nix run` launcher itself (it opens a QEMU window) and the
+# template's VM without the auto-login.
 {
   flatnixModule,
   preconditionsOnly ? false,

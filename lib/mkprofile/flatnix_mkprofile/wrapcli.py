@@ -29,11 +29,14 @@ from .context import (
     LANDLOCK_MODES,
     MODE_RO,
     MODE_RW,
+    SHARED_LISTS,
     Context,
     ContextError,
+    at_or_below,
     canonical_host_path,
     escape_filesystem_reason,
     home_filesystem,
+    is_reserved_destination,
     parse_finish_args,
     runtime_dir_filesystem,
     runtime_dir_grants,
@@ -41,38 +44,31 @@ from .context import (
     unparse_filesystem_flags,
     writable_home_grants,
 )
+from .store import BuildError, store_root
 from .untrusted import printable, realpath, to_json
 from .wrap import (
     CHROMIUM_NO_SANDBOX_ARGS,
     ELECTRON_NO_SANDBOX_ARGS,
     MANIFEST_REL,
-    BuildError,
     Plan,
     _sq,
-    store_root,
 )
 
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 PROGRAM_RE = re.compile(r"^[^/\x00\n.][^/\x00\n]*\Z")
 REL_RE = re.compile(r"^[^/\x00\n]+\Z")
-# an absolute spelling of a path in a home directory, and the rest of it
-ABS_HOME_RE = re.compile(r"^(?:/home/[^/]+|/root)/(.+)\Z")
 # bind sources refused (after canonical_host_path): the runtime directory,
 # a path in it or a directory above it; /nix, above Nix's state
 REFUSED_SRC_RE = re.compile(r"^(/run(/user(/.*)?)?|/nix)\Z")
-# host paths a bind source may not be at, under or above, as for extraBinds
-# (sysSecret in modules/common-options.nix, SYSTEM_SECRETS in the launcher):
+# host paths a bind source may not be at, under or above, as for extraBinds:
 # the raw system bus, systemd's sockets, Flatpak's state, host processes,
 # Nix's state (the daemon socket) and the raw X11 sockets
-SYSTEM_SECRETS = (
-    "/run/dbus",
-    "/run/systemd",
-    "/run/flatpak",
-    "/proc",
-    "/nix/var",
-    "/tmp/.X11-unix",
-)
+SYSTEM_SECRETS = tuple(SHARED_LISTS["systemSecrets"])
+# what the launcher sets up itself: whole directories, and in /etc
+RESERVED_DIRS = tuple(SHARED_LISTS["cliReservedDestinations"])
+RESERVED_ETC = tuple(SHARED_LISTS["cliReservedEtc"])
+ETC_SECRETS = tuple(SHARED_LISTS["cliEtcSecrets"])
 
 
 def refused_bind_source(src):
@@ -99,18 +95,29 @@ def refused_bind_source(src):
     return None
 
 
-def home_spelling(p):
-    """`p` (canonical) in the ~/ spelling the GUI classifiers know when it
-    is an absolute path in a home directory, else `p`."""
-    m = ABS_HOME_RE.match(p)
-    return "~/" + m.group(1) if m else p
-
-
-def escape_reason(p, mode):
-    """escape_filesystem_reason for a path in any spelling of a home
-    directory."""
-    c = canonical_host_path(p) if p.startswith("/") else p
-    return escape_filesystem_reason(c, mode) or escape_filesystem_reason(home_spelling(c), mode)
+def refused_bind_dest(dest, mode):
+    """Why a cli bind may not be mounted at `dest`, or None, as the launcher
+    decides it (cli.rs user_bind, tests/fixtures/bind-destinations.json). Only
+    the launcher knows where a `~/..` leads."""
+    if dest.startswith("~/"):
+        return None
+    dest = os.path.normpath("/" + dest.lstrip("/"))
+    if dest == "/etc":
+        return "reserved (name a file or directory below /etc)"
+    if dest.startswith("/etc/"):
+        rel = dest[len("/etc/") :]
+        for own in RESERVED_ETC:
+            if at_or_below(rel, own) or at_or_below(own, rel):
+                return f"reserved (flatnix sets up /etc/{own} itself)"
+        host_key = rel.startswith("ssh/") and os.path.basename(rel).startswith("ssh_host_")
+        if at_or_below(rel, *ETC_SECRETS) or host_key:
+            return "reserved (it holds secrets of the system)"
+        if mode != "ro":
+            return 'in /etc, where a bind has to be read-only (mode = "ro")'
+        return None
+    if is_reserved_destination(dest) or at_or_below(dest, *RESERVED_DIRS):
+        return "reserved (flatnix sets it up itself)"
+    return None
 
 
 def closure_of(graph, roots):
@@ -458,6 +465,16 @@ def plan(spec, graph, nix_probe=None):
         why = refused_bind_source(src)
         if why:
             raise BuildError(f"cli.{name}.binds: source {src} is refused: {why}")
+        # An optional source may never exist on this machine, and the tool
+        # starts without it. So the launcher decides about those.
+        why = None if b.get("optional") else refused_bind_dest(dest or src, mode)
+        if why and dest is None:
+            raise BuildError(
+                f"cli.{name}.binds: {src} cannot have the same path in the sandbox,"
+                f" which is {why}. Set dest to another path"
+            )
+        if why:
+            raise BuildError(f"cli.{name}.binds: destination {dest} is {why}")
         # paths below the bind made read-only (docs/cli-sandbox.md 5.5)
         bind_ro = list(b.get("readOnly") or [])
         for r in bind_ro:
@@ -673,19 +690,15 @@ def report_checks(spec):
     escape = [d["value"] for d in dropped]
     rundir = [unparse_filesystem_flags(k, m) for k, m in runtime_dir_grants(ctx).items()]
     # writable home grants, absolute spellings (/home/<user>/..., /root/...)
-    # included; one whose ~/ spelling is a host-escape location is an escape
-    home = []
-    for k, m in writable_home_grants(ctx).items():
-        shown = unparse_filesystem_flags(k, m)
-        if shown in escape:
-            continue
-        (escape if escape_reason(k, m) else home).append(shown)
+    # included
+    home = [unparse_filesystem_flags(k, m) for k, m in writable_home_grants(ctx).items()]
+    home = [x for x in home if x not in escape]
     bind_srcs = []
     for b in c.get("binds") or []:
         src, mode = b["src"], b.get("mode") or "ro"
         shown = f"bind {src} {mode}"
         bind_srcs.append(src)
-        is_escape = escape_reason(src, MODE_RW if mode == "rw" else MODE_RO)
+        is_escape = escape_filesystem_reason(src, MODE_RW if mode == "rw" else MODE_RO)
         if is_escape:
             escape.append(shown)
         if runtime_dir_filesystem(src):

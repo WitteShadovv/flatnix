@@ -7,6 +7,7 @@ pub mod context;
 pub mod cves;
 pub mod dbus;
 pub mod dconf;
+pub mod deferred;
 pub mod doctor;
 pub mod gshell;
 pub mod gvariant;
@@ -24,6 +25,7 @@ pub mod spawn;
 pub mod unichar;
 pub mod util;
 
+use std::cell::Cell;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -43,6 +45,17 @@ static APP_ID: OnceLock<String> = OnceLock::new();
 /// start (`record_messages`, docs/troubleshooting.md "When an app fails at
 /// start"). `None`: not recording.
 static RECORD: Mutex<Option<Recorder>> = Mutex::new(None);
+
+thread_local! {
+    /// `warn` says nothing (`quietly`).
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What `warn` has said in this thread.
+    pub(crate) static TEST_WARNINGS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// Most bytes of messages `RECORD` keeps; later lines are counted, not kept.
 pub const RECORD_CAP: usize = 256 * 1024;
@@ -218,12 +231,26 @@ fn error_line(msg: &str) -> String {
 }
 
 pub fn warn(msg: &str) {
+    if QUIET.get() {
+        return;
+    }
+    #[cfg(test)]
+    TEST_WARNINGS.with_borrow_mut(|w| w.push(msg.to_string()));
     let line = warn_line(msg);
     record(&line);
     stderr_line(&line);
     if JOURNAL_WARNINGS.load(Ordering::Relaxed) {
         journal(&line);
     }
+}
+
+/// `f` without what it says through `warn` in this thread: `flatnix info` and
+/// `flatnix doctor` work out what a launch does and leave its warnings to it.
+pub fn quietly<T>(f: impl FnOnce() -> T) -> T {
+    let before = QUIET.replace(true);
+    let r = f();
+    QUIET.set(before);
+    r
 }
 
 /// [+] Send every `warn` line to the systemd journal as well, for a launch

@@ -32,11 +32,13 @@ def load_signatures(doc: dict[str, Any]) -> list[dict[str, Any]]:
 # reason and hid the app's own error. The first-start notice
 # (first_start_line in launcher/src/run/notice.rs) is flatnix's too: every
 # matrix start is a first start, so matched as a launcher warning it made
-# every PASS a WARN.
+# every PASS a WARN. The same goes for user directories that a fresh home
+# does not have (launcher/src/run/userdirs.rs).
 _FAILED_START = re.compile(
     r"^flatnix-run(\[[^\]\s]*\])?: "
     r"(the app .* s after the start\b|launcher log of this start: "
-    r"|(warning: )?first start of \S+ in the sandbox: )"
+    r"|(warning: )?first start of \S+ in the sandbox: "
+    r"|warning: What the app saves in .+ is lost when it closes: )"
 )
 # the most of the stderr tail a FAIL reason quotes: the report cuts the
 # joined reasons at 300 characters, and the last line is the one to keep
@@ -198,10 +200,15 @@ def read_ppm(data: bytes) -> tuple[int, int, bytes]:
     return int(fields[1]), int(fields[2]), data[i + 1 :]
 
 
+BLANK_COLOURS = 95
+
+
 def pixel_stats(data: bytes, step: int = 2) -> dict[str, Any]:
     """Distinct colours and the share of the most frequent one, over every
-    `step`-th pixel of every `step`-th row. Blank: one colour covers more
-    than 99 % or there are fewer than 8 colours."""
+    `step`-th pixel of every `step`-th row. Blank: there are fewer than 8
+    colours, or one covers more than 99 % and the rest has fewer shades than
+    a line of text (BLANK_COLOURS): an empty document or a timer has more, a
+    spinner has less."""
     width, height, px = read_ppm(data)
     counts: collections.Counter[bytes] = collections.Counter()
     for y in range(0, height, step):
@@ -217,7 +224,7 @@ def pixel_stats(data: bytes, step: int = 2) -> dict[str, Any]:
         "distinctColours": len(counts),
         "dominantShare": round(share, 4),
         "dominant": "#" + colour.hex(),
-        "blank": share > 0.99 or len(counts) < 8,
+        "blank": len(counts) < (BLANK_COLOURS if share > 0.99 else 8),
     }
 
 

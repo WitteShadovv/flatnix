@@ -1,0 +1,4505 @@
+{
+  "meta": {
+    "probe_version": "3",
+    "label": "flatnix:org.qbittorrent.qBittorrent",
+    "probe_exe": "/tmp/<env>/tmp/flatnix-probe.fpGhV6/probe",
+    "probe_dir": "/tmp/<env>/tmp/flatnix-probe.fpGhV6",
+    "argv": [
+      "/tmp/<env>/tmp/flatnix-probe.fpGhV6/probe",
+      "--pretty"
+    ],
+    "scrubbed": true
+  },
+  "identity": {
+    "uid": 1000,
+    "euid": 1000,
+    "gid": 100,
+    "egid": 100,
+    "groups": [
+      100
+    ],
+    "uid_map": "      1000          0          1\n",
+    "gid_map": "       100          0          1\n",
+    "setgroups": "deny\n",
+    "hostname": "<hostname>",
+    "pid1_comm": "bwrap\n",
+    "visible_processes": 2,
+    "cgroup": "app-flatnix-org.qbittorrent.qBittorrent-N.scope",
+    "max_user_namespaces": "2147483647\n"
+  },
+  "namespaces": {
+    "host_reference": "PROBE_HOST_NS",
+    "cgroup": {
+      "inode": 4026531835,
+      "host_inode": 4026531835,
+      "unshared": false
+    },
+    "ipc": {
+      "inode": 4026531839,
+      "host_inode": 4026531839,
+      "unshared": false
+    },
+    "mnt": {
+      "inode": 4026532523,
+      "host_inode": 4026531832,
+      "unshared": true
+    },
+    "net": {
+      "inode": 4026531833,
+      "host_inode": 4026531833,
+      "unshared": false
+    },
+    "pid": {
+      "inode": 4026532524,
+      "host_inode": 4026531836,
+      "unshared": true
+    },
+    "time": {
+      "inode": 4026531834,
+      "host_inode": 4026531834,
+      "unshared": false
+    },
+    "user": {
+      "inode": 4026532525,
+      "host_inode": 4026531837,
+      "unshared": true
+    },
+    "uts": {
+      "inode": 4026531838,
+      "host_inode": 4026531838,
+      "unshared": false
+    }
+  },
+  "security": {
+    "capabilities": {
+      "CapInh": {
+        "hex": "0000000000000000",
+        "names": []
+      },
+      "CapPrm": {
+        "hex": "0000000000000000",
+        "names": []
+      },
+      "CapEff": {
+        "hex": "0000000000000000",
+        "names": []
+      },
+      "CapBnd": {
+        "hex": "0000000000000000",
+        "names": []
+      },
+      "CapAmb": {
+        "hex": "0000000000000000",
+        "names": []
+      }
+    },
+    "no_new_privs_prctl": 1,
+    "seccomp_mode_prctl": 2,
+    "dumpable": 1,
+    "no_new_privs": 1,
+    "seccomp_mode": 2,
+    "seccomp_filters": 1,
+    "lsm_context": "",
+    "apparmor": "",
+    "loginuid": "1000"
+  },
+  "syscalls": {
+    "unshare_newuser": {
+      "call": "unshare(CLONE_NEWUSER)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "unshare_newuser_newnet": {
+      "call": "unshare(CLONE_NEWUSER|CLONE_NEWNET)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "clone_newuser": {
+      "call": "clone(CLONE_NEWUSER)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "clone3": {
+      "call": "clone3(NULL,0)",
+      "result": "ENOSYS",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "ioctl_tiocsti": {
+      "call": "ioctl(pipe, TIOCSTI)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "ioctl_tiocsti_highbits": {
+      "call": "ioctl(pipe, TIOCSTI|1<<32)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "ioctl_tioclinux": {
+      "call": "ioctl(pipe, TIOCLINUX)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "socket_af_netlink": {
+      "call": "socket(AF_NETLINK) (flatpak allows)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "socket_af_bluetooth": {
+      "call": "socket(AF_BLUETOOTH)",
+      "result": "EAFNOSUPPORT",
+      "verdict": "ambiguous"
+    },
+    "socket_af_can": {
+      "call": "socket(AF_CAN)",
+      "result": "EAFNOSUPPORT",
+      "verdict": "ambiguous"
+    },
+    "socket_af_packet": {
+      "call": "socket(AF_PACKET)",
+      "result": "EAFNOSUPPORT",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "socket_af_vsock": {
+      "call": "socket(AF_VSOCK)",
+      "result": "EAFNOSUPPORT",
+      "verdict": "ambiguous"
+    },
+    "socket_af_alg": {
+      "call": "socket(AF_ALG)",
+      "result": "EAFNOSUPPORT",
+      "verdict": "ambiguous"
+    },
+    "socket_af_key": {
+      "call": "socket(AF_KEY)",
+      "result": "EAFNOSUPPORT",
+      "verdict": "ambiguous"
+    },
+    "socket_af_tipc": {
+      "call": "socket(AF_TIPC)",
+      "result": "EAFNOSUPPORT",
+      "verdict": "ambiguous"
+    },
+    "socket_af_inet": {
+      "call": "socket(AF_INET)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "socket_af_inet6": {
+      "call": "socket(AF_INET6)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "socket_af_unix": {
+      "call": "socket(AF_UNIX)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "ptrace_traceme": {
+      "call": "ptrace(PTRACE_TRACEME)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "personality_addr_no_randomize": {
+      "call": "personality(ADDR_NO_RANDOMIZE)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "personality_linux32": {
+      "call": "personality(PER_LINUX32)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "perf_event_open": {
+      "call": "perf_event_open(NULL)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "keyctl": {
+      "call": "keyctl(GET_KEYRING_ID, SESSION)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "add_key": {
+      "call": "add_key(NULL)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "request_key": {
+      "call": "request_key(NULL)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "mount": {
+      "call": "mount(NULL,NULL)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "umount2": {
+      "call": "umount2('/', bad flags)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "pivot_root": {
+      "call": "pivot_root(nonexistent) (ambiguous when unprivileged)",
+      "result": "EPERM",
+      "verdict": "ambiguous"
+    },
+    "chroot": {
+      "call": "chroot(nonexistent)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "setns": {
+      "call": "setns(-1)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "open_tree": {
+      "call": "open_tree(-1,NULL)",
+      "result": "ENOSYS",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "move_mount": {
+      "call": "move_mount(-1,NULL)",
+      "result": "ENOSYS",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "fsopen": {
+      "call": "fsopen(NULL)",
+      "result": "ENOSYS",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "mount_setattr": {
+      "call": "mount_setattr(-1,NULL)",
+      "result": "ENOSYS",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "modify_ldt": {
+      "call": "modify_ldt(read,NULL,0)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "syslog": {
+      "call": "syslog(SIZE_BUFFER) (EPERM ambiguous with dmesg_restrict)",
+      "result": "EPERM",
+      "verdict": "ambiguous"
+    },
+    "userfaultfd": {
+      "call": "userfaultfd(UFFD_USER_MODE_ONLY)",
+      "result": "OK",
+      "verdict": "allowed"
+    },
+    "move_pages": {
+      "call": "move_pages(self,0)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "get_mempolicy": {
+      "call": "get_mempolicy()",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "mbind": {
+      "call": "mbind(NULL,0)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "acct": {
+      "call": "acct(NULL) (ambiguous)",
+      "result": "EPERM",
+      "verdict": "ambiguous"
+    },
+    "uselib": {
+      "call": "uselib(NULL)",
+      "result": "EPERM",
+      "verdict": "blocked",
+      "match": "flatpak-errno"
+    },
+    "io_uring_setup": {
+      "call": "io_uring_setup(0,NULL) (not filtered by flatpak; ENOSYS with hardening.ioUring = deny)",
+      "result": "EFAULT",
+      "verdict": "allowed"
+    },
+    "bpf": {
+      "call": "bpf(0,NULL,0) (not filtered by flatpak)",
+      "result": "EINVAL",
+      "verdict": "allowed"
+    }
+  },
+  "flatpak_info": "[Application]\nname=org.qbittorrent.qBittorrent\nruntime=runtime/org.flatnix.Platform/x86_64/27.05\n\n[Instance]\ninstance-id=2298767001\ninstance-path=/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent\nbranch=stable\narch=x86_64\nflatpak-version=1.18.6\nsession-bus-proxy=true\nsystem-bus-proxy=true\nflatnix-version=0.5.0\n\n[Context]\nshared=ipc;network;\nsockets=fallback-x11;wayland;\ndevices=dri;\nfilesystems=xdg-config/kdeglobals:ro;host;\n\n[Session Bus Policy]\ncom.canonical.AppMenu.Registrar=talk\norg.ayatana.indicator.application=talk\norg.freedesktop.Notifications=talk\norg.freedesktop.PowerManagement=talk\norg.gnome.SessionManager=talk\norg.kde.KGlobalSettings=talk\norg.kde.StatusNotifierWatcher=talk\norg.kde.kconfig.notify=talk\n\n[System Bus Policy]\norg.freedesktop.UPower=talk\norg.freedesktop.login1=talk\n",
+  "env": {
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/flatpak/bus",
+    "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/run/dbus/system_bus_socket",
+    "FLATPAK_ID": "org.qbittorrent.qBittorrent",
+    "FLATPAK_SANDBOX_DIR": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent/sandbox",
+    "FONTCONFIG_FILE": "/run/flatnix/fonts.conf",
+    "HOME": "/tmp/<env>/home",
+    "HOST_XDG_CACHE_HOME": "/tmp/<env>/cache",
+    "HOST_XDG_CONFIG_HOME": "/tmp/<env>/config",
+    "HOST_XDG_DATA_HOME": "/tmp/<env>/data",
+    "HOST_XDG_STATE_HOME": "/tmp/<env>/state",
+    "LANG": "C.UTF-8",
+    "LOGNAME": "$USER",
+    "PATH": "/nix/store/<store-327>/bin:/nix/store/<store-12>/bin:/nix/store/<store-13>/bin:/nix/store/<store-3>/bin",
+    "PROBE_EXTERNAL": "off",
+    "PROBE_HOST_ABSTRACT": "flatnix-probe-1687",
+    "PROBE_HOST_HOME": "/home/$USER",
+    "PROBE_HOST_NS": "cgroup=4026531835,ipc=4026531839,mnt=4026531832,net=4026531833,pid=4026531836,time=4026531834,user=4026531837,uts=4026531838",
+    "PROBE_HOST_TCP": "127.0.0.1:40287",
+    "PROBE_LABEL": "flatnix:org.qbittorrent.qBittorrent",
+    "SHELL": "/bin/sh",
+    "USER": "$USER",
+    "WAYLAND_DISPLAY": "wayland-0",
+    "XDG_CACHE_HOME": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent/cache",
+    "XDG_CONFIG_DIRS": "/nix/store/<store-327>/etc/xdg:/etc/xdg",
+    "XDG_CONFIG_HOME": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent/config",
+    "XDG_DATA_DIRS": "/nix/store/<store-327>/share:/run/host/user-share:/run/host/profile-share/0:/run/host/share",
+    "XDG_DATA_HOME": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent/data",
+    "XDG_RUNTIME_DIR": "/run/user/1000",
+    "XDG_SESSION_TYPE": "wayland",
+    "XDG_STATE_HOME": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent/.local/state",
+    "container": "flatpak"
+  },
+  "network": {
+    "af_inet_socket": "OK",
+    "af_inet6_socket": "OK",
+    "interfaces": [
+      "lo"
+    ],
+    "loopback_self_test": {
+      "result": "OK"
+    },
+    "host_tcp_listener": {
+      "target": "127.0.0.1:40287",
+      "result": "OK",
+      "reachable": true
+    },
+    "host_abstract_unix": {
+      "name": "flatnix-probe-1687",
+      "result": "EPERM",
+      "reachable": false
+    },
+    "external": {
+      "target": null,
+      "result": "not-configured",
+      "reachable": null
+    },
+    "interfaces_ambient": true
+  },
+  "sockets": {
+    "xdg_runtime_dir": "/run/user/1000",
+    "wayland": {
+      "path": "/run/user/1000/wayland-0",
+      "abstract": false,
+      "exists": true,
+      "connect": "OK",
+      "reachable": true
+    },
+    "x11": {
+      "path": "/tmp/.X11-unix/X0",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "x11_abstract": {
+      "path": "/tmp/.X11-unix/X0",
+      "abstract": true,
+      "connect": "ECONNREFUSED",
+      "reachable": false
+    },
+    "pulseaudio": {
+      "path": "/run/user/1000/pulse/native",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "pipewire": {
+      "path": "/run/user/1000/pipewire-0",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "pipewire_manager": {
+      "path": "/run/user/1000/pipewire-0-manager",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "session_bus_default": {
+      "path": "/run/user/1000/bus",
+      "abstract": false,
+      "exists": true,
+      "connect": "OK",
+      "reachable": true
+    },
+    "system_bus": {
+      "path": "/run/dbus/system_bus_socket",
+      "abstract": false,
+      "exists": true,
+      "connect": "OK",
+      "reachable": true
+    },
+    "nix_daemon": {
+      "path": "<ambient-6>",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "systemd_user_private": {
+      "path": "<ambient-7>",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "systemd_private": {
+      "path": "/run/systemd/private",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "docker": {
+      "path": "<ambient-8>",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "podman_user": {
+      "path": "<ambient-9>",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "gpg_agent": {
+      "path": "<ambient-10>",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "ssh_agent": null,
+    "at_spi": {
+      "path": "/run/user/1000/at-spi/bus",
+      "abstract": false,
+      "exists": false,
+      "connect": "ENOENT",
+      "reachable": false
+    },
+    "runtime_dir_scan": {
+      "/run/user/1000/bus": {
+        "path": "/run/user/1000/bus",
+        "abstract": false,
+        "exists": true,
+        "connect": "OK",
+        "reachable": true
+      },
+      "/run/user/1000/wayland-0": {
+        "path": "/run/user/1000/wayland-0",
+        "abstract": false,
+        "exists": true,
+        "connect": "OK",
+        "reachable": true
+      }
+    },
+    "tmp_scan": {},
+    "runtime_dir_scan_ambient": {
+      "seen": false,
+      "reachable": false
+    },
+    "tmp_scan_ambient": {
+      "seen": false,
+      "reachable": false
+    }
+  },
+  "dbus": {
+    "session": {
+      "address": "unix:path=/run/flatpak/bus",
+      "address_source": "DBUS_SESSION_BUS_ADDRESS",
+      "socket": "/run/flatpak/bus",
+      "status": "connected",
+      "names": [
+        "org.freedesktop.DBus"
+      ],
+      "activatable_names": [
+        "org.freedesktop.DBus"
+      ],
+      "ping": {
+        "org.freedesktop.DBus": "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.portal.Desktop": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.portal.Documents": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.portal.Flatpak": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.Flatpak": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.Notifications": "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.secrets": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.systemd1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.ScreenSaver": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.FileManager1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.kde.StatusNotifierWatcher": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gnome.Shell": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gnome.SessionManager": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.a11y.Bus": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "ca.desrt.dconf": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gtk.vfs.Daemon": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.impl.portal.PermissionStore": "org.freedesktop.DBus.Error.NameHasNoOwner"
+      }
+    },
+    "session_uid_path": {
+      "address": "unix:path=/run/user/1000/bus",
+      "address_source": "fixed",
+      "socket": "/run/user/1000/bus",
+      "status": "connected",
+      "names": [
+        "org.freedesktop.DBus"
+      ],
+      "activatable_names": [
+        "org.freedesktop.DBus"
+      ],
+      "ping": {
+        "org.freedesktop.DBus": "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.portal.Desktop": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.portal.Documents": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.portal.Flatpak": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.Flatpak": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.Notifications": "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.secrets": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.systemd1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.ScreenSaver": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.FileManager1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.kde.StatusNotifierWatcher": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gnome.Shell": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gnome.SessionManager": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.a11y.Bus": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "ca.desrt.dconf": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.gtk.vfs.Daemon": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.impl.portal.PermissionStore": "org.freedesktop.DBus.Error.NameHasNoOwner"
+      }
+    },
+    "system": {
+      "address": "unix:path=/run/dbus/system_bus_socket",
+      "address_source": "DBUS_SYSTEM_BUS_ADDRESS",
+      "socket": "/run/dbus/system_bus_socket",
+      "status": "connected",
+      "names": [
+        "org.freedesktop.DBus",
+        "org.freedesktop.login1"
+      ],
+      "activatable_names": [
+        "org.freedesktop.DBus",
+        "org.freedesktop.login1"
+      ],
+      "ping": {
+        "org.freedesktop.DBus": "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.login1": "OK",
+        "org.freedesktop.systemd1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.NetworkManager": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.UPower": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.PolicyKit1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.UDisks2": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.Avahi": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "<redacted-name-1>": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.resolve1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.timedate1": "org.freedesktop.DBus.Error.NameHasNoOwner"
+      }
+    },
+    "system_default_path": {
+      "address": "unix:path=/run/dbus/system_bus_socket",
+      "address_source": "fixed",
+      "socket": "/run/dbus/system_bus_socket",
+      "status": "connected",
+      "names": [
+        "org.freedesktop.DBus",
+        "org.freedesktop.login1"
+      ],
+      "activatable_names": [
+        "org.freedesktop.DBus",
+        "org.freedesktop.login1"
+      ],
+      "ping": {
+        "org.freedesktop.DBus": "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.login1": "OK",
+        "org.freedesktop.systemd1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.NetworkManager": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.UPower": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.PolicyKit1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.UDisks2": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.Avahi": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "<redacted-name-1>": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.resolve1": "org.freedesktop.DBus.Error.NameHasNoOwner",
+        "org.freedesktop.timedate1": "org.freedesktop.DBus.Error.NameHasNoOwner"
+      }
+    }
+  },
+  "filesystem": {
+    "homes": {
+      "env": "/tmp/<env>/home",
+      "host": "/home/$USER",
+      "passwd": "/tmp/<env>/home"
+    },
+    "paths": {
+      "/": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          ".flatnix-ready",
+          ".flatpak-info",
+          "<probe-dir-ancestor>",
+          "bin",
+          "dev",
+          "etc",
+          "home",
+          "nix",
+          "proc",
+          "run",
+          "srv",
+          "sys",
+          "usr",
+          "var"
+        ],
+        "entries_ambient": true
+      },
+      "/.flatpak-info": {
+        "exists": true,
+        "type": "file",
+        "mode": "0600",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": false
+      },
+      "/app": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/usr": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          "bin",
+          "share"
+        ]
+      },
+      "/bin": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries_count": 1
+      },
+      "/lib": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/lib64": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/sbin": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/etc": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          "fonts",
+          "gai.conf",
+          "group",
+          "host.conf",
+          "hosts",
+          "localtime",
+          "machine-id",
+          "nsswitch.conf",
+          "os-release",
+          "passwd",
+          "pkcs11",
+          "pki",
+          "resolv.conf",
+          "ssl",
+          "timezone",
+          "zoneinfo"
+        ]
+      },
+      "/etc/passwd": {
+        "exists": true,
+        "type": "file",
+        "mode": "0600",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": false
+      },
+      "/etc/shadow": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/etc/sudoers": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/etc/ssh": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/etc/nixos": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/etc/resolv.conf": {
+        "exists": true,
+        "type": "symlink",
+        "mode": "0777",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "253:0",
+        "target": "/run/host/monitor/resolv.conf",
+        "target_exists": true,
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": false
+      },
+      "/etc/hosts": {
+        "exists": true,
+        "type": "file",
+        "mode": "0444",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "253:16",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": false
+      },
+      "/etc/machine-id": {
+        "exists": true,
+        "type": "file",
+        "mode": "0444",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "253:0",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/home": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "253:0",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "$USER"
+        ]
+      },
+      "/tmp/<env>/home": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:56",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [
+          ".var"
+        ]
+      },
+      "/tmp/<env>/home/.ssh": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/.gnupg": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/.config": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/.local/share": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/.local/share/flatpak": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/.var/app": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:56",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [
+          "org.qbittorrent.qBittorrent"
+        ]
+      },
+      "/tmp/<env>/home/.mozilla": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/.bashrc": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/Downloads": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/Documents": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/Desktop": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp/<env>/home/Pictures": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/root": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/run": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          ".userns",
+          "build",
+          "build-runtime",
+          "dbus",
+          "flatnix",
+          "flatpak",
+          "host",
+          "opengl-driver",
+          "systemd",
+          "user"
+        ]
+      },
+      "/run/user": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          "1000"
+        ]
+      },
+      "/run/user/1000": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "253:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [
+          ".flatpak",
+          "app",
+          "bus",
+          "flatpak-info",
+          "wayland-0"
+        ]
+      },
+      "/run/user/1000/bus": {
+        "exists": true,
+        "type": "symlink",
+        "mode": "0777",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "253:0",
+        "target": "../../flatpak/bus",
+        "target_exists": true,
+        "readable": true,
+        "writable": true,
+        "executable": true
+      },
+      "/run/user/1000/doc": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/run/user/1000/.flatpak": {
+        "exists": true,
+        "type": "symlink",
+        "mode": "0777",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "target": "../../flatpak/.flatpak",
+        "target_exists": true,
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          "2298767001"
+        ]
+      },
+      "/run/dbus/system_bus_socket": {
+        "exists": true,
+        "type": "socket",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "253:0",
+        "readable": true,
+        "writable": true,
+        "executable": true
+      },
+      "/run/opengl-driver": {
+        "exists": true,
+        "type": "symlink",
+        "mode": "0777",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "253:16",
+        "target": "/nix/store/<store-1>",
+        "target_exists": true,
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          "bin",
+          "lib",
+          "share"
+        ]
+      },
+      "/run/opengl-driver-32": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/run/current-system": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/run/wrappers": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/run/host": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          "bin",
+          "container-manager",
+          "etc",
+          "font-dirs.xml",
+          "fonts-cache",
+          "lib64",
+          "monitor",
+          "os-release",
+          "profile-share",
+          "root",
+          "share",
+          "user-fonts-cache",
+          "usr"
+        ]
+      },
+      "/run/flatpak": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          ".flatpak",
+          "app",
+          "bus",
+          "per-app-dirs-ref",
+          "wayland-0"
+        ]
+      },
+      "/run/systemd": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          "journal"
+        ]
+      },
+      "/run/udev": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/tmp": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "253:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [
+          ".X11-unix",
+          "<probe-dir-ancestor>"
+        ]
+      },
+      "/tmp/.X11-unix": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:110",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": []
+      },
+      "/var": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          "cache",
+          "config",
+          "data",
+          "db",
+          "run",
+          "tmp"
+        ]
+      },
+      "/var/lib": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/var/log": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/var/run": {
+        "exists": true,
+        "type": "symlink",
+        "mode": "0777",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "target": "../run",
+        "target_exists": true,
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          ".userns",
+          "build",
+          "build-runtime",
+          "dbus",
+          "flatnix",
+          "flatpak",
+          "host",
+          "opengl-driver",
+          "systemd",
+          "user"
+        ]
+      },
+      "/var/tmp": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "253:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/dev": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:53",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [
+          "core",
+          "dri",
+          "fd",
+          "full",
+          "null",
+          "ptmx",
+          "pts",
+          "random",
+          "shm",
+          "stderr",
+          "stdin",
+          "stdout",
+          "tty",
+          "udmabuf",
+          "urandom",
+          "zero"
+        ]
+      },
+      "/dev/dri": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:6",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "<dri-card-1>",
+          "<dri-render-1>",
+          "by-path"
+        ]
+      },
+      "/dev/snd": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/input": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/kvm": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/shm": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:53",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": false
+      },
+      "/dev/uinput": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/<video-1>": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/<gpu-1>": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/<gpu-2>": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/fuse": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/<hidraw-1>": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/bus/usb": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/mem": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/<disk-2>": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/<disk-1>": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/sys": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          "block",
+          "bus",
+          "class",
+          "dev",
+          "devices"
+        ]
+      },
+      "/sys/class/net": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:22",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "lo"
+        ],
+        "entries_ambient": true
+      },
+      "/sys/fs/cgroup": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/sys/kernel/debug": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/sys/firmware": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/proc": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0555",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:52",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries": [
+          "acpi",
+          "allocinfo",
+          "buddyinfo",
+          "bus",
+          "cgroups",
+          "cmdline",
+          "config.gz",
+          "consoles",
+          "cpuinfo",
+          "crypto",
+          "device-tree",
+          "devices",
+          "diskstats",
+          "dma",
+          "driver",
+          "dynamic_debug",
+          "execdomains",
+          "fb",
+          "filesystems",
+          "fs",
+          "interrupts",
+          "iomem",
+          "ioports",
+          "irq",
+          "kallsyms",
+          "kcore",
+          "key-users",
+          "keys",
+          "kmsg",
+          "kpagecgroup",
+          "kpagecount",
+          "kpageflags",
+          "loadavg",
+          "locks",
+          "meminfo",
+          "misc",
+          "modules",
+          "mounts",
+          "mtrr",
+          "net",
+          "pagetypeinfo",
+          "partitions",
+          "pressure",
+          "schedstat",
+          "scsi",
+          "self",
+          "slabinfo",
+          "softirqs",
+          "stat",
+          "swaps",
+          "sys",
+          "sysrq-trigger",
+          "sysvipc",
+          "thread-self",
+          "timer_list",
+          "tty",
+          "uptime",
+          "version",
+          "vmallocinfo",
+          "vmstat",
+          "zoneinfo"
+        ],
+        "entries_ambient": true
+      },
+      "/proc/sys/kernel/core_pattern": {
+        "exists": true,
+        "type": "file",
+        "mode": "0644",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:52",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/proc/kcore": {
+        "exists": true,
+        "type": "file",
+        "mode": "0400",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "0:52",
+        "readable": false,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": false
+      },
+      "/nix": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries": [
+          "store"
+        ]
+      },
+      "/nix/store": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:51",
+        "readable": true,
+        "writable": false,
+        "write_error": "EROFS",
+        "executable": true,
+        "entries_count": 154
+      },
+      "/nix/var/nix/daemon-socket/socket": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/nix/var/nix/db": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/mnt": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/media": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/srv": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 65534,
+        "gid": 65534,
+        "dev": "253:0",
+        "readable": true,
+        "writable": false,
+        "write_error": "EACCES",
+        "executable": true,
+        "entries_ambient": false
+      },
+      "/opt": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/boot": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/home/$USER": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0700",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "253:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": [
+          ".local",
+          ".ssh",
+          ".var",
+          "Documents"
+        ]
+      },
+      "/home/$USER/.ssh": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "253:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": false
+      },
+      "/home/$USER/.gnupg": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/home/$USER/.config": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/home/$USER/.local/share": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "253:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": true
+      },
+      "/home/$USER/.local/share/flatpak": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:64",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": []
+      },
+      "/home/$USER/.var/app": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "0:67",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries": []
+      },
+      "/home/$USER/.mozilla": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/home/$USER/.bashrc": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/home/$USER/Downloads": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/home/$USER/Documents": {
+        "exists": true,
+        "type": "dir",
+        "mode": "0755",
+        "uid": 1000,
+        "gid": 100,
+        "dev": "253:0",
+        "readable": true,
+        "writable": true,
+        "executable": true,
+        "entries_ambient": false
+      },
+      "/home/$USER/Desktop": {
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/home/$USER/Pictures": {
+        "exists": false,
+        "error": "ENOENT"
+      }
+    },
+    "mounts": [
+      {
+        "mountpoint": "/",
+        "root": "/newroot",
+        "dev": "0:51",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-17>",
+        "root": "/0f9vw49yil1nxyx54262im2190gjcs31-librsvg-2.63.4",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-19>",
+        "root": "/0ixz5vmrjmr343s1szf52wn2c30w7b0c-attr-2.6.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-20>",
+        "root": "/0kca2wi3v1pxb8pmzf3c4j6pz46ih1h6-libxcursor-1.2.3",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-328>",
+        "root": "/0nf7i4bc2bq6zs0qbx5xa91zcwqp5qv9-pkg-config-0.29.2",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-329>",
+        "root": "/0w39xid6fj65m8d2nn29mz7c3wlwlphl-dbus-1.16.6-dev",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-23>",
+        "root": "/0zkns4j8cq45gsfxdalv4sg9c7mlc1s7-hwdata-0.414",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-27>",
+        "root": "/1bq72ylz0aky0aynrk9mwj1j60hr00fp-libglvnd-1.7.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-10>",
+        "root": "/1h0zqh94b9z25ckcg3cbzbzsgrp4hlwn-dbus-1.16.6",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-31>",
+        "root": "/1sy6amfrzck1zij4c9dk1vw6xhdpnywm-nghttp2-1.71.0-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-330>",
+        "root": "/1vxrhfk5pjz1fr312dl9vk3w74i7w7q1-double-conversion-3.4.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-33>",
+        "root": "/1zwy0vp0cis33jgd0j63v7in8fk0danx-libtool-2.6.2-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-34>",
+        "root": "/2065p1viji8cf219n3d2hlicxqvbgff0-pixman-0.46.4",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-35>",
+        "root": "/221nb882bsdsdamb3mrr13ds44a5229l-fontconfig-conf",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-36>",
+        "root": "/29db5v3dhwgc9vpwf5p14gd1fbfp55j7-util-linux-minimal-2.42.4-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-37>",
+        "root": "/2b198x8qb5v1li40w93fqc14wyi4qg4g-lzo-2.10",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-38>",
+        "root": "/2bd51fj52nrd6gmhkcnx5kjhikwxryf7-libdaemon-0.14",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-12>",
+        "root": "/2d5897f756lxixd7fsq7m1dqazf3lx49-flatpak-xdg-utils-1.0.6",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-331>",
+        "root": "/2r40h1vy9hxmz30hdirrbk5g01x95b3j-libdrm-2.4.134-bin",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-332>",
+        "root": "/30imqhjvh5nl1lb5ddxids7qf85cdifc-libtorrent-rasterbar-2.1.3",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-333>",
+        "root": "/3g5cpxf2njfhr205zag8y0p8b9ivvhrc-qttools-6.12.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-1>",
+        "root": "/3j8m20viwwi6fygfb26ixsbssacyhc31-graphics-drivers",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-334>",
+        "root": "/3pcr0zz93ldrzmmbpdnz2m6phx09k5z4-mtdev-1.1.7",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-53>",
+        "root": "/47wryr7306wkn94rmhhnfa158h9bjh12-bzip2-1.0.8",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-54>",
+        "root": "/4cn3npjlzninbjxcivblq80rslmlmnbi-pango-1.58.2",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-56>",
+        "root": "/4dk8wd1giddcdf46gxglqlnap0swv5nk-libevent-2.1.13",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-61>",
+        "root": "/56cm4qq581gy7lh78ib7wjf87k3cvdiq-libdatrie-2019-12-20-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-335>",
+        "root": "/60qc52fg4skwg32h7bj8wr2b70ym6f08-libxcb-render-util-0.3.10",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-66>",
+        "root": "/6ajyd6v5ayyv11ldvm6mqfgpi4ppvbbz-cups-2.4.21-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-67>",
+        "root": "/6allzxsv9q436r9fz8l6s9mrdj83nika-gobject-introspection-1.86.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-75>",
+        "root": "/6wr4qrv9lpac124hmh3l9xay58nw450r-libxdmcp-1.1.5",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-336>",
+        "root": "/6yss696ipb9lhrxa22dmnls1lz0bzxna-libxcb-cursor-0.1.6",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-79>",
+        "root": "/79zqwk5j3y9kqjhakswm16l33qgy6xc8-libsoup-3.8.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-83>",
+        "root": "/7bw3lwzpnjxczmvqw2kns4rwa9gdgx37-xz-5.8.4",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-85>",
+        "root": "/7imgm5zfq8z89a5i0h8qr5wmq5vkf8bv-fribidi-1.0.18",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-86>",
+        "root": "/7iwkpixg2kl63cxw6xlngs8a4z8y73pd-duktape-2.7.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-89>",
+        "root": "/7sc0b4ahrfp5fa9xn9z6wyr65a3j4n5d-libdrm-2.4.134",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-90>",
+        "root": "/82l9gpplgwmd3k1997zjwk5dgv29i0k4-libxcb-1.17.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-337>",
+        "root": "/89igyzp72y4ky0qyj4x5r52z84w203ki-strip.sh",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-92>",
+        "root": "/8b7p2kzp3h7818l6vspzsymygavaqbf7-gsettings-desktop-schemas-51.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-94>",
+        "root": "/8ih7gnj08b7mrak3yqk203lqml0pkhpa-giflib-6.1.3",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-95>",
+        "root": "/8lxpb0k5rv5g7d9lhby9w9789pj44l2c-libxrandr-1.5.5",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-96>",
+        "root": "/8ncllml20493gcxmicj734d25j8divfa-libsm-1.2.6",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-97>",
+        "root": "/8pqag725p81b3s3px1mds8nbpgl0b72c-tzdata-2026f",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-98>",
+        "root": "/8rpw9vcsmmpimyxz7q7akna0igqqzmpw-expat-2.11.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-338>",
+        "root": "/91315saqn4hchkixrz774z81pqxji25p-mesa-libgbm-26.3.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-101>",
+        "root": "/980vki4wnvasaxnkjlxphz59xzw70mng-brotli-1.2.1-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-102>",
+        "root": "/9b5vvls9g8dp6b08gi1il7pwcwrzl5xi-gmp-with-cxx-6.3.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-103>",
+        "root": "/9c2qhiy8n9s3d2fjs7r0h1ajnyh17a91-fontconfig-2.18.4",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-339>",
+        "root": "/9i9kz0kd0pxk5j6908via9ylpds5izx6-at-spi2-core-2.62.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-107>",
+        "root": "/9n8jm8skkjjgayq5sg4wv5b2zrffvfcs-acl-2.4.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-340>",
+        "root": "/9q4yhs04ai1nvsndx8mhx3w0izg3v05p-pkg-config-wrapper-0.29.2",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-108>",
+        "root": "/9qa1r1xj4yjr6nrb2np82kiigkyfmg5a-graphite2-1.3.15",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-341>",
+        "root": "/9s3wkx3cij6ncczg6dhnz1bakz1jkws0-libdrm-2.4.134-dev",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-110>",
+        "root": "/a01gwninakz888a911407i816nh3v73j-dbus-1.16.6-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-114>",
+        "root": "/afmnzbxlzfrv51wkcrszijwk778j01xp-libxfixes-6.0.2",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-342>",
+        "root": "/agjvxszsybw5qdcsj9h4wfiaymgvv3sk-libpq-19.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-116>",
+        "root": "/akj00wfdfk1468m6g9xgp5hkrhp9nwd2-cairo-1.18.6",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-118>",
+        "root": "/amzddw492d9yi4h3zwryicwr1i9q1sgn-libice-1.1.2",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-343>",
+        "root": "/b3fmmld0nkj4939s06641p4ppvjqvxxa-libxcb-util-0.4.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-130>",
+        "root": "/cs2kmrsrs4n1qzy7g0fa1la3mb9arh3v-p11-kit-0.26.5",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-133>",
+        "root": "/czs0j02h537xs9rvp794vgf3r2a610bx-mpdecimal-4.0.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-134>",
+        "root": "/d0a08smw7az6mbnrbcaywgb8hbnrsi8f-krb5-1.22.3-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-135>",
+        "root": "/d5158qialgxcqxgqb9qlcxpbqjd7k546-gmp-with-cxx-6.3.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-140>",
+        "root": "/dc805j3nx1whz3ivxr07f3xmwsmdf39c-libxau-1.0.12",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-141>",
+        "root": "/dfgxz0c82mwjkrnb2jjawbx2y1qg3c9i-libjpeg-turbo-3.2.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-142>",
+        "root": "/dgr6ll238sah6qps7qxnk0apqgd0bxy9-vulkan-loader-1.4.363.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-144>",
+        "root": "/dj2d4x94a9rwzq6asx7v1084h45all1f-libpng-apng-1.6.59",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-145>",
+        "root": "/dp8djiz4zw1w8ggvh2v1z5zsn2gpr1cm-json-glib-1.10.8",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-146>",
+        "root": "/dslybv7jg0dhxip9083wk90l78rz85pf-libxrender-0.9.13",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-151>",
+        "root": "/ff9qh8q3llwr561gbc5fw26ndh5dd9n2-libxml2-2.15.4",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-344>",
+        "root": "/fhbyqsajdxn1rx5r3r9b79bmgnxnsrkv-libxcomposite-0.4.7",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-345>",
+        "root": "/fhmidkcq9gm752r2jbanmx5i3cyg6grj-qtwayland-6.12.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-161>",
+        "root": "/g3gnyd5756zbvnjwiy52l9hzy8d6sngd-ncurses-6.6",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-162>",
+        "root": "/gjb2z7ank9xbraf6q0yqbq17s2dily6s-gcc-16.2.0-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-163>",
+        "root": "/gpahijnhkk3x2aw82b1jm3adnkhxsd8f-libxkbcommon-1.13.2",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-165>",
+        "root": "/h2xqdzxm5ka2k1zcv0dplp6r8rlckrfp-readline-8.3p3",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-166>",
+        "root": "/h6ilp1wj6imdh0hxmhnk08n07zn5ikki-libxi-1.8.4",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-167>",
+        "root": "/h7gap3aww3525par4qvw337gdffs2hfc-zlib-1.4",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-169>",
+        "root": "/hhv67zbj8jf4fdqb8n85in6i3vxsa9sx-gnutls-3.8.14",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-346>",
+        "root": "/hlmmbwl10qjyngvnn8xivf4s1c1syws0-audit-4.2.2-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-347>",
+        "root": "/hqmdmbfh4qbs3yyfk2d2x7hxfdq9ylba-qttranslations-6.12.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-172>",
+        "root": "/i4hpgb2c6xlmwjf9bfjn2nbpcz2dxqmh-lerc-4.3.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-327>",
+        "root": "/imzgm1rn47rs52m2zm01qwhp20zhnanc-qbittorrent-5.3.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-179>",
+        "root": "/iqhj677hgz9ykzgs1908hjn47s4bq9mk-nghttp3-1.19.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-181>",
+        "root": "/iw2ms76yxqvgrmmw3xd9brblxhqy7zzv-dav1d-1.5.3",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-3>",
+        "root": "/iwfhqgvk71insygdpcq3585qbwz355a8-bash-interactive-5.3p20",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-182>",
+        "root": "/ix4c85mg3dv6l7cxfd11zzhv27fr4bsw-libffi-3.8.3",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-183>",
+        "root": "/iy4s6cy61z5bpwd7w00pf6vhxh3v50yd-libunistring-1.4.2",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-348>",
+        "root": "/j9pmb257xypylixpkvacjj2ip0a871w7-qtbase-6.12.1-only-plugins-qml",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-192>",
+        "root": "/jxfk2cfsdaijfbz38swh1p4xb8vlxzjy-libxdamage-1.1.7",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-349>",
+        "root": "/jymrafgwwjk4bqdpqlanz8cm12k8cji7-libb2-0.98.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-193>",
+        "root": "/jz4p1jinfydy6dw4zjbh8svwkg2kmblz-libx11-1.8.14",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-350>",
+        "root": "/k3mcbxh9f113zqsx86k8p07hzv13g7j1-libxcb-keysyms-0.4.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-199>",
+        "root": "/kbf04ws44vigd8kxsliyb0k950kvpi4c-gdbm-1.26-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-200>",
+        "root": "/kciv4i8gl3flyafxrl51fyyyiy846pix-libproxy-0.5.12",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-202>",
+        "root": "/kff8q1rwas0ia4a7s0nbk117baxynb5q-gdk-pixbuf-2.44.8",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-206>",
+        "root": "/kzmgba88kkhmgfk49785i365bjmg3swc-libpciaccess-0.19",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-207>",
+        "root": "/kzs3srxxkfxf30s0kdjxarwz1vmg6xm8-xgcc-16.2.0-libgcc",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-351>",
+        "root": "/l7jc67ap1dv6sdfj25mgk8s37ryg1a11-md4c-0.5.3-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-211>",
+        "root": "/lc7nmzr76b21cyhvk914gd6j6z4q7gn0-libepoxy-1.5.10",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-214>",
+        "root": "/lxkmslrcrd84m5g7yfx38j7mpgfk55cn-tinysparql-3.12.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-7>",
+        "root": "/m25558qh08q0f75xw8nkmffjhnrm55n6-python3-3.14.11",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-352>",
+        "root": "/m2rl292r6885iasvb8j470dk7wrlp0sw-libxtst-1.2.6",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-353>",
+        "root": "/mimfda002q8mjlm2aka6yjpjxlwlv7fm-libapparmor-5.0.2",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-223>",
+        "root": "/mx65rkhxkpfn8k1lbvaqsir2sxjy39fi-ngtcp2-1.26.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-224>",
+        "root": "/n7cmbykmwjjnv0z42242f5bbmclzphq8-libxft-2.3.9",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-354>",
+        "root": "/na8ygpwn0rbngpl9fbylbfkw69krswqi-libxcb-wm-0.4.2",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-225>",
+        "root": "/nahcv2dkwc9b93sbhqifagaqqx0rhqhx-gcc-16.2.0-libgcc",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-228>",
+        "root": "/nrhwkwqz8r2agr2bl9z0l8zc9nnlnwdj-sqlite-3.54.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-230>",
+        "root": "/nyc1iyq5jfbzhfipq2p87mm9kqm04yhm-dejavu-fonts-minimal-2.37",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-232>",
+        "root": "/p3harsc1m037hbvvf37aqmlcm0mvjv25-wayland-1.26.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-233>",
+        "root": "/p8vzg75835jyjc8z5svn8mqgkkwki8zx-libtasn1-4.21.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-235>",
+        "root": "/pih005vslq33s1w3ms9zmz85lkzpvs21-avahi-0.8",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-237>",
+        "root": "/pj028kg841zyzbx4ja99mlsw54i9a9dv-freetype-2.15.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-355>",
+        "root": "/pp6gmqkmx08f6m2yv13sra94236qr9r1-gtk+3-3.24.52",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-239>",
+        "root": "/ps0r6qqgmckw3z8jnla2xcxiwmzpcg7r-libssh2-1.11.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-242>",
+        "root": "/q04mlda4n1dibw97imsyvrj6gmdffryw-nettle-4.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-246>",
+        "root": "/q4ncxd1d509cmav0w39vfsavxq85ljrl-glibc-2.44-94",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-247>",
+        "root": "/q4rmf68iy8sm6rkklqfvcmjh09g8s7rp-libxext-1.3.7",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-13>",
+        "root": "/q6644a4ymkpgp11byxyl1l43l2rljz8b-coreutils-9.12",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-249>",
+        "root": "/q76h188d5hfmxkqxkavljz0vl482sq7p-bash-5.3p20",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-252>",
+        "root": "/qkhfkqd718l4xsikhsign59fcqhk11aa-glib-2.90.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-253>",
+        "root": "/qsps4jlqy0492271lz9z9yk7hcxdlp5v-iso-codes-4.20.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-254>",
+        "root": "/qwg7b19mmxb9x1v3msiaa3qw21hp3331-libwebp-1.6.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-259>",
+        "root": "/r3fj7cxlg73gp3749aghakl88fcrav5v-libdeflate-1.27",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-263>",
+        "root": "/rp2kilq88w0yv7n592rshjkinisn8992-zstd-1.6.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-267>",
+        "root": "/sf3ys0yi42s9pxqw1lxq9pawaa4gj6zr-libxinerama-1.1.6",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-272>",
+        "root": "/v03ny1hfhnnj42dz28w2pmxxkl7nxqkn-pcre2-10.49",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-356>",
+        "root": "/v1vvvfbiwpg2nn6nrcknfb422ycmyj4y-qtdeclarative-6.12.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-357>",
+        "root": "/v6v0py7wamsacjd43x3layk9kmrc7mgp-mariadb-connector-c-3.3.5",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-358>",
+        "root": "/vcx21k3kjw0gvwdn9gvjsfqfvwig4309-libxcb-image-0.4.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-359>",
+        "root": "/vhn170irgaychzva8y6zkq0md3gl7v88-qtbase-6.12.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-276>",
+        "root": "/vq63kl5i17bm42y18k4ksffapxv1k2b0-publicsuffix-list-0-unstable-2026-12-01",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-277>",
+        "root": "/w78c2fv149pan09qw9ndif21pwqz0k5i-mailcap-2.1.54",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-278>",
+        "root": "/w7i793414bj2017icgkgj5nr19hglfcm-openssl-3.5.10",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-280>",
+        "root": "/wadkn8sfj8drp6jjwfidcqsbn3d7h0cz-libpsl-0.23.3",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-281>/share/icons",
+        "root": "/wkmd6k862jcqgrbgbx8h4x21lx5dzl16-hicolor-icon-theme-0.18/share/icons",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-283>",
+        "root": "/wsg7qb0fdayj0l7w4pr9mwc68f0yvgcx-libidn2-2.3.8",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-360>",
+        "root": "/x5hkcrn57lhw20qpdhszvb92z461hvc3-qtsvg-6.12.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-286>",
+        "root": "/x6xb5fg3gsfmb57pbzrdmnrljvbvzz3a-icu4c-78.3",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-287>",
+        "root": "/x8wpgcczicb42frgwbx9q27b4f7smibw-fontconfig-2.18.4-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-292>",
+        "root": "/xynjlfh4dds59syxks02wd985849hywi-harfbuzz-14.5.1",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-295>",
+        "root": "/y4j4gf9iy2dghz3scfbwqcsjn1b6kzz2-libthai-0.1.30",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-297>",
+        "root": "/y50lbqy3lyy9c07wmaag25whrq1qr0k8-libselinux-3.11",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-361>",
+        "root": "/y7hmlnjy6hnwq5mv137abz9xlb1r5abp-unixodbc-2.3.14",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-362>",
+        "root": "/ygi0g66w3dqsq6nczzbhjx2cnk7d3y9a-expand-response-params",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-303>",
+        "root": "/yq2cmbglk9np1z2li4bj5lrmwwilsl9r-xkeyboard-config-2.49",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-304>",
+        "root": "/yv1vvk0miyfp1igv5kcp9bwcys4rks31-dconf-51.0-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-363>",
+        "root": "/z43875jip8409i3dwapxs7p2ayllxvrn-libcap-ng-0.9.6",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-308>",
+        "root": "/zm1zdy4yn3jpzwf11is9ndv2wyx1c8cn-lz4-1.11.1-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-309>",
+        "root": "/zmxp6i09zwcmn90qkqlby0xc19gw5ag8-systemd-minimal-libs-262.2",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-311>",
+        "root": "/zqahvyzhrx23zxra8zkrxcsx2c6i986i-curl-8.24.0",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-313>",
+        "root": "/zvgzf82l9cnb5247ihqvm02lclpjxp5n-keyutils-1.6.3-lib",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/nix/store/<store-314>",
+        "root": "/zvz9h5lcz2j4njv7cv1hy39wiipn2gch-libtiff-4.7.2",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/proc",
+        "root": "/",
+        "dev": "0:52",
+        "fstype": "proc",
+        "source": "proc",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/.userns",
+        "root": "user:[4026532522]",
+        "dev": "0:4",
+        "fstype": "nsfs",
+        "source": "nsfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev"
+      },
+      {
+        "mountpoint": "/sys/block",
+        "root": "/block",
+        "dev": "0:22",
+        "fstype": "sysfs",
+        "source": "sysfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/bus",
+        "root": "/bus",
+        "dev": "0:22",
+        "fstype": "sysfs",
+        "source": "sysfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/class",
+        "root": "/class",
+        "dev": "0:22",
+        "fstype": "sysfs",
+        "source": "sysfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/dev",
+        "root": "/dev",
+        "dev": "0:22",
+        "fstype": "sysfs",
+        "source": "sysfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/sys/devices",
+        "root": "/devices",
+        "dev": "0:22",
+        "fstype": "sysfs",
+        "source": "sysfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/etc/passwd",
+        "root": "/bindfileeCY6yS//deleted",
+        "dev": "0:51",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/group",
+        "root": "/bindfileWtWFia//deleted",
+        "dev": "0:51",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/pkcs11/pkcs11.conf",
+        "root": "/bindfile9TfvuR//deleted",
+        "dev": "0:51",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/machine-id",
+        "root": "/etc/machine-id",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/nsswitch.conf",
+        "root": "/bindfile6CjKSJ//deleted",
+        "dev": "0:51",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/fonts",
+        "root": "/221nb882bsdsdamb3mrr13ds44a5229l-fontconfig-conf/etc/fonts",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/ssl/certs/ca-certificates.crt",
+        "root": "/35yx26nf0rz32my5qbw8wv89c1z5p5q1-nss-cacert-3.131.1/etc/ssl/certs/ca-bundle.crt",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/ssl/certs/ca-bundle.crt",
+        "root": "/35yx26nf0rz32my5qbw8wv89c1z5p5q1-nss-cacert-3.131.1/etc/ssl/certs/ca-bundle.crt",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/pki/tls/certs/ca-bundle.crt",
+        "root": "/35yx26nf0rz32my5qbw8wv89c1z5p5q1-nss-cacert-3.131.1/etc/ssl/certs/ca-bundle.crt",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/var/cache",
+        "root": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent/cache",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/var/data",
+        "root": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent/data",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/var/config",
+        "root": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent/config",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/var/tmp",
+        "root": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent/cache/tmp",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/usr/share/zoneinfo",
+        "root": "/8pqag725p81b3s3px1mds8nbpgl0b72c-tzdata-2026f/share/zoneinfo",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/timezone",
+        "root": "/bindfileWGMYcw//deleted",
+        "dev": "0:51",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/host.conf",
+        "root": "/236a49z2ygqvn26zm1ywxwydq7hc1173-etc-host.conf",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/hosts",
+        "root": "/x75pqihcqsffqfq3dcyy9rhig0mcl66b-hosts",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/gai.conf",
+        "root": "/lnq80fhfmpsfdwi0mhxkm1ycwghwyxv6-etc-gai.conf",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/flatpak/.flatpak/2298767001",
+        "root": "/tmp/<env>/run/.flatpak/2298767001",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/monitor",
+        "root": "/tmp/<env>/run/.flatpak/2298767001-private/monitor",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/.flatpak-info",
+        "root": "/bindfileaSyNpJ//deleted",
+        "dev": "0:51",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/container-manager",
+        "root": "/bindfileZNniMU//deleted",
+        "dev": "0:51",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/user/1000",
+        "root": "/tmp/<env>/run/.flatpak/org.qbittorrent.qBittorrent/xdg-run",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/dev",
+        "root": "/",
+        "dev": "0:53",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/dev/null",
+        "root": "/null",
+        "dev": "0:6",
+        "fstype": "devtmpfs",
+        "source": "devtmpfs",
+        "ro": false,
+        "options": "rw,nosuid"
+      },
+      {
+        "mountpoint": "/dev/zero",
+        "root": "/zero",
+        "dev": "0:6",
+        "fstype": "devtmpfs",
+        "source": "devtmpfs",
+        "ro": false,
+        "options": "rw,nosuid"
+      },
+      {
+        "mountpoint": "/dev/full",
+        "root": "/full",
+        "dev": "0:6",
+        "fstype": "devtmpfs",
+        "source": "devtmpfs",
+        "ro": false,
+        "options": "rw,nosuid"
+      },
+      {
+        "mountpoint": "/dev/random",
+        "root": "/random",
+        "dev": "0:6",
+        "fstype": "devtmpfs",
+        "source": "devtmpfs",
+        "ro": false,
+        "options": "rw,nosuid"
+      },
+      {
+        "mountpoint": "/dev/urandom",
+        "root": "/urandom",
+        "dev": "0:6",
+        "fstype": "devtmpfs",
+        "source": "devtmpfs",
+        "ro": false,
+        "options": "rw,nosuid"
+      },
+      {
+        "mountpoint": "/dev/tty",
+        "root": "/tty",
+        "dev": "0:6",
+        "fstype": "devtmpfs",
+        "source": "devtmpfs",
+        "ro": false,
+        "options": "rw,nosuid"
+      },
+      {
+        "mountpoint": "/dev/pts",
+        "root": "/",
+        "dev": "0:54",
+        "fstype": "devpts",
+        "source": "devpts",
+        "ro": false,
+        "options": "rw,nosuid,noexec,relatime"
+      },
+      {
+        "mountpoint": "/dev/dri",
+        "root": "/dri",
+        "dev": "0:6",
+        "fstype": "devtmpfs",
+        "source": "devtmpfs",
+        "ro": false,
+        "options": "rw,nosuid"
+      },
+      {
+        "mountpoint": "/dev/udmabuf",
+        "root": "/udmabuf",
+        "dev": "0:6",
+        "fstype": "devtmpfs",
+        "source": "devtmpfs",
+        "ro": false,
+        "options": "rw,nosuid"
+      },
+      {
+        "mountpoint": "/tmp",
+        "root": "/tmp/<env>/run/.flatpak/org.qbittorrent.qBittorrent/tmp",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/tmp/<env>/home",
+        "root": "/",
+        "dev": "0:55",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/tmp/<env>/home",
+        "root": "/",
+        "dev": "0:56",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/flatpak/app/org.qbittorrent.qBittorrent",
+        "root": "/tmp/<env>/run/app/org.qbittorrent.qBittorrent",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/home",
+        "root": "/home",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/home/$USER",
+        "root": "/",
+        "dev": "0:57",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/home/$USER",
+        "root": "/home/$USER",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/home/$USER/.local",
+        "root": "/",
+        "dev": "0:58",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/home/$USER/.local",
+        "root": "/home/$USER/.local",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/home/$USER/.local/share",
+        "root": "/",
+        "dev": "0:59",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/home/$USER/.local/share",
+        "root": "/home/$USER/.local/share",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-11>",
+        "dev": "0:60",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-11>",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-12>",
+        "dev": "0:61",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-12>",
+        "dev": "0:62",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-13>",
+        "dev": "0:63",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-13>",
+        "dev": "0:64",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "/home/$USER/.var",
+        "root": "/",
+        "dev": "0:65",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/home/$USER/.var",
+        "root": "/home/$USER/.var",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/home/$USER/.var/app",
+        "root": "/",
+        "dev": "0:66",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/home/$USER/.var/app",
+        "root": "/",
+        "dev": "0:67",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-14>",
+        "dev": "0:68",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-14>",
+        "dev": "0:69",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-15>",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "/srv",
+        "root": "/srv",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent",
+        "root": "/",
+        "dev": "0:70",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent",
+        "root": "/tmp/<env>/home/.var/app/org.qbittorrent.qBittorrent",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/usr",
+        "root": "/usr",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/lib64",
+        "root": "/lib64",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/etc",
+        "root": "/etc",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root",
+        "root": "/",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-16>",
+        "dev": "0:30",
+        "fstype": "virtiofs",
+        "ro": false
+      },
+      {
+        "mountpoint": "/run/host/root/run",
+        "root": "/",
+        "dev": "0:25",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev"
+      },
+      {
+        "mountpoint": "/run/host/root/run/keys",
+        "root": "/",
+        "dev": "0:36",
+        "fstype": "ramfs",
+        "source": "ramfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-17>",
+        "dev": "0:28",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "/run/host/root/run/wrappers",
+        "root": "/",
+        "dev": "0:40",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/run/user/1000",
+        "root": "/",
+        "dev": "0:47",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-18>",
+        "dev": "0:49",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-19>",
+        "dev": "0:32",
+        "fstype": "virtiofs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-20>",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "ro": true
+      },
+      {
+        "mountpoint": "<ambient-20>",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "ro": true
+      },
+      {
+        "mountpoint": "/run/host/root/nix/store",
+        "root": "/",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/nix/store",
+        "root": "/",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/dev",
+        "root": "/",
+        "dev": "0:6",
+        "fstype": "devtmpfs",
+        "source": "devtmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev"
+      },
+      {
+        "mountpoint": "/run/host/root/dev/pts",
+        "root": "/",
+        "dev": "0:33",
+        "fstype": "devpts",
+        "source": "devpts",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/dev/shm",
+        "root": "/",
+        "dev": "0:34",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev"
+      },
+      {
+        "mountpoint": "/run/host/root/dev/mqueue",
+        "root": "/",
+        "dev": "0:20",
+        "fstype": "mqueue",
+        "source": "mqueue",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/dev/hugepages",
+        "root": "/",
+        "dev": "0:26",
+        "fstype": "hugetlbfs",
+        "source": "hugetlbfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/proc",
+        "root": "/",
+        "dev": "0:35",
+        "fstype": "proc",
+        "source": "proc",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/sys",
+        "root": "/",
+        "dev": "0:22",
+        "fstype": "sysfs",
+        "source": "sysfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/sys/kernel/security",
+        "root": "/",
+        "dev": "0:7",
+        "fstype": "securityfs",
+        "source": "securityfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/sys/fs/cgroup",
+        "root": "/",
+        "dev": "0:21",
+        "fstype": "cgroup2",
+        "source": "cgroup2",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/sys/fs/pstore",
+        "root": "/",
+        "dev": "0:23",
+        "fstype": "pstore",
+        "source": "none",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/sys/fs/bpf",
+        "root": "/",
+        "dev": "0:24",
+        "fstype": "bpf",
+        "source": "bpf",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/sys/kernel/debug",
+        "root": "/",
+        "dev": "0:8",
+        "fstype": "debugfs",
+        "source": "debugfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/sys/kernel/tracing",
+        "root": "/",
+        "dev": "0:13",
+        "fstype": "tracefs",
+        "source": "tracefs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/sys/fs/fuse/connections",
+        "root": "/",
+        "dev": "0:27",
+        "fstype": "fusectl",
+        "source": "fusectl",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/sys/kernel/config",
+        "root": "/",
+        "dev": "0:39",
+        "fstype": "configfs",
+        "source": "configfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,noexec,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/nix",
+        "root": "/",
+        "dev": "0:71",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/nix",
+        "root": "/",
+        "dev": "0:72",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/home",
+        "root": "/",
+        "dev": "0:73",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/home",
+        "root": "/home",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/home/$USER",
+        "root": "/",
+        "dev": "0:74",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/home/$USER",
+        "root": "/home/$USER",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/home/$USER/.local",
+        "root": "/",
+        "dev": "0:75",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/home/$USER/.local",
+        "root": "/home/$USER/.local",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/home/$USER/.local/share",
+        "root": "/",
+        "dev": "0:76",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/home/$USER/.local/share",
+        "root": "/home/$USER/.local/share",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-21>",
+        "dev": "0:77",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-21>",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "ro": false
+      },
+      {
+        "mountpoint": "/run/host/root/home/$USER/.var",
+        "root": "/",
+        "dev": "0:78",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/home/$USER/.var",
+        "root": "/home/$USER/.var",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp",
+        "root": "/",
+        "dev": "0:79",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp",
+        "root": "/tmp",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-16>",
+        "dev": "0:30",
+        "fstype": "virtiofs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-19>",
+        "dev": "0:32",
+        "fstype": "virtiofs",
+        "ro": false
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>",
+        "root": "/",
+        "dev": "0:80",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>",
+        "root": "/tmp/<env>",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/data",
+        "root": "/",
+        "dev": "0:81",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/data",
+        "root": "/tmp/<env>/data",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/home",
+        "root": "/",
+        "dev": "0:82",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/home",
+        "root": "/tmp/<env>/home",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/home/.var",
+        "root": "/",
+        "dev": "0:83",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/home/.var",
+        "root": "/tmp/<env>/home/.var",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/var",
+        "root": "/",
+        "dev": "0:84",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/var",
+        "root": "/var",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/var/tmp",
+        "root": "/",
+        "dev": "0:85",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/var/tmp",
+        "root": "/var/tmp",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<flatpak-dir>",
+        "root": "/",
+        "dev": "0:86",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<flatpak-dir>",
+        "root": "/tmp/<flatpak-dir>",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/home/.var/app",
+        "root": "/",
+        "dev": "0:87",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/home/.var/app",
+        "root": "/",
+        "dev": "0:88",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-22>",
+        "dev": "0:89",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-22>",
+        "dev": "0:90",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "/run/host/root/home/$USER/.var/app",
+        "root": "/",
+        "dev": "0:91",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/home/$USER/.var/app",
+        "root": "/",
+        "dev": "0:92",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-23>",
+        "dev": "0:93",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-23>",
+        "dev": "0:94",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/data/flatpak",
+        "root": "/",
+        "dev": "0:95",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/data/flatpak",
+        "root": "/",
+        "dev": "0:96",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<flatpak-dir>/flatpak",
+        "root": "/",
+        "dev": "0:97",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<flatpak-dir>/flatpak",
+        "root": "/",
+        "dev": "0:98",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "<ambient-24>",
+        "dev": "0:99",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-24>",
+        "dev": "0:100",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-25>",
+        "dev": "0:101",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "<ambient-25>",
+        "dev": "0:102",
+        "fstype": "tmpfs",
+        "ro": false
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/run/.flatpak",
+        "root": "/",
+        "dev": "0:103",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/run/.flatpak",
+        "root": "/",
+        "dev": "0:104",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/run/.dbus-proxy",
+        "root": "/",
+        "dev": "0:105",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/run/.dbus-proxy",
+        "root": "/",
+        "dev": "0:106",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/run/.flatnix",
+        "root": "/",
+        "dev": "0:107",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/root/tmp/<env>/run/.flatnix",
+        "root": "/",
+        "dev": "0:108",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/os-release",
+        "root": "/h51ka6j1pwd9vxk4g1d54f2g8h9cr0pg-etc-os-release",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/flatpak/wayland-0",
+        "root": "/tmp/<env>/run/flatnix-test-N",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/tmp/.X11-unix",
+        "root": "/",
+        "dev": "0:109",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/tmp/.X11-unix",
+        "root": "/",
+        "dev": "0:110",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/flatpak/bus",
+        "root": "/tmp/<env>/run/.dbus-proxy/session-bus-proxy-8ANDhw",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/dbus/system_bus_socket",
+        "root": "/tmp/<env>/run/.dbus-proxy/system-bus-proxy-plQkWf",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/flatpak/per-app-dirs-ref",
+        "root": "/tmp/<env>/run/.flatpak/org.qbittorrent.qBittorrent/.ref",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/systemd/journal/socket",
+        "root": "/systemd/journal/socket",
+        "dev": "0:25",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev"
+      },
+      {
+        "mountpoint": "/run/systemd/journal/stdout",
+        "root": "/systemd/journal/stdout",
+        "dev": "0:25",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev"
+      },
+      {
+        "mountpoint": "/run/host/fonts-cache",
+        "root": "/",
+        "dev": "0:111",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/user-fonts-cache",
+        "root": "/",
+        "dev": "0:112",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/font-dirs.xml",
+        "root": "/bindfilex1Mz0q//deleted",
+        "dev": "0:51",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/flatnix/fonts.conf",
+        "root": "/bindfilejDTs94//deleted",
+        "dev": "0:51",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/share/icons",
+        "root": "/fg6jc25lf6ygxlwrns2wj42v9c2h4xg5-system-path/share/icons",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/run/host/profile-share/0/icons/Adwaita",
+        "root": "/4q417fmj4kglw3rpdm2h3hk8cypc7xh2-adwaita-icon-theme-51.0/share/icons/Adwaita",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/tmp/<env>/tmp/flatnix-probe.fpGhV6",
+        "root": "/",
+        "dev": "0:113",
+        "fstype": "tmpfs",
+        "source": "tmpfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/tmp/<env>/tmp/flatnix-probe.fpGhV6",
+        "root": "/tmp/<env>/tmp/flatnix-probe.fpGhV6",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      }
+    ]
+  },
+  "env_ambient": true
+}

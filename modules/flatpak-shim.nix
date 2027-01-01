@@ -10,7 +10,8 @@
 # The app index (app id -> profile) is modules/app-index.nix's, built from
 # the installed packages' share/flatnix/<appId>.profile.json; the shim reads
 # only the indexes its configuration names, and only if they and the
-# profiles they name resolve into the store.
+# profiles they name resolve into the store. The same holds for the lists of
+# the apps that a launcher fetches at their first start.
 {
   lib,
   pkgs,
@@ -25,12 +26,17 @@ rec {
   # shim, so no shim ever takes another for the real flatpak).
   #   realFlatpak  absolute path, or null (search PATH for a non-shim one)
   #   indexes      app indexes, in order
+  #   deferred     lists of the apps that a launcher fetches (app-index.nix
+  #                `deferred`), in order
+  #   nixInstantiate  evaluates where the sandboxes of those apps are
   #   hostFlatpak  "dispatch", or "yield" (a real flatpak found at run time
   #                takes every call; the shim is inert)
   package =
     {
       realFlatpak,
       indexes,
+      deferred,
+      nixInstantiate,
       hostFlatpak ? "dispatch",
     }:
     pkgs.runCommand "flatnix-flatpak-shim"
@@ -42,6 +48,8 @@ rec {
           inherit
             realFlatpak
             indexes
+            deferred
+            nixInstantiate
             storeDir
             hostFlatpak
             ;

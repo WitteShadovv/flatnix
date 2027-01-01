@@ -34,12 +34,15 @@ VECTORS = (
     else os.path.join(REPO, "tests", "fixtures", "flatpak-vectors.json")
 )
 
+from flatnix_mkprofile import appid as A  # noqa: E402
 from flatnix_mkprofile import cli as CLI  # noqa: E402
 from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import engine as G  # noqa: E402
 from flatnix_mkprofile import exports as X  # noqa: E402
+from flatnix_mkprofile import fhsmode as FM  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
+from flatnix_mkprofile import units as U  # noqa: E402
 from flatnix_mkprofile import wrap as W  # noqa: E402
 from flatnix_mkprofile import wrapcli as WC  # noqa: E402
 
@@ -253,7 +256,7 @@ class OverridePrecedence(unittest.TestCase):
                 self.spec = {"profileDefaults": {"options": options or {}}, **(spec or {})}
                 self.overrides = {}
                 self.nix_overrides = {}
-                self.fhs_env = None
+                self.fhs = FM.FhsMode(None, self.pkg)
                 self.mode = "classify"
                 self.arch = "x86_64"
                 self.scanner = D.ExecScanner()
@@ -276,6 +279,39 @@ class OverridePrecedence(unittest.TestCase):
         self.assertEqual([k for k, _e in p.override_entries(g)], [self.APP, self.PNAME])
         p, g = self.plan(None, {"x11": "flatpak"})
         self.assertEqual([k for k, _e in p.override_entries(g)], [self.PNAME])
+
+    def test_entries_under_an_id_the_app_had(self):
+        # An update gave the app another ID. What the user set under the one
+        # before still holds (a --nofilesystem, an x11 = "deny").
+        p, g = self.plan({"x11": "flatpak"}, {"landlock": "best-effort"})
+        made_up = A.sanitize_pname(self.PNAME)
+        p.overrides[made_up] = {"x11": "deny"}
+        p.overrides["org.example.Old"] = {"x11": "deny"}
+        # another app's, and the made-up ID of another package
+        p.overrides["org.example.Other"] = {"x11": "deny"}
+        p.overrides["org.flatnix.other"] = {"x11": "deny"}
+
+        def keys():
+            return [k for k, _e in p.override_entries(g)]
+
+        self.assertEqual(keys(), [made_up, self.APP, self.PNAME])
+        # renamed by Flathub, and the package declares the old ID
+        g.res["eolRebasedFrom"] = "org.example.Old"
+        self.assertEqual(keys(), ["org.example.Old", made_up, self.APP, self.PNAME])
+        # the entry under the present ID wins
+        self.assertEqual(p.option(g, "x11"), "flatpak")
+        del p.overrides[self.APP]
+        self.assertEqual(p.option(g, "x11"), "deny")
+        # a leftover never takes the app out of the sandbox
+        p.overrides[made_up] = {
+            "enable": False,
+            "chromiumSandbox": "unsandboxed-app",
+            "x11": "deny",
+        }
+        self.assertEqual(p.override_entries(g)[-2], (made_up, {"x11": "deny"}))
+        # each entry once if the app still has the made-up ID, and whole
+        g.app_id, g.res = made_up, {"method": "synthesized"}
+        self.assertEqual(keys(), [made_up, self.PNAME])
 
     def scalar(self, key, by_id, by_pname, options=None):
         """The value of a per-app scalar the builder takes for the group."""
@@ -325,13 +361,13 @@ class OverridePrecedence(unittest.TestCase):
         # opt-ins: any entry that sets them turns them on
         for by_id, by_pname in ((True, False), (False, True), (True, None), (None, True)):
             p, g = self.plan({"allowUserNamespaces": by_id}, {"allowUserNamespaces": by_pname})
-            self.assertTrue(p.user_namespaces(g))
+            self.assertTrue(p.option(g, "allowUserNamespaces"))
             p, g = self.plan({"dynamicLauncher": by_id}, {"dynamicLauncher": by_pname})
-            self.assertTrue(p.dynamic_launcher(g))
+            self.assertTrue(p.option(g, "dynamicLauncher"))
             p, g = self.plan({"replacePermissions": by_id}, {"replacePermissions": by_pname})
             self.assertEqual(p.build_permissions(g)[0], "empty")
         p, g = self.plan({"allowUserNamespaces": False}, None)
-        self.assertFalse(p.user_namespaces(g))
+        self.assertFalse(p.option(g, "allowUserNamespaces"))
         # enable = false in any entry turns the sandbox off for the group
         for by_id, by_pname in ((False, True), (True, False), (False, None)):
             p, g = self.plan({"enable": by_id}, {"enable": by_pname})
@@ -387,7 +423,7 @@ class ValidatorAnchoring(unittest.TestCase):
             ("wrap.HELPER_NAME_RE", rx(W.HELPER_NAME_RE), "chrome-sandbox"),
             ("wrap.FIELD_CODE_RE", rx(W.FIELD_CODE_RE), "%U"),
             ("wrap.Plan.BIND_RE", rx(W.Plan.BIND_RE), "~/x"),
-            ("wrap.unit_template_of", W.unit_template_of, "a@b.service"),
+            ("units.unit_template_of", U.unit_template_of, "a@b.service"),
             ("exports._KEY_RE", rx(X._KEY_RE), "Name[de]"),
             ("app-index.is_valid_app_id", app_index.is_valid_app_id, "org.example.App"),
             ("migrate.APP_ID_RE", rx(migrate.APP_ID_RE), "org.example.App"),
@@ -940,7 +976,7 @@ class ElfParsing(unittest.TestCase):
 
 # --------------------------------------------------------------------------
 # 11. systemd unit readers: line continuations and comments as systemd
-# reads them (wrap.unit_lines)
+# reads them (units.unit_lines)
 
 
 class UnitContinuations(unittest.TestCase):

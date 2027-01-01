@@ -94,10 +94,11 @@ pub fn has_wayland(real_runtime_dir: &str) -> bool {
 /// controlling other windows and outputs, locking the session. Protocol
 /// interface names only, never programs. The base is sway's
 /// `is_privileged()` (tests/vm/wayland.nix PRIVILEGED; a unit test keeps
-/// that file's MUST_HIDE set inside this table), plus the KDE and Hyprland
-/// equivalents. Left out because they grant no such capability:
-/// `zxdg_output_manager_v1` (output geometry, offered everywhere),
-/// keyboard-shortcuts inhibit, transient seats, workspaces and DRM leases.
+/// that file's MUST_HIDE set and the builder's PRIVILEGED_WAYLAND inside this
+/// table), plus the KDE and Hyprland equivalents. Left out because they grant
+/// no such capability: `zxdg_output_manager_v1` (output geometry, offered
+/// everywhere), keyboard-shortcuts inhibit, transient seats, workspaces and
+/// DRM leases.
 const PRIVILEGED_GLOBALS: &[&str] = &[
     // screen and window capture
     "zwlr_screencopy_manager_v1",
@@ -875,27 +876,41 @@ mod tests {
         assert_eq!(sorted.len(), PRIVILEGED_GLOBALS.len(), "duplicate entry");
     }
 
-    /// The table covers every global vm-wayland requires sway to hide
-    /// (MUST_HIDE in tests/vm/wayland.nix) except the security-context
-    /// manager itself, so the two lists cannot drift apart. Read at run time:
-    /// the Nix build's source has no tests/vm, `just unit` (CI) has.
+    /// The table covers every global that vm-wayland requires sway to hide and
+    /// every one that makes a program a desktop component for the builder,
+    /// except the security-context manager and the two that give no such
+    /// capability (see PRIVILEGED_GLOBALS). Read at run time: the Nix build's
+    /// source has neither file, `just unit` (CI) has.
     #[test]
-    fn privileged_table_covers_vm_wayland_must_hide() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/vm/wayland.nix");
-        let Ok(nix) = std::fs::read_to_string(path) else {
-            crate::test_skip(&format!("{} is not in this source tree", path));
-            return;
-        };
-        let start = nix.find("MUST_HIDE = {").expect("MUST_HIDE in tests/vm/wayland.nix");
-        let body = &nix[start..start + nix[start..].find('}').expect("end of MUST_HIDE")];
-        let names: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
-        assert!(names.len() >= 5, "MUST_HIDE parse: {:?}", names);
-        for n in names {
-            if n != "wp_security_context_manager_v1" {
+    fn privileged_table_covers_the_other_lists() {
+        for (file, list) in [
+            ("tests/vm/wayland.nix", "MUST_HIDE = {"),
+            ("lib/mkprofile/flatnix_mkprofile/component.py", "PRIVILEGED_WAYLAND = {"),
+        ] {
+            let path = format!("{}/../{}", env!("CARGO_MANIFEST_DIR"), file);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                crate::test_skip(&format!("{} is not in this source tree", path));
+                return;
+            };
+            let start = text.find(list).unwrap_or_else(|| panic!("{} in {}", list, file));
+            let body = &text[start..start + text[start..].find('}').expect("end of the list")];
+            // the builder's table also has the families ("layer-shell"), and
+            // no global has a `-` in its name
+            let quoted = body.split('"').skip(1).step_by(2);
+            let names: Vec<&str> = quoted.filter(|n| !n.contains('-')).collect();
+            assert!(names.len() >= 5, "{}: {:?}", file, names);
+            for n in names {
                 assert!(
-                    PRIVILEGED_GLOBALS.contains(&n),
-                    "{} (MUST_HIDE) missing from PRIVILEGED_GLOBALS",
-                    n
+                    PRIVILEGED_GLOBALS.contains(&n)
+                        || [
+                            "wp_security_context_manager_v1",
+                            "ext_workspace_manager_v1",
+                            "ext_transient_seat_manager_v1",
+                        ]
+                        .contains(&n),
+                    "{} is in {} but not in PRIVILEGED_GLOBALS (launcher/src/run/wayland.rs)",
+                    n,
+                    file
                 );
             }
         }

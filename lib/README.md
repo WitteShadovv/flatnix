@@ -13,7 +13,7 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 |---|---|
 | `wrapPackage { package, appId?, permissions?, replacePermissions?, extraBinds?, environment?, envPassthrough?, spawn?, chromiumSandbox?, hostTheming?, x11?, landlock?, ioUring?, dynamicLauncher?, allowUserNamespaces?, acknowledgedBroadGrants?, strictness?, ephemeral?, limits?, network?, audio?, notifyBlocked?, policy?, desktopComponents?, force?, userLauncher?, overrides?, options?, hostClosures?, tools?, chromiumSandboxDefaults?, fhs?, broadGrantsCheck?, permissionOrigins? }` | the wrapper derivation, without the evaluation-time identity rules |
 | `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip` unless in `extraPackagesToWrap`, a wrapper made with this `cfg` or listed in `cfg.knownWrappers`, Home Manager's environment by the exact name `home-manager-path` or with `cfg.homeManagerPaths` by a store path in that list, excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function |
-| `mkProfile args` | profiles only: `$out/<appId>.profile.json`, `<appId>.closure` and `manifest.json`, at the top of `$out` |
+| `mkProfile args` | the arguments of `wrapPackage`, profiles only: `$out/<appId>.profile.json`, `<appId>.closure` and `manifest.json`, at the top of `$out` |
 | `resolveAppId { package, appId?, overrides?, policy? }` | the classification as JSON: decision, groups, app IDs, match methods |
 | `parseFinishArgs [ "--share=network" ... ]` | the parsed context layer as JSON. The build fails on invalid strings |
 | `report cfg packages` | `report.json` and `report.txt`, which the modules expose as the report (`flatnixReport`) |
@@ -21,8 +21,12 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 | `wrapCli`, `mkCliShell` | CLI sandboxes ([`docs/cli-sandbox.md`](../docs/cli-sandbox.md)) |
 | `defaultChromiumSandbox` | the Chromium sandbox defaults for library users: `browsers = "unsandboxed-app"`, `electron = "disabled"`. The modules pass their own ([`docs/spawn.md`](../docs/spawn.md) 6.4) |
 | `strictContext`, `builtinExcludes` | data: the strict profile's context, the built-in excludes |
+| `evalSkipReason cfg p` | why `cfg` leaves `p` unwrapped (`excluded`, `builtin-exclude`, `flatnixSkip`, `disabled`, ...), or null |
 | `genuineWrapper cfg p`, `isClaimedWrapper cfg p`, `isSelfOptOut cfg p` | the rules behind the modules' warnings about packages that decide their own sandbox ([`docs/security-tradeoffs.md`](../docs/security-tradeoffs.md) 5.6) |
 | `mkprofile`, `build-check`, `zypak` | the wrapper builder package, the check of a finished wrapper, the zypak package |
+
+An unknown argument, setting, option or bind field is an error
+([interfaces.md section 4](../docs/interfaces.md#4-nix-library-libdefaultnix)).
 
 ## Builder
 
@@ -85,6 +89,11 @@ sandbox ([security-core.md 3.10](../docs/security-core.md#310-the-check-of-a-fin
   `kept.<grant>` why a broad grant has no rule. Keyed by grant, never by
   app. The builder package installs it next to the module, and its build
   fails when the table does not validate (`narrowing.validate`).
+- `data/shared-lists.json`: the lists that the builder, the launcher and the
+  modules decide by, such as refused names, bind sources that are never
+  bound, broad filesystems and the accepted finish-args. The launcher embeds
+  the file, and the comments on `SharedLists` in `launcher/src/profile.rs`
+  say what each list is for.
 - `data/flatpak-proxy-rules.json`: `{ buses, busDriver }`, the
   xdg-dbus-proxy rules Flatpak gives every app whatever its metadata says
   (its own and its MPRIS names, the portals, the accessibility bus) and
@@ -311,7 +320,7 @@ derivation, `multiArch`, and the package's bwrap options.
   bwrap options, which are never applied. Any of them makes the report say
   `CHECK`. `launcherInits` maps the path of each of the package's bubblewrap
   scripts to the init script that launcher runs instead
-  (`wrap.fhs_launcher_inits`), for programs that exec a launcher by its
+  (`fhsmode.py`, `fhs_launcher_inits`), for programs that exec a launcher by its
   path, such as a `wrapProgram` wrapper around it.
 - A launcher whose `/init` cannot be found (none or several in its
   bubblewrap command) fails the build (`BuildError`).

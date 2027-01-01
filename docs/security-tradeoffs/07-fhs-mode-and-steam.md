@@ -240,8 +240,9 @@ fields of each entry.
 - **Recommended.** One sandbox per app. Remove the wrapper and install the
   plain package ([From nixpak or
   nix-bwrapper](../migrating.md#from-nixpak-or-nix-bwrapper)).
-- **Evidence.** `bwrap_launcher` and `check_group_policy` in
-  `lib/mkprofile/flatnix_mkprofile/wrap.py`.
+- **Evidence.** `bwrap_launcher` in
+  `lib/mkprofile/flatnix_mkprofile/scripts.py` and `check_group_policy` in
+  `wrap.py` next to it.
   - Unit tests `OtherBubblewrap` (`test_detection_never_unsandboxes`).
   - Lib checks `other-bubblewrap` and `other-bubblewrap-wrapped`.
   - `vm-compat`: the detected package stays wrapped and its own bubblewrap does
@@ -297,8 +298,9 @@ fields of each entry.
   component.
 - **Recommended.** Make Spawn available, keep the defaults and follow the
   recommendations of 3.4 and 5.1.
-- **Evidence.** `Plan.fhs_followed`, `Plan.group_engine` and
-  `Plan.component_signals` in `lib/mkprofile/flatnix_mkprofile/wrap.py`.
+- **Evidence.** `FhsMode.fhs_followed` in
+  `lib/mkprofile/flatnix_mkprofile/fhsmode.py`, `Plan.group_engine` and
+  `Plan.component_signals` in `wrap.py` next to it.
   - Unit tests `FhsMode` (`test_group_engine_follows_runscript`,
     `test_component_signals_follow_runscript`).
   - Lib checks `electron-fhs-runscript`, `chromium-zypak-fhs`,

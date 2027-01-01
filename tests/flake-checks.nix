@@ -358,9 +358,9 @@ in
     python3 -I -B $d/test_scrub.py 2>&1 | tee $out
     python3 -I -B $s/tests/probe/test_launcher_stamp.py 2>&1 | tee -a $out
     python3 -I -B $s/tests/probe/launcher_stamp.py --check-age | tee -a $out
-    for app in org.gnome.Calculator org.gnome.TextEditor de.haeckerfelix.Fragments org.videolan.VLC; do
+    for flatpak in $d/reference/flatpak-*.json; do
       python3 -I -B $d/compare.py --host $d/reference/host.json --allow $d/parity-allow.json \
-        --fail-on-more-permissive $d/reference/flatpak-$app.json $d/reference/flatnix-$app.json | tee -a $out
+        --fail-on-more-permissive $flatpak ''${flatpak/flatpak-/flatnix-} | tee -a $out
     done
   '';
 
@@ -396,6 +396,7 @@ in
               (lib.fileset.fileFilter (f: f.hasExt "py") (root + "/lib/mkprofile/flatnix_mkprofile"))
               (root + "/lib/data/escape-bus-names.json")
               (root + "/lib/data/host-exec-locations.json")
+              (root + "/lib/data/shared-lists.json")
             ];
           }
         }/. .
@@ -1616,7 +1617,9 @@ in
   # environment.systemPackages, with the module imported but disabled and
   # without the module. The list holds that very wrapper; the disabled
   # module adds nothing to the system and warns about what it would add,
-  # the system without it has no warning.
+  # the system without it has no warning. Nor has a wrapper that the disabled
+  # module's own wrapPackage made: the user knows the module. Settings that
+  # the module refuses do not matter while it is off.
   # vm-compat-lib-* run the wrapper.
   eval-library-without-module =
     let
@@ -1632,8 +1635,21 @@ in
         security.flatnix.enable = false;
       };
       none = baseline.extendModules { modules = [ app ]; };
+      own = mkSystem (
+        { config, ... }:
+        {
+          environment.systemPackages = [ (config.security.flatnix.wrapPackage pkgs.vlc) ];
+        }
+      );
       held = sys: lib.filter (x: x.drvPath == wrapped.drvPath) sys.config.environment.systemPackages;
-      offWarn = lib.filter (lib.hasInfix "flatnix wrappers made") off.config.warnings;
+      madeWarning = sys: lib.filter (lib.hasInfix "flatnix wrappers made") sys.config.warnings;
+      offWarn = madeWarning off;
+      refused =
+        lib.filter (settings: madeWarning (off.extendModules { modules = [ settings ]; }) != offWarn)
+          [
+            { security.flatnix.apps.x.extraBinds = [ { src = "/run/user/1000/bus"; } ]; }
+            { security.flatnix.tools.bwrap = "/run/wrappers/bin/bwrap"; }
+          ];
     in
     assert lib.assertMsg (
       wrapped.flatnixWrapped && held off == [ wrapped ] && held none == [ wrapped ]
@@ -1649,6 +1665,7 @@ in
           "/etc/flatnix/host.json"
           "Spawn for flatnix apps"
           "security.flatnix.enable = true"
+          "security.flatnix.onlyListedApps = true"
         ]
       )
       "eval-library-without-module: the disabled module does not say what it would add: ${toString off.config.warnings}";
@@ -1656,6 +1673,10 @@ in
       "eval-library-without-module: other warnings: ${
         toString (off.config.warnings ++ none.config.warnings)
       }";
+    assert lib.assertMsg (isWrapped (byName own "vlc") && own.config.warnings == [ ])
+      "eval-library-without-module: a wrapper of the module's wrapPackage: ${toString own.config.warnings}";
+    assert lib.assertMsg (refused == [ ])
+      "eval-library-without-module: the warning changes with refused settings: ${builtins.toJSON refused}";
     evalCheck "eval-library-without-module" (
       off.config.system.build.toplevel.drvPath + " " + none.config.system.build.toplevel.drvPath
     );
@@ -2518,6 +2539,18 @@ in
       hmMigrate = migrateOf hmPkgs;
       index = sys.config.environment.etc."flatnix/apps.json".source;
       deferred = sys.config.environment.etc."flatnix/deferred-apps.json".source;
+      # bob's list for every user, as the user of the build reads it
+      deferredForAll = pkgs.runCommand "deferred-for-all.json" {
+        inherit deferred;
+      } "${pkgs.jq}/bin/jq '.apps = .users.bob' $deferred > $out";
+      commandOf = lib.findFirst (x: lib.getName x == "flatnix-command") null;
+      shimConfigOf =
+        ps:
+        builtins.fromJSON (
+          builtins.unsafeDiscardStringContext
+            (lib.findFirst (x: lib.getName x == "flatnix-flatpak-shim") null ps).config
+        );
+      plain = map builtins.unsafeDiscardStringContext;
     in
     assert lib.assertMsg (
       sysMigrate != null && sysMigrate.indexes == [ "/etc/flatnix/apps.json" ]
@@ -2527,6 +2560,28 @@ in
       && builtins.length hmMigrate.deferred == 2
       && lib.last hmMigrate.deferred == "/etc/flatnix/deferred-apps.json"
     ) "app-index: flatnix-migrate does not read the lists of deferred apps";
+    # the `flatnix` command and the shim read the same lists
+    assert lib.assertMsg (lib.all
+      (
+        x:
+        (commandOf x.ps).deferred == x.lists
+        && (shimConfigOf x.ps).deferred == plain x.lists
+        && lib.all (c: lib.hasSuffix "/bin/nix-instantiate" c.nixInstantiate) [
+          (builtins.fromJSON (builtins.unsafeDiscardStringContext (commandOf x.ps).config))
+          (shimConfigOf x.ps)
+        ]
+      )
+      [
+        {
+          ps = sys.config.environment.systemPackages;
+          lists = sysMigrate.deferred;
+        }
+        {
+          ps = hmPkgs;
+          lists = hmMigrate.deferred;
+        }
+      ]
+    ) "app-index: the flatnix command or the shim does not read the lists of deferred apps";
     assert lib.assertMsg (
       migrateOf disabled.config.environment.systemPackages == null
       && !(disabled.config.environment.etc ? "flatnix/apps.json")
@@ -2542,6 +2597,13 @@ in
         cfg = builtins.toJSON {
           indexes = [ "${index}" ];
           deferred = [ "${deferred}" ];
+          nixInstantiate = "${pkgs.nix}/bin/nix-instantiate";
+          inherit (builtins) storeDir;
+        };
+        commandCfg = builtins.toJSON {
+          schemaVersion = 1;
+          indexes = [ ];
+          deferred = [ "${deferredForAll}" ];
           nixInstantiate = "${pkgs.nix}/bin/nix-instantiate";
           inherit (builtins) storeDir;
         };
@@ -2624,6 +2686,7 @@ in
             ("vlc", "vlc", "org.videolan.VLC"),
             ("flameshot", "flameshot", "org.example.Shot"),
         ], d
+        assert len({e["sandbox"] for e in d["apps"]}) == 3, d
         json.dump(d, open("deferred.json", "w"))
         PY
         cat > run.py <<'PY'
@@ -2655,6 +2718,19 @@ in
           grep -F 'vlc has no flatnix sandbox on this machine yet' err
         done
         test ! -e $HOME/.var
+        # the same in the `flatnix` command
+        echo "$commandCfg" > command.json
+        export XDG_RUNTIME_DIR=$TMPDIR/rt
+        flatnix() {
+          NIX_REMOTE=dummy:// ${sys.config.security.flatnix.package}/bin/flatnix \
+            --flatnix-config=$PWD/command.json -- "$@"
+        }
+        flatnix list --columns=application,installation 2> err | tee list
+        printf '%s\t%s\n' org.gnome.Calculator flatnix org.example.Shot unknown \
+          org.videolan.VLC not-started | cmp - list
+        grep -F 'flatnix: no such launch' err
+        flatnix info gnome-calculator | grep -E '^ +ID: org.gnome.Calculator$'
+        flatnix info vlc | grep -E '^ +ID: org.videolan.VLC [(]expected[)]$'
       '';
 
   # The `flatnix` command (flatnix list/info/report): on PATH with the app
@@ -2853,21 +2929,10 @@ in
         cmdOn = "${cmdOn}";
         reportOff = "${enabled.config.system.build.flatnixReport}";
         reportOn = "${on.config.system.build.flatnixReport}";
-        broad = builtins.toFile "broad.py" ''
-          import ast, re, sys
-          py = open(sys.argv[1]).read()
-          want = ast.literal_eval(re.search(r"^BROAD_FILESYSTEMS = (\([^)]*\))", py, re.M).group(1))
-          rs = open(sys.argv[2]).read()
-          body = re.search(r"pub const BROAD_FILESYSTEMS: &\[&str\] = &\[(.*?)\];", rs, re.S).group(1)
-          got = tuple(re.findall(r'"([^"]*)"', body))
-          assert got == want, (got, want)
-        '';
       }
       ''
         export HOME=$TMPDIR/home XDG_RUNTIME_DIR=$TMPDIR/rt
         mkdir -p $HOME $XDG_RUNTIME_DIR
-        # cves.rs mirrors context.py's broad filesystems
-        python3 -I $broad ${../lib/mkprofile/flatnix_mkprofile/context.py} ${../launcher/src/cves.rs}
         # off: the command says how to turn it on; the report has no line
         if $cmdOff/bin/flatnix cves > off.txt 2> off.err; then exit 1; fi
         grep -F 'security.flatnix.cves.enable = true' off.err
@@ -3723,7 +3788,7 @@ in
     '';
 
   # Default Spawn mode on NixOS, a Flatpak portal from a package without
-  # services.flatpak.enable (docs/spawn.md 2.2, 12): the system's build-time
+  # services.flatpak.enable (docs/spawn.md 2.2): the system's build-time
   # check fails with the choices, for a user's packages (built for real:
   # same system path as `consumer`) and for environment.systemPackages
   # (system.path is one of the checked packages); flatnix's own service file
@@ -4139,6 +4204,8 @@ in
           flatnixRun = "${enabled.config.security.flatnix.package}/bin/flatnix-run";
           realFlatpak = null;
           indexes = [ "/etc/flatnix/apps.json" ];
+          deferred = [ "/etc/flatnix/deferred-apps.json" ];
+          inherit (configOf on) nixInstantiate; # checked in app-index
           inherit (builtins) storeDir;
           hostFlatpak = "dispatch";
         }
@@ -4421,6 +4488,8 @@ in
       shim = wiring.package {
         realFlatpak = null;
         indexes = [ "${index}" ];
+        deferred = [ ];
+        nixInstantiate = "";
       };
     in
     pkgs.runCommand "flatnix-flatpak-shim-index" { nativeBuildInputs = [ pkgs.jq ]; } ''

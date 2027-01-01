@@ -38,7 +38,7 @@ class Age(unittest.TestCase):
         ):
             msg = ls.age_problem(then, now)
             self.assertIsNotNone(msg, (then, now))
-            self.assertIn("make-references.sh", msg)
+            self.assertIn("parity.sh", msg)
 
     def test_missing_version_fails(self):
         self.assertIn("does not say", ls.age_problem(None, "0.3.0"))

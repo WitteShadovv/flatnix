@@ -63,6 +63,7 @@ import sys
 COUNT = "count"  # rule: keep no names, only the number of entries
 
 FHS_ROOT = {
+    ".flatnix-ready",
     ".flatpak-info",
     "app",
     "bin",

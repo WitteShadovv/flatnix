@@ -18,6 +18,7 @@ import stat
 import struct
 
 from . import engine as engine_mod
+from .units import unit_lines
 from .untrusted import realpath, shown
 
 # Wayland globals that a compositor hides from clients behind a
@@ -25,7 +26,9 @@ from .untrusted import realpath, shown
 # tests/vm/wayland.nix checks) and that ordinary applications do not bind,
 # grouped by the capability they give. A program is a desktop component when
 # it carries the client code of privileged protocols of at least two of
-# these families (MIN_FAMILIES).
+# these families (MIN_FAMILIES). The launcher warns about these globals too
+# (PRIVILEGED_GLOBALS in launcher/src/run/wayland.rs, a unit test there reads
+# this table), but not about workspaces and transient seats.
 PRIVILEGED_WAYLAND = {
     # panels, bars, docks, launchers, OSDs, wallpapers
     "zwlr_layer_shell_v1": "layer-shell",
@@ -1596,11 +1599,9 @@ def chain_text(chain, own_roots):
 
 def unit_entries(text):
     """(section, key, value) of each assignment of a unit file, read with
-    systemd's own line rules (wrap.unit_lines: a backslash at the end of a
+    systemd's own line rules (units.unit_lines: a backslash at the end of a
     line continues it, comment lines are dropped, also inside a
     continuation). A key split over lines is the key systemd sees."""
-    from .wrap import unit_lines  # wrap imports this module
-
     section = None
     for raw in unit_lines(text):
         line = raw.strip(UNIT_WS)

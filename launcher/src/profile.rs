@@ -4,6 +4,7 @@
 //! and the host closure index (host.json).
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -205,16 +206,65 @@ impl Cli {
     }
 }
 
-/// [+] Bus-name namespaces of the D-Bus and freedesktop.org specifications,
-/// the accessibility bus, GLib/GTK's own services and flatnix itself (mirrors
-/// `appid.RESERVED_ID_NAMESPACES` in lib/mkprofile). The session proxy lets
-/// every app own, and so talk to, `<appId>.*` and
-/// `org.mpris.MediaPlayer2.<appId>.*`; an app ID that only the package chose
-/// must therefore not lie in a namespace that holds host services
-/// (org.freedesktop.systemd1, org.freedesktop.Flatpak,
-/// org.freedesktop.secrets, org.a11y.Bus, ...). A Flathub match or an
-/// explicit `appId` is not checked here.
-pub const RESERVED_ID_NAMESPACES: &[&str] = &["org.freedesktop", "org.a11y", "org.mpris", "org.gtk", "org.flatnix"];
+/// [+] The lists that the builder (lib/mkprofile) and the modules decide by
+/// too: lib/data/shared-lists.json.
+pub static SHARED_LISTS: LazyLock<SharedLists> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../lib/data/shared-lists.json")).expect("lib/data/shared-lists.json")
+});
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", bound(deserialize = "'de: 'static"))]
+pub struct SharedLists {
+    /// Filesystem grants that count as broad.
+    pub broad_filesystems: Vec<&'static str>,
+    /// First component of `xdg-run/<sub>` that flatnix refuses
+    /// (architecture.md 5.3).
+    pub refused_xdg_run: Vec<&'static str>,
+    /// Directories of `/run/user/<uid>` that flatnix refuses.
+    pub refused_runtime_subdirs: Vec<&'static str>,
+    /// Entries of the runtime directory an extraBinds source may not be at
+    /// or under: instance data, other apps' data and the raw sockets the
+    /// launcher only exposes filtered.
+    pub runtime_secrets: Vec<&'static str>,
+    /// The same by prefix.
+    pub runtime_secret_prefixes: Vec<&'static str>,
+    /// Host paths an extraBinds source may not be at, under or above.
+    pub system_secrets: Vec<&'static str>,
+    /// Where no bind may be mounted, at or under: the sandbox's identity,
+    /// its processes, and what Flatpak and flatnix show there.
+    pub reserved_destinations: Vec<&'static str>,
+    /// The same for a cli `binds` entry only: the launcher sets them up.
+    pub cli_reserved_destinations: Vec<&'static str>,
+    /// What flatnix makes in `/etc` itself, below it (docs/cli-sandbox.md
+    /// 5.5). No cli bind is mounted at, under or above it. `static` is all of
+    /// a NixOS `/etc`.
+    pub cli_reserved_etc: Vec<&'static str>,
+    /// Files of `/etc` that no cli bind shows, whatever their mode (a copy in
+    /// the Nix store is one that every user can read).
+    pub cli_etc_secrets: Vec<&'static str>,
+    /// Bus-name namespaces of the D-Bus and freedesktop.org specifications,
+    /// the accessibility bus, GLib/GTK's own services and flatnix itself.
+    /// The session proxy lets every app own, and so talk to, `<appId>.*` and
+    /// `org.mpris.MediaPlayer2.<appId>.*`; an app ID that only the package
+    /// chose must therefore not lie in a namespace that holds host services
+    /// (org.freedesktop.systemd1, org.freedesktop.Flatpak,
+    /// org.freedesktop.secrets, org.a11y.Bus, ...). A Flathub match or an
+    /// explicit `appId` is not checked here.
+    pub reserved_id_namespaces: Vec<&'static str>,
+    /// Session-bus names that no layer may own: the portals', their
+    /// backends' and the accessibility bus launcher's. The owner would
+    /// answer in the service's place: the launcher asks
+    /// `org.freedesktop.portal.Documents` for the mount it binds into the
+    /// sandbox and `org.a11y.Bus` for the bus it proxies, and
+    /// xdg-desktop-portal calls its backends for the files the user picks.
+    pub refused_own_names: Vec<&'static str>,
+    /// The password stores of the session: the Secret Service API and
+    /// KWallet (docs/security-tradeoffs.md 4.18).
+    pub secret_service_names: Vec<&'static str>,
+    /// The Flathub entry keys copied into a permission manifest's
+    /// `apps.<id>.flathub`, which the modules' baseline check compares.
+    pub flathub_keys: Vec<&'static str>,
+}
 
 /// The reserved namespace an unverified app ID lies in, if any. flatnix's
 /// own IDs are allowed: `org.flatnix.<name>` synthesized from a package
@@ -222,7 +272,8 @@ pub const RESERVED_ID_NAMESPACES: &[&str] = &["org.freedesktop", "org.a11y", "or
 /// synthesized for `flatnix run` (one component below `run`) and
 /// `org.flatnix.cli.<name>` of cli sandboxes.
 pub fn reserved_app_id_namespace(app_id: &str, method: &str) -> Option<&'static str> {
-    let ns = RESERVED_ID_NAMESPACES
+    let ns = SHARED_LISTS
+        .reserved_id_namespaces
         .iter()
         .find(|ns| app_id == **ns || app_id.strip_prefix(**ns).is_some_and(|r| r.starts_with('.')))?;
     if *ns == "org.flatnix" {
@@ -296,19 +347,14 @@ pub fn bus_name_covers(granted: &str, name: &str) -> bool {
     pre == name || below(pre, name)
 }
 
-/// [+] Session-bus names that no layer may own (lib/mkprofile
-/// `context.REFUSED_OWN_NAMES`): the portals', their backends' and the
-/// accessibility bus launcher's. The owner would answer in the service's
-/// place: the launcher asks `org.freedesktop.portal.Documents` for the
-/// mount it binds into the sandbox and `org.a11y.Bus` for the bus it
-/// proxies, and xdg-desktop-portal calls its backends for the files the
-/// user picks.
-pub const REFUSED_OWN_NAMES: &[&str] = &["org.freedesktop.portal", "org.freedesktop.impl.portal", "org.a11y.Bus"];
-
-/// [+] The `REFUSED_OWN_NAMES` entry that owning `granted` (a name or a
+/// [+] The `refused_own_names` entry that owning `granted` (a name or a
 /// `NAME.*` wildcard) would cover, if any.
 pub fn refused_own_name(granted: &str) -> Option<&'static str> {
-    REFUSED_OWN_NAMES.iter().copied().find(|n| bus_name_covers(granted, n))
+    SHARED_LISTS
+        .refused_own_names
+        .iter()
+        .copied()
+        .find(|n| bus_name_covers(granted, n))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -762,17 +808,10 @@ fn is_abs(p: &str) -> bool {
     p.starts_with('/') && !p.contains('\0') && !p.contains('\n')
 }
 
-/// First component of `xdg-run/<sub>` that flatnix refuses (architecture.md 5.3).
-pub const REFUSED_XDG_RUN: &[&str] = &[".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix", "flatpak-info"];
-
-/// Directories of `/run/user/<uid>` that flatnix refuses (mkprofile's
-/// `REFUSED_RUNTIME_SUBDIRS`).
-pub const REFUSED_RUNTIME_SUBDIRS: &[&str] = &[".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"];
-
 /// Whether flatnix refuses one filesystem token (as stored in a profile;
 /// mkprofile's `refused_filesystem_reason`): `xdg-run/<sub>` with `<sub>` in
-/// `REFUSED_XDG_RUN`, and `/run`, `/run/user`, `/run/user/<uid>` and the
-/// `REFUSED_RUNTIME_SUBDIRS` below it (also as `/var/run/...`). The token
+/// `refused_xdg_run`, and `/run`, `/run/user`, `/run/user/<uid>` and the
+/// `refused_runtime_subdirs` below it (also as `/var/run/...`). The token
 /// is judged as Flatpak parses it (`\` escapes, `//` and `/./` collapsed),
 /// so no spelling of a refused location passes; one that does not parse
 /// (Context::from_profile refuses it) is judged as written.
@@ -784,8 +823,13 @@ pub fn filesystem_is_refused(token: &str) -> bool {
     };
     if let Some(sub) = path.strip_prefix("xdg-run/") {
         let first = sub.trim_start_matches('/').split('/').next().unwrap_or("");
-        return REFUSED_XDG_RUN.contains(&first);
+        return SHARED_LISTS.refused_xdg_run.contains(&first);
     }
+    run_path_is_refused(&path)
+}
+
+/// The part of it for an absolute path.
+pub fn run_path_is_refused(path: &str) -> bool {
     let Some(abs) = path.strip_prefix('/') else {
         return false;
     };
@@ -797,7 +841,7 @@ pub fn filesystem_is_refused(token: &str) -> bool {
     match comps.as_slice() {
         ["run"] | ["run", "user"] => true,
         ["run", "user", uid] => is_uid(uid),
-        ["run", "user", uid, sub, ..] => is_uid(uid) && REFUSED_RUNTIME_SUBDIRS.contains(sub),
+        ["run", "user", uid, sub, ..] => is_uid(uid) && SHARED_LISTS.refused_runtime_subdirs.contains(sub),
         _ => false,
     }
 }

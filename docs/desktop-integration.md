@@ -144,6 +144,9 @@ The shim checks every `flatpak run` it serves for a flatnix app:
   launcher entries with different sandboxes provide is refused. Two packages
   with one app ID in one list fail the build
   ([troubleshooting.md](troubleshooting.md#two-packages-with-one-app-id)).
+- **An app of deferred-apps in recipe mode** counts as installed once its first
+  start has made its sandbox. Before that, the shim starts nothing for it
+  ([architecture.md §6.15](architecture.md)).
 - `--command=<cmd>` must be a program name or an absolute path without `.` or
   `..`. It must be in the app's own closure, as for any flatnix launch. The
   arguments after the app ID go only to the sandboxed command. They can't choose

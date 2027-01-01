@@ -91,6 +91,8 @@ let
   shimPackage = shimWiring.package {
     realFlatpak = if flatpakEnabled then "${config.services.flatpak.package}/bin/flatpak" else null;
     indexes = [ "/etc/flatnix/apps.json" ];
+    deferred = [ "/etc/flatnix/deferred-apps.json" ];
+    inherit (glue) nixInstantiate;
   };
   # apps that opt into DynamicLauncher: their launchers need the shim
   # (docs/security-tradeoffs.md 3.1, 3.5)
@@ -104,6 +106,8 @@ let
   commandPackage = appIndex.command {
     launcher = cfg.package;
     indexes = [ "/etc/flatnix/apps.json" ];
+    deferred = [ "/etc/flatnix/deferred-apps.json" ];
+    inherit (glue) nixInstantiate;
     reportDirs = [ "/etc/flatnix" ];
     vulnix = if cfg.cves.enable then cfg.cves.package else null;
     # the file's own store path, not the /etc link: no indirection
@@ -361,9 +365,14 @@ let
   hasHM = options ? home-manager && options.home-manager ? users;
   hmUsers = if hasHM then config.home-manager.users else { };
   # HM users whose `home.packages` are not hooked at all (the flatnix HM
-  # module is neither injected nor imported by the user).
+  # module is neither injected nor imported by the user). With
+  # `onlyListedApps` only those who have a listed app.
   hmUnhooked = lib.attrNames (
-    lib.filterAttrs (_: u: !(u ? security && u.security ? flatnix)) hmUsers
+    lib.filterAttrs (
+      _: u:
+      !(u ? security && u.security ? flatnix)
+      && (!cfg.onlyListedApps || lib.any (p: glue.listed (lib.getName p)) (u.home.packages or [ ]))
+    ) hmUsers
   );
   # HM users with flatnix enabled (possibly while the NixOS side is off):
   # their wrappers point at /etc/flatnix/host.json, so it must exist.
@@ -386,7 +395,7 @@ let
     users = packagesOfUsers;
   };
   # The apps in the same lists that a launcher fetches at their first start,
-  # for flatnix-migrate (/etc/flatnix/deferred-apps.json)
+  # for the readers of the app index (/etc/flatnix/deferred-apps.json)
   deferredAppsFile =
     let
       of = glue.deferredApps ([ glue.wrap ] ++ hmWrapFns);
@@ -403,43 +412,25 @@ let
     lib.mapAttrsToList (
       n: u:
       let
-        own = map (p: builtins.unsafeDiscardStringContext (p.unwrapped or p).name) (
-          lib.filter lib.isDerivation u.packages
-        );
-        ownPaths = map (p: builtins.unsafeDiscardStringContext (toString (p.unwrapped or p))) (
-          lib.filter lib.isDerivation u.packages
-        );
+        packages = u.packages ++ (hmUsers.${n}.home.packages or [ ]);
+        own = map (p: p.unwrapped or p) (lib.filter lib.isDerivation u.packages);
+        ownNames = map (p: builtins.unsafeDiscardStringContext p.name) own;
+        ownPaths = map (p: builtins.unsafeDiscardStringContext (toString p)) own;
       in
-      map
-        (c: {
-          assertion = false;
-          message = glue.appIdClashMessage "the packages of user ${u.name} (users.users.${n}.packages, home-manager.users.${n}.home.packages)" c;
-        })
-        (
-          lib.filter (c: lib.any (h: builtins.elem h.name own) c.packages) (
-            glue.explicitAppIdClashes (u.packages ++ (hmUsers.${n}.home.packages or [ ]))
-          )
-        )
-      # two builds of one app (glue.sameNameClashes), named with the user's
-      # Home Manager `programs.<name>` options that install one
-      ++
-        map
-          (c: {
-            assertion = false;
-            message =
-              glue.sameNameClashMessage
-                "the packages of user ${u.name} (users.users.${n}.packages, home-manager.users.${n}.home.packages)"
-                (glue.programsFor {
-                  config = hmUsers.${n} or { };
-                  prefix = "home-manager.users.${n}.";
-                })
-                c;
-          })
-          (
-            lib.filter (c: lib.any (h: builtins.elem h.path ownPaths) c.packages) (
-              glue.sameNameClashes (u.packages ++ (hmUsers.${n}.home.packages or [ ]))
-            )
-          )
+      diagnostics.appClashes {
+        where = "the packages of user ${u.name} (users.users.${n}.packages, home-manager.users.${n}.home.packages)";
+        # the user's Home Manager `programs.<name>` options
+        programs = {
+          config = hmUsers.${n} or { };
+          prefix = "home-manager.users.${n}.";
+        };
+        ids = lib.filter (c: lib.any (h: builtins.elem h.name ownNames) c.packages) (
+          glue.explicitAppIdClashes packages
+        );
+        builds = lib.filter (c: lib.any (h: builtins.elem h.path ownPaths) c.packages) (
+          glue.sameNameClashes packages
+        );
+      }
     ) config.users.users
   );
   # Their reports, appended to system.build.flatnixReport (one section per
@@ -506,50 +497,38 @@ let
   );
 
   # ---------------------------------------------------------------------
-  # diagnostics (warnings only; see wrap.nix)
+  # diagnostics (warnings only; see wrap.nix and diagnostics.nix)
+
+  diagnostics = import ./diagnostics.nix {
+    inherit lib cfg glue;
+    variant = "nixos";
+  };
 
   hookedPackages =
     config.environment.systemPackages
     ++ lib.concatMap (u: u.packages) (lib.attrValues config.users.users);
   permissionsManifest = glue.permissionsManifest hookedPackages;
   candidates = glue.unwrapped hookedPackages;
-  # NixOS `apps` entries also apply to every Home Manager user. Names only
-  # (a wrapper has the name of its package): the Home Manager module's
-  # wrappers are not this module's to unwrap.
-  hmCandidates = lib.filter (p: lib.isDerivation p && !(p ? flatnixCli)) (
-    lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
-  );
+  # Names only (a wrapper has the name of its package): the Home Manager
+  # module's wrappers are not this module's to unwrap.
+  hmPackages = lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers);
+  hmCandidates = lib.filter (p: lib.isDerivation p && !(p ? flatnixCli)) hmPackages;
 
-  appKeys = glue.unmatchedAppKeys {
-    keys = builtins.attrNames cfg.apps;
-    candidates =
-      candidates
-      ++ serviceCandidates
-      ++ hmCandidates
-      ++ glue.variantOrigins false hookedPackages
-      ++ glue.variantOrigins true hmCandidates;
-    sources = rawSources;
-    wrapFns = [ glue.wrap ] ++ hmWrapFns;
-  };
-  # NixOS `exclude` entries also apply to every Home Manager user.
-  unmatchedExcludes = glue.unmatchedExcludes cfg.exclude (
-    candidates ++ serviceCandidates ++ hmCandidates
-  ) rawSources;
-  excludedApps = glue.builtinExcludedApps candidates;
   # The packages of every list the hooks wrap, for the warnings about
   # packages that decide their own sandbox (security-tradeoffs.md 5.6):
   # the D-Bus service and unit packages too, when their hooks are on.
-  serviceCandidates = glue.unwrapped (
-    lib.optionals cfg.wrapServicePackages (
-      lib.filter (p: !(isSystemPath p)) config.services.dbus.packages
-    )
-    ++ lib.optionals cfg.wrapSystemdPackages config.systemd.packages
-  );
-  selfOptOuts = glue.selfOptOuts (candidates ++ serviceCandidates);
-  claimedWrappers = glue.claimedWrappers (candidates ++ serviceCandidates);
-  fhsDisabledApps = glue.fhsDisabledApps hookedPackages;
-  fhsSpawnNoneApps = glue.fhsSpawnNoneApps hookedPackages;
-  broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants hookedPackages);
+  servicePackages =
+    lib.optionals cfg.wrapServicePackages dbusPackages
+    ++ lib.optionals cfg.wrapSystemdPackages config.systemd.packages;
+  dbusPackages = lib.filter (p: !(isSystemPath p)) config.services.dbus.packages;
+  serviceCandidates = glue.unwrapped servicePackages;
+  # What an `apps` or `exclude` entry can be about: they also apply to every
+  # Home Manager user.
+  usedPackages = candidates ++ serviceCandidates ++ hmCandidates;
+  # `onlyListedApps`: every list, also with the hooks for services off
+  allPackages = hookedPackages ++ dbusPackages ++ config.systemd.packages;
+  plainServices = (glue.listedUnwrapped dbusPackages).unhooked;
+  plainUnits = (glue.listedUnwrapped config.systemd.packages).unhooked;
   # Wrapped multi-arch FHS packages (architecture.md 5.10): their 32-bit programs
   # need the 32-bit GPU driver tree (/run/opengl-driver-32).
   fhs32Apps = lib.unique (
@@ -677,22 +656,8 @@ let
       "services.xserver.displayManager.sessionCommands" = exec (
         config.services.xserver.displayManager.sessionCommands or null
       );
-    };
-  rawRefs = glue.rawReferences (
-    hookedPackages ++ lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers)
-  ) rawSources;
-  # environment.etc files (NixOS `programs.*` policies too, such as
-  # programs.chromium.extraOpts) for a sandboxed app, whose /etc is the
-  # sandbox's own (wrap.nix ignoredConfigFiles, docs/security-tradeoffs.md
-  # 4.20). flatnix's own files are never an app's.
-  ignoredConfig = lib.optionals cfg.warnIgnoredConfig (
-    glue.ignoredConfigFiles {
-      packages = hookedPackages;
-      etcFiles = lib.filter (t: !(lib.hasPrefix "flatnix/" t)) (
-        lib.mapAttrsToList (n: e: e.target or n) (lib.filterAttrs (_: e: e.enable) etc)
-      );
     }
-  );
+    // glue.launcherSources allPackages;
 
 in
 {
@@ -762,7 +727,7 @@ in
       # Always available (also with enable = false, as a preview): every
       # candidate package, its decision, reason, app ID, method and source,
       # followed by the cli sandboxes and each Home Manager user's report.
-      system.build.flatnixReport = glue.reportWith candidates (cliGlue.reportSections ++ hmReports);
+      system.build.flatnixReport = glue.reportWith hookedPackages (cliGlue.reportSections ++ hmReports);
       # The cli sandboxes and their grants (CHECK lines need a look).
       system.build.flatnixCliReport = cliGlue.report;
     }
@@ -850,12 +815,17 @@ in
 
     # Wrappers made with the library (flatnix.lib.wrapPackage) run sandboxed
     # without the module; say what the module would add (docs/configuration.md,
-    # "Using the library without the modules"). Not on the `apply` path: reads the final list.
+    # "Using the library without the modules"). Those of
+    # `security.flatnix.wrapPackage` cause no warning: who uses it has the
+    # module and has chosen to leave it off. Not on the `apply` path: reads
+    # the final list.
     (mkIf (!cfg.enable) {
       warnings =
         let
+          # settings that the module refuses (a bind, a tool) throw here
+          known = p: (builtins.tryEval (glue.isKnownWrapper p)).value;
           libWrappers = lib.filter (
-            p: lib.isDerivation p && (p.flatnixWrapped or false) && !(p ? flatnixCli)
+            p: lib.isDerivation p && (p.flatnixWrapped or false) && !(p ? flatnixCli) && !(known p)
           ) config.environment.systemPackages;
         in
         lib.optional (libWrappers != [ ]) (
@@ -872,8 +842,14 @@ in
           + ''
             - Spawn for flatnix apps, the `flatpak` shim and flatnix-migrate
             - the permission changes on activation
-            - the sandboxing of the other GUI packages
-            Set `security.flatnix.enable = true` for those.
+            To get these and sandbox only the apps you list, install the plain
+            packages and set
+              security.flatnix.enable = true;
+              security.flatnix.onlyListedApps = true;
+              security.flatnix.apps.<package name>.enable = true;
+            Without `onlyListedApps` flatnix sandboxes your other GUI packages too.
+            To keep the module off without this warning, make the wrappers with
+            `config.security.flatnix.wrapPackage`.
           ''
         );
     })
@@ -897,12 +873,7 @@ in
       };
 
       assertions = [
-        # Forces type checking of every `apps.*` entry (option values are
-        # lazy, so an unused entry would otherwise never be checked).
-        {
-          assertion = builtins.deepSeq (lib.mapAttrs (_: a: a) cfg.apps) true;
-          message = "unreachable";
-        }
+        diagnostics.appTypes
         {
           # docs/spawn.md 6.4: zypak needs Spawn; never a silent downgrade
           assertion = glue.zypakRequests == [ ] || cfg.spawn.available;
@@ -939,29 +910,14 @@ in
           '';
         }
       ]
-      ++ map (message: {
-        assertion = false;
-        inherit message;
-      }) (common.toolErrors cfg.tools)
-      ++ map (e: {
-        assertion = false;
-        message = "security.flatnix: refused bind: ${e}";
-      }) glue.bindErrors
+      ++ diagnostics.refusedSettings
       ++ glue.updateAssertions "/etc/flatnix/permissions.json"
-      # One package per app ID (docs/architecture.md 6.15): the IDs set
-      # explicitly; the app index checks the resolved ones at build time.
-      ++ map (c: {
-        assertion = false;
-        message = glue.appIdClashMessage "environment.systemPackages" c;
-      }) (glue.explicitAppIdClashes config.environment.systemPackages)
-      # two builds of one app, the usual case a `programs.<name>.enable`
-      # next to the package in the list
-      ++ map (c: {
-        assertion = false;
-        message = glue.sameNameClashMessage "environment.systemPackages" (glue.programsFor {
-          inherit config;
-        }) c;
-      }) (glue.sameNameClashes config.environment.systemPackages)
+      ++ diagnostics.appClashes {
+        where = "environment.systemPackages";
+        programs = { inherit config; };
+        ids = glue.explicitAppIdClashes config.environment.systemPackages;
+        builds = glue.sameNameClashes config.environment.systemPackages;
+      }
       ++ appIdUserClashes;
 
       warnings =
@@ -989,122 +945,63 @@ in
           `flatnix.homeManagerModules.default` into those configurations or set
           `homeManager.enable = true`.
         ''
-        ++ lib.optional (ignoredConfig != [ ]) (glue.ignoredConfigWarning ignoredConfig)
-        ++ lib.optional (rawRefs.sandboxed != [ ]) ''
-          security.flatnix: these programs are started by store path, bypassing the
-          sandbox wrapper of the package that is installed sandboxed:
-            ${lib.concatStringsSep "\n  " rawRefs.sandboxed}
-          They run UNSANDBOXED. Point the option at the wrapper, e.g.
-          `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
-          "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
+        # environment.etc files (NixOS `programs.*` policies too, such as
+        # programs.chromium.extraOpts) for a sandboxed app, whose /etc is the
+        # sandbox's own (docs/security-tradeoffs.md 4.20). flatnix's own files
+        # are never an app's.
+        ++ diagnostics.ignoredConfig {
+          packages = hookedPackages;
+          etcFiles = lib.filter (t: !(lib.hasPrefix "flatnix/" t)) (
+            lib.mapAttrsToList (n: e: e.target or n) (lib.filterAttrs (_: e: e.enable) etc)
+          );
+        }
+        ++ diagnostics.rawReferences (
+          hookedPackages
+          ++ lib.concatMap (u: glue.packagesOf (u.security.flatnix or { }) (u.home.packages or [ ])) (
+            lib.attrValues hmUsers
+          )
+        ) rawSources
+        ++ diagnostics.unusedApps {
+          candidates =
+            usedPackages ++ glue.variantOrigins false hookedPackages ++ glue.variantOrigins true hmCandidates;
+          sources = rawSources;
+          wrapFns = [ glue.wrap ] ++ hmWrapFns;
+        }
+        ++ diagnostics.unlistedAppIds (hookedPackages ++ hmPackages)
+        ++ diagnostics.listedUnwrapped allPackages
+        ++ lib.optional (plainServices != [ ]) ''
+          security.flatnix: `services.dbus.packages` has a plain copy of these listed
+          apps:
+            ${lib.concatStringsSep "\n  " plainServices}
+          If the app is also in `environment.systemPackages`, the bus prefers the
+          sandboxed copy. Otherwise its service can start UNSANDBOXED. Set
+          `security.flatnix.wrapServicePackages = true`.
         ''
-        ++ lib.optional (rawRefs.notInstalled != [ ]) ''
-          security.flatnix: these graphical apps are started by store path and are not
-          installed in this configuration, so nothing sandboxes them:
-            ${lib.concatStringsSep "\n  " rawRefs.notInstalled}
-          They run UNSANDBOXED. Use the wrapper instead, e.g.
-          "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>".
+        ++ lib.optional (plainUnits != [ ]) ''
+          security.flatnix: `systemd.packages` has a plain copy of these listed apps,
+          whose user units run UNSANDBOXED:
+            ${lib.concatStringsSep "\n  " plainUnits}
+          Set `security.flatnix.wrapSystemdPackages = true`.
         ''
-        ++ lib.optional (appKeys.unmatched != [ ]) ''
-          security.flatnix: these `apps.<name>` entries match no installed package
-          (keys without a dot are compared with `lib.getName` of each package):
-            ${lib.concatMapStringsSep "\n  " (
-              u:
-              "apps.\"${u.key}\""
-              +
-                lib.optionalString (u.hints != [ ])
-                  " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
-            ) appKeys.unmatched}
-          ${glue.unmatchedAppsAdvice "system.build.flatnixReport"}''
-        ++ lib.optional (appKeys.launcherApps != [ ]) (glue.launcherAppsWarning appKeys.launcherApps)
-        ++ lib.optional (unmatchedExcludes != [ ]) ''
-          security.flatnix: these `exclude` entries match no installed package
-          (they are compared with `lib.getName` of each package):
-            ${lib.concatMapStringsSep "\n  " (
-              u:
-              "\"${u.key}\""
-              +
-                lib.optionalString (u.hints != [ ])
-                  " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
-              + lib.optionalString (
-                u.hints == [ ] && lib.hasInfix "." u.key
-              ) " (an app ID? `exclude` takes package names)"
-            ) unmatchedExcludes}
-          ${glue.unmatchedExcludesAdvice "system.build.flatnixReport"}''
-        ++ lib.optional (excludedApps != [ ]) ''
-          security.flatnix: these installed packages are left UNSANDBOXED by the
-          built-in exclude list (editors/IDEs, FHS game launchers, system
-          administration tools):
-            ${lib.concatStringsSep ", " excludedApps}
-          Flathub ships most such apps sandboxed. Editors and launchers can be
-          sandboxed by adding them to `security.flatnix.extraPackagesToWrap`
-          (administration tools usually need the system bus or devices and do
-          not work sandboxed). Add them to
-          `security.flatnix.exclude` to acknowledge and silence this warning.
-        ''
-        ++ lib.optional (selfOptOuts != [ ]) ''
-          security.flatnix: these installed packages (system, user, D-Bus service
-          or unit packages) opt themselves out of sandboxing
-          (`passthru.flatnixSkip`) and run UNSANDBOXED:
-            ${lib.concatStringsSep ", " selfOptOuts}
-          The package decides this, not your configuration. Add them to
-          `security.flatnix.exclude` to acknowledge and silence this warning, or
-          to `security.flatnix.extraPackagesToWrap` to sandbox them.
-        ''
-        ++ lib.optional (claimedWrappers != [ ]) ''
-          security.flatnix: these installed packages (system, user, D-Bus service
-          or unit packages) say they are flatnix wrappers (`flatnixWrapped`) that
-          this configuration did not make:
-            ${lib.concatStringsSep ", " claimedWrappers}
-          The build passes such a package through unchanged when its files have the
-          shape of a wrapper. Its own files, not your configuration, then decide its
-          sandbox, and the report marks it CHECK. Add them to
-          `security.flatnix.exclude` to acknowledge and silence this warning, or to
-          `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
-        ''
-        ++ lib.optional (fhsDisabledApps != [ ]) (
-          glue.fhsDisabledWarning "`environment.systemPackages` and `users.users.*.packages`" fhsDisabledApps
-        )
-        ++ lib.optional (broadGrantApps != [ ]) ''
-          security.flatnix (informational): these sandboxed apps keep a
-          home/host filesystem grant of their Flathub entry:
-            ${lib.concatStringsSep "\n  " broadGrantApps}
-          They are kept (Flatpak grants the same). Narrow one by revoking each
-          grant listed and adding back what the app needs, e.g. for `home`
-          `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
-          (revoking `host` leaves a `home` grant in place), or accept it with
-          `apps.<name>.acknowledgedBroadGrants = [ "home" ];`.
-          Only app IDs known at evaluation time are listed. The `broadGrants`
-          section of `system.build.flatnixReport` lists every app, and
-          `security.flatnix.broadGrantsCheck = "error"` checks every app at
-          build time. Set `security.flatnix.warnBroadGrants = false` to silence
-          this.
-        ''
+        ++ diagnostics.plainCopies allPackages [ ]
+        ++ diagnostics.unusedExcludes usedPackages rawSources
+        ++ diagnostics.builtinExcluded candidates
+        ++ diagnostics.selfDeciding (candidates ++ serviceCandidates)
+        ++ diagnostics.fhsDisabled hookedPackages
+        ++ diagnostics.broadGrants hookedPackages
         ++ lib.optional (fhs32Apps != [ ] && !(config.hardware.graphics.enable32Bit or false)) ''
           security.flatnix: these sandboxed FHS environments have 32-bit
           libraries, but `hardware.graphics.enable32Bit` is false, so their
           32-bit programs get no GPU driver (/run/opengl-driver-32):
             ${lib.concatStringsSep ", " fhs32Apps}
         ''
-        ++ lib.optional (fhsSpawnNoneApps != [ ]) (glue.fhsSpawnNoneWarning fhsSpawnNoneApps)
-        ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
+        ++ diagnostics.fhsSpawnNone hookedPackages
+        ++ lib.optional (cfg.defaultPolicy == "unsandboxed" && !cfg.onlyListedApps) ''
           security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without
-          a Flathub entry or an `apps.*` override run without any sandbox. See
-          `system.build.flatnixReport` for which ones.
+          a Flathub entry run without any sandbox, unless `apps.<name>.appId` gives
+          them an app ID. See `system.build.flatnixReport` for which ones.
         ''
-        ++ lib.optional (cfg.desktopComponents == "report-only") ''
-          security.flatnix: `desktopComponents = "report-only"` is deprecated: it is
-          now called "sandboxed", the default. Remove the setting or write
-          `desktopComponents = "sandboxed"`. The old name works until a later
-          release.
-        ''
-        ++ lib.optional (cfg.desktopComponents == "unsandboxed") ''
-          security.flatnix: `desktopComponents = "unsandboxed"`: every package
-          that carries desktop-component signals (which it declares itself)
-          runs without any sandbox. To exempt only the components you trust,
-          remove the setting and list them in `security.flatnix.exclude`. See
-          `system.build.flatnixReport` for which ones.
-        ''
+        ++ diagnostics.desktopComponents
         ++ spawnWiring.defaultAccessWarnings "system.build.flatnixReport";
     })
 

@@ -24,7 +24,8 @@
 #     chroot), seccomp mode 2 with more filters than the main process
 #     (Gecko's own seccomp-bpf on top of flatnix's), and no /.flatpak-info
 #     under its root (the documented effect of the chroot); the main process
-#     keeps flatnix's /.flatpak-info and only flatnix's filter;
+#     keeps flatnix's /.flatpak-info and only flatnix's filter. Gecko
+#     creates no pid namespace, which the test only logs;
 #   * WITHOUT the option (control: the same firefox with the control
 #     profile): the content processes share the main process's user,
 #     network and IPC namespaces and root (as before the option existed),

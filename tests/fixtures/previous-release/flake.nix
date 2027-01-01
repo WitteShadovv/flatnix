@@ -2,11 +2,11 @@
 #
 # A NixOS system with flatnix: the GUI apps in environment.systemPackages
 # run in Flatpak's bubblewrap sandbox with Flathub's permissions (terminals,
-# editors, desktop components and the other built-in excludes stay
-# unsandboxed).
+# editors and the other built-in excludes stay unsandboxed).
 #
 #   nix flake init -t github:WitteShadovv/flatnix
-#   nixos-rebuild build-vm --flake .#flatnix-demo && ./result/bin/run-*-vm
+#   nix build .#nixosConfigurations.flatnix-demo.config.system.build.vm
+#   ./result/bin/run-flatnix-demo-vm
 #
 # Log in on the VM's console as `demo` (password `demo`) and type `sway`.
 # In sway, Super+Enter opens a terminal (foot, which stays unsandboxed);

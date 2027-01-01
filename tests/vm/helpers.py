@@ -599,7 +599,7 @@ def under(p: str, root: str) -> bool:
 
 
 # --dev-bind(-try) destinations and the [Context] entry that allows each
-# (launcher/src/run/mod.rs, flatpak-run.c flatpak_run_add_environment_args).
+# (launcher/src/run/base.rs, flatpak-run.c flatpak_run_add_environment_args).
 DEV_BIND_RULES: tuple[tuple[str, str | None], ...] = (
     (r"/dev/ntsync", None),
     (r"/dev/(dri|udmabuf|mali\d*|umplock|nvidia[a-z0-9-]*|kfd)", "devices:dri"),

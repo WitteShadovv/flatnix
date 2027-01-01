@@ -43,7 +43,7 @@
 
 ## What state is flatnix in? Is it ready for daily use?
 
-flatnix is at version 0.4 and most of Flathub's popular apps
+flatnix is at version 0.5 and most of Flathub's popular apps
 [start under it](#which-apps-have-been-tested). It is also easy to back out
 of. `apps.<name>.enable = false` turns it off for one app and
 `security.flatnix.enable = false` for all of them.
@@ -82,7 +82,7 @@ Please open an issue if your setup works or fails. It helps the next reader.
 
 ## Which apps have been tested?
 
-- [`tested-apps.md`](tested-apps.md) lists Flathub's 100 most installed apps
+- [`tested-apps.md`](tested-apps.md) lists Flathub's 300 most installed apps
   and whether each one starts under flatnix in a VM. "Starts" means that it
   showed a window for 10 seconds while the sandbox checks held. It doesn't
   mean that every feature works.
@@ -130,7 +130,20 @@ machine. For an existing system, follow the
 
 ## Can I try it on one app first?
 
-Yes. Leave the module off and wrap one package with the library:
+Yes. With `onlyListedApps` the module sandboxes only the apps you list:
+
+```nix
+security.flatnix = {
+  enable = true;
+  onlyListedApps = true;
+  apps.gnome-calculator.enable = true;
+};
+```
+
+All other packages [stay as they are](configuration.md#sandbox-only-some-apps) and
+run unsandboxed.
+
+You can also leave the module off and wrap one package with the library:
 
 ```nix
 environment.systemPackages = [
@@ -146,9 +159,9 @@ You get [the sandbox but not the rest](configuration.md#using-the-library-withou
 - The first launch works out the GPU and font files with `nix-store -qR`,
   because `/etc/flatnix/host.json` is missing.
 
-On NixOS, evaluation warns about such wrappers in
-`environment.systemPackages` while `security.flatnix.enable` is `false`, and
-lists what the module would add.
+With the module imported and switched off, evaluation warns about such wrappers
+in `environment.systemPackages` and lists what the module would add. A wrapper made with
+`config.security.flatnix.wrapPackage` gives no warning.
 
 Replace the wrapper with the plain package when you turn the module on. The
 module doesn't wrap a package twice. A wrapper with other settings is passed
@@ -212,8 +225,8 @@ says where [outside review](../README.md#status-and-limits) stands.
   Flatpak's too.
 - [NixOS VM tests](../tests/vm/README.md) check the sandbox from outside:
   namespaces, seccomp, store paths and the D-Bus proxy.
-- The weekly app matrix checks the same for Flathub's 100 most installed
-  apps. It also puts test files in the home directory and checks that an app
+- The weekly app matrix checks the same for Flathub's 300 most installed
+  apps, and for the next 700 once in four weeks. It also puts test files in the home directory and checks that an app
   without a grant [can't see them](app-matrix.md#6-per-app-checks).
 - [`security-tradeoffs.md`](security-tradeoffs.md) lists every place where
   flatnix accepts a risk or departs from Flatpak, with a recommended setting.
@@ -485,7 +498,9 @@ A Flatpak and a flatnix app with the same app ID share `~/.var/app/<appId>`.
 ## What about Chromium and Electron apps?
 
 They are sandboxed and keep Chromium's own sandbox. flatnix starts them through
-zypak, which runs every renderer in a sandbox of its own
+zypak, which runs Chromium's sandboxed processes, such as its renderers,
+together in a second sandbox without network, home directory or D-Bus.
+Chromium's own system-call filter applies there too
 ([Chromium and Electron apps](apps.md#chromium-and-electron-apps)). `vm-zypak`
 checks this for chromium, element-desktop and signal-desktop.
 

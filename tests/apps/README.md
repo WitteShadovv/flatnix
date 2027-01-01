@@ -25,12 +25,30 @@ reference: the checks, the verdicts, the data formats, CI and fidelity.
 The weekly workflow is `.github/workflows/app-matrix.yml`. A daily one,
 `.github/workflows/app-matrix-unstable.yml`, runs against the head of
 nixos-unstable and compares with `expected.json`. On a pull request, adding
-the label `app-matrix` runs the whole matrix on the pull request's merge
+the label `app-matrix` runs the top 300 on the pull request's merge
 commit. Remove the label and add it again for another run. The label has to
-exist in the repository's labels. Its 8 VM jobs share the account's
+exist in the repository's labels. Its 16 VM jobs share the account's
 concurrent jobs with `ci.yml`, so add it once the pull request's CI is
 green. The results of the latest full run, with the cause of each failure,
 are in [`docs/app-matrix-results.md`](../../docs/app-matrix-results.md).
+
+## Which apps run when
+
+Flathub's 300 most installed apps run every week. Ranks 301 to 1000 are split
+into four quarters and each week adds one of them, so each app is tested once
+in four weeks. The quarter comes from a checksum of the app's ID
+(`quarter_of` in `appmatrix/flathub.py`). An app keeps it when the ranking
+changes, and one that drops out of the top 300 is already in a quarter.
+
+`scripts/app-matrix plan --quarter week` takes the quarter of this week, `1`
+to `4` a certain one, `none` (the default) only the top 300. A manual start of
+the workflow has the same choice. Start one at a time, because a new run
+replaces the one in progress.
+
+An app without an entry in `expected.json` is new. The report lists it with
+its result, what flatnix breaks first, and the run stays green. Add an entry
+once the result is understood. From then on, or after a scheduled run in which
+it worked, the run is red if flatnix breaks it.
 
 ## Running
 
@@ -81,7 +99,9 @@ never does. A row is one of:
   `desktopId`, `memoryMiB`.
 
 `scripts/app-matrix plan --check` (part of `just json-lint`) checks that
-every app of `popular.json` has a row and every other row is `dropped`.
+every app of `popular.json` has a row and every other row is `dropped`. New
+rows need a look at the package, because a short name often belongs to
+another program.
 
 ## Adding a stderr signature
 

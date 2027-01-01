@@ -4,9 +4,8 @@ This page describes how flatnix implements the Spawn method of
 `org.freedesktop.portal.Flatpak`. It also covers how Chromium and Electron
 apps keep their own sandbox through zypak, and how flatnix runs
 `buildFHSEnv` apps such as Steam. `docs/architecture.md` §9 and
-`docs/interfaces.md` §6 summarise it. §12 and §13 list where the code
-differs from the design and what the VM tests showed. If this document and
-the code disagree, fix one of them.
+`docs/interfaces.md` §6 summarise it. §12 says where the code is. If this
+document and the code disagree, fix one of them.
 
 The design is based on these upstream sources, all pinned:
 
@@ -70,7 +69,10 @@ Other options: `sandbox-expose`, `sandbox-expose-ro` (as),
 `supports & EXPOSE_PIDS`. Otherwise zypak falls back to the "mimic"
 strategy, which runs the `flatpak-spawn` binary.
 `src/preload/host/spawn_strategy/spawn_launcher_delegate.cc` makes this
-call for every Chromium child process (renderer, GPU, utility):
+call for each process that Chromium starts through its sandbox helper. That
+is the sandboxed zygote. The renderers and sandboxed utilities that it forks
+need no call of their own. The GPU process and the network service start
+without the helper and stay in the app's sandbox (§6.3). The call:
 
 | field | value |
 |---|---|
@@ -175,7 +177,7 @@ apps never pass through `flatnix-spawn` unless you ask for it.
 
 | setup | what the module does |
 |---|---|
-| NixOS, default (mode A, no `services.flatpak.enable`) | Runs the portal binary from `security.flatnix.spawn.flatpakPortalPackage` (default `pkgs.flatpak`). The user unit is `flatnix-flatpak-portal.service` (`Type=dbus`, `BusName=org.freedesktop.portal.Flatpak`, `ExecStart=<pkg>/libexec/flatpak-portal`, `Environment=FLATPAK=<program>`). The D-Bus service file `org.freedesktop.portal.Flatpak.service` (`SystemdService=flatnix-flatpak-portal.service`) comes through `services.dbus.packages`. The program has no real flatpak (`realFlatpak` null), so it refuses non-flatnix callers with 125. The build fails if a system or user package brings another `org.freedesktop.portal.Flatpak.service` (§12). |
+| NixOS, default (mode A, no `services.flatpak.enable`) | Runs the portal binary from `security.flatnix.spawn.flatpakPortalPackage` (default `pkgs.flatpak`). The user unit is `flatnix-flatpak-portal.service` (`Type=dbus`, `BusName=org.freedesktop.portal.Flatpak`, `ExecStart=<pkg>/libexec/flatpak-portal`, `Environment=FLATPAK=<program>`). The D-Bus service file `org.freedesktop.portal.Flatpak.service` (`SystemdService=flatnix-flatpak-portal.service`) comes through `services.dbus.packages`. The program has no real flatpak (`realFlatpak` null), so it refuses non-flatnix callers with 125. The build fails if a system or user package brings another `org.freedesktop.portal.Flatpak.service` (below). |
 | NixOS, `services.flatpak.enable`, neither `interceptFlatpakPortal` nor `spawn.enable` set | Nothing is wired and Flatpak is untouched, because the system's flatpak-portal already owns the name (§2.4). Spawn for flatnix apps is off (`spawn.available = false`, `spawn.status = "off (Flatpak enabled, see warning)"`). There is no error. A NixOS `warnings` entry (text in §2.4) says what that affects and names the two settings below. |
 | NixOS, `services.flatpak.enable` and an explicit `spawn.enable = true`, no `interceptFlatpakPortal` | Evaluation error naming `interceptFlatpakPortal = true` and `spawn.enable = false` (or removing the setting). You asked for flatnix's own service, which cannot coexist with Flatpak's. |
 | NixOS, `services.flatpak.enable` and `interceptFlatpakPortal = true` (mode B) | A drop-in for the existing user unit: `systemd.user.services.flatpak-portal.environment.FLATPAK = <flatnix-spawn program>`. The real flatpak path baked into the program is `spawn.realFlatpak`, by default `${config.services.flatpak.package}/bin/flatpak`. flatnix installs no unit or D-Bus file of its own. |
@@ -202,9 +204,15 @@ flatnix's own files are skipped. If the step finds one, flatnix gives way
 as on NixOS. Activation succeeds and prints the warning of §2.4 with the
 file it found. A second step after `linkGeneration` removes the link to
 flatnix's service file again. The unit has `ConditionPathExists=` on that
-file and is never started. If flatnix's portal is still running, that step
-also stops it. The next activation links the file and checks again, so
-removing the host Flatpak brings Spawn back.
+file and is never started. flatnix's portal may still be running from
+before the host Flatpak appeared. That step then stops it, so it cannot
+keep the name and refuse the Spawn calls of real Flatpak apps. If stopping
+fails, activation prints the command to run. The next activation links the
+file and checks again, so removing the host Flatpak brings Spawn back.
+
+A later generation may drop the file while the link is absent, for example
+with `spawn.enable = false`. Home Manager then says once that the path
+"does not link into a Home Manager generation". Nothing is left behind.
 
 * With an explicit `spawn.enable = true`, a host portal fails the
   activation instead.
@@ -216,6 +224,22 @@ removing the host Flatpak brings Spawn back.
 
 On both platforms, `realFlatpak` without effective interception is
 ignored with a warning.
+
+#### A second portal from a package
+
+A NixOS system can have a package with its own
+`org.freedesktop.portal.Flatpak.service` (for example `flatpak`) without
+`services.flatpak.enable`. It is not defined which of the two services the
+bus would start. So mode A adds a `system.checks` derivation
+(`spawnWiring.portalConflictCheck`) that fails the build and names the
+choices. Remove the package, set `services.flatpak.enable` with
+`interceptFlatpakPortal`, or set `spawn.enable = false`.
+
+The check reads every `services.dbus.packages` entry, which includes
+`system.path`, and every `users.users.*.packages` entry. The latter covers
+Home Manager inside NixOS with `useUserPackages`. The system build cannot
+see a flatpak in `~/.nix-profile` (`nix profile`, or Home Manager without
+`useUserPackages`).
 
 #### How a flatnix app reaches the service
 
@@ -410,11 +434,6 @@ differences:
   trusts names the package's programs contain. It also says what
   `spawn.enable = false` does to browsers left automatic (below).
 
-In standalone Home Manager, flatnix's portal may still be running from
-before the host Flatpak appeared. The step after `linkGeneration` then
-also stops it (`systemctl --user stop flatnix-flatpak-portal.service`), so
-it cannot keep the name and refuse the Spawn calls of real Flatpak apps.
-
 The two settings in the warning:
 
 * `spawn.enable = false` silences it. Nothing is wired and no warning is
@@ -443,7 +462,7 @@ ignore `spawn.realFlatpak` with a warning where it is not used.
 
 A Flatpak portal that comes from a package without
 `services.flatpak.enable` is not covered by this. It still fails the build
-(§12). `interceptFlatpakPortal` needs `services.flatpak.enable`, and there
+(§2.2). `interceptFlatpakPortal` needs `services.flatpak.enable`, and there
 is no Flatpak service for flatnix to give way to.
 
 ## 3. Caller identification and authentication
@@ -586,8 +605,18 @@ ref. Everything after it is argv[1..] verbatim.
 
 flatnix-spawn exits 125 on any other token or a repeated singleton. The
 same goes for a malformed fd number, an fd that is not open, or a ref that
-does not match the info file. argv has at most 4096 entries and 1 MiB in
-total. One token is at most 128 KiB.
+does not match the info file. Option fds must be distinct and greater than
+2. argv has at most 4096 entries and 1 MiB in total. One token is at most
+128 KiB.
+
+These combinations are refused as well:
+
+* `--socket=`, `--device=` or `--share=ipc` without `--sandbox`, which the
+  portal never emits
+* `--usr-fd`, `--app-fd` or `--app-path=` with `--sandbox`
+* `--parent-share-pids` with `--sandbox` (§5.8)
+* neither `--share=network` nor `--unshare=network`, because the portal
+  always emits one
 
 New flatpak-portal versions that add options therefore fail closed for
 flatnix callers. Spawn returns a pid, the child exits 125 and
@@ -659,7 +688,7 @@ needed. zypak apps get `sandbox` from their `chromiumSandbox` mode.
 
 * runs a second full instance from a caller-chosen `/usr` and `/app`
 * can join the caller's pid namespace
-* reaches much more new code (§5.3, §13.2)
+* reaches much more new code (§5.3)
 * lets a process that confined itself (a renderer, a sub-process with its
   own seccomp filter) start an unconfined copy of the app
 
@@ -745,84 +774,107 @@ record has it":
 |---|---|
 | shares | `network` if the caller has it and `NO_NETWORK` is not set. `ipc` if `SHARE_DISPLAY` and the caller has `ipc` and an X11 socket (Flatpak's rule). Otherwise `--unshare-net`/`--unshare-ipc`. [+] A caller with `options.network` (configuration.md, "Network control") never gets `network`. The sub-sandbox cannot join the caller's private namespace, and the host's would undo the option. It gets its own with only a loopback (the caller's record lists no `network`) |
 | sockets | `wayland`, `fallback-x11`, `x11` if `SHARE_DISPLAY` and the caller has that socket. `pulseaudio` if `SHARE_SOUND`. Never `session-bus`, `system-bus`, `ssh-auth`, `pcsc`, `cups`, `gpg-agent` |
-| devices | `dri` if `SHARE_GPU` and the caller has `dri` or `all`. `input`/`usb`/`kvm` likewise with `SHARE_INPUT`/`SHARE_USB`/`SHARE_KVM`. `shm` if `SHARE_SHM` and the caller has `shm`. `all` if `SHARE_DEVICES` and the caller has `all` |
+| devices | `dri` if `SHARE_GPU` and the caller has `dri` or `all`. `input`/`usb`/`kvm` likewise with `SHARE_INPUT`/`SHARE_USB`/`SHARE_KVM`. `shm` if `SHARE_SHM` and the caller has `shm`. `all` if `SHARE_DEVICES` and the caller has `all`. `/dev/ntsync` always, as in a launch |
 | features | `multiarch` if the caller has it. Never `devel`, `bluetooth`, `canbus`, `per-app-dev-shm` |
 | seccomp | the variant for those features: `base` or `multiarch`, always ⊆ the caller's variant |
-| filesystems, persist | none. `$HOME` is `--tmpfs`. There are no `~/.var/app/<appId>` binds, no `XDG_*_HOME` directories and no xdg-user-dirs. `/tmp` is a private tmpfs (not the per-app tmp) |
+| filesystems, persist | none. `$HOME` is `--tmpfs`. There are no `~/.var/app/<appId>` binds, no `XDG_*_HOME` directories and no xdg-user-dirs. `/tmp` and `/var/tmp` are private tmpfs (not the per-app tmp). The root is read-only, as in a launch |
 | runtime directory | a fresh `/run/user/<uid>` (0700) with only the granted sockets. No per-app `xdg-run`, no document portal, no `doc` member |
 | D-Bus | none (no session, system or a11y proxy). `ALLOW_DBUS`, `ALLOW_A11Y` and `sandbox-a11y-own-names` are refused, because no known client needs them (§11) |
 | store | the caller's `storeClosure`, never more. Host closures come only as the grants need them: GPU (and 32-bit GPU) if `dri` is granted, ALSA if sound is granted. Fonts always come (read-only data, like Flatpak's runtime fonts) |
-| FHS root | for a caller in FHS mode (§7), the same root as the caller's, from its closure, in place of the `/bin/sh` and `/usr/bin/env` shims. That is the root's top-level entries and `/etc` entries, `/etc/ld.so.conf`, the `<glibc>/etc` links and the time zone at `/etc/zoneinfo` (architecture.md §6.14). The caller's ld.so cache comes as read-only data (as in an FHS relaunch, §5.3), because the command runs without the init script that builds one. Without the root the caller's unpatched programs cannot run. An AppImage's Electron binary started as the zygote fails with ENOENT because its loader `/lib64/ld-linux-*.so.2` is missing |
-| `/etc` | flatnix's synthesised set (architecture.md §6.3 B) |
+| FHS root | for a caller in FHS mode (§7), the same root as the caller's, from its closure, in place of the `/bin/sh` and `/usr/bin/env` shims. That is the root's top-level entries and `/etc` entries, `/etc/ld.so.conf`, the `<glibc>/etc` links and the time zone at `/etc/zoneinfo` (architecture.md §6.14). The caller's ld.so cache comes as read-only data (as in an FHS relaunch, §5.3), because the command runs without the init script that builds one. Without the root the caller's unpatched programs cannot run. An AppImage's Electron binary started as the zygote fails with ENOENT because its loader `/lib64/ld-linux-*.so.2` is missing (`vm-zypak` runs one, mqttx) |
+| `/etc` | flatnix's synthesised set (architecture.md §6.3 B). `resolv.conf`, `hosts`, `host.conf` and `gai.conf` come only with network. `resolv.conf` is a copy that the launcher keeps up to date, as in a launch without flatpak-session-helper. The others are read-only binds of the host files |
+| covered places | nothing. What `extraBinds` or a `!path` grant covers in the caller is missing here, or empty if it lies inside a bound directory (§5.4) |
 | Wayland | if granted, a new security context (engine `org.flatpak`, the app ID, the new instance ID) |
 | X11 | if granted, the filtered Xauthority, as in a normal launch |
 | exposes | §5.7 |
 
 The sub-sandbox is a new numeric instance (architecture.md §6.1). Its
 `/.flatpak-info` carries the narrowed `[Context]`, `[Instance]
-sandbox=true`, `instance-id`, `arch`, `branch`, `flatpak-version` and
-`flatnix-version`. It has no `instance-path`, so flatpak-portal refuses
-path-based exposes from inside, as Flatpak does. The instance record has
-`kind = sub-sandbox`, `parent` and `root`.
+sandbox=true`, `no-a11y-bus=true`, `instance-id`, `arch`, `branch`,
+`flatpak-version` and `flatnix-version`. It has no `instance-path`, so
+flatpak-portal refuses path-based exposes from inside, as Flatpak does. The
+instance record has `kind = sub-sandbox`, `parent` and `root`.
 
 ### 5.3 Relaunch mode (no `SANDBOX`: pressure-vessel, `flatpak-spawn`)
 
-A relaunch is "the same app with the same permissions". It launches the
-caller's profile again with runtime overrides re-applied, as a new
-`flatnix-run --profile <P>` would do, plus the request's modifiers:
+A relaunch is "the same app with the same permissions". `flatnix-spawn`
+runs the launcher's normal code (`run::prepare_relaunch`) with the caller's
+profile, the store path in the caller's record. Its `appId` must match.
+Runtime overrides, conditions, the D-Bus proxy, the Wayland security
+context, the per-app directories and the instance are those of a fresh
+launch. The store closure and the host closures stay mounted as in the
+parent. The request can only change these things:
 
-* `NO_NETWORK` removes `network`. `CLEAR_ENV`, the environment and cwd work
-  as in §5.5 and §5.6. [+] With `options.network` the relaunch gets a
-  private namespace of its own through pasta, as a fresh launch would
+* `NO_NETWORK` removes `network`, also from the `[Context]` in
+  `/.flatpak-info`. [+] With `options.network` the relaunch gets a private
+  namespace of its own through pasta, as a fresh launch would
   (configuration.md, "Network control").
-* Exposes work as in §5.7, the pid namespace as in §5.8.
-* `app-fd` is mounted read-only at `/app` (same checks as `usr-fd`).
-  `EMPTY_APP` gives an empty `/app`. `/run/parent/app` is an empty
-  directory, because flatnix apps have no `/app`.
-* The store closure and the host closures stay mounted as in the parent.
-* It has the same app ID, its own instance, its own D-Bus proxy (same
-  policy) and its own Wayland security context. The per-app `tmp` and
-  `xdg-run` are shared as for any instance of the app. The record has
-  `kind = relaunch`.
+* It sets the command, cwd and environment (§5.5, §5.6).
+* It adds objects that the caller already sees: exposes (§5.7), `usr-fd`
+  and `app-fd`. `app-fd` is mounted read-only at `/app` (same checks as
+  `usr-fd`). `EMPTY_APP` gives an empty `/app`. `/run/parent/app` is an
+  empty directory in both cases, because flatnix apps have no `/app`.
+* It chooses the pid namespace (§5.8).
 
-**`usr-fd`** needs `spawn = all`. The fd must be an O_PATH directory that
-the caller can see (§5.7 checks). It is mounted with `--ro-bind-fd` at
-`/usr`.
+The caller needs `spawn = all` (§5.1) and must be an app or a relaunch
+itself. A sub-sandbox is refused even if it could reach the bus. The record
+has `kind = relaunch`, `parent` is the caller and `root` the caller's root,
+so a relaunch counts towards `maxInstances` (§5.10).
 
-* The FHS top-level links `/lib`, `/lib32`, `/lib64`, `/bin` and `/sbin`
-  to `usr/...` are created for those that exist in the tree (a port of
-  `flatpak_run_setup_usr_links`). They replace flatnix's `/bin/sh` and
-  `/usr/bin/env` shims.
-* In `/etc`, flatnix's synthesised entries win. Every other entry of
-  `<usr>/etc` is linked from a read-only bind of that directory at
-  `/run/flatnix/usr-etc`.
-* The caller's own root is exposed as Flatpak does for a custom `/usr`.
-  `/run/parent/usr` is the caller's `/usr` (the FHS root's `usr` for FHS
-  apps, an empty directory otherwise). `/run/parent/etc` and the
-  `/run/parent/{lib,lib32,lib64,bin,sbin}` links are there too.
-* `/run/parent/nix` links to `/nix` and `/run/parent/run/opengl-driver{,-32}`
-  to `/run/opengl-driver{,-32}`, because on NixOS the parent's libraries
-  resolve to store paths. No test checks whether pressure-vessel's driver
-  path translation works this way. That needs a real Steam Linux Runtime
-  (§11).
+**`usr-fd`** must be an O_PATH directory that the caller can see (§5.7
+checks). It is mounted with `--ro-bind-fd` at `/usr`. The FHS root, or the
+two shims of a non-FHS app, is not mounted.
+
+* The FHS top-level links `/lib`, `/lib32`, `/lib64`, `/libx32`, `/bin` and
+  `/sbin` to `usr/...` are created for those that exist in the tree (a port
+  of `flatpak_run_setup_usr_links`).
+* The tree's `etc` is bound read-only at `/run/flatnix/usr-etc`, and each
+  entry is linked into `/etc`. There can be at most 4096. The names that
+  flatnix synthesises (FHS mode's `RESERVED_ETC`, §7.3) keep flatnix's
+  content, except `ld.so.cache` and `ld.so.conf`.
+* The time zone goes to `/etc/zoneinfo` as in FHS mode, because the custom
+  `/usr` is read-only.
+* The caller's own root is exposed as Flatpak does for a custom `/usr`. For
+  an FHS caller, `/run/parent` has the root's `usr` and `etc` and its
+  top-level links as relative `usr/...` links. Any other caller gets an
+  empty `/run/parent/usr`.
+* `/run/parent/nix` links to `/nix`, because on NixOS the parent's libraries
+  resolve to store paths. `/run/parent/run/opengl-driver{,-32}` link to the
+  host driver links when the GPU closures are bound. No test checks whether
+  pressure-vessel's driver path translation works this way. That needs a
+  real Steam Linux Runtime (§11).
 * flatnix provides no ld.so cache of its own, as Flatpak does not with a
   custom `/usr`. `/etc/ld.so.cache` and `/etc/ld.so.conf` are the tree's.
-  For an FHS caller, every glibc of its root (`fhs.glibcEtc`, 64- and
-  32-bit) gets the same read-only `<glibc>/etc` with links to
-  `/etc/ld.so.cache` and `/etc/ld.so.conf` as in FHS mode. So a Nix glibc
-  that pressure-vessel takes over from `/run/parent` reads the runtime's
-  cache (§13.2).
+  pressure-vessel ships them in its runtime copy.
+
+For an FHS caller, every glibc of its root (`fhs.glibcEtc`, 64- and 32-bit)
+gets the same read-only `<glibc>/etc` as in FHS mode, with links to
+`/etc/ld.so.cache` and `/etc/ld.so.conf`. Nix's glibc has
+`<glibc>/etc/ld.so.cache` compiled in as its cache path. pressure-vessel
+runs the container's programs with the glibc of `/run/parent` when that is
+newer than the runtime's. With the links it reads the runtime's cache, never
+a copy of the caller's. Without them it finds only its own `lib` directory,
+and Steam's `steamrt64` client fails to load `libXtst.so.6` from the
+runtime.
+
+**FHS relaunch without `usr-fd`.** The command runs directly and not
+through the init script, so the new instance reuses the caller's ld.so
+cache. That is the content of the caller's `/run/flatnix/fhs/ld.so.cache`,
+read confined to its root (a regular file, no links, at most 16 MiB) and
+mounted as read-only data. It only steers the library lookup of the same
+app.
 
 **Loader cache of a custom `/usr`** (a departure from Flatpak, §5.12 A).
 `<usr>/etc/ld.so.cache` or `ld.so.conf` may be a symlink to an absolute
 path in a subdirectory `D` of `/run/user/<uid>`. For pressure-vessel in
-Flatpak mode, `D` = `pressure-vessel/ldso`. The relaunch then gets a
-private copy of the caller's `D`, mounted read-write at `/run/user/<uid>/D`
-over the shared runtime directory. The copy holds the symlinks and regular
-files as the caller sees them at that moment. The cache the relaunch
-regenerates there stays its own. The rest of the runtime directory stays
-shared. This needs bubblewrap 0.12 or later. Otherwise flatnix warns and
-`D` stays shared.
+Flatpak mode, `D` = `pressure-vessel/ldso`. The cache there is the one its
+adverb regenerates, or a link that ends at `/etc/runtime-ld.so.cache`. The
+relaunch gets a private copy of the caller's `D`, mounted read-write at
+`/run/user/<uid>/D` over the shared runtime directory. The copy holds the
+symlinks and regular files as the caller sees them at that moment. The cache
+the relaunch regenerates there stays its own. The rest of the runtime
+directory stays shared. This needs bubblewrap 0.12 or later. Otherwise
+flatnix warns and `D` stays shared.
 
 A relaunch is never wider than a fresh launch of the caller's profile. It
 can be wider than a caller that was started under a runtime restriction
@@ -836,6 +888,33 @@ For a sandbox-mode sub-instance S of caller C, for every dimension D of
 reach (exposes, §5.7)}`. Nested sub-sandboxes narrow from their own record,
 so the property is transitive. §10 lists the tests.
 
+`extraBinds` and `!path` grants can cover a path that every sandbox has, such
+as `/etc/machine-id` or a device. S then leaves this path out
+(`launcher/src/run/covered.rs`). If the path lies inside a directory that S
+binds from the host, S has an empty file or directory there. If the host has a
+link at that path, S does without the whole directory. The rule compares
+everything S would mount with the caller's profile and record. It has no list
+of paths.
+
+* The order is that of a launch. An extra bind covers everything. A `!path`
+  covers only what a launch mounts before the grants. Sockets and fonts come
+  after them. So an app with `!/tmp` keeps its X11 socket, and so does S.
+* S does not show what the user put there instead. S has none of the user's
+  files, and the replacement is one of them. So a program in S that needs the
+  file has to do without it. If it fails, remove the bind or give the app the
+  file at another path.
+* Only the covered name is gone. With a bind over
+  `/etc/ssl/certs/ca-bundle.crt`, S still has the host's CA bundle under its
+  other names.
+* A link into the store stays, such as `/bin/sh`. It shows only what both have
+  in their store.
+* A bind of the host's own path to the same place covers nothing if it allows
+  as much as S would get. With `mode = "ro"` on a device S does not get the
+  device.
+* An `optional` bind always counts, also when its source is missing.
+* Without the host's `/dev` S gets the minimal one of bwrap.
+* Exposes stay (§5.7), because the caller sees them itself.
+
 ### 5.5 argv and cwd
 
 * argv[0] comes from `--command=`. Without it the profile's
@@ -847,11 +926,11 @@ so the property is transitive. §10 lists the tests.
   (profile-schema.md §2) does not apply to sub-instances.
 * argv goes after `--` into the sealed `--args` memfd of bwrap, never onto
   a command line that is parsed for options. The launcher never applies
-  `--file-forwarding` (CVE-2021-21381 class) or `command.extraArgs` to a
-  sub-instance. zypak's own wrapper and `--no-sandbox` logic (§6) does not
+  `--file-forwarding` (CVE-2021-21381 class), `command.extraArgs` or
+  `command.wrapper` to a sub-instance. zypak's own wrapper and `--no-sandbox` logic (§6) does not
   apply either, because zypak passes complete child argv.
-* cwd must be absolute, contain no NUL and be at most `PATH_MAX`. It
-  becomes `--chdir`. bwrap resolves it inside the new namespace. If it
+* cwd must be absolute and UTF-8, contain no NUL and be at most
+  `PATH_MAX`. It becomes `--chdir`. bwrap resolves it inside the new namespace. If it
   does not exist there, bwrap fails and the request fails (Flatpak
   behaviour). [+] A cwd of `/app` always works, because every Flatpak
   sandbox has that directory and Chromium's own Flatpak sandbox code relies
@@ -874,6 +953,8 @@ Inside the sub-instance the environment is built in this order:
 3. The caller's `--env-fd` variables and `--unset-env` names.
 4. flatnix's fixed variables (`FLATPAK_ID`, `container`, `XDG_RUNTIME_DIR`,
    socket and bus addresses). They come last, so they cannot be overridden.
+   In a relaunch the caller's values for them are skipped
+   (`relaunch::FIXED_ENV`), and `XDG_*_HOME` are set later as well.
 
 Caller variables are otherwise unrestricted inside. `LD_PRELOAD` there is
 how zypak works.
@@ -907,7 +988,7 @@ command line.
 
 The env-fd holds at most 1 MiB and 4096 entries. Each entry is
 `NAME=VALUE`, with NAME non-empty, without `=` or NUL, and at most 4 KiB.
-A violation fails the request.
+Both must be UTF-8. A violation fails the request.
 
 ### 5.7 File descriptors and exposes
 
@@ -918,6 +999,15 @@ own fds with `O_CLOEXEC` and does not interpret inherited ones. The one
 exception is a tty on 0-2, used for the terminal hand-over of
 architecture.md §6.12. The seccomp filter blocks TIOCSTI and TIOCLINUX on
 it.
+
+The fds of options (env fd, instance-id fd, exposes, trees) are closed
+before bwrap starts, so the payload gets only the caller's map. With
+`EXPOSE_PIDS` or `SHARE_PIDS` it also inherits the namespace fds that bwrap
+gets, because bwrap does not close them (Flatpak is the same). It cannot
+use them. The seccomp filter blocks `setns`, and the payload has no
+capabilities. A relaunch's xdg-dbus-proxy gets `/dev/null` as stdin and no
+fd but its own (as `g_spawn_async` in Flatpak), because it starts while
+flatnix-spawn holds the caller's fds.
 
 **Expose fds** (`--bind-fd`, `--ro-bind-fd`). They come from
 `sandbox-expose[-ro]` paths that the portal resolved beneath
@@ -941,11 +1031,10 @@ at most 64. Each must pass these checks:
      which is the caller's mount).
 5. `D` is not `/` and is not at, under, or a parent of these:
    `/.flatpak-info`, `/proc`, `/sys`, `/dev`, `/etc`, `/usr`, `/app`,
-   `/run/flatpak`, `/run/host`, `/run/parent`, `/run/flatnix`,
-   `/run/user`, `/tmp/.X11-unix`, `/nix`, and the runtime-directory guard
-   list (`.flatpak`, `.flatpak-helper`, `.dbus-proxy`, `.flatnix`). Store
-   paths inside the caller's closure are skipped as already mounted. Other
-   `/nix` paths are refused. §12 lists more reserved destinations.
+   `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/run/flatpak`,
+   `/run/host`, `/run/parent`, `/run/flatnix`, `/run/user`,
+   `/tmp/.X11-unix`, `/nix`. The home directory, `~/.var/app` and anything
+   above them are refused too. Paths below them are allowed.
 6. For a directory, the caller sees exactly the host's tree below `D`.
    bwrap mounts `--bind-fd` recursively and by the path of the fd
    (`realpath` of `/proc/self/fd/N` in flatnix-spawn's namespace). The
@@ -972,9 +1061,24 @@ the caller does. An expose that a later one covers, such as the first of two
 for the same directory, is not mounted. If one expose is inside another, the
 launcher also checks that each mount is in its place before the command runs
 ([architecture.md §6.3](architecture.md#63-bwrap-argv-canonical-order)). This
-also applies to a relaunch. flatpak-portal's own check (same inode at the
-readlink path from the host) only ignores failures. flatnix's checks fail the
-request.
+also applies to a relaunch.
+
+flatpak-portal drops expose fds that it cannot validate itself (not
+`O_PATH`, another inode at the same host path, no write access through a
+read-only mount) and goes on. flatnix's checks apply to what is left, and a
+failure fails the request. A FIFO, for example, is refused with 125.
+
+**Store paths.** In sandbox mode, a read-only expose below `/nix/store` is
+checked and then skipped (`expose::check_store`). It must pass rules 1 to 3
+and lie in the caller's `storeClosure`, which the sub-sandbox mounts anyway.
+zypak exposes its `ZYPAK_LD_PRELOAD` libraries this way. Every other expose
+below `/nix` is refused, read-write ones included.
+
+**Objects without a host path.** bwrap resolves the source of a bind with
+`realpath` on the host. So the start fails for an expose, `usr-fd` or
+`app-fd` that exists only in the caller's mount namespace, for example on
+one of its tmpfs. Flatpak has the same limit. pressure-vessel's runtime copy
+lives in `~/.var/app/<appId>`, which has a host path.
 
 **`usr-fd` and `app-fd`** go through checks 1-3, 5 and 6, with "directory"
 required. They are mounted read-only.
@@ -990,13 +1094,16 @@ required. They are mounted read-only.
   `--unshare-pid`. This is a port of `flatpak-run.c:3879-3906`. The
   sub-sandbox's pid namespace is a child of the caller's. The caller sees
   its pids, and the sub-sandbox cannot see the caller's. The fds are opened
-  from the pidfd-verified child pid. This works only with an unprivileged
-  bwrap, and flatnix refuses a setuid bwrap anyway. The sub-sandbox's pid 1 is
+  from the pidfd-verified child pid, and the pidfd is checked again after
+  that. This works only with an unprivileged bwrap. A setuid one is refused. The sub-sandbox's pid 1 is
   a child of the caller's pid 1, so `bwrap` does not hear of its end and would
   wait for ever if the start fails or that pid 1 is killed. [+] The launcher sees
   that end through the `--sync-fd` pipe, which it shares with the D-Bus proxy
   and the compositor. It then ends `bwrap` and exits with 1.
-* `SHARE_PIDS` (pressure-vessel) is the same without `--unshare-pid`.
+* `SHARE_PIDS` (pressure-vessel) is the same without `--unshare-pid`. It is
+  for relaunches only, which are the same app with the same permissions. In
+  a sub-sandbox a compromised payload could signal or inspect the caller's
+  processes.
 * Sub-instances always get `--die-with-parent`, unlike a normal launch
   (architecture.md §6.12). The portal tracks the launcher's pid, and
   Chromium kills children with `SpawnSignal(SIGKILL)`, which the launcher
@@ -1014,6 +1121,21 @@ required. They are mounted read-only.
   through. `SpawnSignal` with `to_process_group` hits the launcher's
   group, which forwards it. `WATCH_BUS` makes the portal send SIGINT when
   the caller disconnects, which is forwarded likewise.
+* Signals go to every process of the sandbox's process group except the
+  outer bwrap. If a SIGTERM killed that one, `--die-with-parent` would make
+  the kernel SIGKILL the payload before its handler ran. In a pid namespace
+  of its own, the sandbox's pid 1 ignores signals it has no handler for. So
+  the payload gets the signal, and its exit status reaches `SpawnExited`.
+  Before the payload has started, a stop signal ends the sandbox at once.
+* `SpawnSignal(SIGSTOP)` stops flatnix-spawn itself, because SIGSTOP cannot
+  be caught. If the caller then exits, the stopped launcher and its
+  sub-instance stay until they are continued or killed. Flatpak is the same.
+  The caller can only block its own sub-instances this way.
+* A launcher killed with SIGKILL leaves its instance directory and record
+  behind. The garbage collection before each start of `flatnix-run` or
+  `flatnix-spawn` removes both (§3.2). If the kill comes right after `bwrap`
+  has started its child, that process can stay as well. It has mounted
+  nothing and runs no app.
 * Sub-instances always get their own systemd scope
   `app-flatnix-<appId>-<id>.scope`, unlike the `.service` skip of
   architecture.md §6.10. The launcher is not the portal service's main
@@ -1057,11 +1179,13 @@ sub-instance is accounted in its own scope.
 
 ### 5.11 Performance
 
-Each Chromium child process is one sub-instance. It has one bwrap with the
-caller's store closure and no proxy. That is a few hundred to two thousand
-binds, about 50 µs each (architecture.md §8.5). The sub-sandbox takes the
-host closures from the launcher's cache (§3.2), so they are not computed
-again per child. Flathub's zypak pays a comparable `flatpak run` per child.
+Chromium's sandboxed zygote is one sub-instance. The renderers and sandboxed
+utilities that it forks run in it and need no bwrap of their own (§6.3). The
+sub-instance has one bwrap with the caller's store closure and no proxy.
+That is a few hundred to two thousand binds, about 50 µs each
+(architecture.md §8.5). It takes the host closures from the launcher's cache
+(§3.2), so they are not computed again. Flathub's zypak pays a comparable
+`flatpak run`.
 
 ### 5.12 Relaunch deviations from Flatpak: loader cache and display (trade-offs)
 
@@ -1248,8 +1372,7 @@ A variable the caller also lists in `--unset-env` is not taken.
 cookie. A nested Xwayland such as gamescope's needs none. `WAYLAND_SOCKET`
 is never taken. No mount, socket or namespace is added.
 
-The caller's variables cannot change the fixed variables (§13.2,
-"Environment"). Those keep the value they had before the caller's variables
+The caller's variables cannot change the fixed variables (§5.6). Those keep the value they had before the caller's variables
 were applied: the host allowlist and the profile's `[Environment]`, as in a
 fresh launch. Only the step above replaces `DISPLAY` and `WAYLAND_DISPLAY`.
 The earlier values are kept and not removed because of `WAYLAND_DISPLAY`.
@@ -1372,13 +1495,23 @@ package contains:
   GPL-3.0-or-later): `bin/flatnix-zypak-launch` and
   `lib/libflatnix-zypak-exec.so`.
 
-Two patches (§13.1) make zypak work with binaries built against glibc ≥
-2.33 and with nixpkgs' Electron.
+Two patches in `zypak/patches` make zypak work with nixpkgs' Chromium and
+Electron:
+
+* `0001` adds `stat`, `stat64`, `fstatat` and `fstatat64` overrides to the
+  host preload, and `open`, `__open64_2` and `__open_2` to the child's
+  `/proc/self/exe` fake. zypak only had `__xstat64`. Programs built against
+  glibc ≥ 2.33 import `stat64@GLIBC_2.33`.
+* `0002` makes every path with the helper's file name count as the helper.
+  Chromium first probes `<exe dir>/chrome-sandbox`, which locked zypak onto
+  that path. nixpkgs' Electron then checks `CHROME_DEVEL_SANDBOX`, a
+  different copy. Without the patch, element-desktop fails with FATAL "SUID
+  sandbox helper … not configured correctly".
 
 zypak's licence is BSD-3-Clause, which is permissive and compatible with
 GPL-3.0-or-later. flatnix copies no zypak code into its own sources, and
-offers any patch it carries upstream under zypak's licence. No zypak patch
-is needed for the bus name (D1).
+offers the patches upstream under zypak's licence. No zypak patch is needed
+for the bus name (D1).
 
 ### 6.2 Launch
 
@@ -1386,55 +1519,77 @@ For a group whose policy is `zypak` (§6.4) the builder does the following.
 
 * It adds `zypak` to the group's closure (`exportReferencesGraph`).
 * It writes the profile field
-  `command.wrapper = ["<zypak>/bin/flatnix-zypak-launch"]` and does not use
-  `zypak-wrapper` (see below and §13.1). The launcher puts it in front of
-  the command when the resolved command is one of the group's `binaries`
-  (the same rule as `extraArgs`, profile-schema.md §2).
-* It sets `ZYPAK_SANDBOX_FILENAME` to name the package's setuid helper. The
-  builder writes the file name of the helper it found into the profile,
-  unless it is zypak's default `chrome-sandbox`. The helper is recognised
-  by its signature, whatever its name (§6.5). Without one, the hook takes
-  it from `CHROME_DEVEL_SANDBOX`, which nixpkgs' wrappers set. zypak's
-  preload then reports that helper as setuid root and redirects its exec to
-  `zypak-sandbox`, which turns each child launch into a `Spawn`.
+  `command.wrapper = ["<zypak>/bin/flatnix-zypak-launch"]`. The launcher
+  puts it in front of the command when the resolved command is one of the
+  group's `binaries` (the same rule as `extraArgs`, profile-schema.md §2).
+* It writes the file name of the package's setuid helper into
+  `ZYPAK_SANDBOX_FILENAME`, unless it is zypak's default `chrome-sandbox`.
+  The helper is recognised by its signature, whatever its name (§6.5).
 * It does not add `ELECTRON_DISABLE_SANDBOX` or `--no-sandbox`. The layers
   `nix-electron:*` and `nix-chromium:*` are replaced by `nix-zypak:<why>`.
 * It sets `options.spawn = "sandbox"` (or keeps an explicit `"all"`), and
   leaves `ZYPAK_SPAWN_LATEST_ON_REEXEC` unset.
 
-`flatnix-zypak-launch` runs the command with flatnix's exec hook in
-`LD_PRELOAD`. When the wrapper script finally execs the Chromium binary,
-the hook turns that into `zypak-helper host - <binary> <args>` (with
-`ZYPAK_BIN` and `ZYPAK_LIB`). That sets `LD_PRELOAD` to zypak's host
-libraries and execs the binary.
+zypak must start on the Chromium binary itself, because its host preload
+unsets `LD_PRELOAD` when a process starts. nixpkgs starts Chromium and
+Electron through shell wrappers, and some overwrite `LD_PRELOAD` themselves
+(element-desktop: libsqlcipher). With `zypak-wrapper` in front of the
+wrapper script, zypak would be lost before the binary runs. This was read
+from zypak's `preload/host/spawn_strategy/initialize.cc` and
+element-desktop's wrapper, and that variant was not run.
 
-zypak documents that it must be called on the ELF binary, while nixpkgs
-starts Chromium and Electron through shell wrappers. Calling it on the
-wrapper cannot work. zypak's host preload unsets `LD_PRELOAD` when the
-wrapper shell starts, and element-desktop's wrapper overwrites `LD_PRELOAD`
-itself. So flatnix hooks the wrapper's final `exec` and parses no wrapper
-scripts at build time (§13.1).
+So flatnix hooks the wrapper's final `exec`, and the builder parses no
+wrapper scripts for it. `flatnix-zypak-launch` runs the command with
+`libflatnix-zypak-exec.so` in `LD_PRELOAD`. The library interposes `execve`,
+`execv`, `execvp` and `execvpe` and looks for a Chromium binary. That is an
+ELF next to `icudtl.dat` and `resources.pak` or `chrome_100_percent.pak`,
+other than the crashpad handler and the sandbox helper. Its exec becomes
+`zypak-helper host - <binary> <args>` (with `ZYPAK_BIN` and `ZYPAK_LIB`),
+which sets `LD_PRELOAD` to zypak's host libraries and execs the binary:
+
+* The script's `LD_PRELOAD` moves to `ZYPAK_LD_PRELOAD`, which zypak keeps
+  in front of its own libraries.
+* If `ZYPAK_SANDBOX_FILENAME` is not set, it gets the file name in
+  `CHROME_DEVEL_SANDBOX`, which nixpkgs' wrappers set (chromium:
+  `__chromium-suid-sandbox`). zypak's preload reports that helper as setuid
+  root and redirects its exec to `zypak-sandbox`, which turns that launch
+  into a `Spawn`.
+
+Every other exec keeps the library in `LD_PRELOAD`. That covers chains of
+wrappers (element-desktop, then electron, then electron-unwrapped). If the
+hook misses a binary, nothing gets weaker. Without zypak and without
+`--no-sandbox`, Chromium aborts with "SUID sandbox helper … not configured
+correctly" (fails closed).
 
 ### 6.3 What it looks like inside
 
 The browser or Electron main process runs in the normal flatnix sandbox
-(seccomp: Flatpak's filter only). Every renderer, utility and GPU process
-runs in a sub-sandbox (§5.2) with:
+(seccomp: Flatpak's filter only). Chromium's sandboxed zygote runs in a
+Spawn sub-sandbox (§5.2), and so do the renderers and sandboxed utilities
+that it forks. They have:
 
-* its own pid namespace (a child of the browser's)
-* its own network namespace (`NO_NETWORK`, only `lo`)
+* their own pid namespace (a child of the browser's)
+* their own network namespace (`NO_NETWORK`, only `lo`)
 * no `$HOME` content, no `~/.var/app`, no D-Bus, no display socket
-* `/dev/dri` only for the GPU process
 * Chromium's own seccomp-bpf policy stacked on Flatpak's filter
   (`Seccomp_filters: 2` in `/proc/<pid>/status`)
+
+Processes that Chromium starts without its sandbox stay in the app's
+sandbox, as on the host. These are the GPU process, the network service and
+Electron renderers of windows with `webPreferences.sandbox = false`.
+Signal's main window is one. Signal does not call `app.enableSandbox()`, so
+its zygote is in a sub-sandbox, but its main renderer is not.
 
 Chromium believes it uses the setuid sandbox with pid and network
 namespaces (`SBX_CHROME_API_PRV`, `SBX_PID_NS`, `SBX_NET_NS`). The
 sub-sandbox's own mount namespace replaces the chroot, and zypak's stub
-chroot helper stands in for it. `chrome://sandbox` shows Layer 1 "SUID
-Sandbox: Yes", PID and network namespaces Yes, Layer 2 "Seccomp-BPF
-sandbox: Yes" (with TSYNC), and "You are adequately sandboxed."
-(`vm-zypak`, §13.1).
+chroot helper stands in for it. In `vm-zypak`, `chrome://sandbox` shows
+Layer 1 "SUID", PID and network namespaces Yes, Seccomp-BPF with TSYNC Yes
+and "You are adequately sandboxed."
+
+An Electron app packaged from its AppImage (nixpkgs'
+`appimageTools.wrapType2`) runs in FHS mode. Its zygote needs the FHS root,
+which the sub-sandbox has too (§5.2).
 
 ### 6.4 Policy and option
 
@@ -1452,7 +1607,8 @@ security.flatnix.apps.<name>.chromiumSandbox = null | "zypak" | "disabled" | "un
 | `disabled` | the flatnix sandbox, with Chromium's sandbox switched off (`ELECTRON_DISABLE_SANDBOX=1` / `--no-sandbox`) |
 | `unsandboxed-app` | the package is not wrapped (build-time passthrough, reason `chromium-own-sandbox`), so Chromium's namespace sandbox works on the host. The report marks it `CHECK` |
 
-Defaults in the modules (`modules/wrap.nix`):
+In the modules both options default to `null` (automatic).
+`modules/wrap.nix` then chooses:
 
 | `spawn.available` | `browsers` | `electron` |
 |---|---|---|
@@ -1502,6 +1658,11 @@ one that also finds desktop components (architecture.md 5.1.1). It reads:
   found that way. They must be at least 16 MiB, and a program of that chain
   must name their file name after a `/`. Vendor builds start their binary
   from a script by a relative path: `"$HERE/brave"`, `"$VSCODE_PATH/codium"`
+
+The scanner follows the store paths that the wrappers exec and does not need
+the closure. So `flatnixReport`, which has no reference graph, classifies
+apps like the real build. The passthrough of `unsandboxed-app` is decided
+before the group is wrapped (`check_group_policy`).
 
 In FHS mode (§7) the package's launchers are bubblewrap scripts that never
 run in the sandbox. The scanner reads the programs that each launcher's
@@ -1671,18 +1832,24 @@ usual layers:
 | Flathub | flatnix |
 |---|---|
 | `shared=ipc;network`, `sockets=x11;wayland;pulseaudio` | as is with `apps.steam.x11 = "flatpak"`. Under the default X11 policy (`wayland-preferred`, wayland-only.md §2), `x11` becomes `fallback-x11`. On a Wayland session the X11-only Steam client then gets no `DISPLAY` and its start-up check stops (seen in `vm-steam-fhs`) |
-| `devices=all` | `--dev-bind /dev /dev`. Controllers (`hidraw*`, `input/*`, `uinput`) need the udev rules of `hardware.steam-hardware.enable` on the host, as for any Steam |
+| `devices=all` | `--dev-bind /dev /dev`. Controllers (`hidraw*`, `input/*`, `uinput`) need the udev rules of `hardware.steam-hardware.enable` on the host, as for any Steam. `programs.steam` enables it |
 | `features=bluetooth;devel;multiarch;per-app-dev-shm` | seccomp `devel-multiarch-bluetooth` (pre-generated), and a per-app `/dev/shm` (pressure-vessel wants it for the overlay) |
-| `persistent=.` | `~/.var/app/com.valvesoftware.Steam` is the app's home. Steam's library starts there, as with Flathub's Steam |
+| `persistent=.` | `~/.var/app/com.valvesoftware.Steam` is the app's home, and `XDG_DATA_HOME` is its `data/`. Steam's bootstrap puts the client in `data/Steam` (seen in `vm-steam-fhs`), and its library starts there, as with Flathub's Steam |
 | `filesystems=/mnt;/media;/run/media;/run/udev:ro;xdg-pictures:ro;xdg-music:ro;xdg-run/pipewire-0:ro;...` | as is (extra libraries on `/mnt`, `/media`, `/run/media`) |
 | `[Environment]` values with `/app`, `/usr` (`PATH`, `PYTHONPATH`, `GST_PLUGIN_SYSTEM_PATH`, `XDG_*_DIRS`, `STEAM_EXTRA_COMPAT_TOOLS_PATHS`) | dropped by the layout filter. The FHS `/etc/profile` sets the real ones |
 | `sessionBus` (`com.steampowered.*: own`, notifications, power, screensaver) and `systemBus` (UDisks2, UPower) | as is |
-| extensions GL32, Compat.i386, codecs | host `/run/opengl-driver-32` and its closure, and the FHS root's 32-bit libraries. This needs `hardware.graphics.enable32Bit`. The module warns if a multiarch FHS app is wrapped without it |
+| extensions GL32, Compat.i386, codecs | host `/run/opengl-driver-32` and its closure, and the FHS root's 32-bit libraries. The root's `ld.so.conf` lists `/run/opengl-driver-32/lib`. This needs `hardware.graphics.enable32Bit`, which `programs.steam` sets. The module warns if a multiarch FHS app is wrapped without it |
 
 The profile adds an `fhs` section for Steam. `spawn = "all"`
 (pressure-vessel relaunches with `usr-fd`) comes from your
 `apps.steam.spawn` (§5.1), and raw `x11` from your `apps.steam.x11`.
-`nix-overrides.json` has no Steam entry.
+`nix-overrides.json` has no Steam entry. The layers are
+`flathub:com.valvesoftware.Steam` and `nix-fhs:multiarch`.
+
+Steam needs `DISPLAY` in the environment it was launched with. The relaunch
+of its start-up check takes it from the caller's `run-environ` (Valve's
+steam-for-linux#10554). So the session must export `DISPLAY` to the systemd
+and D-Bus activation environment, as for Flathub's Steam.
 
 A Flathub Steam installed next to it shares
 `~/.var/app/com.valvesoftware.Steam`, because it has the same app ID
@@ -1708,8 +1875,13 @@ would also hand the sandbox the host's Steam client (security-tradeoffs.md
   adds no argument for it, such as `-no-cef-sandbox`. Flathub's Steam runs
   under the same constraints (no user namespaces, Flatpak's seccomp filter,
   `/.flatpak-info` present), so Valve's Flatpak code path is the one taken.
-  No test covers it, because offline the client never gets that far
-  (§13.2). zypak cannot be applied to a binary that Steam launches itself.
+  No test covers it, because the offline client stops before that with
+  "Steam needs to be online to update". zypak cannot be applied to a binary
+  that Steam launches itself.
+* `steam.sh` detects Flatpak by `/.flatpak-info`, sets up the scout runtime
+  and runs `steam-runtime-check-requirements`. Its Flatpak check is a
+  relaunch (`steam-runtime-launch-client --app-path= --share-pids -- /bin/sh
+  -euc 'echo "${DISPLAY+DISPLAY_is_set}"'`). It passes in `vm-steam-fhs`.
 * Games and Proton run in the Steam sandbox (or a relaunch instance) with
   Steam's permissions, as on Flathub.
 
@@ -1822,6 +1994,14 @@ then. With `apps.steam.spawn = "all"` and Spawn on, the report shows the
 | survive `SpawnSignal(SIGKILL)` | `--die-with-parent`. With `EXPOSE_PIDS` or `SHARE_PIDS` the end of the caller is the limit (§5.8). |
 | exhaust host resources | per-request limits, per-app instance cap, a scope per sub-instance |
 | abuse a nested user namespace to rewrite mounts | `--disable-userns` / `--assert-userns-disabled`. Flatpak's filter blocks the new mount API and `clone3` (CVE-2021-41133 lesson). |
+| get more than the app has with a relaunch | The profile is read again from the store and evaluated as for a fresh launch. The request can drop network but not add a permission (§5.3). |
+| expose a host tree the app cannot see as `usr-fd` or `app-fd` | `check_tree` requires an O_PATH directory with the same inode at its path in the caller's root (`RESOLVE_IN_ROOT`, no links). Reserved destinations are refused (§5.7). |
+| replace identity files with a hostile `etc` in the runtime tree | flatnix's synthesised names always win. Entries are plain names only, at most 4096, linked (not bound) from a read-only fd bind beneath the tree. |
+| steer the launcher of a relaunch with the caller's variables | They go only into the sandbox's environment. The launcher runs with the caller's `run-environ`, which the launcher wrote, and bwrap with an empty envp. The fixed set cannot be overridden (§5.6). |
+| use the caller's pid namespace from a sub-sandbox | `SHARE_PIDS` is for relaunches only (§5.8). |
+| steer a relaunch to another display | `DISPLAY` needs the X11 grant. `WAYLAND_DISPLAY` needs the Wayland grant and must be a plain name in the shared runtime directory. No mount or namespace is added, and Landlock's scope is decided from the session's display. Only servers the caller reaches are reachable (§5.12 B). |
+| prepare the loader-cache directory for a relaunch | It is copied as data (links and files, bounded, no links followed on the host) into the relaunch's private directory and mounted only there (§5.12 A). |
+| replace the destination of the loader-cache bind with a link | The bind is used only with bubblewrap 0.12 or later, which resolves destinations inside the new root and refuses to mount on a link. An older or setuid bwrap gets no bind and a warning (§5.12 A). |
 | break real Flatpak apps | Pass-through is one `execv`. A recording stub checks that argv and environment arrive unchanged (`vm-spawn`), and fds too (`launcher/tests/spawn_cli.rs`). |
 
 ### 9.4 Flatpak Spawn CVEs and how flatnix avoids each
@@ -1839,230 +2019,61 @@ then. With `apps.steam.spawn = "all"` and Spawn on, the report shows the
 
 ## 10. Tests
 
-All tests run in NixOS VMs (headless compositor inside the VM) or in the
-build sandbox, never against a desktop session. Browsers and Steam come
-from the binary cache. Steam's `steam-unwrapped` is an unpacked archive,
-and the test enables `allowUnfreePredicate` for it.
+Each test file says in its header what it checks. The tests run in NixOS VMs
+with a headless compositor or in the build sandbox, never against a desktop
+session.
 
 ### 10.1 Unit tests (`cargo test`, check `spawn-units`)
 
-* Grammar (`spawn::request`): the argv that flatpak-portal 1.18 builds for
-  zypak's and pressure-vessel's calls, and hostile tokens (unknown,
-  duplicate, malformed), which fail. The fuzz target `spawn_request`
-  (`launcher/fuzz`) covers the parser.
-* Pass-through (`launcher/tests/spawn_cli.rs`): the decision for each
-  combination of markers. A non-flatnix call reaches the real flatpak with
-  argv, environment and fds unchanged. A call with only one marker, or
-  naming an instance that does not exist, exits 125 without running
-  anything.
-* Narrowing (`spawn::policy`): a property test over 5000 random callers
-  and requests. The result is a subset of the caller in every dimension,
-  and its seccomp variant is no wider than the caller's.
-* env-fd parser: limits, malformed entries, random input.
-* Expose checks with a fake caller root: symlinks, `..`, sockets, FIFOs,
-  reserved destinations, rw outside rw exports, directories with hidden
-  entries or mounts below them, store paths.
-* Record writer and reader: permissions, `O_NOFOLLOW`, stale record
-  removal, the lock.
-* FHS root (`run::fhs`): the argv for a small synthetic root and the
-  `/etc` precedence. The builder's handling of `extraBwrapArgs` is tested
-  in `lib-tests`.
+The tests of the request, the narrowing (I9), the exposes, the caller's
+identity and the instance records are next to the code in
+`launcher/src/spawn/`. `launcher/src/run/sub_tests.rs` tests the
+mounts of a sub-sandbox and `launcher/src/run/fhs.rs` the FHS root.
+`launcher/tests/spawn_cli.rs` runs `flatnix-spawn` as a program. The fuzz
+target `spawn_request` (`launcher/fuzz`) covers the grammar. `lib-tests`
+covers what the builder does with `extraBwrapArgs`.
 
 ### 10.2 `vm-spawn` (Spawn integration and hostile callers)
 
-`vm-spawn` runs the real flatpak-portal in mode A (the default wiring).
-`vm-spawn-intercept` runs the same checks in mode B
-(`services.flatpak.enable` and `interceptFlatpakPortal`). Test apps have
-`spawn = none` and `sandbox`. A Python Gio client (`tests/vm/spawnclient.py`)
-issues raw `Spawn` calls with fd lists and options. The payload
-(`tests/vm/spawnprobe.py`) reports what the sub-instance allows.
+[`tests/vm/spawn.nix`](../tests/vm/spawn.nix) runs the real flatpak-portal.
+`vm-spawn` uses mode A and `vm-spawn-intercept` mode B. A client in a flatnix
+sandbox sends raw `Spawn` calls, and the payload reports what the
+sub-sandbox allows.
 
 The give-way configuration (§2.4: a system Flatpak, no choice) wires
-nothing, so it has no VM run of its own. `eval-spawn-modes` and
-`spawn-report` check it on NixOS. `eval-home-manager-stub` and
-`vm-home-manager-standalone` (activation with and without a host portal
-service file) check it in standalone Home Manager (§12).
-
-<!-- Test code cites these item numbers ("10.2 item 11"): do not renumber. -->
-
-1. `spawn = none`: `Spawn` and `SpawnSignal` fail with the proxy's own
-   `AccessDenied`. There is no pid, so flatpak-portal never started
-   `flatnix-spawn`, and no sub-sandbox record appears. The portal's
-   `version` property is readable, and the proxy lets
-   `CreateUpdateMonitor` through to flatpak-portal. The same
-   `SpawnSignal` from the `spawn = sandbox` app reaches flatpak-portal. A
-   relaunch from the `sandbox` app exits 125 with an error naming
-   `spawn = "all"`.
-2. Sandbox mode: the sub-instance passes the common sandbox checks. It has
-   `[Instance] sandbox=true` and its own instance, no network, an empty
-   `$HOME`, no `~/.var/app`, no granted filesystem, no bus and no sockets
-   unless asked. Its seccomp filter is narrower than the caller's (devel
-   becomes base: `perf_event_open` and `personality(PER_LINUX32)` give
-   EPERM). It has its own pid namespace.
-3. Narrowing: with every sandbox flag, the sub-sandbox gets only what the
-   caller has (Wayland, sound). D-Bus requests are refused.
-4. Exposes: read-only and read-write fds work where the caller has them.
-   A rw expose outside an rw grant, FIFOs and non-O_PATH fds are refused
-   or dropped. These directories are refused read-only and read-write:
-   * one with a `--nofilesystem` path or a `:ro` sub-grant below it
-   * `~/.local/share` of a caller with `xdg-data` (the Flatpak user
-     directory and the runtime override directory are hidden below it)
-
-   A hostile payload neither reads the hidden file, writes the `:ro` one
-   nor plants an override. A plain directory works read-write.
-5. Environment: caller variables (`LD_PRELOAD`, `BASH_ENV`,
-   `FLATNIX_INSTANCE_ID`, `XDG_RUNTIME_DIR`, `FLATPAK_ID`) reach only the
-   payload, the fixed variables win, and nothing runs on the host.
-6. argv and cwd: option-looking commands are refused, and payload
-   arguments stay literal.
-7. Identity: `flatnix-spawn`, driven directly from the host with a crafted
-   envp, refuses a wrong `--parent-pid`, a forged instance ID and another
-   app's ref. A sandbox that sets `FLATNIX_INSTANCE_ID` in its own
-   environment changes nothing, because the portal uses `run-environ`.
-8. Lifetime: `SpawnStarted`'s relative pid is the payload's pid in the
-   caller's namespace. `SpawnSignal` with SIGTERM reaches the payload.
-   SIGKILL leaves no process of the sub-instance. `WATCH_BUS` ends the
-   sub-instance when the caller goes. `SpawnExited` carries the payload's
-   status.
-9. Limits, with `maxInstances = 3`: the next sub-instance exits 125. This
-   is tested with a gap between requests and as a burst of 8 back-to-back
-   requests, of which exactly 3 run. After the next launch's clean-up, no
-   record or instance directory is left.
-10. Relaunch: a `spawn = sandbox` caller asking for a relaunch gets 125,
-    and the error says that relaunches need `spawn = "all"`. Relaunches
-    with `usr-fd`, `app-fd`, `EMPTY_APP` and `SHARE_PIDS` are tested in
-    `vm-steam-fhs` (§10.4).
-11. Pass-through (both modes): a non-flatnix call reaches the real flatpak
-    (a recording stub, `realFlatpak`) with argv and environment unchanged.
-    Real Flathub apps cannot be installed offline, and no real Flatpak app
-    of the developer's machine is used.
-12. Invariant checker: `vm-spawn` does not run `check_bwrap_argv` (I3-I6)
-    on sub-instance dry runs. `vm-steam-fhs` runs it on Steam's dry run,
-    with the FHS `<glibc>/etc` tmpfs exception.
-
-Further cases:
-
-* Wiring: the portal unit of the mode is the one D-Bus activates, and it
-  runs with `FLATPAK` set to the flatnix-spawn program. Mode A's program
-  refuses non-flatnix callers. `run-environ` names the instance.
-* A host process (no sandbox, no proxy) cannot use Spawn.
-* Host escape: host binaries and store paths outside the closure do not
-  run.
-* A sub-sandbox's record has `spawn = none`.
+nothing, so it has no VM run of its own. On NixOS `eval-spawn-modes` checks
+it with every other row of §2.2's table, and `spawn-report` checks the
+report. In standalone Home Manager `eval-home-manager-stub` and
+`vm-home-manager-standalone` cover it, with and without a host portal
+service file, and `spawn-host-portal-check` runs the check step.
+`eval-home-manager-nixos` covers Home Manager inside NixOS and
+`spawn-portal-conflict` a second portal from a package. What each one checks
+is at its definition in
+[`tests/flake-checks.nix`](../tests/flake-checks.nix) and
+[`tests/home-manager.nix`](../tests/home-manager.nix).
 
 ### 10.3 `vm-zypak`
 
-The apps come from the binary cache:
-
-* chromium, element-desktop and signal-desktop.
-* element-desktop behind a `buildFHSEnv` launcher whose runScript is its
-  path in the FHS root. It has no Flathub base app, so its kind comes from
-  the program the runScript runs (§6.5).
-* mqttx, an Electron AppImage in FHS mode, in zypak mode only.
-
-They run in headless sway with software rendering, Spawn in mode A, and
-`chromiumSandbox = { browsers = "zypak"; electron = "zypak"; }`. The test
-checks:
-
-* The profiles have the layer `nix-zypak:<why>`,
-  `command.wrapper = flatnix-zypak-launch`, no `--no-sandbox`, no
-  `ELECTRON_DISABLE_SANDBOX`, `options.spawn = sandbox` and zypak in the
-  store closure. They have `ZYPAK_SANDBOX_FILENAME` where the helper's name
-  is not zypak's default. The manifest's engine evidence agrees with the
-  Flathub base.
-* Each app's window is mapped in sway through its Wayland security context
-  (`sandbox_app_id` is the app ID).
-* The browser process has flatnix's seccomp filter only
-  (`Seccomp_filters: 1`), the app's `/.flatpak-info` and no `--no-sandbox`
-  in its cmdline.
-* Every renderer has `Seccomp_filters: 2` and NoNewPrivs. It has its own
-  pid namespace (a child of the browser's), its own network namespace with
-  only `lo`, and its own mount namespace without `~/.var/app`. Its
-  `/.flatpak-info` has `sandbox=true`.
-* `chrome://sandbox`, read through the DevTools protocol, shows the
-  expected layers and "adequately sandboxed".
-* `systemctl --user stop` does not close an app's bus before the app has
-  exited, and no sub-instance record is left after the apps stop.
-
-`vm-zypak-off` is the negative control. It runs the same apps (without
-mqttx) with `chromiumSandbox = "disabled"`. chromium (`--no-sandbox`) runs
-with `Seccomp_filters: 1` renderers in the browser's namespaces, and
-`chrome://sandbox` says "NOT adequately sandboxed". For the Electron apps
-the user layer removes `ELECTRON_DISABLE_SANDBOX` again. They die at start
-in Chromium's sandbox setup, because without zypak they need the variable.
-
-`eval-chromium-sandbox` checks the defaults at evaluation. With Spawn on it
-is zypak for both kinds. It is `unsandboxed-app` and `disabled` with a
-system Flatpak and no `interceptFlatpakPortal`, or with `spawn.enable =
-false`. An explicit `zypak` there is an error.
+[`tests/vm/zypak.nix`](../tests/vm/zypak.nix) starts Chromium and Electron
+apps in zypak mode. It checks the seccomp filters and namespaces of every
+renderer and reads `chrome://sandbox`. `vm-zypak-off` is the negative
+control with `chromiumSandbox = "disabled"`. `eval-chromium-sandbox` checks
+the defaults (§6.4).
 
 ### 10.4 `vm-steam-fhs`
 
-The configuration has `hardware.graphics.enable32Bit`,
-`programs.steam.enable` (package from the cache, wrapped by flatnix in FHS
-mode), `apps.steam.spawn = "all"`, `apps.steam.x11 = "flatpak"` and no
-network. The test checks:
-
-* The profile has app ID `com.valvesoftware.Steam`, an `fhs` section,
-  seccomp `devel-multiarch-bluetooth` and `spawn = all` (from
-  `apps.steam.spawn`). Steam's two bwrap options are dropped and reported.
-  The dry run passes the invariant checker (`check_bwrap_argv`, with the
-  FHS exceptions): no host `/etc` beyond the synthesised set, no
-  `/.host-etc`, `/dev` bound.
-* Inside Steam's sandbox the app's `/.flatpak-info` is there, the common
-  sandbox checks pass and the `devel-multiarch-bluetooth` filter is in
-  effect. `/dev/input`, `/dev/uinput`, the 32-bit GPU closure and the
-  root's `ld.so.cache` with 32-bit entries are there. The home directory is
-  Steam's data directory and nothing else of the user's.
-* A 32-bit program whose interpreter is `/lib/ld-linux.so.2` and that has
-  no RPATH runs through the root's `ld.so.cache`.
-* Steam starts offline. The bootstrap is unpacked into
-  `~/.var/app/com.valvesoftware.Steam/data/Steam`, and every Steam process
-  runs in the sandbox with the app ID, seccomp and NoNewPrivs. Steam's
-  `steam-runtime-check-requirements` passes its sub-sandbox check (a
-  relaunch), and the 32-bit client runs and stops at its update without the
-  network. How far the client gets is logged, not asserted.
-* `spawnclient.py` asks for relaunches from inside the Steam sandbox. The
-  request is the one pressure-vessel would send: `usr-fd` of a runtime tree
-  in Steam's data, `EMPTY_APP`, `SHARE_PIDS`.
-  * `/usr` is that tree and `/run/parent/usr` is the FHS root's `usr`. The
-    tree's `etc` entries are at `/etc`, but never flatnix's own.
-  * The relaunch has the same app ID with its own instance and the same pid
-    namespace.
-  * A plain relaunch equals a fresh launch, and `NO_NETWORK` removes the
-    network.
-  * Bad `usr-fd`s exit 125. So do a `usr-fd` and an `app-fd` of a tree with
-    a path below it that Steam's sandbox hides.
-* The Steam sandbox runs a nested display server (a fake Xwayland on `:43`
-  and a Wayland socket in the runtime directory). A relaunch whose caller
-  passes that `DISPLAY` and `WAYLAND_DISPLAY` reaches it. One without
-  reaches the session's fake `:42` (§5.12 B).
-
-`vm-fhs-env` covers FHS mode without Steam, in a steam-run-style test
-package. A 32-bit program whose interpreter is `/lib/ld-linux.so.2` and
-that has no RPATH finds its libraries through the in-sandbox `ld.so.cache`.
-Its i386 syscalls pass the multiarch filter. The same root without
-multiarch makes it die of SIGSYS. `steam-run` (`steam-run-free`), wrapped
-explicitly with `extraPackagesToWrap`, runs the 32-bit program from the
-app's data directory.
-
-`vm-fhs-libs` runs two runtimes behind pressure-vessel's cache path. A
-later game of another runtime regenerates its own cache. A long-running
-relaunch (the client) and a running game keep loading through theirs, and
-the caller's directory keeps only the links (§5.12 A).
+[`tests/vm/steam.nix`](../tests/vm/steam.nix) starts Steam offline and sends
+the relaunch requests that pressure-vessel would send.
+[`tests/vm/fhs.nix`](../tests/vm/fhs.nix) (`vm-fhs-env`) covers FHS mode
+without Steam. [`tests/vm/fhs-libs.nix`](../tests/vm/fhs-libs.nix)
+(`vm-fhs-libs`) covers the loader cache of several runtimes (§5.12 A).
 
 ### 10.5 What no offline test covers
 
-`tests/vm/README.md` lists these too:
-
-* The Steam client after its first update, steamwebhelper, logging in,
-  downloading a game, Proton, and pressure-vessel with a real Steam Linux
-  Runtime. All of them need the network. They need a manual check on real
-  hardware, with a checklist in `tests/vm/README.md`.
-* Real GPU drivers and 32-bit hardware drivers (the tests use llvmpipe
-  only).
-* Controllers (`/dev/uinput`, hidraw) beyond the `/dev` bind.
-* Real Flathub apps through the pass-through (only the recording stub).
+[Not covered](../tests/vm/README.md#not-covered) in the README of the VM
+tests lists it, and the
+[Steam checklist](../tests/vm/README.md#steam-manual-checklist) says what to
+check by hand.
 
 ## 11. Open items
 
@@ -2074,428 +2085,41 @@ the caller's directory keeps only the links (§5.12 A).
   `/run/parent` (§5.3).
 * Other FHS launchers (Lutris, Heroic, Bottles, itch) stay excluded (§7.7).
 
-## 12. Implementation notes: Spawn and sub-sandboxes
+## 12. Where the code is
 
-The code is in:
+**Spawn and sub-sandboxes**
 
-* `launcher/src/spawn/`: `request.rs` (grammar), `envfd.rs`, `identity.rs`,
-  `policy.rs` (narrowing), `expose.rs`, `record.rs`, `sys.rs` (openat2 and
-  pidfd helpers), `mod.rs` (routing and request handling)
-* `launcher/src/run/sub.rs` (the sub-sandbox's bwrap argv)
+* `launcher/src/spawn/`: `mod.rs` (routing and request handling),
+  `request.rs` (grammar), `envfd.rs`, `identity.rs`, `policy.rs`
+  (narrowing), `expose.rs`, `record.rs`, `sys.rs` (openat2 and pidfd
+  helpers)
+* `launcher/src/run/sub.rs` (the sub-sandbox's bwrap argv),
+  `launcher/src/run/base.rs` (what it has in common with a launch) and
+  `launcher/src/run/covered.rs` (what the caller's settings cover)
 * `launcher/src/bin/flatnix-spawn.rs`
 * `modules/spawn.nix` and the Spawn parts of
   `modules/{nixos,home-manager,common-options}.nix`
 
-Where the code differs from, or narrows, the design above:
+`flatnix-spawn --print-bwrap-args` prints the argv of a sub-instance after
+the full identity checks. It is a debugging aid, and `vm-spawn` uses it for
+the hostile-identity cases.
 
-* `--parent-share-pids` is refused for sub-sandboxes. Sharing the caller's
-  pid namespace would let a compromised payload signal or inspect the
-  caller's processes. It is accepted for relaunches only. They are the same
-  app with the same permissions, and pressure-vessel needs it.
-* `--socket=`, `--device=` and `--share=ipc` without `--sandbox` are
-  refused. So are `--usr-fd`, `--app-fd` and `--app-path=` with
-  `--sandbox`. The portal never emits those combinations. A request without
-  `--share=network` or `--unshare=network` is refused, because the portal
-  always emits one.
-* Option fds must be distinct and greater than 2. The env fd, the
-  instance-id fd and the expose fds are consumed (closed) before bwrap
-  starts. So the payload inherits only the caller's `fds` map (at most 256
-  fds). With `EXPOSE_PIDS` or `SHARE_PIDS` it also inherits the namespace
-  fds bwrap gets for `--userns`, `--userns2` and `--pidns`. bwrap does not
-  close them, and upstream Flatpak is the same. The payload cannot use
-  them, because the seccomp filter blocks `setns` and the payload has no
-  capabilities.
-* The xdg-dbus-proxy that a launch starts gets `/dev/null` as stdin and no
-  fd but its own (as `g_spawn_async` in Flatpak). A relaunch's proxy is
-  started while flatnix-spawn holds the caller's inheritable Spawn fds.
-* The namespace fds of `EXPOSE_PIDS` and `SHARE_PIDS` are opened by pid.
-  The caller's pidfd is checked again after they are opened.
-* `SpawnSignal(SIGSTOP)` stops flatnix-spawn itself, because SIGSTOP cannot
-  be caught or forwarded. If the caller then exits, the stopped launcher
-  and its sub-instance stay until they are continued or killed. Upstream
-  flatpak-portal behaves the same. This is a denial of service of the
-  caller's own sub-instances and no escape.
-* Environment variables and `--cwd` must be UTF-8, because bwrap's
-  `--setenv` and `--chdir` take strings. Non-UTF-8 values fail the request.
-* More expose destinations are reserved than §5.7 lists: `/bin`, `/sbin`,
-  `/lib*`, the home directory itself and `~/.var/app` (and anything above
-  them). Paths below them are allowed. flatpak-portal drops expose fds it
-  cannot validate itself (not `O_PATH`, a different inode at the same host
-  path, no write access through a read-only mount). flatnix-spawn's checks
-  then apply to what is left. For example, a FIFO is refused with 125.
-* The sub-sandbox has `/etc/resolv.conf` and the related files only with
-  network. `resolv.conf` is a copy that its launcher keeps up to date, as in a
-  launch without flatpak-session-helper (architecture.md §6.3 B). The others
-  are read-only binds of the host files.
-* The sub-sandbox's bwrap argv has `--die-with-parent`,
-  `--unshare-ipc`/`--unshare-net` as granted, a fresh `--tmpfs` runtime
-  directory with the member links, `--tmpfs` for `$HOME`, `/tmp` and
-  `/var/tmp`, then `--remount-ro /`. There is no proxy, no document portal
-  and no per-app directories. `[Instance]` carries `sandbox=true` and
-  `no-a11y-bus=true`, and no `instance-path`.
-* Sub-instances of a launcher killed with SIGKILL (Chromium kills its
-  children that way) leave their instance directory and record behind. The
-  garbage collection that `flatnix-run` and `flatnix-spawn` run before each
-  start removes both, with the same rule as Flatpak's instance
-  directories. A process of `bwrap` can stay as well if the kill comes right
-  after `bwrap` has started its child. That child has mounted nothing and runs
-  no app.
-* Signal forwarding for sub-instances (§5.8): the supervisor signals every
-  process of the sandbox's process group except the outer bwrap. With
-  `--die-with-parent`, a forwarded SIGTERM that killed the outer bwrap
-  would make the kernel SIGKILL the payload before its handler ran. In a pid
-  namespace of its own the sandbox's pid 1 ignores signals it has no handler
-  for, so the payload gets the signal and its exit status reaches
-  `SpawnExited`. Before the payload has started, a stop signal ends the
-  sandbox at once. SIGKILL cannot be forwarded. It kills `flatnix-spawn`.
-  §5.8 says what that ends.
-* `flatnix-spawn --print-bwrap-args` prints the sub-sandbox's argv after
-  the full identity checks. It is a debugging aid. `vm-spawn` uses it for
-  the hostile-identity cases.
-* In standalone Home Manager, giving way (§2.4) works on Home Manager's own
-  link. The step after `linkGeneration` deletes the link, and the next
-  activation recreates it. A later generation may drop the file while the
-  link is absent, for example with `spawn.enable = false`. Home Manager's
-  cleanup then prints "Path … does not link into a Home Manager
-  generation. Skipping delete." once. Nothing is left behind. Activation also
-  stops a `flatnix-flatpak-portal` that was already running when the host
-  portal appeared. If that fails, it prints the command
-  `systemctl --user stop flatnix-flatpak-portal`.
+**Relaunches and FHS mode**
 
-**A second portal from a package.** A NixOS system may install a package
-with its own `org.freedesktop.portal.Flatpak.service` (for example
-`flatpak`) without `services.flatpak.enable`. It would sit next to
-flatnix's, and which one the bus activates is not defined. In mode A the
-module adds a `system.checks` derivation
-(`spawnWiring.portalConflictCheck`). It looks for that file with a
-`SystemdService=` other than `flatnix-flatpak-portal.service` in
-`share/dbus-1/services` of:
+* `launcher/src/run/relaunch.rs` (custom `/usr`, `/run/parent`, `/app`,
+  caller environment) and `run::prepare_relaunch` in `run/mod.rs`
+* `spawn::handle_relaunch`, `spawn::expose::check_tree` and `list_dir`
+* `launcher/src/run/fhs.rs` (architecture.md §6.14)
+* `Plan.spawn_access` in `lib/mkprofile/flatnix_mkprofile/wrap.py`, the
+  builder's part (§5.1)
 
-* every `services.dbus.packages` entry (which includes `system.path`)
-* every `users.users.*.packages` entry (Home Manager inside NixOS with
-  `useUserPackages`)
-
-If it finds one, it fails the build with the choices: remove the package,
-set `services.flatpak.enable` plus `interceptFlatpakPortal`, or set
-`spawn.enable = false`. A flatpak in `~/.nix-profile` (`nix profile`, Home
-Manager without `useUserPackages`) is not seen, because the system build
-cannot see it.
-
-The VM session module installs only flatpak-session-helper's D-Bus service
-file and unit (not flatpak's portal), unless the test enables
-`services.flatpak`. These checks cover the wiring:
-
-| check | what it checks |
-|---|---|
-| `vm-spawn` | mode A, the default (§10.2) |
-| `vm-spawn-intercept` | mode B (`interceptFlatpakPortal`) |
-| `eval-spawn-modes` | Every row of §2.2's table. The give-way row has no error, nothing wired, `spawn.available = false` and exactly one warning with every part of §2.4's text. The explicit `spawn.enable = true` is an error (`mkDefault true` included). `interceptFlatpakPortal` without `services.flatpak.enable` warns and gives mode A. `realFlatpak` where it is not used warns. The `spawn.defaultAccess` warning comes exactly once for `"all"` and never for `"none"` or `"sandbox"`, and the report gets the level. |
-| `spawn-report` | The report of the give-way row has the Spawn line and one `CHECK` for the app with `apps.<name>.spawn = "sandbox"`. With Spawn on and `spawn.defaultAccess = "sandbox"` it has the default access on the Spawn line. It has exactly one `all` `NOTE` and one `allowUserNamespaces` `CHECK`, both on the app that sets them (§5.1). |
-| `eval-home-manager-stub` | the two activation steps (warn, then remove the link, or fail with an explicit `spawn.enable = true`), the ignored settings and the `spawn.defaultAccess = "all"` warning |
-| `lib-tests` (`test_report_spawn_access`, `test_report_spawn_header`) | the report lines of §5.1: the `all` `NOTE` only from `apps.<name>.spawn`, the `allowUserNamespaces` `CHECK`, none for zypak, passthrough groups or Spawn off, and the default access on the Spawn line |
-| `spawn-host-portal-check` | the check step against a foreign service file and flatnix's own (path named verbatim, `&` included) |
-| `eval-home-manager-nixos` | Home Manager inside NixOS reports the NixOS module's `spawn.available` and `status` |
-| `vm-home-manager-standalone` | Starts flatnix's portal, then activates with a host portal service file in `$XDG_DATA_DIRS`. That succeeds and warns, flatnix's file is gone, and the running portal is stopped and cannot be started again. Activating without the host file brings flatnix's file back. |
-| `spawn-portal-conflict` | `spawnWiring.portalConflictCheck` |
-
-## 13. Implementation notes: zypak, relaunches and Steam
-
-§13.1 (zypak) and §13.2 (relaunch mode and Steam) list where the code
-differs from §1-§11 and what the VM tests showed.
-
-### 13.1 zypak
-
-The code is in:
+**zypak**
 
 * `zypak/` (package, patches, `flatnix-zypak-exec.c`)
-* `lib/mkprofile/flatnix_mkprofile/wrap.py` (`inner_sandbox_kind`,
-  `inner_sandbox_policy`, the `nix-zypak` layer)
+* `lib/mkprofile/flatnix_mkprofile/engine.py` (detection) and `wrap.py`
+  (`inner_sandbox_kind`, `inner_sandbox_policy`, the `nix-zypak` layer)
 * `lib/wrapPackage.nix` (`chromiumSandbox`, `zypak` in the spec)
 * `modules/wrap.nix` (`zypakByDefault`, the automatic values,
   `zypakRequests`)
 * `launcher/src/run/mod.rs` (`with_wrapper`)
 * `launcher/src/spawn/expose.rs` (`check_store`)
-
-The tests are `lib-tests` (`chromium-*`, `electron-*`, report),
-`eval-chromium-sandbox`, `vm-zypak`, `vm-zypak-off` and `vm-electron`.
-
-**Entry into zypak.** zypak must start on the ELF binary, because its host
-preload unsets `LD_PRELOAD` when a process starts. nixpkgs starts Chromium
-and Electron through shell wrappers, some of which overwrite `LD_PRELOAD`
-themselves (element-desktop: libsqlcipher). With `zypak-wrapper` in front
-of the wrapper script, zypak is lost before the binary runs. This was read
-from zypak's `preload/host/spawn_strategy/initialize.cc` and
-element-desktop's wrapper. That variant was not run.
-
-Instead, `command.wrapper = ["<zypak>/bin/flatnix-zypak-launch"]` runs the
-command with `libflatnix-zypak-exec.so` in `LD_PRELOAD`. That library
-interposes `execve`, `execv`, `execvp` and `execvpe` in the wrapper
-scripts. It looks for a Chromium binary: an ELF next to `icudtl.dat` and
-`resources.pak` or `chrome_100_percent.pak`, not the crashpad handler or a
-sandbox helper. The exec of one becomes `zypak-helper host - <binary>
-<args>`:
-
-* The script's `LD_PRELOAD` moves to `ZYPAK_LD_PRELOAD`, which zypak keeps
-  in front of its own libraries.
-* `ZYPAK_SANDBOX_FILENAME` is taken from the basename of
-  `CHROME_DEVEL_SANDBOX`, which nixpkgs' wrappers set (chromium:
-  `__chromium-suid-sandbox`). The profile sets it when the setuid helper
-  found at build time (§6.5) has another name than `chrome-sandbox`.
-
-Every other exec keeps the library in `LD_PRELOAD`. That covers chains of
-wrappers (element-desktop, then electron, then electron-unwrapped), so the
-builder does not parse wrapper scripts. If the detection misses a binary,
-nothing gets weaker. Without zypak and without `--no-sandbox`, Chromium
-aborts with "SUID sandbox helper … not configured correctly" (fails
-closed).
-
-**zypak patches** (`zypak/patches`, offered upstream).
-
-* `0001` adds `stat`, `stat64`, `fstatat` and `fstatat64` overrides to the
-  host preload, and `open`, `__open64_2` and `__open_2` to the child's
-  `/proc/self/exe` fake. zypak only had `__xstat64`. nixpkgs' Chromium and
-  Electron are built against glibc ≥ 2.33 and import `stat64@GLIBC_2.33`.
-* `0002` makes every path with the helper's file name count as the helper.
-  Chromium first probes `<exe dir>/chrome-sandbox`, which locked zypak onto
-  that path. nixpkgs' Electron then checks `CHROME_DEVEL_SANDBOX`, a
-  different copy. Without the patch, element-desktop fails with FATAL "SUID
-  sandbox helper … not configured correctly".
-
-**Store-path exposes.** zypak exposes its `ZYPAK_LD_PRELOAD` libraries with
-`sandbox-expose-fd-ro`. These are store paths, which §5.7 reserves. A
-read-only expose under `/nix/store` is checked: O_PATH, a file or
-directory, the same object at the same path in the caller, its store root
-in the caller's `storeClosure`. It is then skipped, because the sub-sandbox
-mounts the caller's closure anyway. Anything else under `/nix` stays
-refused, and read-write store exposes are refused.
-
-**Detection** (§6.5) reads the programs the group runs, following the store
-paths its wrappers exec, and not the closure. nixpkgs' `chromium` execs
-`chromium-unwrapped-<ver>/libexec/chromium/chromium`, and element-desktop
-execs `electron-<ver>/bin/electron`. So `flatnixReport`, which has no
-reference graph, classifies them like the real build. The
-`chromium-own-sandbox` passthrough is decided before the group is wrapped
-(`check_group_policy`).
-
-**Defaults.** `chromiumSandbox.{browsers,electron}` are `null` (automatic)
-in the modules, and `modules/wrap.nix` resolves them with `zypakByDefault`
-(§6.4 table). `spawn` for a zypak group is `sandbox` unless the app sets
-`all`. An explicit `apps.<name>.spawn = "none"` with zypak is a build
-error.
-
-**FHS callers.** An Electron app packaged from its AppImage (nixpkgs'
-`appimageTools.wrapType2`) runs in FHS mode. Its binary stays unpatched in
-the `-extracted` store path and needs the FHS root's loader and libraries.
-The store path itself is in the caller's closure and mounted in the
-sub-sandbox. Without the root in the sub-sandbox (§5.2, "FHS root"), the
-ELF interpreter is missing. zypak-helper's exec of the zygote then fails
-with "exec failed for …-extracted/<bin> --type=zygote: No such file or
-directory".
-
-`vm-zypak` covers this with mqttx. Its Flathub ID is set with
-`apps.mqttx.appId`, and the Electron kind comes from the Flathub base. It
-is started with Electron's `--enable-sandbox` so that its renderer is
-forked from the zygote in the FHS sub-sandbox (`Seccomp_filters: 2`). The
-test also checks that the zygote's ld.so cache is the caller's.
-
-**What `vm-zypak` showed** (chromium 159, Electron 44 and 45, the VM's
-kernel, software rendering):
-
-* The browser process has flatnix's filter only.
-* Chromium's sandboxed zygote runs in a Spawn sub-sandbox (its own pid,
-  network and mount namespace, only `lo`, no `~/.var/app`,
-  `sandbox=true`).
-* The processes it forks (renderers, sandboxed utilities) have
-  `Seccomp_filters: 2`.
-* chrome://sandbox reads "Layer 1 Sandbox SUID, PID namespaces Yes,
-  Network namespaces Yes, Seccomp-BPF sandbox Yes, Seccomp-BPF sandbox
-  supports TSYNC Yes, Ptrace Protection with Yama LSM (Broker/Non-broker)
-  Yes, You are adequately sandboxed."
-* The process title of processes forked from the zygote may still read
-  `--type=zygote`, so the test identifies them by parent, not by title.
-* Processes Chromium starts without its sandbox stay in the app's sandbox,
-  as on the host. These are the GPU process, the network service, and
-  Electron renderers of windows with `webPreferences.sandbox = false` (for
-  example Signal's main window). Signal (no `app.enableSandbox()`) has its
-  sandboxed zygote in a sub-sandbox, but its main renderer runs unsandboxed
-  by its own choice.
-
-### 13.2 Relaunch mode and Steam
-
-The code is in:
-
-* `launcher/src/run/relaunch.rs` (custom `/usr`, `/run/parent`, `/app`,
-  caller environment)
-* `run::prepare_relaunch` (the normal launch in `run/mod.rs` with the
-  relaunch modifiers)
-* `spawn::handle_relaunch` (`spawn/mod.rs`)
-* `spawn::expose::check_tree` and `list_dir`
-* `run/fhs.rs` for FHS mode itself (architecture.md §6.14)
-* `Plan.spawn_access` in `lib/mkprofile/flatnix_mkprofile/wrap.py`, the
-  builder's part (your option or the global default only, §5.1)
-
-The tests are `tests/vm/steam.nix` (`vm-steam-fhs`),
-`tests/vm/fhs-libs.nix` (`vm-fhs-libs`) and one case in `vm-spawn` (a
-`spawn = sandbox` caller cannot relaunch).
-
-How the relaunch is built, and where it differs from §5.3:
-
-* **Same code as a launch.** `flatnix-spawn` calls the launcher's normal
-  `prepare` with the caller's profile (the store path in its record, where
-  `appId` must match) and a `Relaunch` value. Runtime overrides, Flatpak
-  overrides, condition evaluation, the D-Bus proxy, the Wayland security
-  context, per-app directories and the instance are exactly those of a
-  fresh launch. The probe hook (test builds) is never honoured in a
-  relaunch. The request can only:
-  * remove network (`--unshare=network`, also written into `[Context]`)
-  * add objects the caller already sees (exposes, `usr-fd`, `app-fd`)
-  * choose the pid namespace
-  * set the command, cwd and environment
-* **Who may relaunch.** A caller with `options.spawn = "all"` and of kind
-  `app` or `relaunch`. A sandbox-mode sub-sandbox (kind `sub-sandbox`) is
-  refused even if it could reach the bus. The record of a relaunch has
-  kind `relaunch`, `parent` = the caller and `root` = the caller's root, so
-  it counts towards `maxInstances`.
-* **Command.** It is `--command` or the profile's `command.default`, never
-  starting with `-`, after `--`. It is not resolved against the store
-  closure (§5.5) and gets no `command.extraArgs` or file forwarding.
-* **Environment.** Without `CLEAR_ENV` it is the host allowlist from the
-  envp (the caller's `run-environ`), then the profile's `[Environment]`,
-  then the caller's `--env-fd` variables and `--unset-env` names. The
-  launcher owns a fixed set that keeps the value a fresh launch has and is
-  set afterwards: `XDG_RUNTIME_DIR`, `container`, `FLATPAK_ID`,
-  `FLATPAK_SANDBOX_DIR`, and the bus, Wayland, X11 and Pulse variables.
-  `XDG_*_HOME` are set later in the launch and win too. The caller's
-  `DISPLAY` and `WAYLAND_DISPLAY` are the exception (§5.6, §5.12 B). They
-  replace the session's after the socket set-up, unless the caller also
-  unsets them (`relaunch::apply_caller_display`). `DISPLAY` needs the X11
-  grant and a valid display. `WAYLAND_DISPLAY` needs the Wayland grant and
-  a plain name in the runtime directory.
-* **`/run/parent`.** For an FHS caller it has the root's `usr` and `etc`
-  (read-only binds of the store paths), and its top-level links rewritten
-  as relative `usr/...` links. Any other caller gets an empty
-  `/run/parent/usr`. `/run/parent/nix` always links to `/nix`.
-  `/run/parent/run/opengl-driver{,-32}` link to the host driver links when
-  the GPU closures are bound.
-* **`app-fd` and `EMPTY_APP`.** `app-fd` (checked like `usr-fd`) is
-  mounted read-only at `/app`, or `/app` is empty. `/run/parent/app` is an
-  empty directory in both cases, because flatnix apps have no `/app`.
-* **FHS relaunch without `usr-fd`.** The command runs directly and not
-  through the init script, so the new instance reuses the caller's ld.so
-  cache. That is the content of its `/run/flatnix/fhs/ld.so.cache`, read
-  confined to the caller's root (a regular file, no links, at most 16 MiB)
-  and passed with `--ro-bind-data`. The cache only steers the library
-  lookup of the same app. A bind by fd does not work here. bwrap resolves
-  `/proc/self/fd/N` of a bind source with `realpath` on the host, and the
-  caller's tmpfs has no host path. The same holds for every expose,
-  `usr-fd` and `app-fd`. An object that exists only in the caller's mount
-  namespace fails with 126. pressure-vessel's runtime copy lives in
-  `~/.var/app/<appId>`, which has a host path. Flatpak has the same
-  limitation.
-* **Pid namespace.** `--parent-share-pids` (pressure-vessel) joins the
-  caller's user and pid namespaces (`--userns`, `--userns2` and `--pidns`
-  from the pidfd-verified caller pid, `--assert-userns-disabled`, no
-  `--unshare-pid`). `--parent-expose-pids` gives a child pid namespace.
-  Otherwise the relaunch gets new namespaces, as in a launch. A setuid
-  bwrap is refused for the first two.
-* **Lifetime.** It has `--die-with-parent`, and signals are forwarded to
-  every process in the sandbox except the outer bwrap (as for
-  sub-sandboxes). It has its own systemd scope even though `flatnix-spawn`
-  runs in the portal's service cgroup.
-* **cwd.** It is set with `--chdir` after `--remount-ro /`. A cwd that does
-  not exist in the new instance fails in bwrap (Flatpak behaviour).
-
-**The `usr-fd` tree** is checked like an expose: O_PATH, a directory, a
-normalised path, the same inode at that path in the caller's root through
-`RESOLVE_IN_ROOT`, not a reserved destination. pressure-vessel's
-`path_to_handle` sends `~/.var/app/<appId>/...`, which flatnix binds at the
-same path. The tree is mounted with `--ro-bind-fd` at `/usr`. `/bin`,
-`/lib`, `/lib32`, `/lib64`, `/libx32` and `/sbin` link to `usr/...` for
-those present in the tree (looked up beneath the fd, links not followed).
-
-The tree's `etc` directory is bound read-only (by fd, beneath the tree, no
-links) at `/run/flatnix/usr-etc`. Each entry (at most 4096 plain names) is
-linked into `/etc`, except the names flatnix synthesises (FHS mode's
-`RESERVED_ETC`). Of those names, `ld.so.cache` and `ld.so.conf` still come
-from the tree. Flatpak has no ld.so cache of its own with a custom `/usr`,
-and pressure-vessel ships one in its runtime copy.
-
-For an FHS caller, each `fhs.glibcEtc` directory gets a read-only tmpfs
-with `ld.so.cache` linking to `/etc/ld.so.cache`, `ld.so.conf` linking to
-`/etc/ld.so.conf`, and its own `rpc` (FHS mode's mounts, architecture.md
-§6.14). It never gets a copy of the caller's cache. Nix's glibc has its
-cache path compiled in as `<glibc>/etc/ld.so.cache`. pressure-vessel runs
-the container's programs with the glibc of the graphics provider
-(`/run/parent`, the FHS root) when it is newer than the runtime's. Without
-these links that glibc finds no cache at all and only its own `lib`
-directory. Steam's `steamrt64` client then fails to load `libXtst.so.6`
-from the runtime's `/usr/lib/x86_64-linux-gnu`.
-
-The links resolve in the relaunch, so pressure-vessel's Flatpak-mode chain
-works too:
-
-1. The runtime copy's `etc/ld.so.cache` links to
-   `$XDG_RUNTIME_DIR/pressure-vessel/ldso/ld.so.cache`, in the per-app
-   runtime directory shared with the caller.
-2. That links to the cache its adverb regenerates in the relaunch, or to
-   `runtime-ld.so.cache`, which links to `/etc/runtime-ld.so.cache`.
-
-The `ldso` directory is the relaunch's own. It is a private copy of the
-caller's, bound over the shared runtime directory
-(`relaunch::usr_ld_cache_dirs`, `copy_caller_runtime_subdir`, §5.12 A). The
-next container's cache cannot replace it. This needs bubblewrap 0.12 or
-later (`relaunch::bwrap_mounts_in_root`). With an older or setuid bwrap,
-flatnix warns and the directory stays shared.
-
-The time zone goes to `/etc/zoneinfo` as in FHS mode, because the custom
-`/usr` is read-only. The FHS root (or the two shims of a non-FHS app) is
-not mounted.
-
-Steam (§7.5, §7.8):
-
-* `steam` and `steam-fhsenv` are not in `lib/data/excludes.json`.
-  `steam-run` stays excluded, because its job is running arbitrary host
-  programs (§7.7), and is sandboxed on request. The profile comes from the
-  Flathub entry through the usual layers (`flathub:com.valvesoftware.Steam`,
-  `nix-fhs:multiarch`). `options.spawn = "all"` comes from your
-  `apps.steam.spawn` (§5.1). The builder has no per-app value. Without your
-  setting Steam gets the default `none` and the D-Bus proxy refuses its
-  Spawn requests with `AccessDenied`. Steam needs no `nix-overrides.json`
-  entry.
-* Steam's data follows Flatpak's layout. With `persistent=.` the home
-  directory inside is `~/.var/app/com.valvesoftware.Steam`, and
-  `XDG_DATA_HOME` is its `data/`. Steam's bootstrap puts the client in
-  `~/.var/app/com.valvesoftware.Steam/data/Steam` (observed in
-  `vm-steam-fhs`).
-* For controllers, `devices=all` binds the host `/dev` (`/dev/input`,
-  `/dev/uinput`, `hidraw*`), and Flathub's entry grants `/run/udev`
-  read-only. The host needs `hardware.steam-hardware` (udev rules,
-  `uinput`), which `programs.steam` enables.
-* For 32-bit graphics, the root's `ld.so.conf` lists
-  `/run/opengl-driver-32/lib` and the launcher binds the 32-bit driver
-  closure. `hardware.graphics.enable32Bit` (set by `programs.steam`) is
-  required. The module warns without it.
-* Offline (`vm-steam-fhs`), the bootstrap unpacks into
-  `~/.var/app/com.valvesoftware.Steam/data/Steam`. `steam.sh` detects
-  Flatpak (`/.flatpak-info`), sets up the scout runtime and runs
-  `steam-runtime-check-requirements`. Its Flatpak sub-sandbox check
-  (`steam-runtime-launch-client --app-path= --share-pids -- /bin/sh -euc
-  'echo "${DISPLAY+DISPLAY_is_set}"'`, a relaunch) passes. Steam starts the
-  32-bit client, which stops with "Steam needs to be online to update".
-* Steam needs `DISPLAY` in the environment it was launched with. The
-  relaunch takes it from the caller's `run-environ` (Valve's
-  steam-for-linux#10554). A session must export `DISPLAY` to the systemd
-  and D-Bus activation environment, as for Flathub's Steam.
-
-Threats specific to relaunches (in addition to §9):
-
-| threat | handled by |
-|---|---|
-| a relaunch wider than the app | The profile is re-read from the store and evaluated as a fresh launch. The request cannot add a permission, only drop network. |
-| `usr-fd`/`app-fd` exposing a host tree the app cannot see | `check_tree` requires an O_PATH directory with the same inode at its path in the caller's root (`RESOLVE_IN_ROOT`, no links). Reserved destinations (`/usr`, `/etc`, `/nix`, `/proc`, runtime directory and others) are refused. |
-| a hostile `etc` in the runtime tree replacing identity files | flatnix's synthesised names always win. Entries are plain names only, at most 4096, linked (not bound) from a read-only fd bind beneath the tree. |
-| caller variables steering the launcher | They go only into the sandbox's environment. The launcher runs with the portal-provided envp of the caller's `run-environ` (written by the launcher), and bwrap with an empty envp. The fixed set cannot be overridden. |
-| sharing the caller's pid namespace | Only for relaunches (same app, same permissions). Sandbox-mode sub-sandboxes are refused. |
-| a caller steering the relaunch to another display | `DISPLAY` needs the X11 grant. `WAYLAND_DISPLAY` needs the Wayland grant and must be a plain name in the shared runtime directory. No mount or namespace is added, and Landlock's scope is decided from the session's display. Only servers the caller reaches are reachable (§5.12 B). |
-| a caller-prepared loader-cache directory | It is copied as data (links and files, bounded, no links followed on the host) into the relaunch's private directory, mounted only into it (§5.12 A). |
-| a caller replacing the private loader-cache bind's destination (in the shared runtime directory) with a link | The bind is used only with bubblewrap 0.12 or later, which resolves destinations inside the new root and refuses to mount on a link. An older or setuid bwrap gets no bind (warning) (§5.12 A). |

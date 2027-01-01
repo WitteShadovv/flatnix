@@ -57,6 +57,7 @@ in
     report
     reportWithSections
     builtinExcludes
+    evalSkipReason
     defaultChromiumSandbox
     genuineWrapper
     isClaimedWrapper

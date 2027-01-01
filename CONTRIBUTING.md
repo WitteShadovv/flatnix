@@ -80,8 +80,9 @@ If that branch does not exist it uses `origin/main`, and
 | Changed | Recipes |
 |---|---|
 | `launcher/` Rust, `Cargo.*`, `rustfmt.toml` | `rs-lint` (rustfmt, clippy), `unit-launcher` |
-| `launcher/profile.schema.json`, `docs/examples/` | `json-lint`, `unit-launcher`, `unit-lib` |
+| `launcher/profile.schema.json`, `docs/examples/` | `json-lint`, `unit-launcher`, `unit-lib`, `flake-eval-all` |
 | `lib/` | `unit-lib` |
+| `lib/data/*.json` | `flake-eval-all` (Nix reads them), and `unit-launcher` for the two files that the launcher embeds |
 | `db/` | `unit-db` |
 | `seccomp/` | `unit-seccomp` |
 | `migrate/` | `unit-migrate` |
@@ -116,8 +117,8 @@ cuts across components, run `FLATNIX_FULL_CHECK=1 git push` or `just check`.
 
 ## Checks
 
-`nix flake check` runs these. The VM tests are described in
-[`tests/vm/README.md`](tests/vm/README.md).
+`nix flake check` runs these. [`tests/vm/README.md`](tests/vm/README.md)
+lists the VM tests and says how to run them.
 
 | Check | What it covers |
 |---|---|
@@ -140,10 +141,11 @@ exist) |
 | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-narrowing`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-fhs-disabled` | module evaluation. With `enable = false` the system is unchanged. The `warnBroadGrants` warning. The default `strictness` leaves every wrapper's spec unchanged and the option reaches it. `fhs.enable = false` names the FHS packages it leaves unsandboxed. The warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client. A host without unprivileged user namespaces is refused. With `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only). A 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, also for CLI sandboxes only and for a quoted list. An older one sets the report's kernel line instead. None of it for `landlock = "off"` everywhere or without a kernel of its own |
 | `activation-commands` | every command in flatnix's Home Manager and NixOS activation snippets is a bash builtin, a function, a store path or on the activation PATH that the pinned Home Manager and nixpkgs set ([`tests/activation-commands.py`](tests/activation-commands.py)). The scanner refuses the bare `systemctl` the shim's check once used |
 | `eval-ignored-config`, `eval-home-manager-shadowed-apps` | the warnings about configuration files a sandboxed app does not read (`warnIgnoredConfig`) and about NixOS `apps` settings a Home Manager entry drops |
+| `eval-only-listed` | `onlyListedApps`: in NixOS and Home Manager only the listed app changes compared with the same system without flatnix. A listed app that would run unsandboxed gives a warning, the other packages none |
 | `eval-app-id-programs` | a `programs.<name>` option's own build next to the plain package in a list (NixOS `programs.firefox`, Home Manager `programs.chromium`) fails the evaluation. The error names both builds' store paths and the option to change. One build in both places does not |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched. A standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces` and `desktopComponents`. Also the type check of `apps.<name>.permissions` |
-| `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `report-runtime-overrides`, `report-stock-system`, `flatpak-shim-report`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
+| `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `doctor-reads-report`, `report-runtime-overrides`, `report-stock-system`, `flatpak-shim-report`, `flatpak-shim-index` | built checks of the report, `flatnix doctor` on real reports, the Spawn portal set-up and the shim's app index |
 | `eval-programs-modules`, `eval-home-manager-firefox`, `eval-library-without-module`, `template-default`, `template-home-manager`, `examples` | `programs.firefox` and `programs.thunderbird` (NixOS) and `programs.firefox` (Home Manager) put flatnix wrappers into the package lists. A `flatnix.lib.wrapPackage` wrapper without the module. The flake templates evaluate. Every file under `examples/` evaluates without warnings, with the apps it names handed to the wrapper builder (`tests/eval/examples.nix`, nothing is built) |
 | `eval-previous-release` | the previous release's flake template (`tests/fixtures/previous-release`) evaluates against this flatnix without warnings. Two packages with one app ID fail with the one-package-per-app-ID message only ([releasing.md 2](docs/releasing.md#2-cutting-a-release)) |
 | `consumer` | a minimal NixOS system that uses the module builds |
@@ -488,6 +490,42 @@ every fragment into the `[Unreleased]` section of `CHANGELOG.md`, in file
 name order, and deletes it. `just changelog --dry-run` prints the result
 without changing anything. The section is then renamed for the release.
 
+## Adding a per-app option
+
+An option of `apps.<name>` is a choice such as `"allow"` or `"deny"`, a switch
+or something with rules of its own. A new choice or switch needs these places:
+
+1. `appType` in [`modules/common-options.nix`](modules/common-options.nix): the
+   option with its type and description, for NixOS and Home Manager.
+2. A row in [`lib/app-options.nix`](lib/app-options.nix) with `whenSet`, and an
+   argument of `wrapPackage` in [`lib/wrapPackage.nix`](lib/wrapPackage.nix).
+3. A row in `APP_OPTIONS` in
+   [`wrap.py`](lib/mkprofile/flatnix_mkprofile/wrap.py) with the allowed values,
+   the default, how entries merge and the key in the profile. The comment above
+   the table explains the columns. The builder needs no other code. An option
+   with rules of its own gets a method of `Plan` and the row names it.
+4. The launcher: [`profile.schema.json`](launcher/profile.schema.json),
+   `launcher/src/profile.rs` and the code that acts on the option.
+5. The tests of both tables: `AppOptionTable` in `lib/tests/test_mkprofile.py`,
+   `entry1` and `entry2` in `tests/eval/plumbing.nix`.
+6. The docs: `docs/configuration.md`, `docs/interfaces.md` and
+   `docs/profile-schema.md`.
+
+A value for all apps also needs an option with the same name in
+`common-options.nix`, a line in `wrapCfg.options` in `modules/wrap.nix`,
+`for_all="options"` in the row of `APP_OPTIONS` and a line in `flips` in
+`tests/eval/plumbing.nix`.
+
+A new fact for the report goes into `Plan.manifest`, and into `GROUP_KEYS` and
+`_row_lines` in `cli.py`. A fact about the whole package goes into
+`PACKAGE_KEYS` and `_report_row` instead of `GROUP_KEYS`. The report refuses a
+name that is not in its list.
+
+`eval-option-plumbing` fails if the module has an option that one of the two
+tables or `wrapPackage` lacks. It also fails if the value for all apps does not
+arrive in the builder. `AppOptionTable` compares the values with the profile
+schema.
+
 ## Deprecating options
 
 Users set flatnix's options in configurations they update without reading
@@ -607,7 +645,7 @@ documentation to the new name.
   Python test file is added to `just unit` without the wrapper.
 - Code that exists in both the launcher and the Python builder is tested
   against one shared fixture under `tests/fixtures/` that both test suites
-  read (`flatpak-vectors.json`, `size-format.json`).
+  read (`flatpak-vectors.json`, `size-format.json`, `bind-destinations.json`).
 - The differential probe ([`tests/probe/README.md`](tests/probe/README.md))
   compares a flatnix sandbox with real Flatpak. Its reference captures are
   scrubbed of personal and host-specific data. Check a recapture's diff

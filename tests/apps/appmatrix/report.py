@@ -9,7 +9,9 @@ from collections import Counter
 from typing import Any
 
 from .common import SCHEMA_VERSION, STATUS_ORDER, STATUSES
-from .result import DISK_FULL_ERROR
+from .expected import UNCOMPARED_SKIPS
+from .flathub import WEEKLY
+from .result import excuse, had_full_disk
 
 GOOD = ("pass", "warn")
 
@@ -68,21 +70,30 @@ PARITY_NOTE = (
 )
 
 
+def _revisions(r: dict[str, Any], doc: dict[str, Any]) -> list[str | None]:
+    """flatnix and nixpkgs of the run a result comes from: the baseline has
+    the results of several runs."""
+    run = r.get("env") or doc.get("run") or {}
+    return [run.get(k) for k in ("flatnix", "nixpkgs")]
+
+
 def compare(
     baseline: dict[str, Any] | None,
     current: dict[str, Any],
     flaky: frozenset[str] | set[str] = frozenset(),
+    untried: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any]:
     """What changed per app since the baseline run. `flaky`: the apps that
     expected.json marks as known flaky; a regression of one is listed as
     such, not as a regression (a new sandbox violation or an app no longer
-    sandboxed still is one)."""
+    sandboxed still is one). `untried`: the apps without an entry there; one
+    that the baseline did not test either is new, whatever its result."""
     out: dict[str, list[dict[str, Any]]] = {
         k: []
         for k in (
             "regressions",
             "flaky",
-            "environment",
+            "excused",
             "securityNew",
             "improvements",
             "newWarnings",
@@ -95,14 +106,9 @@ def compare(
         return out
     old = {r["appId"]: r for r in baseline.get("apps") or []}
     new = {r["appId"]: r for r in current.get("apps") or []}
-    # a regression with flatnix unchanged points at nixpkgs, and the reverse
-    revisions = {
-        "before": [(baseline.get("run") or {}).get(k) for k in ("flatnix", "nixpkgs")],
-        "after": [(current.get("run") or {}).get(k) for k in ("flatnix", "nixpkgs")],
-    }
     for app_id, r in new.items():
         b = old.get(app_id)
-        if b is None:
+        if b is None or (app_id in untried and b["status"] in ("skip", "error")):
             out["added"].append({"appId": app_id, "status": r["status"]})
             continue
         row = {
@@ -110,7 +116,8 @@ def compare(
             "before": f"{b['status']} {b.get('category') or ''}".strip(),
             "after": f"{r['status']} {r.get('category') or ''}".strip(),
             "reason": "; ".join(r.get("reasons") or [])[:300],
-            "revisions": revisions,
+            # a regression with flatnix unchanged points at nixpkgs, and the reverse
+            "revisions": {"before": _revisions(b, baseline), "after": _revisions(r, current)},
         }
         sec_now = r["status"] == "fail" and r.get("category") == "security"
         sec_before = b["status"] == "fail" and b.get("category") == "security"
@@ -130,10 +137,11 @@ def compare(
                 or (b["status"] == "skip" and b.get("category") == "not-in-binary-cache")
             )
         ):
-            # the control run without flatnix failed too: the app or the
-            # test environment broke, not flatnix (listed, never a failed run)
-            if r.get("cause") == "environment" and not sec_now and not unsandboxed:
-                out["environment"].append(row)
+            # nothing shows that flatnix broke the app: listed, never a
+            # failed run
+            why = None if unsandboxed else excuse(r)
+            if why:
+                out["excused"].append({**row, "excuse": why})
             elif app_id in flaky and not sec_now and not unsandboxed:
                 out["flaky"].append(row)
             else:
@@ -153,31 +161,44 @@ def compare(
     return out
 
 
+def untested(r: dict[str, Any]) -> str | None:
+    """Why a result says nothing about the app under flatnix, or None."""
+    if r["status"] == "error":
+        return "ended in ERROR (infrastructure)"
+    if r["status"] == "skip" and r.get("category") in UNCOMPARED_SKIPS:
+        return f"skipped ({r['category']})"
+    why = excuse(r) if r["status"] == "fail" else None
+    return why and why.replace("does not", "do not").replace("fails", "fail")
+
+
 def exit_status(
-    diff: dict[str, Any], current: dict[str, Any], fail_on: str, max_error_share: float = 0.1
+    diff: dict[str, Any],
+    current: dict[str, Any],
+    fail_on: str,
+    max_error_share: float = 0.1,
+    known: frozenset[str] | set[str] = frozenset(),
 ) -> list[str]:
     """Why the report job fails (empty: it passes). Ordinary app FAILs never
-    fail it: the matrix is the record. More than `max_error_share` of the
-    tested apps in ERROR is an infrastructure problem. With as many that do
-    not build in nixpkgs, the run says too little about flatnix."""
+    fail it: the matrix is the record. If more than `max_error_share` of the
+    apps could not be tested, the run says too little about flatnix: the VM,
+    the binary cache or nixpkgs is broken. `known`: the apps expected.json
+    records as FAIL or SKIP, which do not count here."""
     why = []
     if diff["securityNew"]:
         why.append(f"{len(diff['securityNew'])} new security FAIL(s)")
     if fail_on == "regression" and diff["regressions"]:
         why.append(f"{len(diff['regressions'])} regression(s)")
-    tested = [r for r in current["apps"] if r["status"] != "skip"]
-    errors = [r for r in tested if r["status"] == "error"]
-    if tested and len(errors) > max_error_share * len(tested):
-        full = [
-            r for r in errors if any(x.startswith(DISK_FULL_ERROR) for x in r.get("reasons") or [])
-        ]
-        disk = f"; {len(full)} of them: the guest's disk was full" if full else ""
-        why.append(
-            f"{len(errors)} of {len(tested)} tested apps ended in ERROR (infrastructure{disk})"
-        )
-    unbuilt = [r for r in tested if (r["category"], r.get("cause")) == ("build", "environment")]
-    if len(unbuilt) > max_error_share * len(tested):
-        why.append(f"{len(unbuilt)} of {len(tested)} tested apps do not build in nixpkgs")
+    apps = [
+        r
+        for r in current["apps"]
+        if r["appId"] not in known and (r["status"] != "skip" or untested(r))
+    ]
+    lost = Counter(filter(None, map(untested, apps)))
+    if lost.total() > max_error_share * len(apps):
+        kinds = ", ".join(f"{n} {kind}" for kind, n in lost.most_common())
+        full = sum(had_full_disk(r) for r in apps if r["status"] == "error")
+        disk = f"; {full} of them: the guest's disk was full" if full else ""
+        why.append(f"{lost.total()} of {len(apps)} apps could not be tested: {kinds}{disk}")
     return why
 
 
@@ -226,13 +247,15 @@ def _header(doc: dict[str, Any]) -> list[str]:
     run = doc["run"]
     c = run["counts"]
     pop = run.get("popular") or {}
+    part = f" (the top {WEEKLY} and quarter {run['quarter']})" if run.get("quarter") else ""
     return [
         "# flatnix app matrix",
         "",
         f"flatnix `{(run.get('flatnix') or '?')[:12]}`, "
         f"nixpkgs `{(run.get('nixpkgs') or '?')[:12]}`, "
         f"Flathub database {run.get('flathubDb') or '?'}.",
-        f"Apps: Flathub's {pop.get('count', '?')} most installed in the previous 30 days, "
+        f"Apps: {sum(c.values())} of Flathub's {pop.get('count', '?')} most installed in the "
+        f"previous 30 days{part}, "
         f"from {pop.get('source', '?')} on {pop.get('fetchedAt', '?')}.",
         f"Build gate `{run.get('allowBuild') or '?'}`, {run.get('shards', '?')} shard(s), "
         f"started {run.get('started') or '?'}, finished {run.get('finished') or '?'}.",
@@ -252,7 +275,7 @@ def _header(doc: dict[str, Any]) -> list[str]:
 CHANGES = (
     ("regressions", "Regressions"),
     ("securityNew", "New security failures"),
-    ("environment", "New failures that happen without flatnix too"),
+    ("excused", "New failures that do not count against flatnix"),
     ("flaky", "New failures of apps known to be flaky (tests/apps/expected.json)"),
     ("improvements", "Improvements"),
 )
@@ -271,7 +294,8 @@ def render_md(
         if diff.get(key):
             lines += [f"## {title}", "", "| app | before | after | reason |", "|---|---|---|---|"]
             lines += [
-                f"| `{d['appId']}` | {d['before']} | {d['after']} | {_md(d['reason'])} |"
+                f"| `{d['appId']}` | {d['before']} | {d['after']} "
+                f"| {_md(': '.join(filter(None, (d.get('excuse'), d['reason']))))} |"
                 for d in diff[key]
             ]
             lines.append("")

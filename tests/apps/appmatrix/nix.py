@@ -95,14 +95,15 @@ class Nix:
         return info, plan
 
     def attrs_exist(self, names: list[str], flake: str) -> dict[str, bool]:
-        """Which of these top-level names are packages in the flake's nixpkgs."""
+        """Which of these attributes (`foo`, `kdePackages.foo`) are packages in
+        the flake's nixpkgs."""
         if not names:
             return {}
         expr = (
             f'let ps = (builtins.getFlake "{flake_url(flake)}").inputs.nixpkgs'
             f".legacyPackages.{SYSTEM}; in "
             "builtins.listToAttrs (map (n: { name = n; value = (builtins.tryEval "
-            '(builtins.isAttrs (ps.${n} or null) && (ps.${n}.type or null) == "derivation"))'
+            '(ps.lib.isDerivation (ps.lib.attrByPath (ps.lib.splitString "." n) null ps)))'
             ".value; }) "
             f"{nix_list(sorted(set(names)))})"
         )

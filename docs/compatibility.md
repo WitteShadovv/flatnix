@@ -2,7 +2,7 @@
 
 This page lists the platforms flatnix supports, apps that were checked by hand
 or by a VM test, and known issues. An app that isn't listed may work fine.
-[`tested-apps.md`](tested-apps.md) has a wider list of 100 popular apps from an
+[`tested-apps.md`](tested-apps.md) has a wider list of 300 popular apps from an
 automated test.
 
 To add or correct an entry, open an issue with the

@@ -7,7 +7,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 
-from .context import ESCAPE_BUS_NAMES, _bus_name_covers, is_valid_app_id
+from .context import ESCAPE_BUS_NAMES, SHARED_LISTS, _bus_name_covers, is_valid_app_id
 from .untrusted import read_file
 
 APP_COMPONENT_TYPES = ("desktop-application", "desktop")
@@ -30,10 +30,9 @@ def strip_desktop(s):
 # files under that name are exported. These namespaces hold the bus itself,
 # the freedesktop.org services (systemd1, Flatpak, portal, secrets,
 # Notifications, ...), the accessibility bus, GLib/GTK's services and
-# flatnix's own IDs (org.flatnix.<pname>, org.flatnix.cli.<name>). Mirrors
-# RESERVED_ID_NAMESPACES in launcher/src/profile.rs, which refuses such a
-# profile at launch.
-RESERVED_ID_NAMESPACES = ("org.freedesktop", "org.a11y", "org.mpris", "org.gtk", "org.flatnix")
+# flatnix's own IDs (org.flatnix.<pname>, org.flatnix.cli.<name>). The
+# launcher refuses such a profile too.
+RESERVED_ID_NAMESPACES = tuple(SHARED_LISTS["reservedIdNamespaces"])
 
 
 def reserved_namespace(app_id):
@@ -224,6 +223,16 @@ class Database:
         new = parts[1] if len(parts) >= 2 and parts[0] == "app" else reb
         return new if new in self.perms and new != app_id else None
 
+    def rebased_from(self, app_id):
+        """The IDs whose `eolRebase` points to `app_id`."""
+        if self._rebased_from is None:
+            self._rebased_from = {}
+            for k in self.perms:
+                t = self.rebase_target(k)
+                if t:
+                    self._rebased_from.setdefault(t, set()).add(k)
+        return self._rebased_from.get(app_id) or set()
+
     def eol_identity(self, found, declared):
         """docs/updates.md 3: (appId, eolRebasedFrom, eolRebaseNotFollowed)
         for the Flathub match `found` of a package that declares the IDs
@@ -242,13 +251,7 @@ class Database:
         new = self.rebase_target(found)
         if new:
             return found, None, new
-        if self._rebased_from is None:
-            self._rebased_from = {}
-            for k in self.perms:
-                t = self.rebase_target(k)
-                if t:
-                    self._rebased_from.setdefault(t, set()).add(k)
-        olds = self._rebased_from.get(found) or ()
+        olds = self.rebased_from(found)
         for d in declared:
             if d in olds:
                 return found, d, None

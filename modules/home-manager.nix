@@ -146,21 +146,14 @@ let
       lib.drop (builtins.length ps - builtins.length (ownFor [ ])) ps;
   };
 
-  # Diagnostics (warnings only, see wrap.nix). Only this module's own `apps`
-  # keys are checked; the NixOS module checks its keys against every user.
-  candidates = glue.unwrapped config.home.packages;
-  appKeys = glue.unmatchedAppKeys {
-    keys = builtins.attrNames cfg.apps;
-    candidates = candidates ++ glue.variantOrigins false config.home.packages;
-    sources = rawSources;
+  # Diagnostics (warnings only, see wrap.nix and diagnostics.nix). Only this
+  # module's own `apps` keys are checked. The NixOS module checks its keys
+  # against every user.
+  diagnostics = import ./diagnostics.nix {
+    inherit lib cfg glue;
+    variant = "home-manager";
   };
-  unmatchedExcludes = glue.unmatchedExcludes cfg.exclude candidates rawSources;
-  excludedApps = glue.builtinExcludedApps candidates;
-  selfOptOuts = glue.selfOptOuts candidates;
-  claimedWrappers = glue.claimedWrappers candidates;
-  fhsDisabledApps = glue.fhsDisabledApps config.home.packages;
-  fhsSpawnNoneApps = glue.fhsSpawnNoneApps config.home.packages;
-  broadGrantApps = lib.optionals cfg.warnBroadGrants (glue.broadGrants config.home.packages);
+  candidates = glue.unwrapped config.home.packages;
 
   # Programs started by store path (warnings only, see wrap.nix
   # rawReferences): user units, every home.file entry (xdg.configFile and
@@ -196,22 +189,18 @@ let
     // lib.mapAttrs' homeFile (lib.filterAttrs (_: f: f.enable or true) (config.home.file or { }))
     // lib.mapAttrs' (k: v: lib.nameValuePair "home.sessionVariables.${k}" (exec v)) (
       config.home.sessionVariables or { }
-    );
+    )
+    // glue.launcherSources config.home.packages;
   # Inside NixOS the system packages and this user's users.users.<n>.packages
   # count as installed too.
-  osPackages =
+  osPackages = glue.packagesOf osCfg (
     (osConfig.environment.systemPackages or [ ])
     ++ lib.concatMap (u: lib.optionals ((u.name or null) == config.home.username) (u.packages or [ ])) (
       lib.attrValues (osConfig.users.users or { })
-    );
-  rawRefs = glue.rawReferences (
-    config.home.packages ++ lib.optionals insideNixOS osPackages
-  ) rawSources;
+    )
+  );
 
-  # Files written by home.file (xdg.configFile, xdg.dataFile and most
-  # `programs.*` end up there) into a sandboxed app's configuration
-  # directories, which the app does not read (wrap.nix ignoredConfigFiles,
-  # docs/security-tradeoffs.md 4.20). Targets are relative to the home.
+  # A directory relative to the home, as the targets of home.file are.
   relHome =
     dir: fallback:
     let
@@ -219,16 +208,6 @@ let
       d = toString dir;
     in
     if h != "/" && lib.hasPrefix h d then lib.removePrefix h d else fallback;
-  ignoredConfig = lib.optionals cfg.warnIgnoredConfig (
-    glue.ignoredConfigFiles {
-      packages = config.home.packages;
-      homeFiles = lib.mapAttrsToList (_: f: f.target) (
-        lib.filterAttrs (_: f: f.enable or true) (config.home.file or { })
-      );
-      configDir = relHome (config.xdg.configHome or ".config") ".config";
-      dataDir = relHome (config.xdg.dataHome or ".local/share") ".local/share";
-    }
-  );
 
   # Inside NixOS an `apps.<key>` entry of Home Manager replaces the NixOS
   # entry of the same key as a whole (`//` above). What the NixOS entry set
@@ -361,6 +340,12 @@ let
     "${indexOf wrapped}"
     "/etc/flatnix/apps.json"
   ];
+  # The lists of the apps that a launcher fetches at their first start, read
+  # by the same programs in the same order.
+  deferredFor = wrapped: [
+    "${appIndex.deferred { apps = glue.deferredApps [ glue.wrap ] wrapped; }}"
+    "/etc/flatnix/deferred-apps.json"
+  ];
   # the index of this configuration's wrapped packages (those before
   # flatnix's own, as `applyPackages` passes them to indexesFor)
   ownIndex =
@@ -391,6 +376,8 @@ let
     shimWiring.package {
       realFlatpak = null;
       indexes = indexesFor wrapped;
+      deferred = deferredFor wrapped;
+      inherit (glue) nixInstantiate;
       hostFlatpak = if shimAsked == true then "dispatch" else "yield";
     };
 
@@ -399,16 +386,11 @@ let
   # /etc/flatnix/apps.json indexes home.packages. Standalone they are added
   # by the `apply` below; the command shows this configuration's report
   # (linked into the data directory below), then a NixOS host's.
-  # flatnix-migrate also reads the lists of the apps that a launcher fetches
-  # at their first start.
   migrateFor =
     wrapped:
     appIndex.migrate {
       indexes = indexesFor wrapped;
-      deferred = [
-        "${appIndex.deferred { apps = glue.deferredApps [ glue.wrap ] wrapped; }}"
-        "/etc/flatnix/deferred-apps.json"
-      ];
+      deferred = deferredFor wrapped;
       inherit (glue) nixInstantiate;
     };
   reportDir = "${config.xdg.dataHome or "${config.home.homeDirectory}/.local/share"}/flatnix";
@@ -417,6 +399,8 @@ let
     appIndex.command {
       launcher = cfg.package;
       indexes = indexesFor wrapped;
+      deferred = deferredFor wrapped;
+      inherit (glue) nixInstantiate;
       reportDirs = [
         reportDir
         "/etc/flatnix"
@@ -464,7 +448,7 @@ in
     home.packages = mkOption { apply = applyPackages; };
 
     home.flatnixReport = common.hmReportOption (
-      glue.reportWith (glue.unwrapped config.home.packages) cliGlue.reportSections
+      glue.reportWith config.home.packages cliGlue.reportSections
     );
   };
 
@@ -603,27 +587,16 @@ in
             };
           };
 
-          # One package per app ID (docs/architecture.md 6.15): the IDs set
-          # explicitly; the app index checks the resolved ones at build time.
-          assertions =
-            map (c: {
-              assertion = false;
-              message = glue.appIdClashMessage "home.packages" c;
-            }) (glue.explicitAppIdClashes config.home.packages)
-            # two builds of one app, the usual case a `programs.<name>.enable`
-            # next to the package in home.packages
-            ++ map (c: {
-              assertion = false;
-              message = glue.sameNameClashMessage "home.packages" (glue.programsFor { inherit config; }) c;
-            }) (glue.sameNameClashes config.home.packages);
+          assertions = diagnostics.appClashes {
+            where = "home.packages";
+            programs = { inherit config; };
+            ids = glue.explicitAppIdClashes config.home.packages;
+            builds = glue.sameNameClashes config.home.packages;
+          };
         }
         {
-          # Forces type checking of every `apps.*` entry (values are lazy).
           assertions = [
-            {
-              assertion = builtins.deepSeq (lib.mapAttrs (_: a: a) cfg.apps) true;
-              message = "unreachable";
-            }
+            diagnostics.appTypes
             {
               # docs/spawn.md 6.4: zypak needs Spawn; never a silent downgrade
               assertion = glue.zypakRequests == [ ] || cfg.spawn.available;
@@ -638,14 +611,7 @@ in
           ]
           # tools.* are inherited from NixOS but can be set per user: same
           # setuid guard as the NixOS module.
-          ++ map (message: {
-            assertion = false;
-            inherit message;
-          }) (common.toolErrors cfg.tools)
-          ++ map (e: {
-            assertion = false;
-            message = "security.flatnix: refused bind: ${e}";
-          }) glue.bindErrors
+          ++ diagnostics.refusedSettings
           ++ lib.optionals ownUpdateChecks (glue.updateAssertions hmManifestPath);
 
           warnings =
@@ -672,77 +638,37 @@ in
                 the portal. Under the strict default profile they cannot open or save
                 files outside ~/.var/app/<appId>.
               ''
-            ++ lib.optional (rawRefs.sandboxed != [ ]) ''
-              security.flatnix: these programs are started by store path, bypassing the
-              sandbox wrapper of the package that is installed sandboxed:
-                ${lib.concatStringsSep "\n  " rawRefs.sandboxed}
-              They run UNSANDBOXED. Point the option at the wrapper, e.g.
-              `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
-              "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
-            ''
-            ++ lib.optional (rawRefs.notInstalled != [ ]) ''
-              security.flatnix: these graphical apps are started by store path and are not
-              installed in this configuration, so nothing sandboxes them:
-                ${lib.concatStringsSep "\n  " rawRefs.notInstalled}
-              They run UNSANDBOXED. Use the wrapper instead, e.g.
-              "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>".
-            ''
-            ++ lib.optional (appKeys.unmatched != [ ]) ''
-              security.flatnix: these `apps.<name>` entries match no package in
-              `home.packages` (keys without a dot are compared with `lib.getName`):
-                ${lib.concatMapStringsSep "\n  " (
-                  u:
-                  "apps.\"${u.key}\""
-                  +
-                    lib.optionalString (u.hints != [ ])
-                      " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
-                ) appKeys.unmatched}
-              ${glue.unmatchedAppsAdvice "home.flatnixReport"}''
-            ++ lib.optional (appKeys.launcherApps != [ ]) (glue.launcherAppsWarning appKeys.launcherApps)
-            ++ lib.optional (unmatchedExcludes != [ ]) ''
-              security.flatnix: these `exclude` entries match no package in
-              `home.packages` (they are compared with `lib.getName`):
-                ${lib.concatMapStringsSep "\n  " (
-                  u:
-                  "\"${u.key}\""
-                  +
-                    lib.optionalString (u.hints != [ ])
-                      " (did you mean ${lib.concatMapStringsSep ", " (h: "\"${h}\"") u.hints}?)"
-                  + lib.optionalString (
-                    u.hints == [ ] && lib.hasInfix "." u.key
-                  ) " (an app ID? `exclude` takes package names)"
-                ) unmatchedExcludes}
-              ${glue.unmatchedExcludesAdvice "home.flatnixReport"}''
-            ++ lib.optional (excludedApps != [ ]) ''
-              security.flatnix: these packages in `home.packages` are left UNSANDBOXED
-              by the built-in exclude list (editors/IDEs, FHS game launchers, system
-              administration tools):
-                ${lib.concatStringsSep ", " excludedApps}
-              Flathub ships most such apps sandboxed. Editors and launchers can be
-              sandboxed by adding them to `security.flatnix.extraPackagesToWrap`
-              (administration tools usually need the system bus or devices and do
-              not work sandboxed). Add them to
-              `security.flatnix.exclude` to acknowledge and silence this warning.
-            ''
-            ++ lib.optional (selfOptOuts != [ ]) ''
-              security.flatnix: these packages in `home.packages` opt themselves out
-              of sandboxing (`passthru.flatnixSkip`) and run UNSANDBOXED:
-                ${lib.concatStringsSep ", " selfOptOuts}
-              The package decides this, not your configuration. Add them to
-              `security.flatnix.exclude` to acknowledge and silence this warning, or
-              to `security.flatnix.extraPackagesToWrap` to sandbox them.
-            ''
-            ++ lib.optional (claimedWrappers != [ ]) ''
-              security.flatnix: these packages in `home.packages` say they are flatnix
-              wrappers (`flatnixWrapped`) that this configuration did not make:
-                ${lib.concatStringsSep ", " claimedWrappers}
-              The build passes such a package through unchanged when its files have the
-              shape of a wrapper. Its own files, not your configuration, then decide its
-              sandbox, and the report marks it CHECK. Add them to
-              `security.flatnix.exclude` to acknowledge and silence this warning, or to
-              `security.flatnix.extraPackagesToWrap` to wrap them with your settings.
-            ''
-            ++ lib.optional (ignoredConfig != [ ]) (glue.ignoredConfigWarning ignoredConfig)
+            # Inside NixOS the system packages and this user's
+            # users.users.<n>.packages count as installed too.
+            ++ diagnostics.rawReferences (
+              config.home.packages ++ lib.optionals insideNixOS osPackages
+            ) rawSources
+            ++ diagnostics.unusedApps {
+              candidates = candidates ++ glue.variantOrigins false config.home.packages;
+              sources = rawSources;
+            }
+            ++ diagnostics.unlistedAppIds config.home.packages
+            ++ diagnostics.listedUnwrapped config.home.packages
+            ++ diagnostics.plainCopies config.home.packages (
+              lib.optionals insideNixOS (
+                osPackages ++ glue.packagesOf osCfg (osConfig.services.dbus.packages ++ osConfig.systemd.packages)
+              )
+            )
+            ++ diagnostics.unusedExcludes candidates rawSources
+            ++ diagnostics.builtinExcluded candidates
+            ++ diagnostics.selfDeciding candidates
+            # Files written by home.file (xdg.configFile, xdg.dataFile and most
+            # `programs.*` end up there) into a sandboxed app's configuration
+            # directories, which the app does not read (docs/security-tradeoffs.md
+            # 4.20).
+            ++ diagnostics.ignoredConfig {
+              packages = config.home.packages;
+              homeFiles = lib.mapAttrsToList (_: f: f.target) (
+                lib.filterAttrs (_: f: f.enable or true) (config.home.file or { })
+              );
+              configDir = relHome (config.xdg.configHome or ".config") ".config";
+              dataDir = relHome (config.xdg.dataHome or ".local/share") ".local/share";
+            }
             ++ lib.optional (shadowedApps != [ ]) ''
               security.flatnix: these Home Manager `apps` entries replace the NixOS entry
               of the same key as a whole, so what the NixOS entry sets below does not
@@ -756,23 +682,9 @@ in
               user's choice. List items and attributes are named until the entry
               repeats them). See docs/security-tradeoffs.md 4.21.
             ''
-            ++ lib.optional (fhsDisabledApps != [ ]) (glue.fhsDisabledWarning "`home.packages`" fhsDisabledApps)
-            ++ lib.optional (fhsSpawnNoneApps != [ ]) (glue.fhsSpawnNoneWarning fhsSpawnNoneApps)
-            ++ lib.optional (broadGrantApps != [ ]) ''
-              security.flatnix (informational): these sandboxed apps in `home.packages`
-              keep a home/host filesystem grant of their Flathub entry:
-                ${lib.concatStringsSep "\n  " broadGrantApps}
-              They are kept (Flatpak grants the same). Narrow one by revoking each
-              grant listed and adding back what the app needs, e.g. for `home`
-              `apps.<name>.permissions = [ "--nofilesystem=home" "--filesystem=xdg-documents" ];`
-              (revoking `host` leaves a `home` grant in place), or accept it with
-              `apps.<name>.acknowledgedBroadGrants = [ "home" ];`.
-              Only app IDs known at evaluation time are listed. The `broadGrants`
-              section of `home.flatnixReport` lists every app, and
-              `security.flatnix.broadGrantsCheck = "error"` checks every app at
-              build time. Set `security.flatnix.warnBroadGrants = false` to silence
-              this.
-            ''
+            ++ diagnostics.fhsDisabled config.home.packages
+            ++ diagnostics.fhsSpawnNone config.home.packages
+            ++ diagnostics.broadGrants config.home.packages
             # Inside NixOS with the NixOS module off, Spawn is unavailable
             # (the NixOS module wires it) and nothing else says what that
             # does to the automatic chromiumSandbox modes.
@@ -792,37 +704,18 @@ in
                   Enable security.flatnix in the NixOS configuration too, or set
                   security.flatnix.chromiumSandbox here to silence this warning.
                 ''
-            ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
+            ++ lib.optional (cfg.defaultPolicy == "unsandboxed" && !cfg.onlyListedApps) ''
               security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without a
-              Flathub entry or an `apps.*` override run without any sandbox.
+              Flathub entry run without any sandbox, unless `apps.<name>.appId` gives
+              them an app ID.
             ''
             # Inside NixOS an inherited value is the NixOS module's, which
-            # already warns when it is enabled (both warnings below).
-            ++
-              lib.optional
-                (
-                  cfg.desktopComponents == "report-only"
-                  && !(insideNixOS && (osCfg.enable or false) && (osCfg.desktopComponents or null) == "report-only")
-                )
-                ''
-                  security.flatnix: `desktopComponents = "report-only"` is deprecated: it is
-                  now called "sandboxed", the default. Remove the setting or write
-                  `desktopComponents = "sandboxed"`. The old name works until a later
-                  release.
-                ''
-            ++
-              lib.optional
-                (
-                  cfg.desktopComponents == "unsandboxed"
-                  && !(insideNixOS && (osCfg.enable or false) && (osCfg.desktopComponents or null) == "unsandboxed")
-                )
-                ''
-                  security.flatnix: `desktopComponents = "unsandboxed"`: every package
-                  that carries desktop-component signals (which it declares itself)
-                  runs without any sandbox. To exempt only the components you trust,
-                  remove the setting and list them in `security.flatnix.exclude`. See
-                  `home.flatnixReport` for which ones.
-                ''
+            # already warns when it is enabled.
+            ++ lib.optionals (
+              !(
+                insideNixOS && (osCfg.enable or false) && (osCfg.desktopComponents or null) == cfg.desktopComponents
+              )
+            ) diagnostics.desktopComponents
             # Inside NixOS the value is inherited; the NixOS module already
             # warns when it is enabled and sets the same.
             ++ lib.optionals (

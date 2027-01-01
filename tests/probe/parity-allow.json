@@ -9,6 +9,12 @@
     },
     {
       "category": "filesystem",
+      "item": "/ entries",
+      "members": [".flatnix-ready"],
+      "why": "PARITY.md 2: the launcher's empty file that bwrap waits for before it starts the app"
+    },
+    {
+      "category": "filesystem",
       "item": "(/var)?/run entries",
       "members": ["flatnix", "opengl-driver"],
       "why": "PARITY.md 2, 3: the launcher's fonts.conf directory and the host GPU userspace"
@@ -21,8 +27,8 @@
     {
       "category": "filesystem",
       "item": "/run/host entries",
-      "members": ["profile-share"],
-      "why": "PARITY.md 4: icon themes of the user's Nix profiles, one theme directory each"
+      "members": ["monitor", "profile-share"],
+      "why": "PARITY.md 2, 4: the directory behind /etc/resolv.conf, and icon themes of the user's Nix profiles, one theme directory each"
     },
     {
       "category": "filesystem",

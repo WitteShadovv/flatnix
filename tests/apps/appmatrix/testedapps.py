@@ -134,6 +134,18 @@ WARNINGS: dict[str, tuple[str, str]] = {
         "The app printed a `Gtk-CRITICAL` message. Whether it prints it "
         "without flatnix too was not checked.",
     ),
+    "gio-critical": (
+        "a GIO error message",
+        "The app printed a `GLib-GIO-CRITICAL` message. Whether it prints it "
+        "without flatnix too was not checked.",
+    ),
+    "flatnix-run": (
+        "flatnix's launcher printed a warning",
+        "The launcher said that it did not share something the app's "
+        "permissions name, such as Flatpak's own folder "
+        "([trade-off 6.12](docs/security-tradeoffs/06-host-exposure.md"
+        "#612-flatpaks-directory-is-hidden-below-broader-grants)).",
+    ),
     "rust-panic": (
         "a Rust panic message",
         "A thread of the app panicked (`panicked at`), while its window stayed up.",
@@ -263,7 +275,7 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         "",
         GENERATED,
         "",
-        f"This page lists Flathub's {len(rows)} most installed apps and whether",
+        f"This page lists {len(rows)} of Flathub's most installed apps and whether",
         "each starts under flatnix with the permissions a NixOS user would",
         "get. The verdicts come from flatnix's [app matrix](app-matrix.md).",
         "An app that is not listed may work fine too, and",
@@ -311,7 +323,7 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         *(f"| {lab} | {counts[lab]} | {MEANING[lab]} |" for lab in LABELS),
         "",
         f"{started} of the {len(rows)} apps were launched under flatnix in the",
-        "test VM. That includes the known issue. It also includes the apps",
+        "test VM. That includes every known issue. It also includes the apps",
         'under "fails without flatnix too" and "not tested" that failed only',
         "after their launch. The others had no package, open no window, were",
         "not built, or are left unsandboxed.",

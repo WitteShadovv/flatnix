@@ -8,7 +8,8 @@ that does worse than it is a regression, whichever nixpkgs it ran on."""
 
 from typing import Any
 
-from .common import FAIL_CATEGORIES, SKIP_REASONS, load_json
+from .common import CURATED_SKIPS, FAIL_CATEGORIES, SKIP_REASONS, STATUS_ORDER, load_json
+from .result import excuse
 
 CATEGORIES = ("not-flatnix", "environment", "known-issue")
 VERDICTS = ("pass", "warn", "fail", "skip")
@@ -48,8 +49,6 @@ def lint(expected: dict[str, Any], popular: dict[str, Any]) -> list[str]:
         if e.get("flaky") and e.get("verdict") not in ("pass", "warn"):
             errors.append(f"{where}: `flaky` belongs to a PASS or WARN (it excuses a worse run)")
     ranked = {a["appId"] for a in popular.get("apps") or []}
-    for app_id in sorted(ranked - apps.keys()):
-        errors.append(f"expected.json: no entry for {app_id}")
     for app_id in sorted(apps.keys() - ranked):
         errors.append(f"expected.json: {app_id} is not in popular.json")
     return errors
@@ -58,6 +57,18 @@ def lint(expected: dict[str, Any], popular: dict[str, Any]) -> list[str]:
 def flaky_apps(expected: dict[str, Any]) -> set[str]:
     """The apps whose entry marks them `flaky`."""
     return {a for a, e in (expected.get("apps") or {}).items() if e.get("flaky")}
+
+
+def not_working(expected: dict[str, Any]) -> set[str]:
+    """The apps whose entry is a FAIL or a SKIP."""
+    apps = expected.get("apps") or {}
+    return {a for a, e in apps.items() if e["verdict"] not in ("pass", "warn")}
+
+
+def new_apps(expected: dict[str, Any], current: dict[str, Any]) -> set[str]:
+    """The apps of a run without an entry: no result of them is known yet."""
+    apps = expected.get("apps")
+    return {r["appId"] for r in current["apps"]} - apps.keys() if apps else set()
 
 
 def _kinds(r: dict[str, Any]) -> set[str]:
@@ -85,33 +96,37 @@ def compare(
 ) -> dict[str, Any]:
     """Per app: worse or better than expected, a different failing step or
     skip reason (changed), new warning kinds, not compared (ERROR, or a
-    skip that says nothing about flatnix), not in the file (added), and
-    expected but not in this run (missing: a run of a few apps)."""
+    skip that says nothing about flatnix), not in the file (added: a new
+    app, never a failed run; not one that apps.json skips), and expected but
+    not in this run (missing: a run of a few apps, or another quarter)."""
     out: dict[str, Any] = {k: [] for k in KEYS}
     want = expected.get("apps") or {}
     seen = set()
     for r in current.get("apps") or []:
         app_id, st = r["appId"], r["status"]
         seen.add(app_id)
-        e = want.get(app_id)
-        if e is None:
-            out["added"].append({"appId": app_id, "actual": st})
-            continue
+        e = want.get(app_id) or {}
         row = {
             "appId": app_id,
-            "expected": _verdict(e),
+            "expected": _verdict(e) if e else "new",
             "actual": f"{st} {r.get('category') or ''}".strip(),
             "category": e.get("category"),
             "link": e.get("link"),
             "reason": "; ".join(r.get("reasons") or [])[:300],
         }
+        # nothing shows that flatnix broke the app: listed, not a failed run
+        why = excuse(r) if st == "fail" else None
+        if not e:
+            if r.get("category") not in CURATED_SKIPS:
+                out["added"].append({**row, "excuse": why})
+            continue
         ev = e["verdict"]
         # a new sandbox violation: always worse, whatever was expected and
         # whatever the control run without flatnix did (as report.compare)
         sec_now = st == "fail" and r.get("category") == "security"
         sec_before = ev == "fail" and e.get("detail") == "security"
         if sec_now and not sec_before:
-            out["worse"].append({**row, "environment": False})
+            out["worse"].append({**row, "excuse": None})
         elif st == "error":
             out["notCompared"].append({**row, "why": "ERROR (infrastructure)"})
         elif st == "skip":
@@ -120,7 +135,7 @@ def compare(
                     out["changed"].append(row)
             elif r.get("category") == "not-sandboxed":
                 # flatnix stopped sandboxing an app it sandboxed before
-                out["worse"].append({**row, "environment": False})
+                out["worse"].append({**row, "excuse": None})
             elif r.get("category") in UNCOMPARED_SKIPS:
                 out["notCompared"].append({**row, "why": f"SKIP {r.get('category')}"})
             else:
@@ -136,10 +151,7 @@ def compare(
                 # listed with its evidence, never a failed run
                 out["flaky"].append({**row, "why": e["flaky"]["why"], "link": e["flaky"]["link"]})
             elif now > was:
-                # the control run without flatnix failed too: listed, but
-                # it is the app or the test environment, not flatnix
-                env = st == "fail" and r.get("cause") == "environment"
-                out["worse"].append({**row, "environment": env})
+                out["worse"].append({**row, "excuse": why})
             elif now < was:
                 out["better"].append(row)
             elif st == "fail" and r.get("category") != e.get("detail"):
@@ -148,14 +160,15 @@ def compare(
                 new = sorted(_kinds(r) - set(e.get("warnings") or []) - {"flaky"})
                 if new:
                     out["newWarnings"].append({"appId": app_id, "kinds": new})
+    # what flatnix breaks first
+    out["added"].sort(key=lambda d: (STATUS_ORDER[d["actual"].split()[0]], bool(d["excuse"])))
     out["missing"] = sorted(want.keys() - seen)
     return out
 
 
 def failures(diff: dict[str, Any]) -> list[dict[str, Any]]:
-    """The worse verdicts that fail the report: not those that happen
-    without flatnix too."""
-    return [d for d in diff["worse"] if not d.get("environment")]
+    """The worse verdicts that fail the report: those without an excuse."""
+    return [d for d in diff["worse"] if not d.get("excuse")]
 
 
 def _md(text: Any) -> str:
@@ -170,7 +183,7 @@ def render_md(diff: dict[str, Any], path: str) -> list[str]:
         f"{len(worse)} worse, "
         + (f"{len(diff['flaky'])} known flaky, " if diff.get("flaky") else "")
         + f"{len(better)} better, {len(diff['changed'])} changed, "
-        f"{len(diff['notCompared'])} not compared, {len(diff['added'])} not in the file, "
+        f"{len(diff['notCompared'])} not compared, {len(diff['added'])} new, "
         f"{len(diff['missing'])} not in this run."
     )
     lines.append("")
@@ -180,6 +193,7 @@ def render_md(diff: dict[str, Any], path: str) -> list[str]:
         ("better", "Better than expected (update the file)"),
         ("changed", "Same verdict, another step or reason"),
         ("notCompared", "Not compared"),
+        ("added", "New, without an expected verdict (add it to the file)"),
     ):
         rows = diff.get(key) or []
         if not rows:
@@ -187,8 +201,8 @@ def render_md(diff: dict[str, Any], path: str) -> list[str]:
         lines += [f"### {title}", "", "| app | expected | now | reason |", "|---|---|---|---|"]
         for d in rows:
             why = d.get("why") or d["reason"]
-            if d.get("environment"):
-                why = f"without flatnix too: {why}"
+            if d.get("excuse"):
+                why = f"{d['excuse']}: {why}"
             if key == "flaky":
                 why = f"{why} (now: {d['reason']}; evidence: {d['link']})"
             lines.append(f"| `{d['appId']}` | {d['expected']} | {d['actual']} | {_md(why)} |")
@@ -196,9 +210,5 @@ def render_md(diff: dict[str, Any], path: str) -> list[str]:
     if diff["newWarnings"]:
         lines += ["### New warning kinds", ""]
         lines += [f"- `{d['appId']}`: {', '.join(d['kinds'])}" for d in diff["newWarnings"]]
-        lines.append("")
-    if diff["added"]:
-        lines += ["### Not in the file", ""]
-        lines.append(", ".join(f"`{d['appId']}` ({d['actual']})" for d in diff["added"]))
         lines.append("")
     return lines

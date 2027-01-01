@@ -5,7 +5,8 @@
 # tests/home-manager.nix, which has the `home-manager` input). Evaluation
 # only: nothing is built.
 #
-#   examples                 examples/nixos, examples/narrowing and
+#   examples                 examples/nixos, examples/one-app,
+#                            examples/narrowing and
 #                            examples/cli-sandbox as NixOS modules (on this
 #                            flake's package set, ./shared-pkgs.nix; the
 #                            last two with a portal added, as their comments
@@ -106,6 +107,7 @@ let
     ) names;
 
   nixos = nixosWith "nixos/configuration.nix";
+  oneApp = nixosWith "one-app/configuration.nix";
   narrowing = withPortal (nixosWith "narrowing/configuration.nix");
   cli = withPortal (nixosWith "cli-sandbox/configuration.nix");
   editor = byName narrowing.config.environment.systemPackages "gnome-text-editor";
@@ -164,6 +166,9 @@ in
     # (htop goes through the builder, which passes it through: the report
     # says so, evaluation cannot)
     assert unwrapped "nixos" nixos.config.environment.systemPackages [ "foot" ];
+    assert clean "one-app" oneApp.config;
+    assert wrapped "one-app" oneApp.config.environment.systemPackages [ "firefox" ];
+    assert unwrapped "one-app" oneApp.config.environment.systemPackages [ "gnome-calculator" ];
     assert clean "narrowing" narrowing.config;
     assert wrapped "narrowing" narrowing.config.environment.systemPackages [ "gnome-text-editor" ];
     assert lib.assertMsg (lib.all
@@ -199,6 +204,7 @@ in
     evalCheck "examples" (
       lib.concatMapStringsSep " " (s: s.config.system.build.toplevel.drvPath) [
         nixos
+        oneApp
         narrowing
         cli
         flakeSys

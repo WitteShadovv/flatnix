@@ -68,6 +68,8 @@ pub struct SubSandbox<'a> {
     pub env: Vec<(String, String)>,
     pub unset_env: Vec<String>,
     pub exposes: Vec<Exposed>,
+    /// The caller's record: what its own grants show and hide.
+    pub caller_exports: &'a [Export],
     pub pid_mode: PidMode,
     pub cwd: Option<String>,
     pub command: Vec<u8>,
@@ -176,6 +178,12 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     if profile.private_network() {
         g.shares &= !SHARED_NETWORK;
     }
+    let hidden = covered::by_grants(s.caller_exports);
+    let covers = covered::by_binds(profile, &h);
+    // without the host's /dev it needs bwrap's own
+    if hidden.iter().chain(&covers).any(|c| c.takes("/dev", "--dev-bind")) {
+        g.devices &= !DEVICE_ALL;
+    }
     let (shares, sockets, devices, features) = (g.shares, g.sockets, g.devices, g.features);
     crate::debug(&format!(
         "sub-sandbox of {} ({}): shares={:#x} sockets={:#x} devices={:#x} features={:#x}",
@@ -198,10 +206,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     // gets its own, decided like a normal launch of the caller's profile
     // for the sub-sandbox's grants (`require` and `x11 = deny` with the
     // network refuse it the same way).
-    let display_local = std::env::var("DISPLAY")
-        .ok()
-        .and_then(|d| x11::parse_display(&d).ok())
-        .is_some_and(|pd| pd.x11_socket.is_some());
+    let display_local = landlock::display_local(std::env::var("DISPLAY").ok().as_deref());
     let (landlock_plan, why) = landlock::decide(&landlock::Facts {
         mode: &profile.options.landlock,
         abi: landlock::abi_version(),
@@ -227,23 +232,9 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
 
     // ---- environment (docs/spawn.md 5.6) ----
     let mut bw = Bwrap::new(dry);
+    let mut locale_roots = BTreeSet::new();
     if !s.clear_env {
-        bw.env = env::filter_host_env(&env::host_env(), &profile.options.extra_env_passthrough, false);
-    }
-    // [+] The store roots to bind come from flatnix-spawn's own
-    // environment, never from the caller's `s.env` applied below: those
-    // would let the app choose a store root for its sub-sandbox.
-    let mut locale_roots: BTreeSet<String> = BTreeSet::new();
-    for k in env::LOCALE_ARCHIVE_VARS {
-        if let Some(la) = std::env::var(k).ok().filter(|_| !s.clear_env) {
-            match env::sandbox_locale_archive(&la, util::realpath) {
-                Some(r) => {
-                    locale_roots.extend(util::store_root(&r));
-                    bw.set_env(k, &r);
-                }
-                None => bw.unset_env(k),
-            }
-        }
+        (bw.env, locale_roots) = env::from_host(&profile.options.extra_env_passthrough, false);
     }
     bw.set_env("PATH", &profile.command.path.join(":"));
     let mut xcd = profile.command.xdg_config_dirs.clone();
@@ -283,31 +274,17 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         &format!("{}/.flatnix/cache/v{}", h.real_rt, host::CACHE_FORMAT),
     );
     let mut binds: BTreeSet<String> = closure.clone();
-    let mut gpu: Vec<(String, String)> = Vec::new();
-    let want_alsa = sockets & SOCKET_PULSEAUDIO != 0;
-    let want_gpu = devices & (DEVICE_DRI | DEVICE_ALL) != 0;
-    for (host_path, is_gpu) in [
-        ("/run/opengl-driver", true),
-        ("/run/opengl-driver-32", true),
-        ("/etc/fonts", false),
-        ("/etc/asound.conf", false),
-    ] {
-        if (is_gpu && !want_gpu) || (host_path == "/etc/asound.conf" && !want_alsa) {
-            continue;
-        }
-        if let Some(root) = HostClosures::root_of(host_path) {
-            binds.extend(hc.closure_of(&root));
-            if is_gpu {
-                gpu.push((host_path.to_string(), util::realpath(host_path).unwrap_or(root)));
-            }
-        }
-    }
-    let alsa = if want_alsa { alsa_entries() } else { Vec::new() };
-    for (_, real) in &alsa {
-        if let Some(root) = util::store_root(real) {
-            binds.extend(hc.closure_of(&root));
-        }
-    }
+    let gpu = if devices & (DEVICE_DRI | DEVICE_ALL) != 0 {
+        gpu_drivers(&hc, &mut binds)
+    } else {
+        Vec::new()
+    };
+    add_closure(&hc, "/etc/fonts", &mut binds);
+    let alsa = if sockets & SOCKET_PULSEAUDIO != 0 {
+        alsa_files(&hc, &mut binds)
+    } else {
+        Vec::new()
+    };
     let host_fonts = host_fonts(&h, &hc, &mut binds);
     binds.extend(locale_roots);
     for p in &binds {
@@ -334,47 +311,10 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     bw.add(&["--symlink", "../run", "/var/run"]);
     bw.add(&["--ro-bind-try", "/proc/self/ns/user", "/run/.userns"]);
     bw.add(&["--symlink", "/etc/timezone", "/var/db/zoneinfo"]);
-    for d in SYSFS_DIRS {
-        if util::access_rx(d) {
-            bw.add(&["--ro-bind", d, d]);
-        }
-    }
-    let passwd = format!(
-        "{}:x:{}:{}:{}:{}:{}\nnfsnobody:x:65534:65534:Unmapped user:/:/sbin/nologin\n",
-        h.user, h.uid, h.gid, h.real_name, h.home, DEFAULT_SHELL
-    );
-    let mut group = String::new();
-    if let Some(gn) = group_name(h.gid) {
-        group.push_str(&format!("{}:x:{}:{}\n", gn, h.gid, h.user));
-    }
-    group.push_str("nfsnobody:x:65534:\n");
-    bw.add_data("passwd", passwd.as_bytes(), "/etc/passwd");
-    bw.add_data("group", group.as_bytes(), "/etc/group");
-    bw.add_data("pkcs11-conf", PKCS11_CONF.as_bytes(), "/etc/pkcs11/pkcs11.conf");
-    if util::exists("/etc/machine-id") {
-        bw.add(&["--ro-bind", "/etc/machine-id", "/etc/machine-id"]);
-    }
-    bw.add_data("nsswitch", NSSWITCH.as_bytes(), "/etc/nsswitch.conf");
-    if let Some(r) = util::realpath("/etc/fonts").filter(|r| util::is_dir(r)) {
-        bw.add(&["--ro-bind", &r, "/etc/fonts"]);
-    }
-    for f in CA_BUNDLES {
-        if let Some(r) = util::realpath(f) {
-            bw.add(&["--ro-bind", &r, f]);
-        }
-    }
-    if let Some(r) = util::realpath("/etc/asound.conf").filter(|_| want_alsa) {
-        bw.add(&["--ro-bind", &r, "/etc/asound.conf"]);
-    }
-    for (dest, real) in &alsa {
-        bw.add(&["--ro-bind", real, dest]);
-    }
-    bw.add(&["--symlink", "../run/host/os-release", "/etc/os-release"]);
-    let tz = host_timezone();
-    if let Some(tzdir) = host_tzdir() {
-        add_tz(&mut bw, fhs_mode, &tzdir, &tz);
-    }
-    bw.add_data("timezone", format!("{}\n", tz).as_bytes(), "/etc/timezone");
+    add_sysfs(&mut bw);
+    add_passwd(&mut bw, &h, &h.home);
+    add_etc(&mut bw, &h, true, &alsa);
+    add_time_zone(&mut bw, fhs_mode);
     seccomp.add_to(&mut bw);
     if shares & SHARED_NETWORK != 0 {
         for f in ["/etc/host.conf", "/etc/hosts", "/etc/gai.conf"] {
@@ -386,20 +326,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
 
     // ---- D: instance ----
     let inst = if dry { None } else { Some(instance::allocate(&base)?) };
-    let instance_id = inst
-        .as_ref()
-        .map(|i| i.id.clone())
-        .unwrap_or_else(|| "{instance-id}".into());
-    let instance_dir = format!("{}/{}", base, instance_id);
-    let sandbox_inst = format!("/run/flatpak/.flatpak/{}", instance_id);
-    bw.add(&[
-        "--ro-bind",
-        &instance_dir,
-        &sandbox_inst,
-        "--lock-file",
-        &format!("{}/.ref", sandbox_inst),
-    ]);
-    bw.add_runtime_dir_member(".flatpak");
+    let (instance_id, instance_dir) = add_instance_dir(&mut bw, &base, inst.as_ref());
     let resolv_monitor = if shares & SHARED_NETWORK != 0 {
         super::add_resolv_conf(&mut bw, &instance_dir)
     } else {
@@ -431,56 +358,9 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     kf.set_boolean("Instance", "no-a11y-bus", true);
     kf.set_string("Instance", "flatnix-version", crate::VERSION);
     ctx.save_metadata(true, &mut kf);
-    let info_data = kf.to_data();
-    let info_path = format!("{}/info", instance_dir);
-
-    let mut owned_inst_lock = None;
-    let (info_fd1, info_fd2, bwrapinfo_fd) = if let Some(i) = inst {
-        let tmp = format!("{}/.info.tmp", instance_dir);
-        std::fs::write(&tmp, &info_data).map_err(|e| Error::setup(format!("{}: {}", tmp, e)))?;
-        std::fs::rename(&tmp, &info_path).map_err(|e| Error::setup(format!("{}: {}", info_path, e)))?;
-        let o = |p: &str, fl: i32| {
-            util::open_fd(p, fl, 0o644).map_err(|e| Error::setup(format!("Failed to open {}: {}", p, e)))
-        };
-        let f1 = o(&info_path, libc::O_RDONLY | libc::O_CLOEXEC)?;
-        let f2 = o(&info_path, libc::O_RDONLY | libc::O_CLOEXEC)?;
-        let bi = o(
-            &format!("{}/bwrapinfo.json", instance_dir),
-            libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
-        )?;
-        // run-environ: our (host-side) environment, i.e. the caller's
-        // run-environ, with this instance's id.
-        let mut environ = Vec::new();
-        for (k, v) in std::env::vars_os() {
-            use std::os::unix::ffi::OsStrExt;
-            if k == "FLATNIX_INSTANCE_ID" {
-                continue;
-            }
-            environ.extend_from_slice(k.as_bytes());
-            environ.push(b'=');
-            environ.extend_from_slice(v.as_bytes());
-            environ.push(0);
-        }
-        environ.extend_from_slice(format!("FLATNIX_INSTANCE_ID={}", instance_id).as_bytes());
-        environ.push(0);
-        let re = format!("{}/run-environ", i.private_dir);
-        let fd = util::open_fd(
-            &re,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
-            0o400,
-        )
-        .map_err(|e| Error::setup(format!("{}: {}", re, e)))?;
-        util::write_all(fd.as_raw_fd(), &environ).map_err(|e| Error::setup(format!("{}: {}", re, e)))?;
-        owned_inst_lock = Some(i.lock);
-        (FdSource::Owned(f1), FdSource::Owned(f2), FdSource::Owned(bi))
-    } else {
-        (FdSource::Dry, FdSource::Dry, FdSource::Dry)
-    };
-    bw.add(&["--perms", "0600"]);
-    bw.add_fd_arg("--file", "flatpak-info-file", info_fd1, Some("/.flatpak-info"));
-    bw.add_fd_arg("--ro-bind-data", "flatpak-info-data", info_fd2, Some("/.flatpak-info"));
+    let (bwrapinfo, inst_lock) = add_instance_files(&mut bw, inst, &kf.to_data())?;
     bw.add_data("container-manager", b"flatpak\n", "/run/host/container-manager");
-    bw.add_fd_arg("--info-fd", "info", bwrapinfo_fd, None);
+    bw.add_fd_arg("--info-fd", "info", bwrapinfo, None);
 
     // ---- E: a fresh, private runtime dir ----
     bw.add(&["--perms", "0700", "--tmpfs", &run_dir]);
@@ -492,43 +372,11 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     if shares & SHARED_NETWORK == 0 {
         bw.add(&["--unshare-net"]);
     }
-    if devices & DEVICE_ALL != 0 {
-        bw.add(&["--dev-bind", "/dev", "/dev"]);
-        if devices & DEVICE_SHM == 0 && util::is_dir("/dev/shm") {
-            bw.add(&["--tmpfs", "/dev/shm"]);
-        }
-    } else {
-        bw.add(&["--dev", "/dev"]);
-        if devices & DEVICE_USB != 0 && util::is_dir("/dev/bus/usb") {
-            bw.add(&["--dev-bind", "/dev/bus/usb", "/dev/bus/usb"]);
-        }
-        if devices & DEVICE_DRI != 0 {
-            for d in DRI_DEVICES {
-                if util::exists(d) {
-                    bw.add(&["--dev-bind", d, d]);
-                }
-            }
-            for i in 0..20 {
-                let d = format!("/dev/nvidia{}", i);
-                if util::exists(&d) {
-                    bw.add(&["--dev-bind", &d, &d]);
-                }
-            }
-        }
-        if devices & DEVICE_INPUT != 0 && util::is_dir("/dev/input") {
-            bw.add(&["--dev-bind", "/dev/input", "/dev/input"]);
-        }
-        if devices & DEVICE_KVM != 0 && util::exists("/dev/kvm") {
-            bw.add(&["--dev-bind", "/dev/kvm", "/dev/kvm"]);
-        }
-        if devices & DEVICE_SHM != 0 {
-            if let Some(r) = util::realpath("/dev/shm") {
-                bw.add(&["--bind", &r, "/dev/shm"]);
-            }
-        }
-    }
+    // per-app-dev-shm is not among the features (spawn::policy::SUB_FEATURES)
+    add_devices(&mut bw, devices, None)?;
 
     // ---- filesystem: nothing of the user's ----
+    // no Exports::also_writable as in a launch: no link of a grant is followed here
     let home_real = util::realpath(&h.home).unwrap_or_else(|| h.home.clone());
     bw.add(&["--tmpfs", &home_real]);
     if home_real != h.home {
@@ -536,6 +384,8 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         bw.add(&["--symlink", &home_real, &h.home]);
     }
     bw.add(&["--tmpfs", "/tmp", "--tmpfs", "/var/tmp"]);
+    // a launch has its grants here, and its extraBinds after sockets and fonts
+    covered::leave_out(&mut bw, &hidden, &[]);
     // exposes, after the tmpfs they may land on
     let mut exports: Vec<Export> = Vec::new();
     for (i, e) in s.exposes.into_iter().enumerate() {
@@ -626,6 +476,7 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     }
 
     super::relaunch::add_app_cwd(&mut bw, s.cwd.as_deref());
+    covered::leave_out(&mut bw, &covers, &exports);
 
     // [+] sub-sandboxes are refused with a setuid bwrap (above)
     let places = places::settle(&mut bw);
@@ -655,16 +506,11 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         home: h.home.clone(),
     };
 
-    let cmd = String::from_utf8_lossy(&s.command).into_owned();
     if dry {
-        let mut v = vec![bwrap_path.clone()];
-        v.extend(bw.render_dry());
-        v.push("--".into());
-        v.push(cmd);
-        v.extend(s.args.iter().map(|r| String::from_utf8_lossy(r).into_owned()));
+        let command = String::from_utf8_lossy(&s.command);
         return Ok((
             Outcome::Printed(DryRun {
-                bwrap: v,
+                bwrap: dry_command_line(&bw, &bwrap_path, &command, &s.args),
                 proxy: None,
                 env: env_snapshot,
                 landlock: landlock_plan,
@@ -673,28 +519,13 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             None,
         ));
     }
-    let landlock = match &landlock_plan {
-        Some(p) => Some(landlock::Ruleset {
-            fd: landlock::create_ruleset(p.scoped)
-                .map_err(|e| Error::setup(format!("Landlock ruleset: {}", std::io::Error::from_raw_os_error(e))))?,
-            flags: p.flags,
-        }),
-        None => None,
-    };
+    let landlock = landlock_ruleset(landlock_plan.as_ref())?;
     let info = bw.info()?;
     let fin = bw.finish(&bwrap_path, None)?;
-    let mut argv: Vec<Vec<u8>> = fin.argv.into_iter().map(String::into_bytes).collect();
-    argv.push(b"--".to_vec());
-    argv.push(s.command.clone());
-    argv.extend(s.args);
-    super::check_arg_count(fin.n_args, &argv, Some(closure.len()), false)?;
-    crate::debug(&format!(
-        "exec {}",
-        argv.iter()
-            .map(|a| util::quote(&String::from_utf8_lossy(a)))
-            .collect::<Vec<_>>()
-            .join(" ")
-    ));
+    let n_args = fin.n_args;
+    let argv = launch_argv(fin.argv, s.command, s.args);
+    check_arg_count(n_args, &argv, Some(closure.len()), false)?;
+    crate::debug(&messages::exec_line(&argv));
     Ok((
         Outcome::Exec(Box::new(Launch {
             argv,
@@ -702,10 +533,10 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
             noinherit: fin.noinherit,
             info,
             pid1,
-            locks: owned_inst_lock.into_iter().collect(),
+            locks: inst_lock.into_iter().collect(),
             monitor: resolv_monitor,
             pid_file: Some(format!("{}/pid", instance_dir)),
-            notify: s.notify_fd.map(|fd| (fd, instance_id.clone())),
+            notify: s.notify_fd.map(|fd| (fd, instance_id)),
             cleanup: Vec::new(),
             spare_outer: true,
             stop_leftovers: false,
@@ -745,18 +576,6 @@ fn add_root(
         None => crate::debug("FHS sub-sandbox: no ld.so cache in the caller"),
     }
     Ok(())
-}
-
-/// The host's zone database and the zone link; in FHS mode under /etc
-/// (the root's /usr is read-only).
-fn add_tz(bw: &mut Bwrap, fhs_mode: bool, tzdir: &str, tz: &str) {
-    if fhs_mode {
-        fhs::add_tz_args(bw, tzdir, tz);
-    } else {
-        bw.add(&["--ro-bind", tzdir, "/usr/share/zoneinfo"]);
-        bw.add(&["--symlink", &format!("../usr/share/zoneinfo/{}", tz), "/etc/localtime"]);
-        bw.add(&["--symlink", "../usr/share/zoneinfo", "/etc/zoneinfo"]);
-    }
 }
 
 /// Sockets the socket helpers may set up for a sub-sandbox (Wayland is
@@ -812,6 +631,10 @@ pub fn app_record(
         home: home.into(),
     }
 }
+
+#[cfg(test)]
+#[path = "sub_tests.rs"]
+mod sub_tests;
 
 #[cfg(test)]
 mod tests {
@@ -906,10 +729,14 @@ mod tests {
     }
 
     fn dry_args_at(base: &std::path::Path, exe: &str, io_uring: &str, cwd: Option<String>) -> Result<Vec<String>> {
-        build(base, exe, io_uring, cwd, None).map(|o| match o {
+        build(base, exe, io_uring, cwd, None).map(printed)
+    }
+
+    fn printed(o: Outcome) -> Vec<String> {
+        match o {
             Outcome::Printed(d) => d.bwrap,
             Outcome::Exec(_) => panic!("a dry run started a sandbox"),
-        })
+        }
     }
 
     /// The same, or with `exposes` the launch itself.
@@ -961,6 +788,7 @@ mod tests {
             env: Vec::new(),
             unset_env: Vec::new(),
             exposes: exposes.unwrap_or_default(),
+            caller_exports: &[],
             pid_mode: PidMode::New,
             cwd,
             command: b"/bin/sh".to_vec(),
@@ -1171,6 +999,7 @@ mod tests {
                 env: Vec::new(),
                 unset_env: Vec::new(),
                 exposes: Vec::new(),
+                caller_exports: &[],
                 pid_mode: PidMode::New,
                 cwd: None,
                 command: b"/bin/sh".to_vec(),
@@ -1278,23 +1107,6 @@ mod tests {
             "--symlink /nix/store/x-sh/bin/sh /bin/sh --symlink /nix/store/x-env/bin/env /usr/bin/env"
         );
         let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn time_zone_of_an_fhs_caller() {
-        let mut bw = Bwrap::new(true);
-        add_tz(&mut bw, true, "/zi", "Europe/Zurich");
-        assert_eq!(
-            bw.render_dry().join(" "),
-            "--ro-bind /zi /etc/zoneinfo --symlink zoneinfo/Europe/Zurich /etc/localtime"
-        );
-        let mut bw = Bwrap::new(true);
-        add_tz(&mut bw, false, "/zi", "Europe/Zurich");
-        assert_eq!(
-            bw.render_dry().join(" "),
-            "--ro-bind /zi /usr/share/zoneinfo --symlink ../usr/share/zoneinfo/Europe/Zurich /etc/localtime \
-             --symlink ../usr/share/zoneinfo /etc/zoneinfo"
-        );
     }
 
     #[test]

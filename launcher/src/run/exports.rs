@@ -169,6 +169,9 @@ pub struct Exports {
     /// [+] the directories to pin below /run/host/root, opened by
     /// `pin_hidden`: path -> fd.
     root_pins: BTreeMap<String, OwnedFd>,
+    /// [+] user directories that are not shared because of who may have
+    /// written user-dirs.dirs, as it names them -> where each leads.
+    pub refused_user_dirs: BTreeMap<String, String>,
     /// [+] why `pin_hidden` failed.
     pub not_pinned: Option<String>,
     /// the fd of each exported path, opened when it was checked.

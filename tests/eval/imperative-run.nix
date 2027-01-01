@@ -59,6 +59,20 @@ let
     appId = "org.example.App";
     settings = runSettings;
   };
+  # the library as a run reads it: a file it needs that the copy lacks fails
+  # the evaluation
+  copied =
+    (import "${wrapFile.source}/lib" {
+      inherit pkgs;
+      inherit (flatnixLib) mkprofile build-check zypak;
+      flatnix-run = pkgs.hello;
+      seccomp-filters = pkgs.hello;
+      database = pkgs.hello;
+    }).wrapImperative
+      {
+        package = pkgs.swayimg;
+        settings = runSettings;
+      };
   # the global settings that do not apply to a run
   notForRuns = [
     # which packages are wrapped, and how: a run always wraps, strictly
@@ -129,5 +143,5 @@ in
       "eval-imperative-run: global settings missing from a run: ${
         json (lib.subtractLists (lib.attrNames runSettings ++ notForRuns) wrapFile.globalSettings)
       }";
-    evalCheck "eval-imperative-run" wrapFile.drvPath;
+    evalCheck "eval-imperative-run" "${wrapFile.drvPath} ${copied.drvPath}";
 }

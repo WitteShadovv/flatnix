@@ -311,11 +311,22 @@ def identity_replacements(d: dict[str, list[str]], group: dict[str, Any]) -> Non
 
 def flathub_dconf(db_path: str, app_id: str, arch: str) -> dict[str, Any]:
     """The dconf paths of a Flathub entry. The manifest's `flathub` leaves
-    them out (FLATHUB_KEYS in launcher/src/permdiff.rs)."""
+    them out (flathubKeys in lib/data/shared-lists.json)."""
     with open(db_path, encoding="utf-8") as f:
         entry = json.load(f).get(app_id) or {}
     override = (entry.get("archOverrides") or {}).get(arch) or {}
     return (override["dconf"] if "dconf" in override else entry.get("dconf")) or {}
+
+
+def unset_as_null(flathub: dict[str, Any]) -> dict[str, Any]:
+    """Flathub permissions with `context.unset-environment` written as a
+    profile has it: null values in `environment` (docs/profile-schema.md)."""
+    context = dict(flathub.get("context") or {})
+    unset = context.pop("unset-environment", None)
+    if not unset:
+        return flathub
+    environment = {**(flathub.get("environment") or {}), **dict.fromkeys(unset)}
+    return {**flathub, "context": context, "environment": environment}
 
 
 def flathub_comparison(
@@ -359,7 +370,10 @@ def flathub_comparison(
             return None, f"unreadable Flathub database ({e.__class__.__name__})", None
         theirs = {
             **mine,
-            "permissions": {**entry["flathub"], **({"dconf": dconf} if dconf else {})},
+            "permissions": {
+                **unset_as_null(entry["flathub"]),
+                **({"dconf": dconf} if dconf else {}),
+            },
         }
         for path, e in ((new, mine), (old, theirs)):
             with open(path, "w", encoding="utf-8") as f:

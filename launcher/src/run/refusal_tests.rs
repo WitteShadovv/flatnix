@@ -49,15 +49,16 @@ fn host(d: &str) -> Host {
 }
 
 fn check(src: &str, dest: &str, mode: &str, h: &Host) -> std::result::Result<(), String> {
-    check_extra_bind(src, dest, mode, h, &BTreeSet::new()).map_err(|e| {
+    check_extra_bind(src, dest, mode, h).map_err(|e| {
         assert_eq!(e.code, util::EXIT_USAGE, "{}", e.msg);
         e.msg
     })
 }
 
 /// A source that is a link to (or below, or above) a path the modules
-/// refuse is refused at launch too, under the module's `bindRules`: the
-/// evaluation-time check cannot see links.
+/// refuse is refused at launch too: the evaluation-time check cannot see
+/// links. The secrets are written out here, so that one that
+/// lib/data/shared-lists.json loses fails.
 #[test]
 fn extra_bind_sources_are_checked_on_their_realpath() {
     let d = tmp("secret");
@@ -76,10 +77,22 @@ fn extra_bind_sources_are_checked_on_their_realpath() {
         symlink(target, &l).unwrap();
         l
     };
-    // every runtime-directory entry of bindRules, as a file or directory,
+    // every secret of the runtime directory, as a file or directory,
     // and a path below it
     let mut refused: Vec<String> = Vec::new();
-    for e in RUNTIME_SECRETS.iter().copied().chain(["wayland-0", "wayland-1.lock"]) {
+    for e in [
+        ".flatpak",
+        ".flatpak-helper",
+        ".dbus-proxy",
+        ".flatnix",
+        "bus",
+        "systemd",
+        "at-spi",
+        "doc",
+        "app",
+        "wayland-0",
+        "wayland-1.lock",
+    ] {
         let p = format!("{}/rt/{}", d, e);
         if e == "bus" || e.starts_with("wayland-") {
             std::fs::write(&p, "").unwrap();
@@ -95,8 +108,15 @@ fn extra_bind_sources_are_checked_on_their_realpath() {
     refused.push(link_to(&format!("{}/rt", d)));
     refused.push(link_to(d));
     refused.push("/".into());
-    // the host paths of bindRules.sysSecret, at, below and above them
-    for s in SYSTEM_SECRETS {
+    // the secret host paths, at, below and above them
+    for s in [
+        "/run/dbus",
+        "/run/systemd",
+        "/run/flatpak",
+        "/proc",
+        "/nix/var",
+        "/tmp/.X11-unix",
+    ] {
         refused.push(s.to_string());
         refused.push(format!("{}/x", s));
         refused.push(util::dirname(s));
@@ -115,7 +135,7 @@ fn extra_bind_sources_are_checked_on_their_realpath() {
         assert!(e.contains("never bound"), "{}: {}", src, e);
         assert!(check(src, "/srv/x", "rw", &h).is_err(), "{}", src);
     }
-    // what bindRules allows stays allowed
+    // what the rules allow stays allowed
     for src in [
         format!("{}/ok", d),
         link_to(&format!("{}/ok/sub", d)),
@@ -160,11 +180,10 @@ fn extra_bind_destinations_and_modes() {
     let ok = format!("{}/ok", d);
     let store = "/nix/store/00000000000000000000000000000000-x";
     let other = "/nix/store/11111111111111111111111111111111-y";
-    let closure: BTreeSet<String> = [store.to_string()].into();
-    let c = |src: &str, dest: &str, mode: &str| check_extra_bind(src, dest, mode, &h, &closure).map_err(|e| e.msg);
+    let c = |src: &str, dest: &str, mode: &str| check_extra_bind(src, dest, mode, &h).map_err(|e| e.msg);
     for (dest, mode, want) in [
         ("/", "ro", "destination / is forbidden"),
-        ("//", "ro", "destination / is forbidden"),
+        ("//", "ro", "destination // is forbidden"),
         ("/proc/x", "ro", "forbidden"),
         ("/proc", "ro", "forbidden"),
         ("/run/host/x", "ro", "forbidden"),
@@ -174,6 +193,7 @@ fn extra_bind_destinations_and_modes() {
         ("/run/user/1000/.flatpak/1/info", "ro", "forbidden"),
         ("/srv/../proc/1", "ro", "forbidden"),
         (other, "ro", "under /nix is forbidden"),
+        (store, "ro", "under /nix is forbidden"),
         ("/nix/var/nix", "ro", "under /nix is forbidden"),
         ("/nix", "ro", "under /nix is forbidden"),
         (store, "rw", "under /nix is forbidden"),
@@ -182,12 +202,7 @@ fn extra_bind_destinations_and_modes() {
         let e = c(&ok, dest, mode).expect_err(dest);
         assert!(e.contains(want), "{} {}: {}", dest, mode, e);
     }
-    for (dest, mode) in [
-        (store, "ro"),
-        ("/dev/dri", "dev"),
-        ("/srv/x", "rw"),
-        ("/run/user/1000/x", "ro"),
-    ] {
+    for (dest, mode) in [("/dev/dri", "dev"), ("/srv/x", "rw"), ("/run/user/1000/x", "ro")] {
         assert_eq!(c(&ok, dest, mode), Ok(()), "{} {}", dest, mode);
     }
     // a store path to itself, read-only, even outside the closure
@@ -200,6 +215,43 @@ fn extra_bind_destinations_and_modes() {
     ] {
         let e = c(&src, "/srv/x", "ro").expect_err(&src);
         assert!(e.contains("permission override directory"), "{}: {}", src, e);
+    }
+}
+
+/// A home directory may have a reserved name in its path. A directory next to
+/// it whose name begins like it is no part of it.
+#[test]
+fn the_home_directory_may_have_any_name() {
+    let d = tmp("home-name");
+    let mut h = host(&d.0);
+    let at = |h: &Host, dest: &str| check("/srv/src", dest, "ro", h).is_ok();
+    assert!(at(&h, &format!("{}.flatnix/x", h.home)));
+    assert!(!at(&h, &format!("{}/.flatnix/x", h.home)));
+    h.home = "/srv/.flatnix/u".into();
+    assert!(at(&h, "/srv/.flatnix/u/x"));
+    assert!(!at(&h, "/srv/.flatnix/u/.flatpak"));
+    assert!(!at(&h, "/srv/.flatnix/u2/x"));
+}
+
+/// The builder's test reads the same file (lib/tests/test_mkprofile.py): both
+/// sides refuse the same destinations.
+#[test]
+fn the_shared_bind_destinations() {
+    let d = tmp("table");
+    let h = host(&d.0);
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/bind-destinations.json")).unwrap();
+    for (list, refused) in [("refused", true), ("accepted", false)] {
+        let rows = table[list].as_array().unwrap();
+        assert!(!rows.is_empty(), "{}", list);
+        let wrong = rows.iter().filter(|row| {
+            let dest = expand_bind_path(row["dest"].as_str().unwrap(), &h, true);
+            let (src, mode) = (row["src"].as_str(), row["mode"].as_str());
+            let got = check_extra_bind(src.unwrap_or("/srv/src"), &dest, mode.unwrap_or("ro"), &h);
+            got.is_err() != refused
+        });
+        let wrong: Vec<String> = wrong.map(|row| row.to_string()).collect();
+        assert!(wrong.is_empty(), "not {}:\n{}", list, wrong.join("\n"));
     }
 }
 
@@ -1085,6 +1137,90 @@ fn previous_id_directory_links() {
     assert_eq!(run(&["~/.var/app"]).1, FsMode::None);
 }
 
+/// The example profile without binds, loaded from a file in `d`.
+fn example_profile(d: &str) -> Profile {
+    let example = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
+    let mut profile: serde_json::Value = serde_json::from_str(example).unwrap();
+    profile["permissions"]["extraBinds"] = serde_json::json!([]);
+    let file = format!("{}/profile.json", d);
+    std::fs::write(&file, profile.to_string()).unwrap();
+    Profile::load(&file).unwrap()
+}
+
+/// An app that can write the host's /dev/shm may have put a file there. What
+/// it names is judged alike in a launch, in `flatnix info` and in a trial.
+#[test]
+fn dev_shm_is_a_writable_place_wherever_a_launch_is_judged() {
+    let d = tmp("dev-shm");
+    let h = host(&d.0);
+    mkdirs(&d.0, &["home/.config", "elsewhere"]);
+    // a new name: a test that was killed leaves its directory behind
+    let mut name = *b"/dev/shm/flatnix-refusal-XXXXXX\0";
+    // SAFETY: a writable C string that ends in XXXXXX.
+    if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
+        crate::test_skip(&format!("/dev/shm: {}", std::io::Error::last_os_error()));
+        return;
+    }
+    let shm = Dir(String::from_utf8_lossy(&name[..name.len() - 1]).into_owned());
+    let (named, file) = (format!("{}/user-dirs.dirs", shm.0), user_dirs_file(&h));
+    let elsewhere = format!("{}/elsewhere", d.0);
+    std::fs::write(&named, format!("XDG_DOWNLOAD_DIR=\"{}\"\n", elsewhere)).unwrap();
+    symlink(&named, &file).unwrap();
+    let profile = example_profile(&d.0);
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    let own = Own {
+        dir: None,
+        previous: &[],
+        also: &[],
+    };
+    for (devices, writable) in [
+        (&["dri"][..], false),
+        (&["shm"], true),
+        (&["all"], true),
+        (&["if:shm:has-wayland"], true),
+        (&["if:shm:!has-wayland"], true),
+    ] {
+        let mut ctx = Context::default();
+        ctx.filesystems.push(("xdg-download".into(), FsMode::ReadWrite));
+        ctx.devices.from_strv(devices).unwrap();
+        let mut launch = Exports::new(export_guard(&h));
+        writable_binds(&ctx, &profile, &h, &mut launch);
+        export_context(&ctx, &mut launch, &h, &special, None, &[], false, false);
+        let trial = Trial::new(&ctx, &profile, &h, &special, &own);
+        assert_eq!(launch.may_have_written(&file), writable, "{:?}", devices);
+        assert_eq!(trial.ex.may_have_written(&file), writable, "{:?}", devices);
+        let shown = info::file_access(&profile, &ctx, &h, &elsewhere).unwrap();
+        assert_eq!(shown, if writable { "hidden" } else { "read-write" }, "{:?}", devices);
+        assert_eq!(launch.path_is_visible(&elsewhere), !writable, "{:?}", devices);
+    }
+}
+
+/// With readOnlyRoot an app still has a /tmp of its own to lose files in.
+/// Elsewhere it cannot create the missing directory.
+#[test]
+fn files_are_lost_in_tmp_also_with_a_read_only_root() {
+    let d = tmp("lost-in-tmp");
+    let h = host(&d.0);
+    let mut profile = example_profile(&d.0);
+    let mut ctx = Context::default();
+    for fs in ["home", "xdg-download"] {
+        ctx.filesystems.push((fs.into(), FsMode::ReadWrite));
+    }
+    for (dir, read_only_root, want) in [
+        ("/tmp/flatnix-none/dl", true, true),
+        ("/tmp/flatnix-none/dl", false, true),
+        ("/flatnix-none/dl", true, false),
+        ("/flatnix-none/dl", false, true),
+    ] {
+        profile.options.read_only_root = read_only_root;
+        let special = BTreeMap::from([("XDG_DOWNLOAD_DIR".to_string(), dir.to_string())]);
+        let mut ex = Exports::new(export_guard(&h));
+        export_context(&ctx, &mut ex, &h, &special, None, &[], false, false);
+        let lost = userdirs::lost(&ctx, &profile, &h, &special, &ex, true, true);
+        assert_eq!(!lost.is_empty(), want, "{} {}: {:?}", dir, read_only_root, lost);
+    }
+}
+
 /// A grant counts for the directory that it was found to hold. The app may
 /// have put another one at the path since, or the path may lead nowhere.
 #[test]
@@ -1096,11 +1232,7 @@ fn a_grant_counts_only_for_what_the_exports_show() {
     symlink(&h.home, at("disk/link")).unwrap();
     let mut ctx = Context::default();
     ctx.filesystems.push((at("disk/plain"), FsMode::ReadWrite));
-    let example = include_str!("../../../docs/examples/org.gnome.TextEditor.profile.json");
-    let mut profile: serde_json::Value = serde_json::from_str(example).unwrap();
-    profile["permissions"]["extraBinds"] = serde_json::json!([]);
-    std::fs::write(at("profile.json"), profile.to_string()).unwrap();
-    let profile = Profile::load(&at("profile.json")).unwrap();
+    let profile = example_profile(&d.0);
     let own = Own {
         dir: None,
         previous: &[],
@@ -1123,6 +1255,53 @@ fn a_grant_counts_only_for_what_the_exports_show() {
         (&gone, &gone, true),
     ] {
         assert_eq!(shares(fs, dir), want, "{} for {}", fs, dir);
+    }
+}
+
+/// A directory that `:create` cannot make is not shared, and the launch says
+/// why, once. The disk that a link leads to may not be mounted. An app that can
+/// write the home may have made the link.
+#[test]
+fn a_directory_that_cannot_be_created_is_named() {
+    let d = tmp("no-create");
+    let h = host(&d.0);
+    mkdirs(&h.home, &["Music"]);
+    std::fs::write(format!("{}/file", d.0), "").unwrap();
+    let special = host::user_special_dirs(&h.config_home, &h.home);
+    let says = |home: bool, path: &str| {
+        let mut ctx = Context::default();
+        for fs in ["~/Music", path] {
+            ctx.filesystems.push((fs.into(), FsMode::Create));
+        }
+        if home {
+            ctx.filesystems.push(("home".into(), FsMode::ReadWrite));
+        }
+        crate::TEST_WARNINGS.take();
+        let mut ex = Exports::new(export_guard(&h));
+        export_context(&ctx, &mut ex, &h, &special, None, &[], false, true);
+        crate::TEST_WARNINGS.take()
+    };
+    relink(&format!("{}/file/games", d.0), &format!("{}/Games", h.home));
+    let (games, x) = (format!("{}/Games", h.home), format!("{}/file/x", d.0));
+    let new = format!("{}/new", games);
+    let failed = "flatnix cannot create it: openat(file): Not a directory";
+    let link = format!("{} is a symbolic link in a place this app can write", games);
+    let failed_at_link = format!("flatnix cannot create it: {}", link);
+    for (home, fs, path, why) in [
+        (false, "~/Games", &games, failed),
+        (false, "~/Games/new", &new, failed),
+        (false, &x, &x, failed),
+        (true, "~/Games", &games, &link),
+        (true, "~/Games/new", &new, &failed_at_link),
+        (true, &x, &x, failed),
+    ] {
+        let said = says(home, fs);
+        assert_eq!(said.len(), 1, "{} {}: {:#?}", home, fs, said);
+        let want = format!("Not sharing {:?} with sandbox: {}", path, why);
+        assert!(said[0].starts_with(&want), "{} {}: {}", home, fs, said[0]);
+    }
+    for home in [false, true] {
+        assert_eq!(says(home, "~/New"), Vec::<String>::new());
     }
 }
 

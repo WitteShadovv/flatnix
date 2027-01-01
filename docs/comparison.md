@@ -8,7 +8,8 @@ flatnix is the automatic one. You set one option, and the GUI apps in your
 package lists are sandboxed with the permissions Flathub lists for them. Some
 kinds of programs [stay out](flatpak-comparison.md#what-stays-unsandboxed). Most
 apps need no configuration, and
-[some need one setting](faq.md#will-it-work-for-me). The other tools ask you to
+[some need one setting](faq.md#will-it-work-for-me). It can also sandbox
+[only the apps you list](configuration.md#sandbox-only-some-apps). The other tools ask you to
 pick each app or to install it from somewhere else. In return you get more
 control, reviewed builds or stronger isolation, depending on the tool.
 
@@ -47,7 +48,7 @@ there is nothing to configure and no sandbox that can break an app.
 | | flatnix | nixpak | nix-bwrapper | jail.nix | `programs.firejail` | Flatpak (+ nix-flatpak) |
 |---|---|---|---|---|---|---|
 | What it sandboxes | nixpkgs packages | nixpkgs packages | nixpkgs packages | nixpkgs packages and any executable | any executable | Flatpak builds, usually from Flathub |
-| Opt-in or automatic | automatic for GUI packages in the package lists, with [exceptions](flatpak-comparison.md#what-stays-unsandboxed) and an opt-out per app | opt-in per package | opt-in per package | opt-in per package | opt-in per binary | every installed Flatpak |
+| Opt-in or automatic | automatic for GUI packages in the package lists, with [exceptions](flatpak-comparison.md#what-stays-unsandboxed) and an opt-out per app. Opt-in per app with [`onlyListedApps`](configuration.md#sandbox-only-some-apps). | opt-in per package | opt-in per package | opt-in per package | opt-in per binary | every installed Flatpak |
 | Where permissions come from | Flathub's database, matched by app ID. Unknown apps get a strict profile. | your configuration and a few presets | your configuration, presets or a Flatpak manifest per app | your configuration | firejail's profile for the program or its default profile | the app's manifest, reviewed on Flathub |
 | seccomp | Flatpak's filters, byte-identical on x86_64 and aarch64 (compared at build time, run on x86_64) | not found | a filter ported from Flatpak's | none by default, you can add your own | firejail's filter, which its default profile and many others turn on | yes |
 | D-Bus filtering | per name, with Flatpak's rules | per name and method | per name and method | per name and method | per name and method with `--dbus-user=filter` | per name |
@@ -59,7 +60,7 @@ there is nothing to configure and no sandbox that can break an app.
 | NixOS `programs.*` modules | packages they add to `environment.systemPackages` are wrapped | use the wrapped package yourself | use the wrapped package yourself | none | `wrappedBinaries` | `services.flatpak` |
 | CLI and TUI tools | opt-in, `security.flatnix.cli.<name>` | yes | yes (devshell preset) | yes | yes | Flatpak apps only |
 | Licence | GPL-3.0-or-later | EUPL-1.2 | GPL-3.0 | GPL-3.0 | GPL-2.0 | LGPL-2.1-or-later (nix-flatpak: Apache-2.0) |
-| Maturity | 0.4, first release December 2026 ([status](../README.md#status-and-limits)) | since 2022 | since 2024, versioned releases | since 2025 | first release 2014 | years of use on many distributions, outside security research |
+| Maturity | 0.5, first release December 2026 ([status](../README.md#status-and-limits)) | since 2022 | since 2024, versioned releases | since 2025 | first release 2014 | years of use on many distributions, outside security research |
 
 [The rows in detail](#the-rows-in-detail) has the sources.
 
@@ -184,7 +185,8 @@ stop working.
 
 - **flatnix** wraps every GUI package in `environment.systemPackages`,
   `users.users.<name>.packages` and Home Manager's `home.packages`. You can
-  [leave one out](configuration.md#common-tasks). It doesn't wrap packages that
+  [leave one out](configuration.md#common-tasks) or
+  [list the apps to wrap](configuration.md#sandbox-only-some-apps). It doesn't wrap packages that
   are [started by store path or installed imperatively](configuration.md#packages-installed-through-other-options).
 - **nixpak** needs one `mkNixPak` call per app ([README][np-readme]). Its
   module `security.nixpak.apps` adds the apps to `environment.systemPackages`

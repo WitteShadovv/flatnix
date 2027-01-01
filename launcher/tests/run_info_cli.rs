@@ -683,13 +683,26 @@ fn not_found_names_no_directories_unless_debugging() {
     let e = Env::new("notfound");
     let share = e.p("share");
     let share = share.to_str().unwrap();
-    let o = e.run(&["--show-permissions", "org.example.Missing"]);
-    assert_eq!(o.status.code(), Some(125));
-    assert_eq!(
-        stderr(&o),
-        "flatnix-run: no flatnix app org.example.Missing is installed. List the installed apps with \
-         flatnix-migrate --list, or pass --profile <profile.json>\n"
-    );
+    // the modules' command is named only where it is installed
+    std::fs::create_dir(e.p("bin")).unwrap();
+    for (installed, hint) in [
+        (false, "Pass"),
+        (true, "List the installed apps with `flatnix list`, or pass"),
+    ] {
+        if installed {
+            std::os::unix::fs::symlink(BIN, e.p("bin/flatnix")).unwrap();
+        }
+        let mut c = e.cmd(&["--show-permissions", "org.example.Missing"]);
+        let o = forking(|| c.env("PATH", e.p("bin")).output().unwrap());
+        assert_eq!(o.status.code(), Some(125));
+        assert_eq!(
+            stderr(&o),
+            format!(
+                "flatnix-run: no flatnix app org.example.Missing is installed. {} --profile <profile.json>\n",
+                hint
+            )
+        );
+    }
     // any value but empty, 0, false, no or off turns debug output on; it lists
     // the search path
     for (v, on) in [
@@ -907,4 +920,36 @@ fn show_permissions_names_ephemeral_and_limits() {
     {
         assert!(l.starts_with('#'), "not a comment: {}", l);
     }
+}
+
+/// The answer about one path comes without the warning about lost files. Both
+/// together are `--show-permissions`, which has it.
+#[test]
+fn file_access_does_not_warn_about_lost_files() {
+    let e = Env::new("access-lost");
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = serde_json::json!(["xdg-download"]));
+    let prof = e.p("profile.json");
+    let ask = |args: &[&str]| {
+        let o = e.run(&[&["--profile", prof.to_str().unwrap()], args].concat());
+        assert!(o.status.success(), "{}", stderr(&o));
+        stderr(&o).matches("is lost when it closes").count()
+    };
+    let downloads = format!("{}/Downloads", e.home());
+    assert_eq!(ask(&["--file-access", &downloads]), 0);
+    assert_eq!(ask(&["--show-permissions"]), 1);
+    assert_eq!(ask(&["--show-permissions", "--file-access", &downloads]), 1);
+}
+
+/// Looking for lost files reads the override files a second time and says
+/// nothing about them.
+#[test]
+fn override_files_are_warned_about_once() {
+    let e = Env::new("override-warnings");
+    e.profile(|v| v["permissions"]["context"]["filesystems"] = serde_json::json!(["xdg-download"]));
+    e.put("fp-user/overrides/global", "[Context]\nfilesystems=teleport;\n");
+    let o = e.show();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert_eq!(err.matches("ignoring unknown entry").count(), 1, "{}", err);
+    assert_eq!(err.matches("is lost when it closes").count(), 1, "{}", err);
 }
