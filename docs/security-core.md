@@ -499,8 +499,10 @@ Three things check a step that should change no sandbox:
 The profiles for the comparison come from the examples in `docs/examples/`.
 They cover GUI apps with few and with many grants, CLI sandboxes, the X11
 policies, private network and ephemeral runs. They also cover file forwarding,
-Flatpak override files and an app ID shared with an installed Flatpak. For each
-profile these outputs must be the same byte for byte:
+the binds and the Nix daemon of a CLI sandbox, persistent directories, Flatpak
+override files and an app ID shared with an installed Flatpak. A small session
+bus in the script answers for the document portal and flatpak-session-helper.
+For each profile these outputs must be the same byte for byte:
 
 - the dry run (`--print-bwrap-args=json --with-proxy`), which has the `bwrap`
   and proxy argv, the environment, the Landlock plan and the network helper
@@ -514,9 +516,10 @@ would not match on another machine.
 It has limits. A code path that no case reaches is not checked. Both builds run
 on the same kernel, so some paths depend on the machine. On a kernel without
 Landlock ABI 6 (Linux 6.12) the launcher refuses `x11 = "deny"` with the host
-network. That case then compares two refusals instead of two launches. Some
-paths need a listener on the host, such as the warning about an X server on a
-TCP port. They run only where one exists.
+network. That case then compares two refusals instead of two launches. The
+same goes for a bind in `/etc` inside a user namespace, where nothing belongs
+to root. Some paths need a listener on the host, such as the warning about an X
+server on a TCP port. They run only where one exists.
 
 ### 6.2 Done
 
