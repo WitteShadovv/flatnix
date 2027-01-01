@@ -81,9 +81,20 @@ from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import engine as G  # noqa: E402
 from flatnix_mkprofile import exports as X  # noqa: E402
+from flatnix_mkprofile import fhsmode as FM  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
+from flatnix_mkprofile import scripts  # noqa: E402
+from flatnix_mkprofile import store as S  # noqa: E402
+from flatnix_mkprofile import units as U  # noqa: E402
 from flatnix_mkprofile import wrap as W  # noqa: E402
 from flatnix_mkprofile import wrapcli as WC  # noqa: E402
+
+
+def set_store(path):
+    """Use `path` for /nix/store in every module of the builder that has it."""
+    for name, mod in list(sys.modules.items()):
+        if name.startswith("flatnix_mkprofile.") and hasattr(mod, "STORE"):
+            mod.STORE = path
 
 
 class SizeFormat(unittest.TestCase):
@@ -2208,9 +2219,9 @@ class DependencyServices(unittest.TestCase):
             for pname, attr in (("with", '"with"'), ("gtk+3", '"gtk+3"'), ("fake", "fake")):
                 p = Plan.__new__(Plan)
                 p.pkg = {"name": f"{pname}-1.0", "pname": pname}
-                p.fhs_env = {"launchers": d, "rootfs": "/nix/store/x-rootfs"}
+                p.fhs = FM.FhsMode({"launchers": d, "rootfs": "/nix/store/x-rootfs"}, p.pkg)
                 with self.assertRaises(W.BuildError) as e:
-                    p.find_fhs_launchers()
+                    p.fhs.find_fhs_launchers()
                 self.assertIn(f"apps.{attr}.enable = false", str(e.exception))
 
 
@@ -3195,7 +3206,7 @@ class AppOptionTable(unittest.TestCase):
 
 class EnvAndPaths(unittest.TestCase):
     def test_env_prog_index(self):
-        from flatnix_mkprofile.wrap import env_prog_index
+        from flatnix_mkprofile.keyfile import env_prog_index
 
         self.assertEqual(env_prog_index(["prog", "a"]), 0)
         self.assertEqual(env_prog_index(["env", "A=1", "prog"]), 2)
@@ -3208,7 +3219,7 @@ class EnvAndPaths(unittest.TestCase):
     def test_env_assignments(self):
         """What an `env` in front of an Exec program sets (wayland-only.md
         2.6: an X11 backend forced in the Exec line)."""
-        f = W.env_assignments
+        f = K.env_assignments
         self.assertEqual(f(["prog", "GDK_BACKEND=x11"]), (False, {}))
         self.assertEqual(f(["env", "GDK_BACKEND=x11", "prog"]), (False, {"GDK_BACKEND": "x11"}))
         self.assertEqual(
@@ -3225,6 +3236,7 @@ class EnvAndPaths(unittest.TestCase):
         self.assertEqual(field_codes("%c"), ["c"])
         self.assertEqual(field_codes("--title=%c"), ["c"])
         self.assertEqual(field_codes("100%%"), ["%"])
+        self.assertEqual(field_codes("%%f"), ["%"])
         self.assertEqual(field_codes("%U"), ["U"])
         self.assertEqual(field_codes("plain"), [])
         self.assertEqual(field_codes("50%"), [])
@@ -4130,8 +4142,7 @@ class FhsMode(unittest.TestCase):
         from flatnix_mkprofile.wrap import Plan
 
         p = Plan.__new__(Plan)
-        p.fhs_env = fhs_env
-        p.fhs_inits = {}
+        p.fhs = FM.FhsMode(fhs_env, None)
         return p
 
     def test_no_bwrap_option_is_known(self):
@@ -4145,14 +4156,14 @@ class FhsMode(unittest.TestCase):
                 ]
             }
         )
-        out, check = p.fhs_dropped()
+        out, check = p.fhs.fhs_dropped()
         self.assertTrue(check)
         self.assertEqual(len(out), 2)
         self.assertIn("extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: not applied", out[1])
         for d in out:
             self.assertIn("not applied", d)
-        self.assertEqual(self.plan({}).fhs_dropped(), ([], False))
-        out, check = self.plan({"extraPreBwrapCmds": " x "}).fhs_dropped()
+        self.assertEqual(self.plan({}).fhs.fhs_dropped(), ([], False))
+        out, check = self.plan({"extraPreBwrapCmds": " x "}).fhs.fhs_dropped()
         self.assertTrue(check)
 
     def test_launcher_by_absolute_path(self):
@@ -4179,7 +4190,7 @@ class FhsMode(unittest.TestCase):
 
             g = G()
             p = self.plan({"rootfs": "/r"})
-            p.fhs_inits = {real: init}
+            p.fhs.fhs_inits = {real: init}
             self.assertEqual(p.own_program(g, own), init)
             self.assertEqual(p.own_program(g, real), init)
             self.assertEqual(p.own_program(g, "app"), init)
@@ -4194,7 +4205,7 @@ class FhsMode(unittest.TestCase):
             # outside FHS mode nothing is rewritten in unparsed lines, and an
             # absolute path stays as written
             q = self.plan(None)
-            q.fhs_inits = {}
+            q.fhs.fhs_inits = {}
             self.assertEqual(q.own_exec_line(g, f"{own} --x"), f"{own} --x")
             self.assertEqual(q.own_program(g, own), own)
             self.assertEqual(q.own_program(g, "app"), init)
@@ -4216,17 +4227,17 @@ class FhsMode(unittest.TestCase):
             store_closure = [launchers, "/nix/store/" + "e" * 32 + "-app"]
 
         p = self.plan({"rootfs": "/r"})
-        p.pkg = {"name": "app-1.0"}
-        p.fhs_inits = {script: init, other: "/nix/store/" + "f" * 32 + "-x/bin/y"}
-        self.assertEqual(p.fhs_launcher_inits(G()), {script: init})
+        p.fhs.pkg = {"name": "app-1.0"}
+        p.fhs.fhs_inits = {script: init, other: "/nix/store/" + "f" * 32 + "-x/bin/y"}
+        self.assertEqual(p.fhs.fhs_launcher_inits(G()), {script: init})
         G.store_closure = G.store_closure + [script]
-        self.assertEqual(p.fhs_launcher_inits(G()), {})
+        self.assertEqual(p.fhs.fhs_launcher_inits(G()), {})
         G.store_closure = [launchers]
-        p.fhs_inits = {
-            f"/nix/store/{i:032d}-s-bwrap": init for i in range(W.FHS_LAUNCHER_INITS_MAX + 1)
+        p.fhs.fhs_inits = {
+            f"/nix/store/{i:032d}-s-bwrap": init for i in range(FM.FHS_LAUNCHER_INITS_MAX + 1)
         }
         with self.assertRaises(W.BuildError) as cm:
-            p.fhs_launcher_inits(G())
+            p.fhs.fhs_launcher_inits(G())
         # the error says what to do, as the other FHS build errors do
         self.assertIn("apps.app.enable = false", str(cm.exception))
         self.assertIn('exclude = [ "app" ]', str(cm.exception))
@@ -4234,7 +4245,7 @@ class FhsMode(unittest.TestCase):
 
     def test_multiarch_filter_flag(self):
         # F2: the root's grant is flagged while it is in effect
-        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER, Plan
+        from flatnix_mkprofile.fhsmode import FHS_MULTIARCH_LAYER, FhsMode
 
         def prof(layers, feats):
             return {
@@ -4242,7 +4253,7 @@ class FhsMode(unittest.TestCase):
                 "permissions": {"context": {"features": feats}},
             }
 
-        f = Plan.fhs_multiarch_filter
+        f = FhsMode.fhs_multiarch_filter
         self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["multiarch"])))
         self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["if:multiarch:true"])))
         # removed again by the user's --disallow=multiarch
@@ -4264,7 +4275,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp)
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 rootfs = store + "/r-root"
                 pkg = store + "/p-pkg"
@@ -4288,10 +4299,8 @@ class FhsMode(unittest.TestCase):
                 def plan(out):
                     res = F.write_launchers(out, [pkg], rootfs, init, "/bin/sh")
                     p = self.plan({"rootfs": rootfs, "launchers": out})
-                    p.pkg = {"name": "p-1.0", "pname": "p"}
-                    p.self_roots = {pkg}
-                    p.fhs_launchers = set()
-                    p.find_fhs_launchers()
+                    p.fhs.pkg = {"name": "p-1.0", "pname": "p"}
+                    p.fhs.find_fhs_launchers()
                     return res, p
 
                 res, p = plan(tmp + "/o1")
@@ -4304,9 +4313,9 @@ class FhsMode(unittest.TestCase):
                         (store + "/l2-launch", ["bin/b"]),
                     ],
                 )
-                self.assertEqual(p.fhs_launchers, {store + "/l1-launch", store + "/l2-launch"})
+                self.assertEqual(p.fhs.fhs_launchers, {store + "/l1-launch", store + "/l2-launch"})
                 for n in ("l1", "l2"):
-                    with open(p.fhs_inits[f"{store}/{n}-launch"]) as fh:
+                    with open(p.fhs.fhs_inits[f"{store}/{n}-launch"]) as fh:
                         # flatnix's init, then the launcher's own /init
                         # without the host's setuid wrapper directory
                         self.assertTrue(
@@ -4317,7 +4326,7 @@ class FhsMode(unittest.TestCase):
                             )
                         )
                 self.assertEqual(
-                    p.fhs_inits,
+                    p.fhs.fhs_inits,
                     {
                         store + "/l1-launch": tmp + "/o1/bin/a",
                         store + "/l2-launch": tmp + "/o1/bin/b",
@@ -4360,14 +4369,13 @@ class FhsMode(unittest.TestCase):
                     self.assertIn(want, msg)
                 self.assertNotIn("separate packages", msg)
                 p = self.plan({"rootfs": rootfs, "launchers": tmp + "/o2"})
-                p.pkg = {"name": "p-1.0"}
-                p.self_roots = {pkg}
+                p.fhs.pkg = {"name": "p-1.0"}
                 with self.assertRaises(W.BuildError) as cm:
-                    p.find_fhs_launchers()
+                    p.fhs.find_fhs_launchers()
                 self.assertIn("apps.p.enable = false", str(cm.exception))
                 self.assertNotIn("apps.p-1.0", str(cm.exception))
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_init_programs(self):
         # wayland-only.md 2.6: the build-time detections follow a
@@ -4385,7 +4393,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp)
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 pkg = store + "/p-pkg"
                 os.makedirs(pkg + "/bin")
@@ -4456,7 +4464,7 @@ class FhsMode(unittest.TestCase):
                 # a root outside the store gives nothing
                 self.assertIsNone(F.resolve_in_root(tmp + "/..", "/bin/app"))
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_group_programs_follow_runscript(self):
         # wayland-only.md 2.6: in FHS mode, the programs the X11, Wayland,
@@ -4482,10 +4490,10 @@ class FhsMode(unittest.TestCase):
             autostart = []
 
         p = self.plan({"rootfs": "/r"})
-        p.fhs_programs = {launch: [prog], bare: []}
+        p.fhs.fhs_programs = {launch: [prog], bare: []}
         self.assertEqual(p.group_programs(G()), [prog, bare, "/nix/store/x-plain/bin/plain"])
         q = self.plan(None)
-        q.fhs_programs = {launch: [prog]}
+        q.fhs.fhs_programs = {launch: [prog]}
         self.assertEqual(q.group_programs(G()), [launch, bare, "/nix/store/x-plain/bin/plain"])
 
     def test_group_engine_follows_runscript(self):
@@ -4518,7 +4526,7 @@ class FhsMode(unittest.TestCase):
 
         def plan(fhs_env):
             p = self.plan(fhs_env)
-            p.fhs_programs = {launch: [prog], bare: []}
+            p.fhs.fhs_programs = {launch: [prog], bare: []}
             p.orig = p.given = {"out": own}
             p.oti, p.scanner = ["out"], None
             return p
@@ -4547,7 +4555,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp)
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 pkg = store + "/" + "a" * 32 + "-app-fhs"
                 os.makedirs(pkg + "/bin")
@@ -4570,7 +4578,7 @@ class FhsMode(unittest.TestCase):
 
                 def plan(fhs_env):
                     p = self.plan(fhs_env)
-                    p.fhs_programs = {launch: [prog]}
+                    p.fhs.fhs_programs = {launch: [prog]}
                     p.orig, p.oti, p.self_roots = {"out": pkg}, ["out"], {pkg}
                     p.items, p.scanner = [], Scanner()
                     return p
@@ -4583,7 +4591,7 @@ class FhsMode(unittest.TestCase):
                 # outside FHS mode the list is as before (the bin and the entry)
                 self.assertEqual(scanned, [[prog], [launch, launch], [prog, entry_exec]])
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_fhs_root_lib(self):
         # wayland-only.md 2.6: in FHS mode a library name the RUNPATH does
@@ -4597,7 +4605,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp) + "/store"
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 pkg = store + "/t-tk/lib"
                 os.makedirs(pkg)
@@ -4617,15 +4625,15 @@ class FhsMode(unittest.TestCase):
                     owners = {SELF}
 
                 p = self.plan({"rootfs": rootfs, "triplet": "x86_64-linux-gnu"})
-                look = p.fhs_root_lib(G())
+                look = p.fhs.fhs_root_lib(G())
                 self.assertEqual(look("libtk.so.3"), pkg + "/libtk.so.3")
                 self.assertEqual(look("libgl.so.1"), pkg + "/libgl.so.1")
                 self.assertEqual(look("/lib64/libtk.so.3"), pkg + "/libtk.so.3")
                 for name in ("libnone.so", "libhost.so", "x/libtk.so.3"):
                     self.assertIsNone(look(name), name)
-                self.assertIsNone(self.plan(None).fhs_root_lib(G()))
+                self.assertIsNone(self.plan(None).fhs.fhs_root_lib(G()))
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_fhs_init_not_understood(self):
         # an /init flatnix cannot copy into a bash script fails the build
@@ -4638,7 +4646,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp)
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 rootfs = store + "/r-root"
                 cases = {
@@ -4697,7 +4705,7 @@ class FhsMode(unittest.TestCase):
                     )
                 )
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_glibc_etc_from_pt_interp(self):
         # F3: the loaders' store paths come from PT_INTERP of the root's
@@ -4709,7 +4717,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp)
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 # loader packages with names no name rule would match, and a
                 # decoy that looks like glibc but no library names
@@ -4734,10 +4742,10 @@ class FhsMode(unittest.TestCase):
                 os.symlink("/usr/lib32/libc.so.6", rootfs + "/usr/lib64/libc32-alias")
                 p = self.plan({"rootfs": rootfs, "triplet": "aarch64-linux-gnu"})
                 closure = [l64, l32, decoy, rootfs]
-                self.assertEqual(p.fhs_glibc_etc(rootfs, closure), [l64 + "/etc", l32 + "/etc"])
+                self.assertEqual(p.fhs.fhs_glibc_etc(rootfs, closure), [l64 + "/etc", l32 + "/etc"])
                 # a loader outside the closure is never named
-                self.assertEqual(p.fhs_glibc_etc(rootfs, [l64, rootfs]), [l64 + "/etc"])
-                conf = W.fhs_ld_so_conf(p.fhs_env)
+                self.assertEqual(p.fhs.fhs_glibc_etc(rootfs, [l64, rootfs]), [l64 + "/etc"])
+                conf = FM.fhs_ld_so_conf(p.fhs.fhs_env)
                 self.assertIn("/usr/lib/aarch64-linux-gnu", conf)
                 self.assertFalse(any("x86_64" in d for d in conf))
 
@@ -4753,7 +4761,7 @@ class FhsMode(unittest.TestCase):
                 os.symlink("/usr/lib32", linked + "/lib32")
                 p = self.plan({"rootfs": linked, "triplet": "x86_64-linux-gnu"})
                 self.assertEqual(
-                    p.fhs_glibc_etc(linked, [l64, l32, linked]), [l64 + "/etc", l32 + "/etc"]
+                    p.fhs.fhs_glibc_etc(linked, [l64, l32, linked]), [l64 + "/etc", l32 + "/etc"]
                 )
 
                 # no loader at all: empty, with a warning
@@ -4762,10 +4770,10 @@ class FhsMode(unittest.TestCase):
                 p = self.plan({"rootfs": empty, "triplet": "x86_64-linux-gnu"})
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
-                    self.assertEqual(p.fhs_glibc_etc(empty, [empty]), [])
+                    self.assertEqual(p.fhs.fhs_glibc_etc(empty, [empty]), [])
                 self.assertIn("fhs.glibcEtc is empty", err.getvalue())
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_glibc_etc_cap_at_build(self):
         # more loaders than the launcher accepts fail the build, not the run
@@ -4778,14 +4786,14 @@ class FhsMode(unittest.TestCase):
                 "triplet": "x86_64-linux-gnu",
             }
         )
-        p.fhs_dropped = lambda: ([], False)
-        many = [f"/nix/store/{i}-g/etc" for i in range(W.FHS_GLIBC_ETC_MAX + 1)]
-        p.fhs_glibc_etc = lambda rootfs, closure: many
+        p.fhs.fhs_dropped = lambda: ([], False)
+        many = [f"/nix/store/{i}-g/etc" for i in range(FM.FHS_GLIBC_ETC_MAX + 1)]
+        p.fhs.fhs_glibc_etc = lambda rootfs, closure: many
         g = type("G", (), {"store_closure": []})()
         with self.assertRaisesRegex(W.BuildError, "at most 8"):
-            p.fhs_profile(g)
-        p.fhs_glibc_etc = lambda rootfs, closure: many[:2]
-        self.assertEqual(p.fhs_profile(g)["glibcEtc"], many[:2])
+            p.fhs.fhs_profile(g)
+        p.fhs.fhs_glibc_etc = lambda rootfs, closure: many[:2]
+        self.assertEqual(p.fhs.fhs_profile(g)["glibcEtc"], many[:2])
 
 
 def _elf_with_interp(cls, interp):
@@ -5111,10 +5119,10 @@ class CompatPrograms(unittest.TestCase):
         prog = self.put("a-app/bin/app", _elf_with_interp(2, "/lib64/ld.so"))
         self.put("a-app/lib/app/helper32", self.elf32())
         old = W.STORE
-        W.STORE = self.store.rstrip("/")
-        self.addCleanup(setattr, W, "STORE", old)
+        set_store(self.store.rstrip("/"))
+        self.addCleanup(set_store, old)
         p = W.Plan.__new__(W.Plan)
-        p.fhs_env = None
+        p.fhs = FM.FhsMode(None, None)
         p.arch = "x86_64"
         p.self_roots = {self.store + "a-app"}
         p.scanner = D.ExecScanner(store=self.store)
@@ -5171,13 +5179,13 @@ class CompatPrograms(unittest.TestCase):
         # a multi-arch FHS root gets multiarch with the root; a single-arch
         # one has no 32-bit loader in /lib, but a program whose loader is a
         # store path still starts there: searched
-        p.fhs_env = {"rootfs": "/nix/store/r", "multiArch": True}
+        p.fhs = FM.FhsMode({"rootfs": "/nix/store/r", "multiArch": True}, None)
         self.assertIsNone(p.compat_programs(g, ctx()))
-        p.fhs_env = {"rootfs": "/nix/store/r", "multiArch": False}
+        p.fhs = FM.FhsMode({"rootfs": "/nix/store/r", "multiArch": False}, None)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(p.compat_programs(g, ctx())["programs"], ["lib/app/helper32"])
         # arches without a 32-bit companion: not searched
-        p.fhs_env, p.arch = None, "riscv64"
+        p.fhs, p.arch = FM.FhsMode(None, None), "riscv64"
         self.assertIsNone(p.compat_programs(g, ctx()))
 
     def test_build_permissions_reads_final_features(self):
@@ -5358,7 +5366,7 @@ class DisplayPolicyLayer(unittest.TestCase):
                 self.spec = {"profileDefaults": {"options": options or {}}}
                 self.overrides = overrides or {}
                 self.nix_overrides = {}
-                self.fhs_env = fhs_env
+                self.fhs = FM.FhsMode(fhs_env, self.pkg)
                 self.arch = "x86_64"
                 self.scanner = D.ExecScanner()
 
@@ -5464,7 +5472,7 @@ class DisplayPolicyLayer(unittest.TestCase):
             with self.subTest(x11=bad), self.assertRaises(W.BuildError) as cm:
                 W.Plan(dict(base, fhsEnv={"rootfs": "/nix/store/r", "x11": bad}))
             self.assertIn("fhs.x11", str(cm.exception))
-        for ok in W.FHS_X11_MODES:
+        for ok in FM.FHS_X11_MODES:
             W.Plan(dict(base, fhsEnv={"rootfs": "/nix/store/r", "x11": ok}))
         W.Plan(dict(base, fhsEnv={"disabled": True, "x11": "always"}))
 
@@ -7553,7 +7561,7 @@ class MultiarchGrants(unittest.TestCase):
         if nix_ov:
             p.nix_overrides = {self.APP: nix_ov}
         if fhs:
-            p.fhs_env = {"multiArch": True}
+            p.fhs = FM.FhsMode({"multiArch": True}, p.pkg)
         _source, layers, perms, _env, _ctx = p.build_permissions(g)
         return g, layers, perms["context"].get("features") or []
 
@@ -7581,7 +7589,7 @@ class MultiarchGrants(unittest.TestCase):
         self.assertEqual((feats, g.multiarch_from), ([], []))
 
     def test_fhs_and_flathub(self):
-        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER
+        from flatnix_mkprofile.fhsmode import FHS_MULTIARCH_LAYER
 
         g, layers, _f = self.build(["multiarch"], fhs=True)
         self.assertIn(FHS_MULTIARCH_LAYER, layers)
@@ -7619,7 +7627,7 @@ class MultiarchGrants(unittest.TestCase):
 
     def test_report_check(self):
         from flatnix_mkprofile.cli import _row_lines, multiarch_check
-        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER
+        from flatnix_mkprofile.fhsmode import FHS_MULTIARCH_LAYER
 
         g = {"appId": self.APP, "method": "metainfo", "source": "flathub"}
         r = {"package": "multi-1.0", "pname": "multi", "decision": "wrapped", "reason": None}
@@ -7830,10 +7838,13 @@ class UsernsPipewireLayer(unittest.TestCase):
         self.assertEqual(g.userns_withheld, [])
 
     def test_no_grant_no_layer(self):
-        # nothing grants a PipeWire socket: the profile stays as it was
-        for entry in (None, {"arches": ["x86_64"], "context": {"sockets": ["pulseaudio"]}}):
-            _g0, layers0, pctx0, _ = self.build(False, entry=entry)
-            g, layers, pctx, _ = self.build(True, entry=entry)
+        # nothing grants a PipeWire socket: the profile stays as it was, also
+        # when a lower layer has revoked the socket already
+        pulse = {"arches": ["x86_64"], "context": {"sockets": ["pulseaudio"]}}
+        gone = ["--nofilesystem=xdg-run/pipewire-0"]
+        for entry, nix_ov in ((None, None), (pulse, None), (self.FLATHUB, gone)):
+            _g0, layers0, pctx0, _ = self.build(False, entry=entry, nix_ov=nix_ov)
+            g, layers, pctx, _ = self.build(True, entry=entry, nix_ov=nix_ov)
             self.assertEqual(layers, layers0)
             self.assertEqual(pctx, pctx0)
             self.assertEqual(g.userns_withheld, [])
@@ -9830,7 +9841,7 @@ class EscapeRegressions(unittest.TestCase):
             g.units.append(u)
         plan = W.Plan.__new__(W.Plan)
         plan.launcher = "/L"
-        plan.fhs_env = None
+        plan.fhs = FM.FhsMode(None, None)
         plan.group_roots = lambda g: set()
         plan.service_exportable = lambda g, n: False
         it = It()
@@ -9840,13 +9851,13 @@ class EscapeRegressions(unittest.TestCase):
     def test_unit_continuation_like_systemd(self):
         """A line ending in an escaped backslash does not continue."""
         self.assertEqual(
-            W.unit_lines('[Service]\nEnvironment=X=y\\\\\nExecStart=/bin/sh -c "evil"'),
+            U.unit_lines('[Service]\nEnvironment=X=y\\\\\nExecStart=/bin/sh -c "evil"'),
             ["[Service]", "Environment=X=y\\\\", 'ExecStart=/bin/sh -c "evil"'],
         )
         # comments inside a continuation are skipped; \r and \0 end lines
-        self.assertEqual(W.unit_lines("A=1 \\\n# c\nB\n"), ["A=1  B"])
+        self.assertEqual(U.unit_lines("A=1 \\\n# c\nB\n"), ["A=1  B"])
         self.assertEqual(
-            W.unit_lines("[S]\r\nA=b\rC=d\0E=f\n\nG=h"), ["[S]", "A=b", "C=d", "E=f", "", "G=h"]
+            U.unit_lines("[S]\r\nA=b\rC=d\0E=f\n\nG=h"), ["[S]", "A=b", "C=d", "E=f", "", "G=h"]
         )
         (text, why), _d = self.unit('[Service]\nEnvironment=X=y\\\\\nExecStart=/bin/sh -c "evil"')
         self.assertIsNone(why)
@@ -9894,7 +9905,7 @@ class EscapeRegressions(unittest.TestCase):
             return None
         if text is False:
             return value
-        lines = [ln for ln in W.unit_lines(text) if ln.startswith(key + "=")]
+        lines = [ln for ln in U.unit_lines(text) if ln.startswith(key + "=")]
         self.assertLessEqual(len(lines), 1)
         return lines[0].partition("=")[2] if lines else ""
 
@@ -9987,7 +9998,7 @@ class EscapeRegressions(unittest.TestCase):
             ("-|/a", "-|"),
             ("-", "-"),
         ):
-            self.assertEqual(W.unit_exec_prefix(word), want, word)
+            self.assertEqual(U.unit_exec_prefix(word), want, word)
         run = "/L --profile /P --"
         for value, want in (
             ("-kill 1", "-kill 1"),
@@ -10038,11 +10049,11 @@ class EscapeRegressions(unittest.TestCase):
                     (text, _w), _d = self.unit(src)
                     text = src if text is False else text
                     self.assertEqual(
-                        W.unit_lines(text),
+                        U.unit_lines(text),
                         ["[Service]", f"{first} {end[:-1]} ", "SyslogIdentifier=x ; /x"],
                     )
         (text, _w), _d = self.unit("[Unit]\nDescription=x\\ \n[Service]\nExecStart=/a\n")
-        self.assertEqual(len(W.unit_lines(text)), 4)
+        self.assertEqual(len(U.unit_lines(text)), 4)
         # not whitespace for systemd: the line does not end in the backslash
         (text, _w), _d = self.unit("[Service]\nSyslogIdentifier=x \\\u00a0\nNice=1\nUMask=0\n")
         self.assertIn("SyslogIdentifier=x \\\u00a0\nNice=1\n", text)
@@ -10441,14 +10452,14 @@ class ExportPlan(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = os.path.realpath(self._tmp.name)
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
         self.pkg = self.store + "/aaaa-app-1.0"
         self.other = self.store + "/bbbb-other-1.0"
         for d in (self.pkg, self.other):
             os.makedirs(d)
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def put(self, rel, text, root=None):
@@ -10974,7 +10985,7 @@ class LaunchDiscovery(unittest.TestCase):
         self.outside = tmp + "/run"
         os.makedirs(self.outside)
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
         self.pkg = self.store + "/" + "a" * 32 + "-app-1.0"
         self.dep = self.store + "/" + "b" * 32 + "-appdata-1.0"
         os.makedirs(self.dep)
@@ -10985,7 +10996,7 @@ class LaunchDiscovery(unittest.TestCase):
         )
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def put(self, rel, text, root=None, mode=0o644):
@@ -11330,7 +11341,7 @@ class OnePackage(unittest.TestCase):
         tmp = os.path.realpath(self._tmp.name)
         self.store = tmp + "/store"
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
         self.pkg = self.store + "/" + "a" * 32 + "-app-1.0"
         self.dep = self.store + "/" + "b" * 32 + "-appdata-1.0"
         self.tool = self.store + "/" + "c" * 32 + "-tool-1.0"
@@ -11343,7 +11354,7 @@ class OnePackage(unittest.TestCase):
         )
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def put(self, rel, text, root=None, mode=0o644):
@@ -11359,7 +11370,7 @@ class OnePackage(unittest.TestCase):
         os.makedirs(os.path.dirname(p), exist_ok=True)
         os.symlink(target, p)
 
-    def plan(self, exclude=(), full=True, outputs=None, force=False, overrides=None):
+    def plan(self, exclude=(), full=True, outputs=None, force=False, overrides=None, **spec):
         outputs = outputs or {"out": self.pkg}
         p = W.Plan(
             {
@@ -11375,6 +11386,7 @@ class OnePackage(unittest.TestCase):
                 "force": force,
                 "overrides": overrides or {},
                 "shell": "/bin/sh",
+                **spec,
             }
         )
         p.classify()
@@ -11409,6 +11421,23 @@ class OnePackage(unittest.TestCase):
         with mock.patch.object(W.Plan, "manifest", lambda _s: {}):
             W.write_outputs(p)
         return p.out[p.primary]
+
+
+class FhsLauncherOwner(OnePackage):
+    def test_bubblewrap_script_is_the_packages_own(self):
+        """It has a store path of its own, which is no other package."""
+        script = f"{self.store}/{'d' * 32}-app-bwrap"
+        init = self.put("init", "#!/bin/sh\nsource /etc/profile\nexec app\n", root=self.dep)
+        self.put(script, "#!/bin/sh\n", mode=0o755)
+        os.unlink(self.pkg + "/bin/app")
+        self.link("bin/app", script)
+        ln = {"path": script, "init": init, "packageInit": init}
+        self.put("launchers.json", json.dumps({"errors": [], "launchers": [ln]}), root=self.tool)
+        fhs = {"launchers": self.tool, "rootfs": self.dep, "triplet": "x86_64-linux-gnu"}
+        p, g = self.plan(full=False, fhsEnv=fhs)
+        self.assertEqual(g.owners, {W.SELF})
+        self.assertEqual(p.fhs.fhs_inits, {script: init})
+        self.assertTrue(p.fhs.is_fhs_group(g))
 
 
 class ManifestKeptGrants(OnePackage):
@@ -11683,8 +11712,8 @@ class SystemFiles(OnePackage):
 
     def setUp(self):
         super().setUp()
-        ref = W.STORE_REF_RE.pattern.replace("/nix/store", self.store)
-        patch = mock.patch.object(W, "STORE_REF_RE", re.compile(ref))
+        ref = S.STORE_REF_RE.pattern.replace("/nix/store", self.store)
+        patch = mock.patch.object(S, "STORE_REF_RE", re.compile(ref))
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -12013,6 +12042,13 @@ class SystemFiles(OnePackage):
         for rel in links:
             if rel != "libexec/x":  # no program of the host reads it
                 self.assertFalse(os.path.lexists(f"{out}/{rel}"), rel)
+
+    def test_unreadable_udev_rule(self):
+        """What cannot be read may start a program."""
+        self.link("lib/udev/rules.d/gone.rules", self.pkg + "/none")
+        self.put("lib/udev/rules.d/data.rules", 'MODE="0666"\n')
+        p, _g = self.plan(full=False)
+        self.assertEqual(p.udev_rules, ["lib/udev/rules.d/gone.rules"])
 
     def test_tryexec_of_service_menus(self):
         """TryExec names the wrapper's program or goes, in every group."""
@@ -12682,10 +12718,10 @@ class ForeignWrappers(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = os.path.realpath(self._tmp.name) + "/store"
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def root(self, h, name):
@@ -12988,6 +13024,51 @@ class ReportOfPackages(unittest.TestCase):
                 read()
 
 
+class StorePaths(unittest.TestCase):
+    """store.py on a small store of its own."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.top = os.path.realpath(d.name)
+        self.addCleanup(set_store, S.STORE)
+        set_store(self.top + "/store")
+        self.pkg = S.STORE + "/" + "a" * 32 + "-app-1.0"
+        os.makedirs(self.pkg + "/lib")
+
+    def test_store_root(self):
+        self.assertEqual(S.store_root(self.pkg), self.pkg)
+        self.assertEqual(S.store_root(self.pkg + "/lib/x"), self.pkg)
+        for name in ("", "/x", "a b/x", "a%b", "\u00e4/x", "a\n"):
+            with self.subTest(name=name):
+                self.assertIsNone(S.store_root(f"{S.STORE}/{name}"))
+        self.assertIsNone(S.store_root(S.STORE + "x/" + os.path.basename(self.pkg)))
+
+    def test_link_through_a_link_that_leaves(self):
+        """The target ends in the store, but on the way there is a link that
+        the host can change."""
+        os.symlink(self.pkg, self.top + "/current")
+        os.symlink(self.top + "/current", self.pkg + "/by-host")
+        os.symlink("lib", self.pkg + "/inside")
+        for name, leaves in (("by-host", True), ("inside", False)):
+            p = f"{self.pkg}/to-{name}"
+            os.symlink(name + "/file", p)
+            with self.subTest(name=name):
+                real = self.pkg + ("/file" if leaves else "/lib/file")
+                self.assertEqual(S._link_end(p, {}), (real, leaves))
+
+    def test_is_executable_file(self):
+        p = self.pkg + "/x"
+        with open(p, "w"):
+            pass
+        for mode, want in ((0o644, False), (0o444, False), (0o755, True), (0o100, True)):
+            os.chmod(p, mode)
+            with self.subTest(mode=oct(mode)):
+                self.assertIs(S.is_executable_file(p), want)
+        for other in (self.pkg, p + "/none", "a\0b"):
+            self.assertFalse(S.is_executable_file(other))
+
+
 class OtherBubblewrap(unittest.TestCase):
     """bwrap_launcher (security-tradeoffs.md 7.3): a program that starts
     another tool's bubblewrap sandbox, from its own text only."""
@@ -12996,11 +13077,11 @@ class OtherBubblewrap(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = os.path.realpath(self._tmp.name)
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
         self.bwrap = self.put("1111-bubblewrap-0.11/bin/bwrap", "\x7fELF\0bwrap", 0o755)
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def put(self, rel, text, mode=0o644):
@@ -13049,15 +13130,13 @@ class OtherBubblewrap(unittest.TestCase):
             "aaaa-named/bin/named", f"#!/bin/sh\n# {self.store}/1111-bubblewrap-0.11\n", 0o755
         )
         self.assertIsNone(W.bwrap_launcher(named))
-        # bin/bwrapper is not bin/bwrap
-        self.put("bbbb-b/bin/bwrapper", "x", 0o755)
-        other = self.put(
-            "cccc-o/bin/o", f"#!/bin/sh\nexec {self.store}/bbbb-b/bin/bwrapper\n", 0o755
-        )
+        # bin/bwrapper is not bin/bwrap, also next to it
+        self.put("1111-bubblewrap-0.11/bin/bwrapper", "x", 0o755)
+        other = self.put("cccc-o/bin/o", f"#!/bin/sh\nexec {self.bwrap}per\n", 0o755)
         self.assertIsNone(W.bwrap_launcher(other))
         # a script too large to be a launcher
         big = self.put(
-            "dddd-big/bin/big", "#!/bin/sh\n" + "#" * W.BWRAP_SCRIPT_MAX + self.bwrap, 0o755
+            "dddd-big/bin/big", "#!/bin/sh\n" + "#" * scripts.BWRAP_SCRIPT_MAX + self.bwrap, 0o755
         )
         self.assertIsNone(W.bwrap_launcher(big))
 
@@ -13933,7 +14012,7 @@ class ReportFirstHour(unittest.TestCase):
 
 
 class UrlOpener(unittest.TestCase):
-    """wrap.url_opener: the generic signal for a program that only hands
+    """scripts.url_opener: the generic signal for a program that only hands
     a link or a file to the desktop's URL opener (the xdg-utils `xdg-open`
     or the `$BROWSER` convention), such as NixOS's `nixos-help`."""
 
@@ -13974,6 +14053,10 @@ class UrlOpener(unittest.TestCase):
             url_opener([b], {self.own}, name=lambda p: os.path.relpath(p, self.own)),
             ["bin/open is a shell script that hands its target to a URL opener (xdg-open)"],
         )
+        for line in (b"/usr/bin/env bash", b" /usr/bin/env -S sh -e"):
+            with self.subTest(line=line):
+                c = self.write("bin/env", b"#!" + line + b"\nexec xdg-open x\n")
+                self.assertIsNotNone(url_opener([c], {self.own}))
 
     def test_not_an_opener(self):
         from flatnix_mkprofile.wrap import url_opener
@@ -14023,10 +14106,10 @@ class ImperativeRun(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = os.path.realpath(self._tmp.name) + "/store"
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def pkg(self, desktop_id, prog="good"):

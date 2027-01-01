@@ -1554,7 +1554,7 @@ at all. The command fails with exit code 125.
   (`ExecReload=kill -HUP $MAINPID`). Store paths never do, since a package
   chooses their names.
 * systemd runs several commands from one line if a `;` stands between them as
-  a word by itself. flatnix splits the line the same way (wrap.py
+  a word by itself. flatnix splits the line the same way (units.py
   `unit_commands`) and gives each command its own launcher.
 * Prefixes such as `-` and `@` are kept. `+` and `!` commands are wrapped too
   instead of failing the build. A `|` (shell) command drops the unit. So does a
@@ -1580,7 +1580,7 @@ Units are also checked in these ways:
   every unit and drop-in in it as systemd would. It removes and lists what
   does not start through the launcher.
 * **systemd's own line rules.** Units are read the way systemd's parser
-  reads them (wrap.py `unit_lines`). A line ends at `\n`, `\r` or `\0`.
+  reads them (units.py `unit_lines`). A line ends at `\n`, `\r` or `\0`.
   Comment lines are skipped even inside a continuation. A line continues
   only if its last backslash is not itself escaped (`X=a\\` does not
   continue). The unit is written back in that normalised form, so systemd
@@ -1589,7 +1589,7 @@ Units are also checked in these ways:
   whitespace gets a space back, so it does not start to continue either.
 * **Directive allowlist.** A unit or drop-in of a sandboxed group keeps
   `[Unit]` and `[Install]` (relations between units). In `[Service]`,
-  `[Socket]`, `[Timer]` and `[Path]` it keeps only the directives of wrap.py
+  `[Socket]`, `[Timer]` and `[Path]` it keeps only the directives of units.py
   `UNIT_ALLOWED_KEYS`. These are type, restart, timeouts, kill and resource
   settings and logging. `Standard{Input,Output,Error}` stay only without a
   file. Everything else is removed and listed in `match.dropped` ("unit
@@ -3308,11 +3308,25 @@ silently. A file is broken in these cases:
 * It exists but cannot be read (a directory, no read permission).
 
 Flatpak also aborts `flatpak run` on the first two. It treats a file it
-cannot read as absent, and flatnix does not. Filesystem entries of an unknown
-kind are skipped with a warning, as in Flatpak. The runtime override files of
-`options.runtimeOverrides` are parsed the same way, and a broken one aborts
-the launch too. Unlike Flatpak's override files, they can grant
-(docs/roadmap-v2.md §5).
+cannot read as absent, and flatnix does not.
+
+**Unknown names do not stop the launch.** A newer Flatpak may have written the
+file. Like Flatpak, flatnix skips a group, key, permission, bus policy or
+filesystem that it does not know, and a condition that it does not know is never
+met. It prints a warning with the file and the line, and suggests the valid name
+if one is close. Otherwise a misspelled restriction (`shared=!netwrk;`) would
+leave the permission on without notice.
+
+* A file gets at most ten such warnings and then a count. They are escaped and
+  cut like the grants above.
+* A key that is close to no valid one is named without its value, which can be
+  a secret from the wrong group.
+* Groups that Flatpak knows but does not read from override files, such as
+  `[Accessibility Bus Policy]`, give no warning.
+
+The runtime override files of `options.runtimeOverrides` are parsed the same
+way, with the same warnings, and a broken one aborts the launch too. Unlike
+Flatpak's override files, they can grant (docs/roadmap-v2.md §5).
 
 *Trade-off: unreadable override files stop the launch.* An unreadable file may
 hold the only restriction the user made (`!network`). Starting without it would
@@ -3331,7 +3345,7 @@ world-readable under the usual umask 022. Check a new restriction with
 `flatnix-run --show-permissions <appId>` (§6.16). The tests are in
 `launcher/tests/run_info_cli.rs`
 (`malformed_flatpak_override_fails_closed`) and `launcher/src/overrides.rs`
-(`keyfile_syntax_like_glib`).
+(`keyfile_syntax_like_glib`, `unknown_names_are_reported`).
 
 **Smaller points:**
 

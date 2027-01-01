@@ -320,7 +320,7 @@ derivation, `multiArch`, and the package's bwrap options.
   bwrap options, which are never applied. Any of them makes the report say
   `CHECK`. `launcherInits` maps the path of each of the package's bubblewrap
   scripts to the init script that launcher runs instead
-  (`wrap.fhs_launcher_inits`), for programs that exec a launcher by its
+  (`fhsmode.py`, `fhs_launcher_inits`), for programs that exec a launcher by its
   path, such as a `wrapProgram` wrapper around it.
 - A launcher whose `/init` cannot be found (none or several in its
   bubblewrap command) fails the build (`BuildError`).

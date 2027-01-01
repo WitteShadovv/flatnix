@@ -56,3 +56,20 @@ def read_text(path, newline=None):
     return io.TextIOWrapper(
         data, encoding="utf-8", errors="surrogateescape", newline=newline
     ).read()
+
+
+# a Nix attribute name that needs no quotes: an identifier that is not a
+# keyword
+NIX_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_'-]*")
+NIX_KEYWORDS = frozenset(
+    ("assert", "else", "if", "in", "inherit", "let", "or", "rec", "then", "with")
+)
+
+
+def nix_attr_name(key):
+    """`key` as an attribute name in a Nix attribute path: bare when it is
+    an identifier, else a string (`\\`, `"` and `${` escaped)."""
+    if NIX_IDENT_RE.fullmatch(key) and key not in NIX_KEYWORDS:
+        return key
+    quoted = key.replace("\\", "\\\\").replace('"', '\\"').replace("${", "\\${")
+    return f'"{quoted}"'

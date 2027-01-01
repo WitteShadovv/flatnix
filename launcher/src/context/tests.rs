@@ -526,7 +526,8 @@ fn accessibility_bus_section_is_not_read() {
     )
     .unwrap();
     assert!(o.a11y_bus.is_empty(), "{:?}", o.a11y_bus);
-    assert_eq!(d, ["[Accessibility Bus Policy]: not read from files"]);
+    // `flatpak override --a11y-own-name` writes it: a valid file
+    assert!(d.is_empty(), "{:?}", d);
     c.merge(&o);
     assert_eq!(
         c.a11y_bus.iter().collect::<Vec<_>>(),
