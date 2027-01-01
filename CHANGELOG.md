@@ -33,8 +33,8 @@ misspelled name in the Nix library or at `/run` as `dest` in a CLI sandbox.
   in `~/.var/app/<old ID>`. Close the app and copy it with
   `flatnix-migrate --from-app-id <old ID> <new ID>`, or keep the old ID with
   `apps.<name>.appId`. If you have settings under Spotube's old ID, move them to
-  `apps.spotube`. Settings under the other five still apply
-  ([updates](docs/updates.md#33-when-an-apps-id-changes)).
+  `apps.spotube`. Settings in `apps` under the other five old IDs still apply, except
+  `enable = false` ([updates](docs/updates.md#33-when-an-apps-id-changes)).
 
   | App | Old ID | New ID |
   |---|---|---|
@@ -53,6 +53,8 @@ misspelled name in the Nix library or at `/run` as `dest` in a CLI sandbox.
     ([why](docs/security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
   - Jan also needs X11 in a Wayland session
     ([two settings](docs/apps.md#apps-that-need-x11)).
+- Settings under `org.flatnix.<package name>` apply to that package even if the app got
+  another ID long ago. Delete such an entry if you don't need it any more.
 - The launcher and `flatnix-migrate` read only `/etc/nix` when they ask Nix for store
   paths. `NIX_CONF_DIR` of your session no longer has an effect there.
 - With `security.flatnix.enable = false`, wrappers from

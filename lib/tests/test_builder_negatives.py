@@ -302,7 +302,14 @@ class OverridePrecedence(unittest.TestCase):
         self.assertEqual(p.option(g, "x11"), "flatpak")
         del p.overrides[self.APP]
         self.assertEqual(p.option(g, "x11"), "deny")
-        # each entry once if the app still has the made-up ID
+        # a leftover never takes the app out of the sandbox
+        p.overrides[made_up] = {
+            "enable": False,
+            "chromiumSandbox": "unsandboxed-app",
+            "x11": "deny",
+        }
+        self.assertEqual(p.override_entries(g)[-2], (made_up, {"x11": "deny"}))
+        # each entry once if the app still has the made-up ID, and whole
         g.app_id, g.res = made_up, {"method": "synthesized"}
         self.assertEqual(keys(), [made_up, self.PNAME])
 

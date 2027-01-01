@@ -2949,7 +2949,7 @@ class UpdateTrust(unittest.TestCase):
     def test_eol_notice(self):
         from types import SimpleNamespace as NS
 
-        from flatnix_mkprofile.cli import eol_flags
+        from flatnix_mkprofile.cli import drop_used_entries, eol_flags
 
         plan = NS(db=self.db, overrides={})
         g = NS(
@@ -2982,6 +2982,12 @@ class UpdateTrust(unittest.TestCase):
         (line,) = eol_flags({"appId": "org.example.New", "eol": notice})
         self.assertIn('CHECK: the settings in apps."org.example.Old" do not apply', line)
         self.assertIn("Flathub moved that ID to org.example.New", line)
+        # they are for the other app if that is installed too
+        groups = [{"appId": "org.example.New", "eol": dict(notice)}, {"appId": "org.example.Old"}]
+        drop_used_entries([{"groups": groups[:1]}])
+        self.assertEqual(len(eol_flags(groups[0])), 1)
+        drop_used_entries([{"groups": [g]} for g in groups])
+        self.assertEqual(eol_flags(groups[0]), [])
         # applied for a package that declares it
         g.res = {"eolRebasedFrom": "org.example.Old"}
         self.assertNotIn("unusedEntries", W.Plan.eol_notice(plan, g))

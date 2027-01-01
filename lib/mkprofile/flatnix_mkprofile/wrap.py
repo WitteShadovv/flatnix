@@ -2660,13 +2660,22 @@ class Plan:
         First those under an ID that the app had before an update, so that a
         narrowed app stays narrowed: the one Flathub renamed, if the package
         declares it (Database.eol_identity), and the one flatnix makes up for
-        a package that matches nothing. Both can only mean this app. Of any
-        other old ID the report says that its entry is unused (eol_notice)."""
+        a package that matches nothing. What takes the app out of the sandbox
+        does not count there: nobody may notice that such a leftover works
+        again. Of any other old ID the report says that its entry is unused
+        (eol_notice)."""
         pname = self.group_pname(g)
-        keys = ((g.res or {}).get("eolRebasedFrom"), appid_mod.sanitize_pname(pname))
+        before = ((g.res or {}).get("eolRebasedFrom"), appid_mod.sanitize_pname(pname))
         return [
+            (
+                key,
+                {k: v for k, v in ent.items() if k != "enable" and v != "unsandboxed-app"},
+            )
+            for key in dict.fromkeys(before)
+            if key not in (g.app_id, pname) and (ent := self.overrides.get(key)) is not None
+        ] + [
             (key, self.overrides[key])
-            for key in dict.fromkeys((*keys, g.app_id, pname))
+            for key in dict.fromkeys((g.app_id, pname))
             if key in self.overrides
         ]
 
