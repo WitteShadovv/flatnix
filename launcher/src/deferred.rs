@@ -130,7 +130,7 @@ pub struct Apps {
 /// An entry of a list, and what is known about its app.
 struct Entry {
     recipe: String,
-    /// Tells the sandboxes of the entries apart (modules/wrap.nix
+    /// Tells the sandboxes of the entries apart (modules/findings.nix
     /// deferredApps `sandbox`). `None`: like no other recipe's.
     sandbox: Option<String>,
     /// The index of its section.
