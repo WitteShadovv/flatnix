@@ -17,7 +17,9 @@ sys.path.insert(0, sys.argv[1])
 import jsonschema
 from flatnix_mkprofile.cli import check_profile
 from flatnix_mkprofile.keyfile import KeyFile
-from flatnix_mkprofile.wrap import EXEC_KEYS, MANIFEST_REL, store_refs, unit_commands
+from flatnix_mkprofile.store import store_refs
+from flatnix_mkprofile.units import EXEC_KEYS, unit_commands
+from flatnix_mkprofile.wrap import MANIFEST_REL
 
 with open(sys.argv[2]) as f:
     SCHEMA = json.load(f)

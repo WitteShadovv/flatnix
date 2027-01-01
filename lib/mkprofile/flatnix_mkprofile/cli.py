@@ -32,21 +32,15 @@ from .context import (
     parse_finish_args,
     x11_policy_conflict,
 )
-from .untrusted import printable, shown, to_json
+from .fhsmode import FHS_GLIBC_ETC_MAX, FHS_MULTIARCH_LAYER
+from .store import STORE_PATH_RE, BuildError, log, store_name, store_root
+from .untrusted import nix_attr_name, printable, shown, to_json
 from .wrap import (
     BINARY_SOURCE_TYPES,
-    FHS_GLIBC_ETC_MAX,
-    FHS_MULTIARCH_LAYER,
-    STORE_PATH_RE,
     UNKNOWN_METHODS,
     BroadGrantsError,
-    BuildError,
     Plan,
-    log,
-    nix_attr_name,
     source_types,
-    store_name,
-    store_root,
     write_outputs,
     write_profile_only,
 )
@@ -1496,7 +1490,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
             flags.append("launcher: " + "; ".join(g["evidence"]))
         if unknown_app(g) and g.get("urlOpener"):
             # a package whose programs only hand a link or file to the
-            # desktop's URL opener (wrap.url_opener): nothing of its own
+            # desktop's URL opener (scripts.url_opener): nothing of its own
             # runs in the sandbox, the opener reaches the host's apps
             # through the OpenURI portal, which the strict profile allows
             flags.append(
