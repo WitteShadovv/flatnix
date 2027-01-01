@@ -408,7 +408,7 @@ scope](security-audit-scope.md#3-in-scope). They are listed here because a
 bug in them does not widen a sandbox by itself.
 
 <!-- security-core: outside -->
-This table lists 44 files.
+This table lists 45 files.
 
 | File | Why it is outside |
 |---|---|
