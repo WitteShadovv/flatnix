@@ -17,6 +17,8 @@
 #   report-home-manager-nixos     system.build.flatnixReport has a section
 #                                 with the user's own report, which lists the
 #                                 user's cli sandboxes with their grants.
+#   doctor-reads-report           `flatnix doctor` finds its answers in the
+#                                 reports of two systems.
 #   eval-home-manager-firefox     Home Manager's programs.firefox puts its
 #                                 finalPackage into home.packages, where it is
 #                                 wrapped and matched to org.mozilla.firefox.
@@ -714,6 +716,66 @@ in
       # then the CHECKs of the generic classifiers: a read-write bind into
       # the home is marked, readOnly or not
       grep -q "^org.flatnix.cli.hm-tool  flatnix-hm-tool  network, bind ~/.config/hm-tool rw (read-only inside: hooks), home ~/.var/cli/hm-tool, CHECK: writable home path: bind ~/.config/hm-tool rw (" hm.txt
+      touch $out
+    '';
+
+  # The launcher reads report.json by name. A renamed key would give `flatnix
+  # doctor` an empty answer instead of an error, so each answer is checked.
+  doctor-reads-report =
+    let
+      notifier = pkgs.runCommand "fake-notifier-1.0" { } ''
+        mkdir -p $out/bin $out/share/applications $out/share/dbus-1/services
+        printf '#!/bin/sh\n' > $out/bin/fake-notifier
+        chmod +x $out/bin/fake-notifier
+        printf '[D-BUS Service]\nName=org.freedesktop.Notifications\nExec=%s/bin/fake-notifier\n' $out \
+          > $out/share/dbus-1/services/fake-notifier.service
+        printf '[Desktop Entry]\nType=Application\nName=Notifier\nExec=fake-notifier\n' \
+          > $out/share/applications/fake-notifier.desktop
+      '';
+      config =
+        module:
+        pkgs.writeText "command.json" (
+          builtins.toJSON {
+            schemaVersion = 1;
+            indexes = [ ];
+            reportDirs = [
+              "${(nixos.extendModules { modules = [ module ]; }).config.system.build.flatnixReport}"
+            ];
+            inherit (builtins) storeDir;
+          }
+        );
+      # Flatpak next to flatnix, the listed apps alone in the system, and a
+      # user with a notification daemon
+      listed = config {
+        services.flatpak.enable = true;
+        security.flatnix = {
+          onlyListedApps = true;
+          databaseMaxAgeDays = null;
+          desktopComponents = lib.mkForce "sandboxed";
+        };
+        home-manager.users.alice = {
+          security.flatnix.onlyListedApps = false;
+          home.packages = [ notifier ];
+        };
+      };
+      unsandboxed = config { home-manager.users.alice.home.packages = [ notifier ]; };
+    in
+    pkgs.runCommand "flatnix-doctor-reads-report" { } ''
+      export HOME=$TMPDIR
+      # the other items depend on the build's sandbox, and so does the exit status
+      doctor() {
+        ${nixos.config.security.flatnix.package}/bin/flatnix --flatnix-config=$1 -- doctor > doctor.txt || true
+        cat doctor.txt
+      }
+      doctor ${listed}
+      grep -Eq '^PASS  Flathub database: generated 20[0-9-]+ .*, no age limit' doctor.txt
+      grep -q '^WARN  Spawn portal: Spawn: off (Flatpak enabled.*services.flatpak is enabled next to flatnix' doctor.txt
+      grep -Eq '^PASS  listed apps: .* left alone: [1-9][0-9]*$' doctor.txt
+      grep -q '^WARN  desktop components: sandboxed, they may not work: fake-notifier-1.0$' doctor.txt
+      grep -qF 'exclude = [ "fake-notifier" ]' doctor.txt
+      doctor ${unsandboxed}
+      grep -q '^PASS  Spawn portal: Spawn: on ([^)]*)$' doctor.txt
+      grep -q '^WARN  desktop components: UNSANDBOXED .*: fake-notifier-1.0$' doctor.txt
       touch $out
     '';
 }
