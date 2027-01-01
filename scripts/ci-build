@@ -40,8 +40,7 @@ if [ -n "$nixpkgs" ]; then
     )
 fi
 # In CI, download the inputs first and retry: each `nix` below would fetch what
-# is missing itself, and one GitHub timeout there fails the job. The builds are
-# not retried, a failure of theirs counts.
+# is missing itself, and one GitHub timeout there fails the job.
 if [ -n "${CI:-}" ]; then
     for try in 1 2 3; do
         nix flake archive "${override[@]}" > /dev/null && break
@@ -100,4 +99,17 @@ for a in "${attrs[@]}"; do installables+=(".#${a%%.*}.$system.${a#*.}"); done
 echo "nixpkgs $branch${nixpkgs:+ ($nixpkgs)}, $system: ${attrs[*]}"
 # --fallback: build locally what a substituter fails to deliver (a Cachix
 # timeout once failed whole runs)
-exec nix build -L --no-link --fallback "${override[@]}" "${installables[@]}"
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+build() { nix build -L --no-link --fallback "${override[@]}" "${installables[@]}" 2>&1 | tee "$log"; }
+if build; then exit 0; fi
+# A failed build counts, but for one case: if a binary cache does not answer
+# once, Nix leaves it out for a minute and builds compilers from source, which
+# fails. Not after a failed test, or one that fails now and then could hide.
+if [ -z "${CI:-}" ] || ! grep -q 'disabling binary cache' "$log" ||
+    grep -qE 'Traceback|AssertionError|panicked at|test result: FAILED|timeout reached' "$log"; then
+    exit 1
+fi
+echo "::warning title=Binary cache::a binary cache did not answer, building once more: ${attrs[*]}"
+sleep "${CI_RETRY_DELAY:-60}"
+build
