@@ -1990,6 +1990,8 @@ let
           network = true;
         };
       cliW = cliOf pkgs.hello;
+      refused = d: !(builtins.tryEval d.drvPath).success;
+      unknownNames = import ../unknown-names.nix { inherit lib; };
       # report entries (evalReason, selfOptOut) of `ps` under `cfg`
       entries = cfg: ps: (fl.report cfg ps).flatnix.report;
       optOut = cfg: (builtins.head (entries cfg [ skip ])).selfOptOut or false;
@@ -2086,6 +2088,57 @@ let
             };
           } te).flatnixSpec.overrides
             ? "org.gnome.TextEditor";
+        # a wrong name would leave the app with more access than asked for
+        "a misspelled option in overrides is refused" =
+          let
+            cfg = key: name: { overrides.${key}.${name} = "no-lan"; };
+            wrap = key: name: fl.mkWrapFn (cfg key name) te;
+            launcher = pkgs.makeDesktopItem {
+              name = "eval-launcher";
+              desktopName = "Launcher";
+              exec = "hello";
+            };
+            forms = name: {
+              pname = wrap te.pname name;
+              appId = wrap "org.gnome.TextEditor" name;
+              wrapPackage = fl.wrapPackage ({ package = te; } // cfg te.pname name);
+              mkProfile = fl.mkProfile ({ package = te; } // cfg te.pname name);
+              resolveAppId = fl.resolveAppId ({ package = te; } // cfg te.pname name);
+              report = fl.report (cfg te.pname name) [ te ];
+              # the entry of the original's name applies to a variant, the
+              # one of the started app to a launcher
+              variant = (fl.mkWrapFn (cfg "hello" name) withVariant).withGreeting "hi";
+              launcher = fl.wrapPackage ({ package = launcher; } // cfg "hello" name);
+            };
+          in
+          lib.all refused (lib.attrValues (forms "netwrok"))
+          && !(lib.any refused (lib.attrValues (forms "network")));
+        "mkProfile refuses an argument that wrapPackage does not have" =
+          refused (
+            fl.mkProfile {
+              package = te;
+              netwrok = "no-lan";
+            }
+          )
+          && !(refused (
+            fl.mkProfile {
+              package = te;
+              network = "no-lan";
+              policy = "strict";
+              userLauncher = false;
+            }
+          ));
+        "the message names the entry, the wrong name and the closest one or all" =
+          unknownNames "overrides.\"swayimg\"" [ "audio" "network" "permissions" ] {
+            netwrok = "no-lan";
+            permissions = [ ];
+            permisions = [ ];
+            sandbox = false;
+          } == [
+            "overrides.\"swayimg\" has no option \"netwrok\". Did you mean \"network\"?"
+            "overrides.\"swayimg\" has no option \"permisions\". Did you mean \"permissions\"?"
+            "overrides.\"swayimg\" has no option \"sandbox\". It has audio, network, permissions."
+          ];
         "overrides of other pnames are not passed" =
           !((fl.mkWrapFn { overrides.other.permissions = [ ]; } te).flatnixSpec.overrides ? other);
         # override, overrideAttrs and passthru variants of a wrapper

@@ -15,7 +15,8 @@ not stop such an app from talking to the X server
 (`tests/probe/PARITY.md`: "the X11 abstract socket is reachable wherever
 the host net namespace is shared").
 
-Section 8 has implementation details and what the VM tests found.
+Section 8 has two cases that need more room: X11-only apps that declare
+Wayland, and X servers that listen on TCP.
 
 ## 0. Constraint: no per-app knowledge
 
@@ -112,17 +113,24 @@ flathub|strict|empty → nix-overrides → nix-electron/chromium → module:apps
 
 The profile (`permissions.context.sockets`), `/.flatpak-info [Context]` and
 the report are all written from this final context, so they always agree.
-The launcher writes `/.flatpak-info` from the profile.
+The launcher writes `/.flatpak-info` from the profile. The layer is recorded
+only when the policy changed the context.
 
 The transformation works on the context's socket table with Flatpak
 semantics:
 
-| Mode | App has `wayland` (unconditionally or `--socket-if`, §8.6) | Action |
+| Mode | App has `wayland` (unconditionally or `--socket-if`) | Action |
 |---|---|---|
 | `flatpak` | either | none |
 | `wayland-preferred` | yes | an unconditional `x11` is removed and `fallback-x11` is added. A conditional `x11` is removed. Only user permissions can have one, as the Flathub database has none. An X11-only client without Wayland window code (§2.6) is left alone and gets a `NOTE` |
 | `wayland-preferred` | no | none, `NOTE` |
 | `deny` | either | `x11` and `fallback-x11` are removed. `CHECK` when no `wayland` remains |
+
+A conditional `wayland` counts as `wayland` in both policy implementations
+and both consistency checks. With `if:wayland:has-wayland`, the rewritten
+`fallback-x11` is its exact complement. If the app counted as x11-only, it
+would keep raw X11 and also get Wayland at launch. Under `deny` the report
+would wrongly say that it will not start.
 
 #### Rewrite to `fallback-x11`, do not drop
 
@@ -180,12 +188,17 @@ is separate, and the policy does not use it.
   under `wayland-preferred`. The launcher does not repair such a profile,
   so the profile and `/.flatpak-info` never diverge. `lib-tests` runs
   `--check-profile` on every generated profile.
-* `runtimeOverrides` files can grant X11. So the launcher applies the X11
-  policy again after all overrides (`Context::apply_x11_policy`) and
-  writes `/.flatpak-info` from that context (§8.2). Flatpak and Flatseal
-  override files can only narrow (architecture.md §6.11). If an override
-  removes `wayland`, an app with `fallback-x11` has no display on a
-  Wayland session. Flatpak behaves the same way.
+* Both `x11_policy_conflict` implementations parse the socket list as
+  Flatpak does. A bare name followed by `if:<name>:` is a conditional grant
+  only. So a bare `fallback-x11` next to `if:fallback-x11:<cond>` does not
+  excuse an unconditional `x11`.
+* `runtimeOverrides` files can grant X11. Flatpak and Flatseal override
+  files can only narrow (architecture.md §6.11). The launcher applies the
+  X11 policy after the runtime overrides and once more after the Flatpak
+  override files (`Context::apply_x11_policy`), and writes
+  `/.flatpak-info` from that context. So removing `wayland` in a Flatpak
+  override cannot turn the `fallback-x11` back into `x11`. The app then has
+  no display on a Wayland session. Flatpak behaves the same way.
 * `has-wayland` is Flatpak's test: `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`
   (`wayland-0` when unset) is a socket, or `WAYLAND_SOCKET` is set.
 * `FLATNIX_DEBUG=1` logs `x11: policy=<mode> has-wayland=<b> allowed=<b>
@@ -768,7 +781,7 @@ extracted at run time is invisible to it.
   filesystem restrictions". A ruleset with `handled_access_fs = 0` and
   `handled_access_net = 0` handles no filesystem access, so bwrap's
   mounts, `pivot_root` and user-namespace setup work. Every VM test runs
-  with Landlock and covers this (§8.10).
+  with Landlock and covers this (§6).
 * Landlock's ptrace rule applies too. A tracee must be in a sub-domain of
   the tracer. This only stops the sandbox from tracing outward.
 * NixOS has `CONFIG_SECURITY_LANDLOCK=y`, and the default `security.lsm`
@@ -867,13 +880,28 @@ security.flatnix.apps.<name>.landlock = null;
 
 * `auto` applies Landlock when the kernel supports it. When it does not,
   the launcher logs at debug level on kernels older than 6.12. On 6.12 or
-  later it warns and names the cause (§3.2). It also warns when X11 is
-  withheld from a network app. Under `x11 = "deny"` with the network,
-  `auto` acts as `require` (§8.7).
+  later it warns and names the cause (§3.2). Two more rules protect the X
+  server's abstract socket, see below.
 * `require` refuses to start (exit 126) when the ABI is below 6 or bwrap
   is setuid.
 * `off` is for an app that needs host abstract sockets (§3.5). It does not
   warn about missing Landlock. Only a setuid `bwrap` still warns.
+
+**X11 withheld from a network app.** The policy alone does not keep such an
+app off `@/tmp/.X11-unix/X0`, and wlroots' Xwayland may accept local clients
+without a cookie (§4).
+
+* Under `x11 = "deny"` with `shared=network`, `auto` acts as `require`,
+  because `deny` promises no X11 at all. Without Landlock the launch fails
+  with exit 126, on kernels before 6.12 too. The error names
+  `apps.<name>.landlock = "off"` as the way out. The rule applies whether or
+  not the host runs an X server. The launcher cannot tell, because Xwayland
+  may start on demand. The promise covers the local X server's Unix sockets,
+  not TCP X displays (§8.8).
+* Otherwise the launcher warns. It does so under any policy but `flatpak`
+  when the launch withholds X11 from a network app, `DISPLAY` names a local
+  display and no abstract-socket scope applies. The report has a `NOTE` for
+  `landlock = "off"`.
 
 On NixOS the module also reads the configured kernel. It skips this when
 every sandbox (Home Manager users' included) has `off` or the system boots
@@ -913,7 +941,7 @@ The profile carries `options.landlock`.
 | abstract sockets between two instances of an app with network | two launches, two sibling domains | blocked, which is stricter than Flatpak. `apps.<name>.landlock = "off"` allows it. Without `network`, separate network namespaces already isolate them, in Flatpak too |
 | legacy `unix:abstract=` buses passed in the environment (old IBus, ICE/`SESSION_MANAGER`) | abstract | blocked. The environment allowlist drops most of these already |
 | launcher → sandbox signals (forwarding, ^C, `flatpak kill`) | outside → inside | none |
-| kernel-generated signals (SIGCHLD, tty, pdeath) | not `security_task_kill` from the domain | none (`vm-process`, §8.10) |
+| kernel-generated signals (SIGCHLD, tty, pdeath) | not `security_task_kill` from the domain | none (`vm-process`) |
 | `kill(0, sig)` inside | own process group, all in the domain | none |
 | Spawn portal sub-sandboxes | `flatnix-spawn` starts them outside the caller's domain, so they get their own sibling domain, decided like a normal launch of the caller's profile | parent and child cannot signal each other or use each other's abstract sockets directly. Zypak and pressure-vessel use fds and portal calls |
 
@@ -924,7 +952,12 @@ host pid with `kill(2)`. Signal scoping is a second layer for processes in
 the sandbox's pid namespace but outside its domain. That is a process that
 joins from outside (`flatpak enter`, `nsenter`) or a future shared-pid mode
 (Spawn portal `--parent-share-pids`). It also covers `F_SETOWN`/SIGIO.
-§8.1 explains why a pidfd of a host process is no test case.
+
+A pidfd of a host process sent into the sandbox does not test this, because
+the kernel refuses the signal first. `pidfd_send_signal` requires the target
+to be in the caller's pid namespace or a descendant (`access_pidfd_pidns`).
+A host process gives `EINVAL` with and without Landlock. So `vm-landlock`
+uses a process in the sandbox's pid namespace but outside its domain.
 
 ## 4. Effect on the threat model
 
@@ -943,7 +976,7 @@ joins from outside (`flatpak enter`, `nsenter`) or a future shared-pid mode
   network apps too. Without it (older kernel, `landlock = "off"`),
   `wayland-preferred` still removes the bound socket and `DISPLAY`, but a
   network app can still reach the X server's abstract socket. The launcher
-  warns at launch (§8.7). Set `landlock = "require"` to insist. Under
+  warns at launch (§3.4). Set `landlock = "require"` to insist. Under
   `x11 = "deny"` a network app fails closed without Landlock.
 * **Not covered: TCP X displays.** An X server that listens on TCP stays
   reachable for every network app, under `deny` too. Examples are
@@ -986,142 +1019,26 @@ joins from outside (`flatpak enter`, `nsenter`) or a future shared-pid mode
 
 ## 6. Tests
 
-**Unit (Rust):**
+Each test file says in its header what it checks.
 
-* The live `wayland-N` scan over a temporary runtime directory. A
-  listening socket counts. A stale socket file, a regular file, `.lock`
-  files, other names, `.flatpak/wl` and the tested display do not.
-* The table of when the X11 fallback is reported (§2.4).
-* The ABI gating table: ENOSYS, EOPNOTSUPP, ABI 5, ABI 6 and ABI 7 with
-  debug.
-* The scope decision from `(x11_allowed, display_local, network, mode,
-  bwrap_setuid)` to scopes or refusal, and the 24-byte attribute layout.
-* Profile validation of `options.x11` and `options.landlock`, including
-  inconsistent contexts.
-* The TCP X display check (§8.8): IPv4 and IPv6 rows of
-  `/proc/net/tcp{,6}` (v4-mapped included), `LISTEN` against other states,
-  the ports 6000 and 6063 against 5999 and 6064, malformed tables and
-  `$DISPLAY` over TCP on this host.
-* The TCP warning decision. There is none with X11 granted, without the
-  network or without a listener. It says "an X server" with a local socket
-  or a matching TCP `DISPLAY` and "a service" otherwise. Cli sandboxes
-  record it once per session.
+* Rust unit tests are next to the code in `launcher/src/run/`:
+  `landlock.rs`, `x11tcp.rs` and `fallback_x11.rs`. `profile.rs` refuses
+  inconsistent `options.x11` and `options.landlock`.
+* `lib/tests/test_mkprofile.py` has the policy (`X11Policy`) and the client
+  detection (`WaylandClientDetection`). The `x11-detect-*` checks in
+  `lib/tests/default.nix` run the detection on small compiled programs.
+* [`tests/vm/x11policy.nix`](../tests/vm/x11policy.nix) (`vm-x11-policy`)
+  tests the policy on sessions with and without Wayland.
+* [`tests/vm/electron.nix`](../tests/vm/electron.nix) (`vm-electron`) checks
+  that Electron and Chromium pick Wayland on their own (§2.3).
+* [`tests/vm/landlock.nix`](../tests/vm/landlock.nix) (`vm-landlock`) tests
+  both scopes, the X11 exception and TCP X displays (§8.8).
+  `vm-landlock-unavailable` boots a kernel without Landlock.
 
-**Unit (Python, `lib-tests`):**
-
-* The policy transform over the six Flathub database classes of §1,
-  conditional `x11`, the report line for a user-granted `x11`,
-  `replacePermissions`, `deny`, and per-app keys by package name and by
-  app ID.
-* No grant and no toolkit settings for a detected Electron or Chromium
-  runtime (§2.3), and the report lines.
-* X11 client detection (§2.6): the Wayland search over a fake store. It
-  covers a marker in a program, plugins, links, any ELF file of the app's
-  own package, `dlopen()` names and bounds that make the search
-  incomplete. A file the byte budget cut short is not cached.
-* The `.dynsym` imports. An undefined global connection call counts. A
-  definition, a weak reference, a `.rodata` string and the X11 client
-  libraries themselves do not.
-* The X11 evidence in a program, in the package of a program it runs and
-  in a library directly in its `DT_NEEDED` list, but not further down.
-* When the detection runs and what it decides. X11 is kept only on
-  evidence. Wayland code, no evidence or an incomplete search remove it.
-* Small compiled programs that are rewritten:
-  * an xdg-shell client behind a wrapper script and a library
-  * a program that `dlopen()`s that library through its `RUNPATH`
-  * a package whose window code is a plugin under its `lib/`
-  * a vendor layout whose script starts its program under `opt/` by a
-    relative path
-  * a program that links `libwayland-client` without xdg-shell
-  * a plain program
-  * a program that links libX11 without opening a display
-  * a program that imports `XOpenDisplay` and carries xdg-shell code
-  * a script that only names the X11 client in an environment value
-  * an X11 client in a package deeper than the search goes
-* Small compiled programs that keep X11 (profile `flatpak`): one that
-  imports `XOpenDisplay` and a script that execs it.
-* The per-app key over the detection, and the report lines.
-
-**Eval:** option types, per-app values reaching the profile, the default
-visible in `eval-nixos`.
-
-**VM `vm-x11-policy`** runs headless sway and a standalone Xwayland with a
-cookie, with `DISPLAY` set and test apps built with `replacePermissions`:
-
-1. `wayland` + `x11`: the profile and `/.flatpak-info` say
-   `wayland;fallback-x11`. Inside, `DISPLAY` is unset and `/tmp/.X11-unix`
-   is empty.
-2. x11-only: X11 works (`xdpyinfo` through the bound socket) and the
-   report has the `X11 app` line.
-3. `apps.<name>.x11 = "flatpak"` keeps `x11`.
-4. A `deny` variant: case 2 has no `DISPLAY`, and the report has the "will
-   not start" `CHECK`.
-5. A launch without a Wayland display: case 1 gets X11 (fallback), and the
-   launcher warns that sway's socket is live. `WAYLAND_DISPLAY` names no
-   socket here, or is unset while sway's socket is not `wayland-0`. There is
-   no warning when `WAYLAND_DISPLAY` is set or for `x11 = "flatpak"`, where
-   the app declares `x11` and nothing is scanned. With
-   `XDG_SESSION_TYPE=x11` it is only in the debug log. The unit test
-   `assess_table` of `run::fallback_x11` covers `x11 = "flatpak"` with X11
-   through `fallback-x11`, which also logs at debug level only.
-6. `--check-profile` and a launch refuse a hand-edited inconsistent
-   profile (exit 125).
-7. An app whose package ships a program that imports `XOpenDisplay` keeps
-   X11 on the Wayland session (§2.6). A script-only app loses it. The
-   other apps that declare Wayland ship an xdg-shell client in their own
-   package.
-
-**VM `vm-electron`**, with Xwayland available and the default
-`wayland-preferred`:
-
-* element-desktop (`wayland` + `x11`, rewritten), signal-desktop (with a
-  user-granted `--socket=x11`, rewritten) and chromium (`wayland` + `x11`)
-  start without an `--ozone-platform` argument, so each must pick Wayland
-  itself. In sway's tree each window must have `shell == "xdg_shell"`, not
-  `xwayland`, with `sandbox_engine org.flatpak`.
-* The profile has no `x11` and no Ozone variables or arguments, and there
-  is no `DISPLAY` inside.
-
-**VM `vm-landlock`** (probe-based, with `listener.py` and Xwayland
-running):
-
-1. An app with network cannot reach the host listener's or the X server's
-   abstract socket (`EPERM`). Negative control: with
-   `apps.<name>.landlock = "off"` it reaches both.
-2. An abstract server and client pair inside one sandbox with network
-   still works.
-3. Of two instances of one app with network, the second cannot reach the
-   first's abstract socket (§3.5).
-4. Signals: a process that joins the sandbox's pid namespace from outside
-   (root with `nsenter -p`, alice's uid) is outside the domain. `kill` and
-   `pidfd_send_signal` from inside give `EPERM`. With `landlock = "off"`
-   the process dies. Inside, `kill` of the app's own child works.
-5. X11 granted with network: `xdpyinfo` works and the dry-run JSON shows
-   `scoped: ["signal"]`. Negative control: forcing the abstract scope
-   makes libxcb fail with `EPERM` (§3.3). X11 granted without network
-   works with both scopes.
-6. ssh-agent (`ssh-add -l` with `socket=ssh-auth`) and gpg-agent work
-   through path sockets.
-7. `x11 = "deny"` with the network: the app cannot reach the X server's
-   abstract socket. With `landlock = "off"` it can, its launcher warns and
-   the report says so.
-8. TCP X displays: §8.8.
-
-**VM `vm-landlock-unavailable`** boots the 6.12 or later test kernel with
-`security.lsm` without `landlock`. Apps start, and each launch warns "not
-using Landlock" and names `lsm=`. An app with `landlock = "off"` does not
-warn. `landlock = "require"` and an `x11 = "deny"` app with the network
-exit 126 with an error that names the same cause.
-
-**Regression:** every VM test runs with Landlock on by default. The probe's
-`PARITY.md` expectations cover the abstract-socket rows.
-
-* `vm-sockets`: PulseAudio, PipeWire, X11 cookie, a11y
-* `vm-process`: signal forwarding, ^C, ^Z and job control, exit status
-* `vm-sandbox`: bwrap under the domain, the D-Bus proxy, the probe
-  invariants
-* `vm-wayland`: security context
-* `vm-electron`, `vm-strict` and `vm-basic`
+Every other VM test runs with Landlock on too. So they cover bwrap's set-up
+inside the domain, sound, the D-Bus proxy, signal forwarding and job
+control. [`PARITY.md`](../tests/probe/PARITY.md) explains the differences
+from Flatpak that the probe finds.
 
 ## 7. Possible follow-ups
 
@@ -1136,39 +1053,10 @@ exit 126 with an error that names the same cause.
   older kernels working.
 * A signal-only domain for the D-Bus proxy.
 
-## 8. Implementation notes and VM test results
+## 8. Two special cases
 
-### 8.1 Signal test
-
-A pidfd of a host process sent into the sandbox does not test Landlock,
-because the kernel refuses the signal first. `pidfd_send_signal` requires
-the target to be in the caller's pid namespace or a descendant
-(`access_pidfd_pidns`). A host process gives `EINVAL` whether or not
-Landlock is active. `vm-landlock` therefore tests a process in the
-sandbox's pid namespace but outside its domain (§3.6 and §6, item 4).
-
-### 8.2 Runtime overrides can grant
-
-`runtimeOverrides` files can grant. Flatpak and Flatseal override files
-can only narrow. The launcher applies the X11 policy after the runtime
-overrides and once more after the Flatpak override files
-(`Context::apply_x11_policy`). It writes `/.flatpak-info` from that
-context.
-
-The Flatpak override files narrow the context the policy produced.
-Removing `wayland` there cannot turn the resulting `fallback-x11` back
-into `x11`. The profile itself is still refused when it contradicts its
-policy.
-
-### 8.3 The `policy:x11=<mode>` layer
-
-The layer is recorded only when the policy changed the context. The layers
-of the 2992 `wayland` + `fallback-x11` apps are unchanged.
-
-### 8.4 Report actions
-
-`fallback-x11` without `wayland` gets `no-display` under
-`wayland-preferred` too (`CHECK: fallback-x11 without wayland`).
+The section numbers stay as they are, because code and other pages cite
+them.
 
 ### 8.5 Apps that declare Wayland but need X11
 
@@ -1198,41 +1086,6 @@ toolkits that read them are few and stable. So:
   detection cannot see through, such as Python apps, nixpkgs' GTK-linked
   OpenJDK and the Steam client
   ([Apps that need X11](apps.md#apps-that-need-x11)).
-
-### 8.6 Conditional Wayland
-
-A context with `--socket-if=wayland:<cond>` and `--socket=x11` counts as
-having `wayland`, in both policy implementations and both consistency
-checks. The profile writes such a grant as `if:wayland:<cond>` without the
-bare name. With `if:wayland:has-wayland`, the rewritten `fallback-x11` is
-its exact complement. If it counted as x11-only, the app would keep raw
-X11 and also get Wayland at launch. Under `deny` the report would wrongly
-say that it will not start.
-
-### 8.7 X11 withheld from a network app without Landlock
-
-The policy alone does not keep a network app off the X server's abstract
-socket (`@/tmp/.X11-unix/X0`), and wlroots' Xwayland may accept local
-clients without a cookie (§4).
-
-Under `x11 = "deny"` with `shared=network`, `landlock = "auto"` acts as
-`require`. The launch fails with exit 126 without Landlock. This also
-holds on older kernels (before 6.12, or Landlock not in `lsm=`), because
-`deny` promises no X11 at all. The promise covers the local X server's
-Unix sockets. TCP X displays are the exception below. The error names
-`apps.<name>.landlock = "off"` as the way out.
-
-The rule applies whether or not the host runs an X server. The launcher
-cannot tell reliably, because Xwayland may start on demand.
-
-The default `wayland-preferred` only warns. The warning appears under any
-policy but `flatpak` when all of these hold:
-
-* the launch withholds X11 from a network app
-* `DISPLAY` names a local display
-* no abstract-socket scope applies
-
-The report has a `NOTE` for `landlock = "off"`.
 
 ### 8.8 TCP X displays
 
@@ -1268,12 +1121,7 @@ under every `x11` mode, and starts the app anyway.
 * A cli sandbox warns once per login session for the same listeners,
   because tools such as `git` start many times.
 
-`vm-landlock` checks that TCP is reachable and that the cookie decides. It
-also checks the warning. That names an X server for `denynet` and
-`denyhome`. For bare listeners on `127.0.0.1:6040` and `[::1]:6041` it has
-the softer wording. The second one is only in `/proc/net/tcp6`. There is no
-warning before a listener exists, after it stops, for apps granted X11 or
-without the network.
+`vm-landlock` checks the reachability, the cookie and the warning.
 
 **Evaluation warning.** The NixOS module warns when a host option opens
 such a listener (`warnHostX11Exposure`, checked by `eval-host-x11-tcp`):
@@ -1286,21 +1134,3 @@ such a listener (`warnHostX11Exposure`, checked by `eval-host-x11-tcp`):
 listener on its own and does not warn. NixOS puts its `-nolisten tcp`
 after the user's arguments. So `-listen tcp` without `enableTCP` or
 `lib.mkAfter` opens no listener either and does not warn.
-
-### 8.9 The consistency check parses like Flatpak
-
-Both `x11_policy_conflict` implementations parse the socket list with
-Flatpak's `from_strv` semantics. A bare name followed by `if:` is a
-conditional grant only. Take a hand-written profile with `fallback-x11`,
-`if:fallback-x11:<cond>`, `wayland` and `x11`. Matching names as strings
-would accept it, because the bare name looks like an unconditional
-`fallback-x11`. The launcher's `apply_x11_policy` would still rewrite it.
-
-### 8.10 Landlock and bwrap's set-up
-
-Every VM test runs with Landlock (6.18 kernel). They cover bwrap's set-up
-under the domain (mounts, `pivot_root`, user namespaces) and
-kernel-generated signals. `vm-process` tests signal forwarding and job
-control. No test checks whether Xwayland under sway runs without `-auth`.
-The tests use a standalone Xwayland with a cookie, and Landlock refuses
-the abstract socket before any authentication.

@@ -91,6 +91,14 @@ let
   appOptions = import ./app-options.nix { inherit lib; };
   emptyEntry = lib.mapAttrs (_: o: o.default) appOptions;
 
+  # `given`, or a throw for each name in it that is not in `known`.
+  checkNames =
+    where: known: given:
+    let
+      errors = import ./unknown-names.nix { inherit lib; } where known given;
+    in
+    if errors == [ ] then given else throw (lib.concatMapStringsSep "\n" (e: "flatnix: ${e}") errors);
+
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
   # library users (the modules pass their own, see modules/wrap.nix).
   defaultChromiumSandbox = {
@@ -117,6 +125,16 @@ let
         create = b.create or false;
       }) (e'.extraBinds or [ ]);
     };
+
+  # The `overrides` entry `key`, normalised (nothing set if there is none).
+  # The modules refuse a wrong option name themselves, the library here.
+  entryOf =
+    cfg: key:
+    normEntry (
+      checkNames "${cfg.origin.apps or "overrides"}.\"${key}\"" (lib.attrNames appOptions) (
+        (cfg.overrides or { }).${key} or { }
+      )
+    );
 
   # Combine the module entry with direct wrapPackage arguments (direct last).
   mergeEntry = a: b: lib.mapAttrs (n: o: o.merge a.${n} b.${n}) appOptions;
@@ -206,9 +224,7 @@ let
             let
               of = variant.of or null;
               force = variant.force or null;
-              hasEntry =
-                o:
-                builtins.isString o && (cfg.overrides or { }) ? ${o} && normEntry cfg.overrides.${o} != emptyEntry;
+              hasEntry = o: builtins.isString o && entryOf cfg o != emptyEntry;
             in
             if
               builtins.isAttrs variant
@@ -266,10 +282,7 @@ let
   # first one the original's (mkWrapper rewrapVariant): each name's entry,
   # merged under the entry before it.
   variantDirect =
-    cfg: of:
-    builtins.foldl' (
-      d: o: mergeEntry (normEntry ((cfg.overrides or { }).${o} or emptyEntry)) (normEntry d)
-    ) emptyEntry of;
+    cfg: of: builtins.foldl' (d: o: mergeEntry (entryOf cfg o) (normEntry d)) emptyEntry of;
   # Variants of variants that genuineWrapper follows: a bound on the work a
   # package's claim can ask for.
   maxVariantDepth = 8;
@@ -336,7 +349,7 @@ let
   # every entry whose key looks like an app ID.
   selectOverrides =
     cfg: pname:
-    lib.mapAttrs (_: normEntry) (
+    lib.mapAttrs (k: _: entryOf cfg k) (
       lib.filterAttrs (k: _: k == pname || lib.hasInfix "." k) (cfg.overrides or { })
     );
 
@@ -620,7 +633,7 @@ let
       # entry.
       launcherOverrides = lib.optionalAttrs (isLocalOnly package || userLauncherOf cfg package != null) (
         checkBinds package.name (
-          lib.mapAttrs (_: e: specEntry (normEntry e)) (
+          lib.mapAttrs (k: _: specEntry (entryOf cfg k)) (
             lib.filterAttrs (k: _: k != pname && !lib.hasInfix "." k) (cfg.overrides or { })
           )
         )
@@ -878,7 +891,7 @@ let
       # holds (`flatnixVariant`), so that genuineWrapper can make it again
       # and know it as this configuration's own. variantDirect makes the
       # same `direct` from those names: the two must stay in step.
-      origEntry = normEntry ((cfg.overrides or { }).${lib.getName package} or emptyEntry);
+      origEntry = entryOf cfg (lib.getName package);
       rewrapVariant =
         p:
         if lib.getName p == lib.getName package || origEntry == emptyEntry then
@@ -1131,9 +1144,14 @@ let
       }
       // userLauncherCfg args;
       oti = outputsToInstallOf package;
-      direct = builtins.intersectAttrs appOptions args // {
-        enable = true;
-      };
+      # the arguments are those of wrapPackage
+      direct =
+        builtins.intersectAttrs appOptions (
+          checkNames "flatnix.lib.mkProfile" (lib.attrNames (lib.functionArgs wrapPackage)) args
+        )
+        // {
+          enable = true;
+        };
       spec = mkSpec cfg {
         inherit package direct;
         force = args.force or false;

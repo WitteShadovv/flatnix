@@ -18,7 +18,11 @@
 #                                          sizes: generated data and keys
 #   <!-- security-core: outside -->        rows of files under a watched root
 #                                          that are not in the core
-#   <!-- security-core: sizes -->          rows `| AREA | files | about N |`
+#                                          These two tables also have a line
+#                                          `This table lists N files.`
+#   <!-- security-core: sizes -->          rows `| AREA | about N |`, N in lines.
+#                                          No file counts: every branch that
+#                                          adds a file would change the same rows
 #   <!-- security-core: end -->            closes any of them
 #
 # --check fails when:
@@ -27,6 +31,9 @@
 #   in neither the core nor the outside list, so a new file cannot join the code that
 #   decides what an app reaches without a decision on whether it is core;
 # - a listed file does not exist, or is listed twice;
+# - the outside or the uncounted table does not have as many files as it
+#   says. A file that moves there from a core table changes that number, and
+#   new files are so rare there that it seldom conflicts in a merge;
 # - the page's size of an area, or of the whole core, is off from the
 #   measured one by more than TOLERANCE (and SLACK lines), so the numbers it
 #   gives stay roughly true.
@@ -63,14 +70,16 @@ MARKER = re.compile(
     r"<!--\s*security-core:\s*(core|outside|uncounted|sizes|end)\b\s*([^>]*?)\s*-->"
 )
 ROW_PATH = re.compile(r"^\|\s*`([^`]+)`\s*\|")
-ROW_SIZE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|\s*about\s+([\d,]+)\s*\|")
+TABLE_COUNT = re.compile(r"^This table lists (\d+) files\.\Z")
+ROW_SIZE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*about\s+([\d,]+)\s*\|")
 
 
 def parse_doc(text):
-    """(core, outside, sizes, uncounted): core maps area -> [paths],
+    """(core, outside, sizes, uncounted, counts): core maps area -> [paths],
     outside and uncounted are lists of paths, sizes maps area (or "Total")
-    -> (files, lines). Raises ValueError on a malformed page."""
-    core, outside, sizes, uncounted = {}, [], {}, []
+    -> lines, counts maps "outside" and "uncounted" -> the number of files
+    the table says it lists. Raises ValueError on a malformed page."""
+    core, outside, sizes, uncounted, counts = {}, [], {}, [], {}
     mode, area = None, None
     for n, line in enumerate(text.splitlines(), 1):
         m = MARKER.search(line)
@@ -91,15 +100,20 @@ def parse_doc(text):
             if m:
                 lists = {"outside": outside, "uncounted": uncounted}
                 (core[area] if mode == "core" else lists[mode]).append(m.group(1))
+            m = TABLE_COUNT.match(line)
+            if m and mode != "core":
+                if mode in counts:
+                    raise ValueError(f"line {n}: a second number of files for `{mode}`")
+                counts[mode] = int(m.group(1))
         elif mode == "sizes":
             m = ROW_SIZE.match(line)
             if m:
-                sizes[m.group(1).strip("* ")] = (int(m.group(2)), int(m.group(3).replace(",", "")))
+                sizes[m.group(1).strip("* ")] = int(m.group(2).replace(",", ""))
     if mode is not None:
         raise ValueError(f"security-core marker `{mode}` without an `end`")
     if not core:
         raise ValueError("no `security-core: core AREA` table")
-    return core, outside, sizes, uncounted
+    return core, outside, sizes, uncounted, counts
 
 
 # --- line counters -----------------------------------------------------------
@@ -311,10 +325,10 @@ def tree_files(root):
     return sorted(f for f in out.splitlines() if watched(f) and (root / f).is_file())
 
 
-def check(core, outside, sizes, measured, tree, uncounted=()):
+def check(core, outside, sizes, measured, tree, uncounted, counts):
     """The problems, as lines; empty when the page and the tree agree."""
     errors = []
-    listed = [p for paths in core.values() for p in paths] + list(uncounted) + outside
+    listed = [p for paths in core.values() for p in paths] + uncounted + outside
     seen = set()
     for p in listed:
         if p in seen:
@@ -324,18 +338,20 @@ def check(core, outside, sizes, measured, tree, uncounted=()):
         errors.append(f"{p}: listed, but no such file under {', '.join(ROOTS)} (or a test file)")
     for p in sorted(set(tree) - seen):
         errors.append(f"{p}: not listed: add it to a core table or to the outside table")
+    for table, paths in (("outside", outside), ("uncounted", uncounted)):
+        said = counts.get(table, 0)
+        if said != len(paths):
+            errors.append(
+                f"{table}: says {said} files, the table lists {len(paths)}: if a core file moved"
+                " there, check the reason, then correct `This table lists N files.`"
+            )
     totals = {area: sum(measured.get(p, 0) for p in paths) for area, paths in core.items()}
     totals["Total"] = sum(totals.values())
-    counts = {area: len(paths) for area, paths in core.items()}
-    counts["Total"] = sum(counts.values())
     for area in list(core) + ["Total"]:
         if area not in sizes:
             errors.append(f"sizes: no row for `{area}`")
             continue
-        files, lines = sizes[area]
-        if files != counts[area]:
-            errors.append(f"sizes: `{area}` says {files} files, the table lists {counts[area]}")
-        got = totals[area]
+        lines, got = sizes[area], totals[area]
         if abs(lines - got) > max(TOLERANCE * got, SLACK):
             errors.append(
                 f"sizes: `{area}` says about {lines} lines, measured {got}: update the page"
@@ -371,7 +387,7 @@ def main(argv):
     root = Path(__file__).resolve().parent.parent
     doc = Path(args[0])
     try:
-        core, outside, sizes, uncounted = parse_doc(doc.read_text())
+        core, outside, sizes, uncounted, counts = parse_doc(doc.read_text())
     except ValueError as e:
         print(f"{doc}: {e}", file=sys.stderr)
         return 1
@@ -384,7 +400,7 @@ def main(argv):
     report(core, measured)
     if not do_check:
         return 0
-    errors = check(core, outside, sizes, measured, tree_files(root), uncounted)
+    errors = check(core, outside, sizes, measured, tree_files(root), uncounted, counts)
     for e in errors:
         print(f"{doc}: {e}", file=sys.stderr)
     return 1 if errors else 0

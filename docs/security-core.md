@@ -32,18 +32,22 @@ that runs as root.
 - `just hygiene` checks the list. CI runs it on every pull request, also
   when only documentation changed.
 
-The check fails in three cases:
+The check fails in these cases:
 
 - A file under `launcher/src/`, `lib/`, `modules/`, `seccomp/` or `db/` is
   in neither [the core](#3-the-core) nor
   [outside the core](#4-outside-the-core). Every file counts, whatever its
   extension, except Markdown, dotfiles such as `.gitignore`, licence texts
   and tests.
-- A listed file does not exist.
+- A listed file does not exist, or is listed twice.
+- The table of files [outside the core](#4-outside-the-core) or of
+  [generated data](#39-generated-data-and-keys) has more or fewer files than
+  it says. A file that moves there from a core table changes that number.
 - A size in [§2](#2-size) is more than about a quarter off the measured one.
 
 So for a new file under those directories you decide whether it is core and
-add one line saying why.
+add one line saying why. If it goes into one of those two tables, correct the
+number there as well.
 
 Tests are not listed. A test is a file under a `tests` or `fuzz` directory,
 or one of the launcher's test modules next to the code (`*_tests.rs`,
@@ -63,17 +67,17 @@ These are the sizes when this was written. `just security-core` prints the
 current numbers.
 
 <!-- security-core: sizes -->
-| Area | Files | Lines of code |
-|---|---|---|
-| Launcher | 36 | about 18,800 |
-| D-Bus proxy | 3 | about 1,800 |
-| Spawn and shim | 17 | about 4,700 |
-| Seccomp | 3 | about 900 |
-| Builder | 15 | about 11,300 |
-| Curated data | 6 | about 900 |
-| Module guards | 8 | about 6,500 |
-| Flathub database | 3 | about 1,100 |
-| **Total** | 91 | about 46,400 |
+| Area | Lines of code |
+|---|---|
+| Launcher | about 18,800 |
+| D-Bus proxy | about 1,800 |
+| Spawn and shim | about 4,800 |
+| Seccomp | about 900 |
+| Builder | about 11,300 |
+| Curated data | about 900 |
+| Module guards | about 6,500 |
+| Flathub database | about 1,100 |
+| **Total** | about 46,500 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -130,7 +134,7 @@ Invariants: I1 to I7 and C1 to C5. Two more apply:
 | `launcher/src/run/storelinks.rs` | read-only binds of host paths whose symbolic links lead into the store |
 | `launcher/src/run/fhs.rs` | the root of a `buildFHSEnv` package, without the host directories its own script would bind |
 | `launcher/src/run/cli.rs` | a CLI sandbox's project root (C1), private home (C3), read-only paths (C4) and user binds |
-| `launcher/src/run/nixdaemon.rs` | the untrusted Nix daemon proxy a CLI sandbox gets with `allowNixDaemon` |
+| `launcher/src/run/nixdaemon.rs` | the Nix daemon a CLI sandbox gets with `allowNixDaemon`, and its untrusted proxy |
 | `launcher/src/run/ephemeral.rs` | the throwaway data directory of an ephemeral run |
 | `launcher/src/run/appdata.rs` | which earlier data directory a renamed app takes over |
 | `launcher/src/run/theming.rs` | the host theme and toolkit files mounted read-only with `hostTheming` |
@@ -159,7 +163,7 @@ would start one for it.
 | File | What it decides |
 |---|---|
 | `launcher/src/run/proxy.rs` | the proxy's arguments: Flatpak's default rules, the profile's `talk`, `own`, `see` and `call` rules, and the proxy's own `bwrap` |
-| `launcher/src/run/portal.rs` | the document portal mount, the USB portal check, the accessibility bus address and the transient systemd unit |
+| `launcher/src/run/portal.rs` | the document portal mount, file forwarding, the files of flatpak-session-helper, the USB portal check, the accessibility bus address and the transient systemd unit |
 | `launcher/src/run/busconf.rs` | the session bus's service directories, used to refuse owning a name the bus would start another program for |
 <!-- security-core: end -->
 
@@ -186,6 +190,7 @@ host.
 | `launcher/src/spawn/record.rs` | the instance records that hold each instance's effective permissions |
 | `launcher/src/spawn/sys.rs` | `openat2` with `RESOLVE_*` flags, pidfds and bounded reads |
 | `launcher/src/run/sub.rs` | the `bwrap` argv of a sandbox-mode sub-instance, reduced from the caller's |
+| `launcher/src/run/covered.rs` | which paths a sub-instance leaves out because the caller's settings cover them |
 | `launcher/src/run/relaunch.rs` | a relaunch of the caller's own profile with the request's modifiers |
 | `launcher/src/shim.rs` | which `flatpak` command lines the shim runs, for which app, and what it passes to the real `flatpak` |
 | `launcher/src/deferred.rs` | which profile the shim runs for an app that a launcher sandboxes at its first start |
@@ -242,6 +247,7 @@ Invariants: I8, and these:
 | `lib/mkprofile/flatnix_mkprofile/wrapcli.py` | a CLI sandbox's profile and the build-time refusal of its binds |
 | `lib/wrapPackage.nix` | the attribute signals read before the build (`flatnixSkip`, Home Manager paths) and the builder's inputs |
 | `lib/app-options.nix` | how the entries of `apps.<name>` that apply to one package are merged before the build |
+| `lib/unknown-names.nix` | which option names the Nix library refuses, so that a misspelled restriction is not lost |
 | `lib/wrapCli.nix` | a CLI sandbox's options turned into the builder's input |
 | `lib/imperative-run.nix` | the sandbox of `flatnix run <installable>`: its settings and app ID, and the `bwrap` and `xdg-dbus-proxy` it uses |
 | `lib/cli-host-executed.nix` | the default `protectHostExecuted` paths |
@@ -328,6 +334,8 @@ change. A sample and every changed app are also checked against `flatpak
 remote-info` ([db/README.md](../db/README.md)).
 
 <!-- security-core: uncounted -->
+This table lists 3 files.
+
 | File | What it decides |
 |---|---|
 | `db/flathub-permissions.json` | the Flathub layer of every app's grants |
@@ -400,6 +408,8 @@ scope](security-audit-scope.md#3-in-scope). They are listed here because a
 bug in them does not widen a sandbox by itself.
 
 <!-- security-core: outside -->
+This table lists 44 files.
+
 | File | Why it is outside |
 |---|---|
 | `launcher/src/bin/flatnix.rs` | the `flatnix` command: reports and checks. `flatnix run` evaluates, builds and starts a package through the builder and `flatnix-run`. |
@@ -499,8 +509,10 @@ Three things check a step that should change no sandbox:
 The profiles for the comparison come from the examples in `docs/examples/`.
 They cover GUI apps with few and with many grants, CLI sandboxes, the X11
 policies, private network and ephemeral runs. They also cover file forwarding,
-Flatpak override files and an app ID shared with an installed Flatpak. For each
-profile these outputs must be the same byte for byte:
+the binds and the Nix daemon of a CLI sandbox, persistent directories, Flatpak
+override files and an app ID shared with an installed Flatpak. A small session
+bus in the script answers for the document portal and flatpak-session-helper.
+For each profile these outputs must be the same byte for byte:
 
 - the dry run (`--print-bwrap-args=json --with-proxy`), which has the `bwrap`
   and proxy argv, the environment, the Landlock plan and the network helper
@@ -514,9 +526,10 @@ would not match on another machine.
 It has limits. A code path that no case reaches is not checked. Both builds run
 on the same kernel, so some paths depend on the machine. On a kernel without
 Landlock ABI 6 (Linux 6.12) the launcher refuses `x11 = "deny"` with the host
-network. That case then compares two refusals instead of two launches. Some
-paths need a listener on the host, such as the warning about an X server on a
-TCP port. They run only where one exists.
+network. That case then compares two refusals instead of two launches. The
+same goes for a bind in `/etc` inside a user namespace, where nothing belongs
+to root. Some paths need a listener on the host, such as the warning about an X
+server on a TCP port. They run only where one exists.
 
 A step in `modules/` that should change no message is checked with
 [`scripts/module-messages`](../scripts/module-messages). It prints every warning

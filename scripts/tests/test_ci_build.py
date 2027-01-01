@@ -59,6 +59,29 @@ class CiBuildTest(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertNotIn("nix build", r.stdout)
 
+    def test_a_lost_binary_cache_gets_a_second_build(self):
+        """cache.nixos.org did not answer a job for 15 seconds, and Nix built
+        compilers from source until one failed (1 January 2027)."""
+        lost = "disabling binary cache 'https://cache.nixos.org' for 60 seconds"
+        cases = (
+            (lost, {"CI": "1"}, 0, 2),
+            (lost, {}, 1, 1),
+            ("error: builder failed", {"CI": "1"}, 1, 1),
+            (f"{lost}\nvm-test-run-x> AssertionError: a test", {"CI": "1"}, 1, 1),
+        )
+        for message, env, status, builds in cases:
+            nix = f"""#!/bin/sh
+case "$*" in *currentSystem*) echo x86_64-linux; exit ;; "flake archive"*) exit ;; esac
+echo BUILD
+echo run >>"$STATE/runs"
+[ "$(wc -l <"$STATE/runs")" -gt 1 ] && exit 0
+echo "{message}"; exit 1
+"""
+            args = ("scripts/ci-build", "attrs", "packages.probe")
+            r = run(nix, args, CI_RETRY_DELAY="0", **env)
+            self.assertEqual((r.returncode, r.stdout.count("BUILD")), (status, builds), r.stdout)
+            self.assertEqual("::warning" in r.stdout, builds == 2)
+
 
 class CiVmGroupTest(unittest.TestCase):
     """A VM test fails with `message` until it has run `failures` times."""

@@ -28,8 +28,11 @@
 #     directory is Steam's data directory and nothing else of the user's;
 #   * a 32-bit program runs through the root's ld.so.cache;
 #   * Steam starts offline: its bootstrap is unpacked into Steam's data
-#     directory and its processes run in the sandbox (app ID, seccomp,
-#     NoNewPrivs); what it shows without the network is logged;
+#     directory (nothing in the user's own ~/.local/share/Steam or ~/.steam)
+#     and its processes (the bootstrap script, steam.sh, the runtime's
+#     setup.sh, srt-logger, zenity and the 32-bit client) run in the sandbox
+#     (app ID, seccomp, NoNewPrivs); what it shows without the network is
+#     logged;
 #   * pressure-vessel-shaped relaunches from inside Steam's sandbox (Spawn
 #     without SANDBOX, usr-fd of a runtime tree in Steam's data, EMPTY_APP,
 #     SHARE_PIDS): /usr is that tree, /run/parent/usr the FHS root's, the

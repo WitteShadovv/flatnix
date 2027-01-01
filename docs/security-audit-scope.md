@@ -87,7 +87,7 @@ An audit should try to break these security invariants:
 |---|---|---|
 | The launcher: profile parsing and validation, `bwrap` arguments, mounts, environment allowlist, instance directories, Landlock, process supervision | `launcher/src/run/`, `launcher/src/profile.rs`, `launcher/src/context/`, `launcher/src/keyfile.rs`, `launcher/src/bin/flatnix-run.rs` | [architecture.md §6](architecture.md#6-launch-time-decisions), [interfaces.md §2](interfaces.md#2-flatnix-run-cli), [profile-schema.md](profile-schema.md) |
 | The D-Bus proxy policy: the rules passed to `xdg-dbus-proxy`, the proxy's own sandbox, the launch-time bus-name checks | `launcher/src/run/proxy.rs`, `launcher/src/run/portal.rs`, `launcher/src/run/busconf.rs`, `launcher/src/dbus.rs` | [architecture.md §6.7](architecture.md#67-d-bus-proxy) |
-| Spawn: the `FLATPAK` program of `flatpak-portal`, caller identification, request parsing, narrowing of sub-sandboxes, exposed file descriptors | `launcher/src/spawn/`, `launcher/src/run/sub.rs`, `launcher/src/bin/flatnix-spawn.rs`, `modules/spawn.nix` | [spawn.md](spawn.md), mainly [§3](spawn.md#3-caller-identification-and-authentication) and [§5](spawn.md#5-sub-instance-semantics) |
+| Spawn: the `FLATPAK` program of `flatpak-portal`, caller identification, request parsing, narrowing of sub-sandboxes, exposed file descriptors | `launcher/src/spawn/`, `launcher/src/run/sub.rs`, `launcher/src/run/covered.rs`, `launcher/src/bin/flatnix-spawn.rs`, `modules/spawn.nix` | [spawn.md](spawn.md), mainly [§3](spawn.md#3-caller-identification-and-authentication) and [§5](spawn.md#5-sub-instance-semantics) |
 | The `flatpak` shim: the command lines portals write, parsed and dispatched | `launcher/src/shim.rs`, `launcher/src/gshell.rs`, `launcher/src/bin/flatpak-shim.rs`, `modules/flatpak-shim.nix` | [architecture.md §6.15](architecture.md#615-the-flatpak-shim-launchersrcshimrs-modulesflatpak-shimnix) |
 | Flatpak override files and the `runtimeOverrides` prototype | `launcher/src/overrides.rs` | [security-tradeoffs.md 4.6](security-tradeoffs/04-identity-permissions-and-data.md#46-flatpak-override-files-restrictions-only-fail-closed), [4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental) |
 | Seccomp generation and the generated filters | `seccomp/src/flatnix-seccomp-gen.c`, `seccomp/filters.nix` | [seccomp/README.md](../seccomp/README.md), [architecture.md §6.5](architecture.md#65-seccomp) |
@@ -150,7 +150,7 @@ that decide what a sandboxed app can reach, with their invariants and size.
 - **Files the app can write** and the launcher, the shim or host programs read
   later: `~/.var/app/<appId>`, `persist=` directories, caches and
   `$XDG_RUNTIME_DIR/app/<appId>`. Symlinks planted in any of them count too
-  (the CVE-2024-42472 class). CVE-2024-42472 class).
+  (the CVE-2024-42472 class).
 - **Display protocols**: Wayland through a security context where the
   compositor offers one, X11 only on positive evidence
   ([security-tradeoffs.md 2](security-tradeoffs/02-display.md#2-display)).
@@ -239,8 +239,9 @@ flatnix-run --profile <profile.json> --print-bwrap-args
 flatnix-run --profile <profile.json> --show-permissions
 ```
 
-[tests/vm/README.md](../tests/vm/README.md) describes every VM test and
-what it checks. A VM test is also the most useful form for a finding
+[tests/vm/README.md](../tests/vm/README.md) has a table of all VM tests, how
+to run them and what none of them covers. The header of each test file says
+what the test checks. A VM test is also the most useful form for a finding
 ([SECURITY.md](../SECURITY.md#reporting-a-vulnerability)).
 
 ## 7. Existing test and fuzzing coverage
