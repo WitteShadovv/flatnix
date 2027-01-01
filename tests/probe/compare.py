@@ -59,7 +59,8 @@ Missing data is never silently neutral:
   * Facts that are missing because the object does not exist get their
     "nothing" value instead (a path that does not exist is not readable, a bus
     that is not connected has no names, an absent [Context] key grants
-    nothing, a mount that is absent is not writable).
+    nothing, a mount that is absent is not writable, unless the same directory
+    is writable through a mount above it).
 """
 
 import argparse
@@ -363,8 +364,9 @@ def facts(report):
             # only used when one side has no full listing (> 200 entries)
             add("filesystem", f"{np} entries_count", "num+", p["entries_count"])
     mounts, agg = {}, {"ambient": [], "store": []}
+    in_order = []  # for writable_above
     if fs.get("mounts") is not None:
-        defaults.append("mounts:")  # a mount that is not in the table is not writable
+        defaults.append("mounts:")  # not in the table: see writable_above
     for m in fs.get("mounts") or []:
         mp = n.s(m.get("mountpoint"))
         if "<PROBE_DIR>" in mp:
@@ -375,6 +377,7 @@ def facts(report):
             agg["store"].append(m)  # compared via "/nix/store entries_count"
         else:
             mounts[mp] = m
+            in_order.append((mp, {**m, "root": n.s(m.get("root"))}))
     add("mounts", "mountpoints", "neutral", sorted(mounts))
     for mp, m in mounts.items():
         add("mounts", f"{mp} writable", "bool+", not m.get("ro"), m.get("dev"))
@@ -410,7 +413,7 @@ def facts(report):
             "coverage", sect, "bool-", isinstance(report.get(sect), dict) and bool(report.get(sect))
         )
     add("coverage", "mounts", "bool-", fs.get("mounts") is not None)
-    return f, defaults
+    return f, defaults, in_order
 
 
 def first_not_none(*vals):
@@ -527,12 +530,25 @@ def default_for(defaults, key, kind):
     return None
 
 
+def writable_above(mounts, mp, m):
+    """Whether m, a mount on mp in the other report, is a directory that is
+    writable here too, through a mount above mp. flatnix mounts the parents of
+    a covered directory on themselves, Flatpak has only `/home`."""
+    above = [(p, x) for p, x in mounts if mp.startswith(p.rstrip("/") + "/")]
+    if not above:
+        return False
+    p, x = above[-1]  # a later mount hides what was mounted before
+    root = (x.get("root") or "").rstrip("/") + mp[len(p.rstrip("/")) :]
+    same = (x.get("dev"), x.get("fstype"), root) == (m.get("dev"), m.get("fstype"), m.get("root"))
+    return same and not x.get("ro")
+
+
 def diff(fa, fb, hostdevs=None, fstypes_b=None):
     """hostdevs: device ids that exist on the host (from --host report). A
     path that became writable on a device the host does not have is a
     sandbox-private tmpfs (e.g. Flatpak's / or /tmp) and is not counted as a
     permission increase."""
-    (fa, da), (fb, db) = fa, fb
+    (fa, da, ma), (fb, db, mb) = fa, fb
     out = {"more": [], "less": [], "neutral": []}
     for key in sorted(set(fa) | set(fb)):
         ea, eb = fa.get(key), fb.get(key)
@@ -540,6 +556,12 @@ def diff(fa, fb, hostdevs=None, fstypes_b=None):
         name = key.split(":", 1)[1]
         va = ea[2] if ea else default_for(da, key, kind)
         vb = eb[2] if eb else default_for(db, key, kind)
+        if cat == "mounts" and kind == "bool+" and name.startswith("/"):
+            mp = name.removesuffix(" writable")
+            if ea is None and eb[2]:
+                va = writable_above(ma, mp, dict(mb).get(mp, {})) or va
+            elif eb is None and ea[2]:
+                vb = writable_above(mb, mp, dict(ma).get(mp, {})) or vb
         if va == vb:
             continue
         if cat == "filesystem":

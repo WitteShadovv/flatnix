@@ -1060,7 +1060,9 @@ Other markings in `report.txt`:
   launchers the app installs do not start, or start a Flatpak of the same
   ID (security-tradeoffs.md §3.1).
 - **End of life.** Each group has `eol` (`{ message, rebasedFrom?,
-  rebasedMessage?, rebasedTo? }` or null), marked `NOTE` (updates.md §3).
+  rebasedMessage?, rebasedTo?, unusedEntries? }` or null), marked `NOTE`
+  (updates.md §3). `unusedEntries` are the keys of `apps` entries under an ID
+  that Flathub moved to this one and that do not apply (marked `CHECK`).
   `rebasedTo` is the ID Flathub's `eolRebase` points to when the package
   kept its own ID.
 

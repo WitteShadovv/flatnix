@@ -47,7 +47,8 @@ lint: nix-lint py-lint rs-lint c-lint sh-lint actions-lint json-lint hygiene
 # (scripts/check-vm-sleeps.py).
 # And no launcher test that skips its checks without saying so
 # (scripts/check-test-skips.py), and the self-test of CI's check of its
-# skips against an allow-list (scripts/check-ci-skips.py).
+# skips against an allow-list (scripts/check-ci-skips.py). And probe
+# references that are too old for VERSION (tests/probe/launcher_stamp.py).
 hygiene:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -65,6 +66,7 @@ hygiene:
     {{ files }} 'launcher/*.rs' | xargs -r python3 -I scripts/check-test-skips.py || rc=1
     # the check of CI's unit-test step against its allow-list of skips
     python3 -I scripts/check-ci-skips.py --self-test || rc=1
+    python3 -I tests/probe/launcher_stamp.py --check-age || rc=1
     while IFS= read -r f; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
         grep -qI . "$f" || continue # binary or empty

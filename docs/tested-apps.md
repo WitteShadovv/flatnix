@@ -57,7 +57,7 @@ which later runs changed what.
 | not tested | 63 | not tested, or it fails in the test VM for another reason, such as no Steam installation. It may still work for you. |
 
 217 of the 301 apps were launched under flatnix in the
-test VM. That includes the known issue. It also includes the apps
+test VM. That includes every known issue. It also includes the apps
 under "fails without flatnix too" and "not tested" that failed only
 after their launch. The others had no package, open no window, were
 not built, or are left unsandboxed.

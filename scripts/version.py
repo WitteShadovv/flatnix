@@ -36,6 +36,27 @@ COPIES = [
     ("docs/configuration.md", r'/flatnix/archive/v([^"/\n]*)\.tar\.gz"'),
 ]
 
+# The pages that name only the release line, <major>.<minor>
+LINES = [
+    ("README.md", r"\nflatnix is at version ([0-9.]+[0-9])\. Options"),
+    ("SECURITY.md", r"currently ([0-9.]+) \(`release-"),
+    ("SECURITY.md", r"currently [0-9.]+ \(`release-([0-9.]+)\.x`\)"),
+    ("docs/comparison.md", r"\n\| Maturity \| ([0-9.]+), first release"),
+    ("docs/faq.md", r"\nflatnix is at version ([0-9.]+) and "),
+    ("docs/flatpak-comparison.md", r"\n\| maturity and review \|[^|]*\| ([0-9.]+), first release"),
+    ("docs/releasing.md", r"\nflatnix is at version ([0-9.]+[0-9])\. The first"),
+    ("docs/releasing.md", r"\n\| ([0-9.]+) \| `release-"),
+    ("docs/releasing.md", r"\n\| [0-9.]+ \| `release-([0-9.]+)\.x` \|"),
+]
+
+
+def copies(version):
+    """(path, pattern, text it must have) of every copy."""
+    for rel, pattern in COPIES:
+        yield rel, pattern, version
+    for rel, pattern in LINES:
+        yield rel, pattern, version.rpartition(".")[0]
+
 
 def read_version(root):
     """The version in VERSION, or a reason it is not one."""
@@ -49,10 +70,11 @@ def read_version(root):
     return None, f"{FILE}: not one line <major>.<minor>.<patch>: {text!r}"
 
 
-def find(root, rel, pattern):
+def find(root, rel, pattern, text=None):
     """(text, match) of the one copy in rel, or (None, reason)."""
     try:
-        text = (Path(root) / rel).read_text(encoding="utf-8")
+        if text is None:
+            text = (Path(root) / rel).read_text(encoding="utf-8")
     except OSError as e:
         return None, f"{rel}: {e.strerror}"
     matches = list(re.finditer(pattern, text))
@@ -66,11 +88,11 @@ def check(root):
     if err:
         return [err]
     errors = []
-    for rel, pattern in COPIES:
+    for rel, pattern, want in copies(version):
         text, m = find(root, rel, pattern)
         if text is None:
             errors.append(m)
-        elif m.group(1) != version:
+        elif m.group(1) != want:
             errors.append(
                 f"{rel}: version {m.group(1)!r}, but {FILE} says {version!r}"
                 " (scripts/version.py set <version> writes every copy)"
@@ -81,17 +103,16 @@ def check(root):
 def set_version(root, version):
     if not SEMVER.fullmatch(version):
         raise SystemExit(f"not <major>.<minor>.<patch>: {version!r}")
-    found = []
-    for rel, pattern in COPIES:
-        text, m = find(root, rel, pattern)
+    new = {}
+    for rel, pattern, want in copies(version):
+        text, m = find(root, rel, pattern, new.get(rel))
         if text is None:
             raise SystemExit(m)
-        found.append((rel, text, m))
+        new[rel] = text[: m.start(1)] + want + text[m.end(1) :]
     # nothing is written unless every copy was found
     (Path(root) / FILE).write_text(version + "\n", encoding="utf-8")
-    for rel, text, m in found:
-        new = text[: m.start(1)] + version + text[m.end(1) :]
-        (Path(root) / rel).write_text(new, encoding="utf-8")
+    for rel, text in new.items():
+        (Path(root) / rel).write_text(text, encoding="utf-8")
 
 
 def main(argv):

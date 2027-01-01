@@ -78,7 +78,7 @@ app in `exclude`.
 |---|---|---|
 | `enable` | `false` | Wrap GUI apps. |
 | `onlyListedApps` | `false` | Wrap only the apps that `apps.<name>` or `extraPackagesToWrap` lists. See [Sandbox only some apps](#sandbox-only-some-apps). |
-| `defaultPolicy` | `"strict"` | What apps without a Flathub match get. `strict` gives them the strict profile. `unsandboxed` leaves them unwrapped. |
+| `defaultPolicy` | `"strict"` | What apps without a Flathub match get. `strict` gives them the strict profile. `unsandboxed` leaves them unwrapped, but not those you list with `onlyListedApps`. |
 | `apps.<name>` | `{ }` | Per-app overrides, see [Per-app overrides](#per-app-overrides). |
 | `exclude` | `[ ]` | Never wrap these (package names or packages). |
 | `useBuiltinExcludes` | `true` | Apply the curated list `lib/data/excludes.json`. |
@@ -1513,7 +1513,7 @@ from a fetched copy of the repository:
 let
   flatnix = fetchTarball {
     # use the latest release
-    url = "https://github.com/WitteShadovv/flatnix/archive/v0.4.2.tar.gz";
+    url = "https://github.com/WitteShadovv/flatnix/archive/v0.5.0.tar.gz";
     # sha256 = "...";  # pin it: Nix prints the hash on the first build
   };
 in

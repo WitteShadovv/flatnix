@@ -34,6 +34,7 @@ VECTORS = (
     else os.path.join(REPO, "tests", "fixtures", "flatpak-vectors.json")
 )
 
+from flatnix_mkprofile import appid as A  # noqa: E402
 from flatnix_mkprofile import cli as CLI  # noqa: E402
 from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
@@ -278,6 +279,39 @@ class OverridePrecedence(unittest.TestCase):
         self.assertEqual([k for k, _e in p.override_entries(g)], [self.APP, self.PNAME])
         p, g = self.plan(None, {"x11": "flatpak"})
         self.assertEqual([k for k, _e in p.override_entries(g)], [self.PNAME])
+
+    def test_entries_under_an_id_the_app_had(self):
+        # An update gave the app another ID. What the user set under the one
+        # before still holds (a --nofilesystem, an x11 = "deny").
+        p, g = self.plan({"x11": "flatpak"}, {"landlock": "best-effort"})
+        made_up = A.sanitize_pname(self.PNAME)
+        p.overrides[made_up] = {"x11": "deny"}
+        p.overrides["org.example.Old"] = {"x11": "deny"}
+        # another app's, and the made-up ID of another package
+        p.overrides["org.example.Other"] = {"x11": "deny"}
+        p.overrides["org.flatnix.other"] = {"x11": "deny"}
+
+        def keys():
+            return [k for k, _e in p.override_entries(g)]
+
+        self.assertEqual(keys(), [made_up, self.APP, self.PNAME])
+        # renamed by Flathub, and the package declares the old ID
+        g.res["eolRebasedFrom"] = "org.example.Old"
+        self.assertEqual(keys(), ["org.example.Old", made_up, self.APP, self.PNAME])
+        # the entry under the present ID wins
+        self.assertEqual(p.option(g, "x11"), "flatpak")
+        del p.overrides[self.APP]
+        self.assertEqual(p.option(g, "x11"), "deny")
+        # a leftover never takes the app out of the sandbox
+        p.overrides[made_up] = {
+            "enable": False,
+            "chromiumSandbox": "unsandboxed-app",
+            "x11": "deny",
+        }
+        self.assertEqual(p.override_entries(g)[-2], (made_up, {"x11": "deny"}))
+        # each entry once if the app still has the made-up ID, and whole
+        g.app_id, g.res = made_up, {"method": "synthesized"}
+        self.assertEqual(keys(), [made_up, self.PNAME])
 
     def scalar(self, key, by_id, by_pname, options=None):
         """The value of a per-app scalar the builder takes for the group."""

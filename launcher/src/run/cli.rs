@@ -1045,7 +1045,7 @@ pub fn user_bind(
     }
     let mut dirs = SHARED_LISTS.cli_reserved_destinations.iter();
     if is_reserved_destination(&dest) || dirs.any(|d| util::has_path_prefix(&dest, d)) {
-        return Err(format!("binds: destination {} is reserved", dest));
+        return Err(format!("binds: destination {} is reserved, choose another one", dest));
     }
     let opt = match (b.mode.as_str(), b.optional) {
         ("rw", false) => "--bind",

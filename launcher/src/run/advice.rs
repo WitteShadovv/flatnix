@@ -131,6 +131,8 @@ pub struct Facts {
     pub command: String,
     /// [+] This launch created the app's `~/.var/app/<appId>` (notice.rs).
     pub first_start: bool,
+    /// The app's writable grants that share nothing (userdirs.rs).
+    pub lost: Vec<super::userdirs::Lost>,
     /// [+] The compositor offers a Wayland security context, but setting
     /// it up failed under `auto` (the reason): the app got no Wayland
     /// socket (docs/security-tradeoffs.md 2.3).

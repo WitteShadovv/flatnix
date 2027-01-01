@@ -197,16 +197,22 @@ let
       ]
       ++ modules;
     }).config;
-  homeListed = home [
-    self.homeManagerModules.default
-    {
-      security.flatnix = {
-        enable = true;
-        onlyListedApps = true;
-        apps.flameshot.enable = true;
-      };
-    }
-  ];
+  homeWith =
+    modules:
+    home (
+      [
+        self.homeManagerModules.default
+        {
+          security.flatnix = {
+            enable = true;
+            onlyListedApps = true;
+            apps.flameshot.enable = true;
+          };
+        }
+      ]
+      ++ modules
+    );
+  homeListed = homeWith [ ];
 
   homeChanges = change (home [ ]).home.packages homeListed.home.packages;
 
@@ -514,6 +520,14 @@ let
     };
   };
 
+  # who had this before `onlyListedApps` (the closest thing to it)
+  unsandboxed.security.flatnix.defaultPolicy = "unsandboxed";
+  policies = map (p: p.flatnixSpec.policy) [
+    (byName (lists (with' listed unsandboxed)).system "flameshot")
+    (byName (lists (with' listed unsandboxed)).home "flameshot")
+    (byName (homeWith [ unsandboxed ]).home.packages "flameshot")
+  ];
+
   # a user without the Home Manager module: worth a word only for a listed app
   unhooked =
     app:
@@ -579,6 +593,14 @@ let
     "the hook and wrapPackage make one wrapper" = is (drv (byName (lists listed).system "flameshot")) (
       drv (listed.config.security.flatnix.wrapPackage app)
     );
+    "a listed app that Flathub does not have is sandboxed with any defaultPolicy" = is policies [
+      "strict"
+      "strict"
+      "strict"
+    ];
+    "no warning about a defaultPolicy that has no effect" = is (
+      allWarnings (with' listed unsandboxed) ++ (homeWith [ unsandboxed ]).warnings
+    ) [ ];
     "extraPackagesToWrap lists a package" =
       is (isWrapped (byName (lists forced).system "gnome-boxes")) true;
     "another version of the listed app is wrapped" =

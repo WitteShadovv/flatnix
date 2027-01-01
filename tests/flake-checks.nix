@@ -358,9 +358,9 @@ in
     python3 -I -B $d/test_scrub.py 2>&1 | tee $out
     python3 -I -B $s/tests/probe/test_launcher_stamp.py 2>&1 | tee -a $out
     python3 -I -B $s/tests/probe/launcher_stamp.py --check-age | tee -a $out
-    for app in org.gnome.Calculator org.gnome.TextEditor de.haeckerfelix.Fragments org.videolan.VLC; do
+    for flatpak in $d/reference/flatpak-*.json; do
       python3 -I -B $d/compare.py --host $d/reference/host.json --allow $d/parity-allow.json \
-        --fail-on-more-permissive $d/reference/flatpak-$app.json $d/reference/flatnix-$app.json | tee -a $out
+        --fail-on-more-permissive $flatpak ''${flatpak/flatpak-/flatnix-} | tee -a $out
     done
   '';
 

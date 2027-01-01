@@ -223,6 +223,16 @@ class Database:
         new = parts[1] if len(parts) >= 2 and parts[0] == "app" else reb
         return new if new in self.perms and new != app_id else None
 
+    def rebased_from(self, app_id):
+        """The IDs whose `eolRebase` points to `app_id`."""
+        if self._rebased_from is None:
+            self._rebased_from = {}
+            for k in self.perms:
+                t = self.rebase_target(k)
+                if t:
+                    self._rebased_from.setdefault(t, set()).add(k)
+        return self._rebased_from.get(app_id) or set()
+
     def eol_identity(self, found, declared):
         """docs/updates.md 3: (appId, eolRebasedFrom, eolRebaseNotFollowed)
         for the Flathub match `found` of a package that declares the IDs
@@ -241,13 +251,7 @@ class Database:
         new = self.rebase_target(found)
         if new:
             return found, None, new
-        if self._rebased_from is None:
-            self._rebased_from = {}
-            for k in self.perms:
-                t = self.rebase_target(k)
-                if t:
-                    self._rebased_from.setdefault(t, set()).add(k)
-        olds = self._rebased_from.get(found) or ()
+        olds = self.rebased_from(found)
         for d in declared:
             if d in olds:
                 return found, d, None

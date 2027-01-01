@@ -906,12 +906,28 @@ def eol_flags(g):
             " still uses {0}, so it keeps {0}, that entry's permissions and"
             " ~/.var/app/{0}".format(g["appId"], e["rebasedTo"])
         )
+    for key in e.get("unusedEntries") or []:
+        out.append(
+            'CHECK: the settings in apps."{}" do not apply to this app. Flathub moved that ID to'
+            " {}. Move them to apps.<name>".format(key, g["appId"])
+        )
     if e.get("message"):
         out.append(
             "NOTE: end-of-life on Flathub: {}. Its Flathub permissions are no"
             " longer updated".format(e["message"])
         )
     return out
+
+
+def drop_used_entries(rows):
+    """Take the entries out of `eol.unusedEntries` that are for another app of
+    the report: one that still has the old ID."""
+    groups = [g for r in rows for g in r["groups"]]
+    ids = {g["appId"] for g in groups}
+    for g in groups:
+        eol = g.get("eol")
+        if eol and eol.get("unusedEntries"):
+            eol["unusedEntries"] = [k for k in eol["unusedEntries"] if k not in ids]
 
 
 def database_lines(db):
@@ -1784,6 +1800,7 @@ def cmd_report(argv):
     # the exported reference graph, as Plan keeps it (path -> references)
     graph = {n["path"]: n.get("references", []) for n in attrs.get("closure") or []}
     rows = [PackageFacts(_report_row(e, graph)) for e in entries]
+    drop_used_entries(rows)
     # Wrapped apps that keep a home/host filesystem grant of their Flathub
     # entry (informational: Flatpak grants the same).
     broad = [

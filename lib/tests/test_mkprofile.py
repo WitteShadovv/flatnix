@@ -2949,7 +2949,9 @@ class UpdateTrust(unittest.TestCase):
     def test_eol_notice(self):
         from types import SimpleNamespace as NS
 
-        plan = NS(db=self.db)
+        from flatnix_mkprofile.cli import drop_used_entries, eol_flags
+
+        plan = NS(db=self.db, overrides={})
         g = NS(
             passthrough=None, app_id="org.example.New", res={"eolRebasedFrom": "org.example.Old"}
         )
@@ -2971,6 +2973,24 @@ class UpdateTrust(unittest.TestCase):
         )
         g = NS(passthrough=None, app_id="org.example.Good", res={"eolRebasedFrom": None})
         self.assertIsNone(W.Plan.eol_notice(plan, g))
+        # settings under the old ID of an app that does not declare it: another
+        # app may have that ID, so they do not apply, and the report says so
+        plan.overrides = {"org.example.Old": {}, "org.example.Good": {}, "new": {}}
+        g = NS(passthrough=None, app_id="org.example.New", res={"eolRebasedFrom": None})
+        notice = W.Plan.eol_notice(plan, g)
+        self.assertEqual(notice["unusedEntries"], ["org.example.Old"])
+        (line,) = eol_flags({"appId": "org.example.New", "eol": notice})
+        self.assertIn('CHECK: the settings in apps."org.example.Old" do not apply', line)
+        self.assertIn("Flathub moved that ID to org.example.New", line)
+        # they are for the other app if that is installed too
+        groups = [{"appId": "org.example.New", "eol": dict(notice)}, {"appId": "org.example.Old"}]
+        drop_used_entries([{"groups": groups[:1]}])
+        self.assertEqual(len(eol_flags(groups[0])), 1)
+        drop_used_entries([{"groups": [g]} for g in groups])
+        self.assertEqual(eol_flags(groups[0]), [])
+        # applied for a package that declares it
+        g.res = {"eolRebasedFrom": "org.example.Old"}
+        self.assertNotIn("unusedEntries", W.Plan.eol_notice(plan, g))
         g = NS(passthrough="excluded", app_id="org.example.Old", res={})
         self.assertIsNone(W.Plan.eol_notice(plan, g))
 
@@ -6487,11 +6507,13 @@ class BroadGrantsCheck(unittest.TestCase):
         # a read-only acknowledgement does not cover the writable grant
         self.fails(check="error", overrides={"fake": {"acknowledgedBroadGrants": ["home:ro"]}})
 
-    def test_eol_rebased_hint(self):
+    def test_acknowledged_under_an_id_the_app_had(self):
         ack = {"org.old.Fake": {"acknowledgedBroadGrants": ["home"]}}
-        msg = self.fails(check="error", overrides=ack, eol="org.old.Fake")
-        self.assertIn("renamed from org.old.Fake", msg)
-        self.assertIn("apps.fake.acknowledgedBroadGrants", msg)
+        self.assertEqual(self.build("error", ack, eol="org.old.Fake"), ["home"])
+        # not under the ID of an app that this one is not
+        self.fails(check="error", overrides=ack)
+        ack = {"org.flatnix.fake": {"acknowledgedBroadGrants": ["home"]}}
+        self.assertEqual(self.build("error", ack), ["home"])
 
     def test_other_package_app_keyed_by_app_id(self):
         # an app of another package (a launcher's target): the app ID key,

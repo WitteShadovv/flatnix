@@ -996,10 +996,10 @@ in
             ${lib.concatStringsSep ", " fhs32Apps}
         ''
         ++ diagnostics.fhsSpawnNone hookedPackages
-        ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
+        ++ lib.optional (cfg.defaultPolicy == "unsandboxed" && !cfg.onlyListedApps) ''
           security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without
-          a Flathub entry or an `apps.*` override run without any sandbox. See
-          `system.build.flatnixReport` for which ones.
+          a Flathub entry run without any sandbox, unless `apps.<name>.appId` gives
+          them an app ID. See `system.build.flatnixReport` for which ones.
         ''
         ++ diagnostics.desktopComponents
         ++ spawnWiring.defaultAccessWarnings "system.build.flatnixReport";

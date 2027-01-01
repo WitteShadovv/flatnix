@@ -891,7 +891,8 @@ so the property is transitive. §10 lists the tests.
 `extraBinds` and `!path` grants can cover a path that every sandbox has, such
 as `/etc/machine-id` or a device. S then leaves this path out
 (`launcher/src/run/covered.rs`). If the path lies inside a directory that S
-binds from the host, S has an empty file or directory there. The rule compares
+binds from the host, S has an empty file or directory there. If the host has a
+link at that path, S does without the whole directory. The rule compares
 everything S would mount with the caller's profile and record. It has no list
 of paths.
 

@@ -1410,11 +1410,12 @@ in
         ];
         description = ''
           What to do with a graphical app that has no Flathub entry and no
-          override. `strict` sandboxes it with the strict default profile
+          `apps.<name>.appId`. `strict` sandboxes it with the strict default profile
           (`shared=ipc`, `sockets=wayland;fallback-x11`, `devices=dri`, file
           access only through portals). The report marks such an app with a
           `CHECK` line until an `apps.<name>` entry grants what it needs.
-          `unsandboxed` leaves it unwrapped.
+          `unsandboxed` leaves it unwrapped. With `onlyListedApps` the apps you
+          list always get `strict`.
         '';
       }
       // dflt [ "defaultPolicy" ] "strict" null

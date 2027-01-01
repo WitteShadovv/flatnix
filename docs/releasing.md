@@ -28,7 +28,7 @@ feature branch  ->  development  ->  main  ->  tag v<version>
 
 flatnix uses [Semantic Versioning](https://semver.org/):
 `<version>` is `<major>.<minor>.<patch>`, and its tag is `v<version>`.
-flatnix is at version 0.4. The first release was `v0.1.0`.
+flatnix is at version 0.5. The first release was `v0.1.0`.
 
 **The components have the project's version.** The launcher (`flatnix-run`
 and the `flatnix` command), `flatnix-mkprofile`, `flatnix-migrate` and
@@ -108,7 +108,7 @@ Only the newest release line receives fixes, next to `main`:
 
 | Release line | Branch | Receives |
 |---|---|---|
-| 0.4 | `release-0.4.x` | bug fixes, security fixes and database refreshes (section 3) |
+| 0.5 | `release-0.5.x` | bug fixes, security fixes and database refreshes (section 3) |
 
 `release-0.1.x`, `release-0.2.x` and `release-0.3.x` stay for reference, so
 that pinned inputs keep resolving, and get no further fixes. The same happens to a line
@@ -178,9 +178,9 @@ when the next one is released.
    (`https://github.com/WitteShadovv/flatnix/blob/v<version>/docs/configuration.md`).
    Links to other sites stay as they are.
 7. **For the first release of a new line** (a `.0` patch number, such as
-   `0.2.0`), create its branch from the tag, put its row in the table in
-   section 1 in place of the old line's, and name it in
-   [`SECURITY.md`](../SECURITY.md#supported-versions):
+   `0.2.0`), create its branch from the tag. `just version` has named the line
+   in the table in section 1 and in
+   [`SECURITY.md`](../SECURITY.md#supported-versions) already:
 
    ```sh
    git push origin "v<version>^{commit}:refs/heads/release-<line>.x"
@@ -209,6 +209,11 @@ when the next one is released.
    or a new assertion. Assert the expected message in
    `tests/eval/previous-release.nix`, as for the one-package-per-app-ID
    assertion.
+9. **Take the probe references again** in the same pull request, with
+   `tests/probe/parity.sh`. It runs flatnix and a real Flatpak in a VM and
+   writes `tests/probe/reference/`. It needs KVM, a network connection and
+   6 GB of disk. Explain every new MORE PERMISSIVE line in
+   [`tests/probe/PARITY.md`](../tests/probe/PARITY.md), or fix it.
 
 ## 3. Fixes for a released version
 
@@ -285,11 +290,9 @@ the previous release. Look at every new failure before tagging.
 
 The probe's Flatpak comparison ([`tests/probe/README.md`](../tests/probe/README.md),
 "How new the references are") compares flatnix with captures of a real Flatpak
-sandbox. Only someone with a Flatpak installation can take them again. They
-may lag by one release line, and `probe-compare` fails once they were taken
-before the previous line. If the launcher changed since the captures, take
-them again with `tests/probe/make-references.sh` before a release. You must do
-so before the release after next.
+sandbox. They may lag by one release line. `just hygiene` and `probe-compare`
+fail once they were taken before the previous line. Step 9 of section 2 takes
+them again.
 
 ## 5. Deprecations and changed defaults
 

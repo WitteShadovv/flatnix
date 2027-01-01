@@ -989,6 +989,8 @@ fields of each entry.
   `apps."<appId>"` entry (architecture.md 5.9) applies to every package whose
   resolved ID is `<appId>`. That can be one that two signals tie to that
   Flathub app, confirmed or not, or one whose own, non-Flathub ID it is (4.4).
+  It can also be one that declares `<appId>` as its old ID
+  ([updates.md 3](../updates.md#3-end-of-life-apps-and-renamed-apps)).
   So a package that poses as the app also gets the settings you gave the real
   app there. Its `permissions` merge after the `nix-unconfirmed-id` layer, so a
   grant you gave there is not withheld. Key per-app settings that add access by

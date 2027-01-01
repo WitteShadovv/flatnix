@@ -113,7 +113,8 @@ let
         lib.mapAttrs toOverride apps
       else
         throw "security.flatnix: refused extraBinds:\n  ${lib.concatStringsSep "\n  " bindErrors}";
-    policy = cfg.defaultPolicy;
+    # who lists an app wants it sandboxed, also if Flathub does not have it
+    policy = if cfg.onlyListedApps then "strict" else cfg.defaultPolicy;
     # "report-only" is the deprecated name of "sandboxed": the wrappers get
     # the new one
     desktopComponents =

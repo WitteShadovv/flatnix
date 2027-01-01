@@ -968,4 +968,4 @@ unsandboxed. Those are in the last rows and in the [Summary](#summary).
 | what is sandboxed | everything installed as a Flatpak | declared packages only, minus system components, the built-in excludes and the desktop components you exclude. Imperative Nix installs and store-path launches bypass it | Flatpak stronger |
 | parental controls | yes | no | Flatpak stronger |
 | update visibility | permission prompt | reviewed database pull request upstream. Changes listed on activation and by `flatnix-permissions-diff`, no prompt | Flatpak stronger for users |
-| maturity and review | long history, external reports, CVE process | 0.4, first release December 2026, no outside review | Flatpak stronger |
+| maturity and review | long history, external reports, CVE process | 0.5, first release December 2026, no outside review | Flatpak stronger |
