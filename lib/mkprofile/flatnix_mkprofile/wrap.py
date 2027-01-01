@@ -1015,7 +1015,7 @@ class Plan:
         real = realpath(path)
         if store_root(real) is not None and os.path.exists(real):
             return real if os.path.isdir(real) else path
-        pname = self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
+        pname = self.owner_pname(SELF)
         raise BuildError(
             f"{self.pkg['name']}: output {o} is a link to {os.readlink(path)}, which leads to"
             " nothing in the store, so flatnix cannot sandbox what it holds. Make it a link to a"
@@ -1612,7 +1612,7 @@ class Plan:
                     " (desktopComponents = {}) and may not work. If it is your panel,"
                     ' launcher or notification daemon and you trust it, exclude = [ "{}" ]'
                     " runs it unsandboxed".format(
-                        name, "; ".join(ev), self.component_mode, parse_drv_name(name)[0]
+                        name, "; ".join(ev), self.component_mode, self.owner_pname(owner)
                     )
                 )
         rest = [it for it in qual if not self.owner_excluded(it.owner)]
@@ -2601,11 +2601,14 @@ class Plan:
 
     # -- per group ---------------------------------------------------------
 
-    def group_pname(self, g):
-        if SELF in g.owners:
+    def owner_pname(self, owner):
+        """`lib.getName` of an owner, which `exclude` and `apps` compare."""
+        if owner == SELF:
             return self.pkg.get("pname") or parse_drv_name(self.pkg["name"])[0]
-        owner = sorted(o for o in g.owners if o != SELF)[0]
         return parse_drv_name(store_name(owner))[0]
+
+    def group_pname(self, g):
+        return self.owner_pname(SELF if SELF in g.owners else min(g.owners))
 
     def group_version(self, g):
         if SELF in g.owners:
@@ -5908,9 +5911,7 @@ class Plan:
                     {
                         "owner": self.pkg["name"] if o == SELF else store_name(o),
                         # the name `exclude` takes to exempt it
-                        "pname": parse_drv_name(self.pkg["name"] if o == SELF else store_name(o))[
-                            0
-                        ],
+                        "pname": self.owner_pname(o),
                         "evidence": ev,
                         "sandboxed": self.decision == "wrapped"
                         and any(o in g.owners for g in self.groups if not g.passthrough),
