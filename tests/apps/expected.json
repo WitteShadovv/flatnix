@@ -145,7 +145,7 @@
       "verdict": "pass",
       "flaky": {
         "why": "RetroArch 1.22.2 segfaults in its Qt settings window (CheckBox::CheckBox) before its window opens, at 0.3.0 and 0.3.1 alike",
-        "link": "docs/app-matrix-results.md#retroarch-crashes-now-and-then"
+        "link": "docs/app-matrix.md#retroarch"
       }
     },
     "net.lutris.Lutris": {
@@ -1217,7 +1217,7 @@
       "detail": "launch",
       "category": "known-issue",
       "why": "FurMark crashes when XDG_SESSION_TYPE is x11, and flatnix sets that for an app that has only X11. It needs environment.XDG_SESSION_TYPE = \"wayland\"",
-      "link": "docs/app-matrix-results.md#the-failures"
+      "link": "docs/architecture.md#66-environment-allowlist-deliberately-stricter-than-flatpak"
     },
     "de.schmidhuberj.DieBahn": {
       "verdict": "warn",

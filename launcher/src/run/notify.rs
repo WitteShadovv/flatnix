@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 //! [+] Desktop notifications for blocked actions (`notifyBlocked`,
-//! docs/roadmap-v2.md 6.3; the trade-off is in
+//! "Notifications for refused D-Bus names" in docs/configuration.md; the
+//! trade-off is in
 //! docs/security-tradeoffs/09-smaller-trade-offs.md).
 //!
 //! With `options.notifyBlocked` in the profile, the session bus proxy runs

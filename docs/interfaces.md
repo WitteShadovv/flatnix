@@ -24,7 +24,7 @@ launcher/                         Cargo package, crate "flatnix"
   src/run/notice.rs               the first-start, failed-start and lost-files notices, rate-limited (troubleshooting.md)
   src/run/userdirs.rs             which user directories an app may write to and does not get (troubleshooting.md)
   src/spawn/                      flatnix-spawn: request grammar, env-fd, identity, narrowing, exposes, instance records
-  src/overrides.rs                runtime permission overrides (roadmap-v2.md section 5)
+  src/overrides.rs                runtime permission overrides (security-tradeoffs.md 4.7)
   src/shim.rs  src/gshell.rs      the `flatpak` shim and its port of g_shell_parse_argv (architecture.md §6.15)
   src/deferred.rs                 apps that a launcher sandboxes at their first start, for the shim and `flatnix` (architecture.md §6.15)
   src/bin/flatnix-run.rs
@@ -835,7 +835,7 @@ options for Spawn and Chromium sandboxing.
 | `audio.playbackOnlyServer.enable` | bool | `true` when an app has `audio = "playback-only"` | NixOS only: the playback-only PulseAudio server ([configuration.md](configuration.md#audio-playback-only)) |
 | `cves.enable` | bool | `false` | put vulnix into the `flatnix` command's configuration, which turns on `flatnix cves` (docs/cves.md). Its cache is `$XDG_RUNTIME_DIR/.flatnix/vulnix`. Home Manager inside NixOS follows the NixOS setting |
 | `cves.package` | package | `pkgs.vulnix` | the vulnix `flatnix cves` runs |
-| `runtimeOverrides` | bool | `false` | profile option: merge `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides` at launch ([roadmap-v2.md section 5](roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)) |
+| `runtimeOverrides` | bool | `false` | profile option: merge `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides` at launch ([profile-schema.md](profile-schema.md#runtime-overrides)) |
 | `dconf.enable` | bool | `false` | profile `options.dconf` (absent when false): the host's dconf defaults and locks at `/etc/glib-2.0/settings` and the one-time `migrate-path` copy ([security-tradeoffs.md 4.17](security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path)) |
 | `hostTheming` | bool | `true` | profile option: show the host's GTK themes, `~/.themes`, `~/.icons` and toolkit configuration read-only (architecture.md 6.13) |
 | `hardening.readOnlyRoot` | bool | `true` | profile `options.readOnlyRoot` |

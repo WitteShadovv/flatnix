@@ -1720,7 +1720,9 @@ past two million entries in one tree, so directory links that multiply the
 paths cannot stall it.
 
 **Autostart** (`etc/xdg/autostart/*.desktop`) is rewritten like desktop
-files, without an alias.
+files, without an alias. The entry that the Background portal writes for the app
+is `<appId>.desktop` in the user's autostart directory (§6.15). It replaces the
+package's entry only if that has the same file name.
 
 **Key-file parsing** follows GKeyFile. A repeated group header continues the
 first group of that name, and the last value of a key wins. A header may be
@@ -3326,11 +3328,13 @@ leave the permission on without notice.
 * A key that is close to no valid one is named without its value, which can be
   a secret from the wrong group.
 * Groups that Flatpak knows but does not read from override files, such as
-  `[Accessibility Bus Policy]`, give no warning.
+  `[Accessibility Bus Policy]`, give no warning. To give an app a name on that
+  bus, set `--a11y-own-name=` in `apps.<name>.permissions`.
 
 The runtime override files of `options.runtimeOverrides` are parsed the same
 way, with the same warnings, and a broken one aborts the launch too. Unlike
-Flatpak's override files, they can grant (docs/roadmap-v2.md §5).
+Flatpak's override files, they can grant
+([profile-schema.md](profile-schema.md#runtime-overrides)).
 
 *Trade-off: unreadable override files stop the launch.* An unreadable file may
 hold the only restriction the user made (`!network`). Starting without it would
@@ -3867,6 +3871,8 @@ have a `flatpak`. The user manager's `PATH` comes from
 `/etc/pam/environment` and `environment.d`. Standalone Home Manager adds the
 shim to `home.packages`. Activation warns when the user manager's `PATH` does
 not find it first, because the lines would then reach that `flatpak`, unbound.
+The modules do not change `services.flatpak.package`, so Flatpak's own units and
+exports keep their absolute `flatpak` path.
 
 The shim decides like this for each invocation (argv without argv[0]):
 
@@ -3881,8 +3887,9 @@ The shim decides like this for each invocation (argv without argv[0]):
    refused (exit 125). `null` (launcher entries for the ID whose sandboxes
    differ, §5.1.2), a profile of another app ID or a cli profile give 125 too.
    Nothing in a writable directory is read, and `$XDG_DATA_DIRS` is not
-   searched. An ID that no index has is looked up among the apps that a launcher
-   fetches (below).
+   searched. An app with `xdg-data` access could otherwise plant a profile that
+   grants itself anything. An ID that no index has is looked up among the apps
+   that a launcher fetches (below).
 3. A real Flatpak installation may also have the ID of a flatnix app
    (`$FLATPAK_USER_DIR`/`$XDG_DATA_HOME/flatpak`, `$FLATPAK_SYSTEM_DIR`/
    `/var/lib/flatpak`, `installations.d`). Then the call goes to the real
@@ -3891,8 +3898,9 @@ The shim decides like this for each invocation (argv without argv[0]):
    in this order:
    * the options
      ([Background apps, autostart and launchers](desktop-integration.md#background-apps-autostart-and-launchers)).
-     Anything not honoured exactly exits 125, and so does
-     `--file-forwarding` (see below).
+     Anything not honoured exactly exits 125, because ignoring `--sandbox` or
+     `--nofilesystem=` would widen the sandbox. So does `--file-forwarding`
+     (see below).
    * the launching entry (below).
 
    Then it runs `exec flatnix-run --profile <realpath> -- <cmd> <args…>`.
@@ -4195,7 +4203,7 @@ the other. The wrapper's `exec` line names it.
 | host themes, toolkit configuration, Qt theme plugins | more permissive (`options.hostTheming`, default on) | Read-only: the host's GTK themes, KDE colour schemes, the selected Qt plugins' theme data, `~/.themes`, `~/.icons`, `gtk-3.0`/`gtk-4.0`/`kdeglobals` and the selected Qt configuration. Also the selected Qt plugins (same Qt version only) from the host profiles' store paths (§6.13). Off is the same as Flatpak, where they need a `--filesystem` grant or an extension. |
 | `flatpak run --command` for a flatnix app | exact through the `flatpak` shim (§6.15) | The command must be in the app's closure. From a shell, put another option first (`--user`). `run --command=…` alone is the portals' form, which runs only as a portal-written line. |
 | `flatpak run --file-forwarding` for a flatnix app | refused by the shim (125) | No portal writes it (§6.15). flatnix's own desktop entries forward files through flatnix-run. |
-| `flatpak run --devel`, `--sandbox` (sub-sandbox) and context options from the command line | unsupported (refused by the shim, 125) | `--sandbox` works through Spawn, see above. The design for Spawn and sub-sandboxes is in §9 and `docs/spawn.md`, other items in `docs/roadmap-v2.md`. |
+| `flatpak run --devel`, `--sandbox` (sub-sandbox) and context options from the command line | unsupported (refused by the shim, 125) | `--sandbox` works through Spawn, see above. The design for Spawn and sub-sandboxes is in §9 and `docs/spawn.md`. |
 
 ## 8. Open risks and verification items
 

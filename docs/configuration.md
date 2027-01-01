@@ -1139,9 +1139,9 @@ What it needs and what changes:
 
 Spawn sub-sandboxes of the app get the same treatment. CLI sandboxes don't
 have this option. `null` or `"full"` (the default) keep the profile's sound
-access as under Flatpak. The design and what it leaves open are in
-[security-tradeoffs.md 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket)
-and [roadmap-v2.md §6.18](roadmap-v2.md#618-audio-isolation).
+access as under Flatpak. The design is in
+[security-tradeoffs.md 6.7](security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket),
+and ideas for more are in [roadmap-v2.md](roadmap-v2.md#audio-isolation).
 
 ## Packages installed through other options
 

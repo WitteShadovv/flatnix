@@ -604,14 +604,17 @@ fields of each entry.
   grant `xdg-run/pipewire-0` unless the app needs PipeWire directly. Where the
   microphone matters, use a hardware switch or unplug it. flatnix has nothing
   between playback-only and the full socket. There is no dialog before an app
-  records and no microphone portal. [roadmap-v2.md
-  §6.18](../roadmap-v2.md#618-audio-isolation) describes the design and the
-  options that are left.
+  records and no microphone portal. [roadmap-v2.md](../roadmap-v2.md#audio-isolation)
+  has the ideas that are left.
 - **With `audio = "playback-only"`.** The app gets the socket of a second
   `pipewire-pulse` per user in place of the session's. The NixOS module runs it
   (`security.flatnix.audio.playbackOnlyServer`). The server knows its clients
   by the socket they connect to, not by what they declare or by
-  `/.flatpak-info`. Every client of it is restricted.
+  `/.flatpak-info`. Every client of it is restricted. Rules for single apps in
+  the session's own server would have to trust `/.flatpak-info`, which an app
+  with user namespaces can hide or forge
+  ([1.1](01-kernel-surface.md#11-appsnameallowusernamespaces)). They would also
+  apply to a real Flatpak with the same ID.
 
   Enforced:
   - **No record stream, from any source.** `pipewire-pulse` refuses the

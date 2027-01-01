@@ -450,12 +450,21 @@ With `runtimeOverrides`, the launcher merges override files over
 `/etc/flatnix/overrides` and then from `~/.local/share/flatnix/overrides`.
 `~` is the home directory of the user database, whatever `$HOME` and
 `$XDG_DATA_HOME` say. The files use the `flatpak override` key-file format.
-A bad file aborts the launch. The directory must be owned by the user or
-root and must not be writable by group or others.
+A bad file aborts the launch, because a restriction in it would be lost
+otherwise. Each file must be a regular file of at most 64 KiB and no symbolic
+link. The files and the directory must be owned by the user or root and must
+not be writable by group or others.
+
+The files change permissions only. The profile's `options` and the store
+closure are decided at build time. The values in `[Environment]` are set as
+written. The builder's filter for Flathub's values does not apply to them.
 
 `~/.local/share/flatnix/overrides` is hidden from every sandbox and never
-exported, whatever this option says. A tmpfs covers it wherever an export
-would show it:
+exported, whatever this option says. So a file that an app plants while it is
+off cannot apply later. Every launch creates the directory (mode 0700) if it
+is missing. A filesystem grant of it or of something in it is refused with a
+warning. A grant of a parent is allowed, and a tmpfs covers the directory
+wherever an export would show it:
 
 - below `/run/host/root`
 - below an `extraBinds` or cli `binds` entry of a parent
@@ -464,8 +473,9 @@ would show it:
 
 A cli project root at, in or above it is refused. Each parent directory the
 sandbox can write is bound over itself, so it cannot be renamed to plant a
-fresh directory. A symbolic link on the path inside a writable directory
-can still be replaced (roadmap-v2.md §5, "Limit of the mask").
+fresh directory. The mask has limits, for example when a part of the path is a
+symbolic link ([trade-off 4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental),
+[6.12](security-tradeoffs/06-host-exposure.md#612-flatpaks-directory-is-hidden-below-broader-grants)).
 
 ### Spawn
 

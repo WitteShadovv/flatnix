@@ -612,8 +612,8 @@ pub struct Options {
     pub a11y_bus: bool,
     pub extra_env_passthrough: Vec<String>,
     /// Merge `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides`
-    /// (below the passwd home) at launch (docs/roadmap-v2.md section 5). Off unless the profile
-    /// says so; absent in older profiles.
+    /// (below the passwd home) at launch (docs/security-tradeoffs.md 4.7).
+    /// Off unless the profile says so; absent in older profiles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runtime_overrides: bool,
     /// Which Spawn requests (org.freedesktop.portal.Flatpak) this app's
@@ -681,7 +681,7 @@ pub struct Options {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<String>,
     /// [+] Desktop notifications for D-Bus names the session bus proxy
-    /// refused (`notifyBlocked`, docs/roadmap-v2.md 6.3, run/notify.rs).
+    /// refused (`notifyBlocked`, run/notify.rs).
     /// Absent = false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notify_blocked: bool,

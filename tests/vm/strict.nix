@@ -18,7 +18,7 @@
 #     result;
 #   * an app ID the package picked itself is refused once a real Flatpak
 #     with that ID is installed;
-#   * runtime overrides (roadmap-v2.md section 5, enabled here): user
+#   * runtime overrides (security-tradeoffs.md 4.7, enabled here): user
 #     override files are applied, a bad one aborts the launch, and an app
 #     with home access and a writable host-root (and an explicit grant of
 #     the directory) can neither see nor change

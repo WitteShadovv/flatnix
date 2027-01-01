@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-//! The `flatpak` shim (docs/architecture.md 6.15, docs/roadmap-v2.md 0-2).
+//! The `flatpak` shim (docs/architecture.md 6.15).
 //! Installed as `bin/flatpak` by the modules: a compiled wrapper that runs
 //!
 //! ```text
