@@ -4767,9 +4767,7 @@ fn apply_flatpak_overrides(
         let data = String::from_utf8(data).map_err(|_| (i, format!("{}: not valid UTF-8", file)))?;
         let mut dropped = Vec::new();
         let o = crate::overrides::load_layer(file, &data, &mut dropped).map_err(|e| (i, e))?;
-        for x in dropped {
-            crate::warn(&format!("Flatpak override file {}: ignoring unknown entry {}", file, x));
-        }
+        crate::overrides::warn_dropped("Flatpak override file", file, &dropped);
         f.merge(&o);
         any = true;
     }
@@ -5975,6 +5973,30 @@ mod tests {
         assert!(ctx.sockets.allows_unconditionally("wayland"));
         assert_eq!(ctx.filesystem_mode("~/.themes"), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_flatpak_override_warns_about_unknown_names() {
+        let d = std::env::temp_dir().join(format!("flatnix-fpnames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("global").to_str().unwrap().to_string();
+        std::fs::write(&file, "[Context]\nshared=!netwrk;\n[Contxt]\nshared=!network;\n").unwrap();
+        let mut ctx = Context::new();
+        ctx.shares.set_allowed("network");
+        crate::TEST_WARNINGS.take();
+        let fo = apply_flatpak_overrides(&mut ctx, std::slice::from_ref(&file)).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(fo.restricted.is_empty(), "{:?}", fo);
+        assert!(ctx.shares.allows_unconditionally("network"));
+        let start = format!("Flatpak override file {}: ignoring unknown entry ", file);
+        assert_eq!(
+            crate::TEST_WARNINGS.take(),
+            [
+                format!("{}\"netwrk\" in \"shared=!netwrk;\" (did you mean \"network\"?)", start),
+                format!("{}[Contxt] (did you mean [Context]?)", start),
+            ]
+        );
     }
 
     #[test]

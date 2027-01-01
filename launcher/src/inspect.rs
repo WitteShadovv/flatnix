@@ -655,19 +655,6 @@ fn loose(s: &str) -> String {
         .collect()
 }
 
-fn edit_distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = vec![i + 1];
-        for (j, cb) in b.iter().enumerate() {
-            cur.push((prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1));
-        }
-        prev = cur;
-    }
-    prev[b.len()]
-}
-
 /// The installed app ID closest to the unknown `name`: one whose ID, last
 /// ID part or name equals it loosely (`loose`); else whose last ID part or
 /// name contains it or is contained in it, the shorter at least half the
@@ -691,7 +678,7 @@ pub fn suggest(name: &str, apps: &[(String, Vec<String>)]) -> Option<String> {
             } else if short && lo.len() >= 3 && lo.len() * 2 >= hi.len() && hi.contains(lo.as_str()) {
                 1
             } else {
-                let d = edit_distance(&q, &k);
+                let d = util::edit_distance(&q, &k);
                 if d > (q.len() / 4).max(1) {
                     continue;
                 }
