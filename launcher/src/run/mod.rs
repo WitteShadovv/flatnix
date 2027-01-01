@@ -735,7 +735,7 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host) -> Result<()> {
     let given = dest.strip_prefix(h.home.as_str()).filter(|_| in_home).unwrap_or(dest);
     let forbidden = |c: &str| c == ".." || SHARED_LISTS.refused_runtime_subdirs.contains(&c);
     if is_reserved_destination(dest) || dest_c == "/var" || given.split('/').any(forbidden) {
-        return refuse("is forbidden");
+        return refuse("is forbidden, choose another one");
     }
     if util::has_path_prefix(&dest_c, "/nix") {
         // only a store path at its own place
@@ -3701,6 +3701,7 @@ fn prepare_full(
             .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())),
         command: command0.clone(),
         first_start,
+        lost,
         wayland_context_failure,
     };
     // [+] the mount points on the host, once this instance is visible to
@@ -3796,9 +3797,6 @@ fn prepare_full(
     launch.audit = audit_pending;
     launch.advice = Some(Box::new(advice_facts));
     crate::debug(&messages::exec_line(&launch.argv));
-    if !lost.is_empty() {
-        notice::lost_files(&h.real_rt, &app_id, &lost);
-    }
     Ok((Outcome::Exec(Box::new(launch)), None))
 }
 
