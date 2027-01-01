@@ -13,9 +13,18 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-NIX = """#!/bin/sh
-case "$*" in *currentSystem*) echo x86_64-linux ;; *) echo "nix $*" ;; esac
+# answers the questions of ci-build: the system, and the .drv of an attribute
+ASKED = """#!/bin/sh
+case "$*" in
+*currentSystem*) echo x86_64-linux; exit ;;
+"flake archive"*) exit ;;
+path-info*)
+    echo "nix $*" >&2
+    for a; do case "$a" in .#*) echo "/nix/store/${a##*.}.drv" ;; esac; done
+    exit ;;
+esac
 """
+NIX = ASKED + 'echo "nix $*"\n'
 N, H = "a" * 40, "b" * 40
 PIN = {"nixpkgs": N, "home_manager": H}
 
@@ -35,7 +44,9 @@ def run(nix_script, args, **env):
 class CiBuildTest(unittest.TestCase):
     def build(self, branch, pins):
         args = ("scripts/ci-build", "attrs", "packages.probe")
-        return run(NIX, args, NIXPKGS_BRANCH=branch, PINS=pins)
+        r = run(NIX, args, NIXPKGS_BRANCH=branch, PINS=pins)
+        r.stdout += r.stderr
+        return r
 
     def test_the_lock_file_without_a_pin(self):
         for pins in ("", json.dumps({"26.11": PIN})):
@@ -70,8 +81,7 @@ class CiBuildTest(unittest.TestCase):
             (f"{lost}\nvm-test-run-x> AssertionError: a test", {"CI": "1"}, 1, 1),
         )
         for message, env, status, builds in cases:
-            nix = f"""#!/bin/sh
-case "$*" in *currentSystem*) echo x86_64-linux; exit ;; "flake archive"*) exit ;; esac
+            nix = f"""{ASKED}
 echo BUILD
 echo run >>"$STATE/runs"
 [ "$(wc -l <"$STATE/runs")" -gt 1 ] && exit 0
@@ -82,13 +92,48 @@ echo "{message}"; exit 1
             self.assertEqual((r.returncode, r.stdout.count("BUILD")), (status, builds), r.stdout)
             self.assertEqual("::warning" in r.stdout, builds == 2)
 
+    def test_each_process_evaluates_a_few_attributes(self):
+        """One `nix build` evaluated every check, kept several GB for that and
+        compiled next to it. Two ARM runners were gone in the middle of it
+        (1 January 2027)."""
+        names = [f"c{i}" for i in range(20)]
+        args = ("scripts/ci-build", "attrs", *(f"checks.{n}" for n in names))
+        r = run(NIX, args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = [c.split() for c in r.stderr.splitlines() if c.startswith("nix path-info ")]
+        given = [[a.rpartition(".")[2] for a in c if a.startswith(".#")] for c in calls]
+        self.assertEqual(sorted(sum(given, [])), sorted(names))
+        self.assertLessEqual(max(map(len, given)), 8)
+        (build,) = [c.split() for c in r.stdout.splitlines() if c.startswith("nix build ")]
+        built = {a for a in build if "/" in a or "#" in a}
+        self.assertEqual(built, {f"/nix/store/{n}.drv^*" for n in names})
+
+    def test_a_failed_evaluation_builds_nothing(self):
+        fails = 'case "$*" in path-info*.c11*) exit 1 ;; esac\n'
+        nix = ASKED.replace("\n", "\n" + fails, 1)
+        args = ("scripts/ci-build", "attrs", *(f"checks.c{i}" for i in range(20)))
+        r = run(nix + 'echo "nix $*"\n', args)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("nix build", r.stdout)
+
+    def test_the_log_says_when_memory_runs_low(self):
+        with tempfile.NamedTemporaryFile("w") as f:
+            f.write("MemAvailable: 9216000 kB\n")
+            f.flush()
+            nix = ASKED + 'echo "MemAvailable: 921600 kB" >"$MEMINFO"; sleep 1\n'
+            env = {"CI": "1", "MEMINFO": f.name, "CI_MEMORY_DELAY": "0.1"}
+            r = run(nix, ("scripts/ci-build", "attrs", "packages.probe"), **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("evaluated, at least 9000 MB of memory were free", r.stdout)
+        self.assertIn("only 900 MB of memory are free", r.stderr)
+        self.assertIn("scripts/ci-build: at least 900 MB of memory were free", r.stdout)
+
 
 class CiVmGroupTest(unittest.TestCase):
     """A VM test fails with `message` until it has run `failures` times."""
 
     def group(self, message, failures):
-        nix = f"""#!/bin/sh
-case "$*" in *currentSystem*) echo x86_64-linux; exit ;; esac
+        nix = f"""{ASKED}
 echo run >>"$STATE/runs"
 [ "$(wc -l <"$STATE/runs")" -gt {failures} ] && exit 0
 echo "{message}"; exit 1
