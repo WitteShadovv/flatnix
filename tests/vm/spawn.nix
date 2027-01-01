@@ -174,6 +174,11 @@ in
         common.sessionModule
       ];
       services.flatpak.enable = intercept;
+      # a file with a mode is a copy in /etc, not a link into the store
+      environment.etc."flatnix-vmtest/cover" = {
+        text = "flatnix VM test cover\n";
+        mode = "0444";
+      };
       security.flatnix = {
         enable = true;
         spawn.interceptFlatpakPortal = intercept;
@@ -198,7 +203,7 @@ in
             # a file and a directory that every sandbox has
             extraBinds = [
               {
-                src = "/etc/flatnix-vmtest/README";
+                src = "/etc/flatnix-vmtest/cover";
                 dest = "/etc/machine-id";
                 mode = "ro";
               }
