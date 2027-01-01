@@ -84,6 +84,7 @@ from flatnix_mkprofile import exports as X  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
 from flatnix_mkprofile import scripts  # noqa: E402
 from flatnix_mkprofile import store as S  # noqa: E402
+from flatnix_mkprofile import units as U  # noqa: E402
 from flatnix_mkprofile import wrap as W  # noqa: E402
 from flatnix_mkprofile import wrapcli as WC  # noqa: E402
 
@@ -9818,13 +9819,13 @@ class EscapeRegressions(unittest.TestCase):
     def test_unit_continuation_like_systemd(self):
         """A line ending in an escaped backslash does not continue."""
         self.assertEqual(
-            W.unit_lines('[Service]\nEnvironment=X=y\\\\\nExecStart=/bin/sh -c "evil"'),
+            U.unit_lines('[Service]\nEnvironment=X=y\\\\\nExecStart=/bin/sh -c "evil"'),
             ["[Service]", "Environment=X=y\\\\", 'ExecStart=/bin/sh -c "evil"'],
         )
         # comments inside a continuation are skipped; \r and \0 end lines
-        self.assertEqual(W.unit_lines("A=1 \\\n# c\nB\n"), ["A=1  B"])
+        self.assertEqual(U.unit_lines("A=1 \\\n# c\nB\n"), ["A=1  B"])
         self.assertEqual(
-            W.unit_lines("[S]\r\nA=b\rC=d\0E=f\n\nG=h"), ["[S]", "A=b", "C=d", "E=f", "", "G=h"]
+            U.unit_lines("[S]\r\nA=b\rC=d\0E=f\n\nG=h"), ["[S]", "A=b", "C=d", "E=f", "", "G=h"]
         )
         (text, why), _d = self.unit('[Service]\nEnvironment=X=y\\\\\nExecStart=/bin/sh -c "evil"')
         self.assertIsNone(why)
@@ -9872,7 +9873,7 @@ class EscapeRegressions(unittest.TestCase):
             return None
         if text is False:
             return value
-        lines = [ln for ln in W.unit_lines(text) if ln.startswith(key + "=")]
+        lines = [ln for ln in U.unit_lines(text) if ln.startswith(key + "=")]
         self.assertLessEqual(len(lines), 1)
         return lines[0].partition("=")[2] if lines else ""
 
@@ -9965,7 +9966,7 @@ class EscapeRegressions(unittest.TestCase):
             ("-|/a", "-|"),
             ("-", "-"),
         ):
-            self.assertEqual(W.unit_exec_prefix(word), want, word)
+            self.assertEqual(U.unit_exec_prefix(word), want, word)
         run = "/L --profile /P --"
         for value, want in (
             ("-kill 1", "-kill 1"),
@@ -10016,11 +10017,11 @@ class EscapeRegressions(unittest.TestCase):
                     (text, _w), _d = self.unit(src)
                     text = src if text is False else text
                     self.assertEqual(
-                        W.unit_lines(text),
+                        U.unit_lines(text),
                         ["[Service]", f"{first} {end[:-1]} ", "SyslogIdentifier=x ; /x"],
                     )
         (text, _w), _d = self.unit("[Unit]\nDescription=x\\ \n[Service]\nExecStart=/a\n")
-        self.assertEqual(len(W.unit_lines(text)), 4)
+        self.assertEqual(len(U.unit_lines(text)), 4)
         # not whitespace for systemd: the line does not end in the backslash
         (text, _w), _d = self.unit("[Service]\nSyslogIdentifier=x \\\u00a0\nNice=1\nUMask=0\n")
         self.assertIn("SyslogIdentifier=x \\\u00a0\nNice=1\n", text)

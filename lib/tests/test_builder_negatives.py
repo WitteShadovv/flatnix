@@ -40,6 +40,7 @@ from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import engine as G  # noqa: E402
 from flatnix_mkprofile import exports as X  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
+from flatnix_mkprofile import units as U  # noqa: E402
 from flatnix_mkprofile import wrap as W  # noqa: E402
 from flatnix_mkprofile import wrapcli as WC  # noqa: E402
 
@@ -387,7 +388,7 @@ class ValidatorAnchoring(unittest.TestCase):
             ("wrap.HELPER_NAME_RE", rx(W.HELPER_NAME_RE), "chrome-sandbox"),
             ("wrap.FIELD_CODE_RE", rx(W.FIELD_CODE_RE), "%U"),
             ("wrap.Plan.BIND_RE", rx(W.Plan.BIND_RE), "~/x"),
-            ("wrap.unit_template_of", W.unit_template_of, "a@b.service"),
+            ("units.unit_template_of", U.unit_template_of, "a@b.service"),
             ("exports._KEY_RE", rx(X._KEY_RE), "Name[de]"),
             ("app-index.is_valid_app_id", app_index.is_valid_app_id, "org.example.App"),
             ("migrate.APP_ID_RE", rx(migrate.APP_ID_RE), "org.example.App"),
@@ -940,7 +941,7 @@ class ElfParsing(unittest.TestCase):
 
 # --------------------------------------------------------------------------
 # 11. systemd unit readers: line continuations and comments as systemd
-# reads them (wrap.unit_lines)
+# reads them (units.unit_lines)
 
 
 class UnitContinuations(unittest.TestCase):

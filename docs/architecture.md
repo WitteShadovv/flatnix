@@ -1554,7 +1554,7 @@ at all. The command fails with exit code 125.
   (`ExecReload=kill -HUP $MAINPID`). Store paths never do, since a package
   chooses their names.
 * systemd runs several commands from one line if a `;` stands between them as
-  a word by itself. flatnix splits the line the same way (wrap.py
+  a word by itself. flatnix splits the line the same way (units.py
   `unit_commands`) and gives each command its own launcher.
 * Prefixes such as `-` and `@` are kept. `+` and `!` commands are wrapped too
   instead of failing the build. A `|` (shell) command drops the unit. So does a
@@ -1580,7 +1580,7 @@ Units are also checked in these ways:
   every unit and drop-in in it as systemd would. It removes and lists what
   does not start through the launcher.
 * **systemd's own line rules.** Units are read the way systemd's parser
-  reads them (wrap.py `unit_lines`). A line ends at `\n`, `\r` or `\0`.
+  reads them (units.py `unit_lines`). A line ends at `\n`, `\r` or `\0`.
   Comment lines are skipped even inside a continuation. A line continues
   only if its last backslash is not itself escaped (`X=a\\` does not
   continue). The unit is written back in that normalised form, so systemd
@@ -1589,7 +1589,7 @@ Units are also checked in these ways:
   whitespace gets a space back, so it does not start to continue either.
 * **Directive allowlist.** A unit or drop-in of a sandboxed group keeps
   `[Unit]` and `[Install]` (relations between units). In `[Service]`,
-  `[Socket]`, `[Timer]` and `[Path]` it keeps only the directives of wrap.py
+  `[Socket]`, `[Timer]` and `[Path]` it keeps only the directives of units.py
   `UNIT_ALLOWED_KEYS`. These are type, restart, timeouts, kill and resource
   settings and logging. `Standard{Input,Output,Error}` stay only without a
   file. Everything else is removed and listed in `match.dropped` ("unit
