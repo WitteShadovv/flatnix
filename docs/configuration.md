@@ -58,6 +58,9 @@ app, set the line the report gives
 **Leave one app unsandboxed.** Set `apps.<name>.enable = false` or list the
 app in `exclude`.
 
+**Sandbox only some apps.** Set `onlyListedApps = true` and list each app with
+`apps.<name>.enable = true` ([Sandbox only some apps](#sandbox-only-some-apps)).
+
 **Give an app X11 back** on a Wayland session. Set
 `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)).
 
@@ -74,6 +77,7 @@ app in `exclude`.
 | Option | Default | Meaning |
 |---|---|---|
 | `enable` | `false` | Wrap GUI apps. |
+| `onlyListedApps` | `false` | Wrap only the apps that `apps.<name>` or `extraPackagesToWrap` lists. See [Sandbox only some apps](#sandbox-only-some-apps). |
 | `defaultPolicy` | `"strict"` | What apps without a Flathub match get. `strict` gives them the strict profile. `unsandboxed` leaves them unwrapped. |
 | `apps.<name>` | `{ }` | Per-app overrides, see [Per-app overrides](#per-app-overrides). |
 | `exclude` | `[ ]` | Never wrap these (package names or packages). |
@@ -199,6 +203,77 @@ See [Theming](desktop-integration.md#theming).
 | `spawn.status` | read-only | The reason, as the report prints it. |
 | `spawn.yielded` | read-only | Whether Spawn is off because flatnix gave way to Flatpak. `flatnix doctor` warns then. |
 
+## Sandbox only some apps
+
+By default flatnix sandboxes every GUI app in your package lists. With
+`onlyListedApps` it sandboxes the apps you list and leaves the rest alone.
+This is a complete configuration for one browser:
+
+```nix
+{ pkgs, ... }:
+{
+  security.flatnix = {
+    enable = true;
+    onlyListedApps = true;
+    apps.firefox.enable = true;
+  };
+
+  environment.systemPackages = [ pkgs.firefox ];
+
+  # leave this out on GNOME and KDE Plasma, which set up the portal
+  xdg.portal = {
+    enable = true;
+    extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+    config.common.default = "*";
+  };
+}
+```
+
+An app is listed when `apps` has an entry with its package name. Any entry
+counts, so `apps.firefox.permissions = [ ... ];` lists Firefox too. An entry
+with `enable = false` does not. Packages in `extraPackagesToWrap` are listed
+as well.
+
+Every other package stays the same derivation as without flatnix and runs
+unsandboxed. That includes the apps you install later. The exceptions are the
+packages that a listed one installs along with itself
+(`propagatedUserEnvPkgs`), which are sandboxed too. flatnix still installs its
+own parts, such as the `flatnix` command and the Spawn portal. `flatnix report`
+shows the listed apps and how many packages were left alone.
+
+What to know about the list:
+
+- Use the package name, such as `firefox`. An app ID such as
+  `org.mozilla.firefox` lists nothing, because Nix doesn't know it before the
+  build. Evaluation warns about it and names the package if it finds one.
+- The entry covers the app wherever it is installed, for example by
+  `programs.firefox.enable`. Other versions and overrides keep the package
+  name. `firefox-bin` is another name and needs its own entry. An entry that
+  matches no installed package gives a warning.
+- `exclude` and the [built-in excludes](#built-in-excludes) still apply. If you
+  list an app that one of them leaves out, evaluation warns.
+  `extraPackagesToWrap` sandboxes a program of the built-in list.
+- flatnix looks for a desktop entry. A listed package without one, such as a
+  terminal program, runs unsandboxed and has a `CHECK` in the report. Add it to
+  `extraPackagesToWrap` or give it a [CLI sandbox](cli-sandbox.md).
+- A launcher, script or user unit that starts the app by its store path runs it
+  unsandboxed. An autostart item made from the plain package can do so too. Use
+  [the wrapper](#packages-installed-through-other-options) there. Evaluation
+  warns about those it finds. It doesn't look into a `pkgs.writeShellScript`
+  that a unit or script runs and doesn't recognize another build of the app.
+  An entry in `exclude` silences the warning about a package.
+- With Home Manager inside NixOS, the NixOS entries also count for
+  `home.packages`. An entry in Home Manager counts only for that user's
+  `home.packages`. If a user sets `security.flatnix.enable = false` in Home
+  Manager, the listed apps in that user's `home.packages` stay unsandboxed.
+
+`config.security.flatnix.wrapPackage` still wraps every package you pass to
+it. It needs no entry. If the same app is also installed as a plain package,
+for example by a NixOS module, evaluation warns. An entry covers both.
+
+[Trade-off 5.9](security-tradeoffs/05-what-stays-unsandboxed.md#59-only-listed-apps-onlylistedapps)
+helps you choose between the two modes.
+
 ## Per-app overrides
 
 A key of `security.flatnix.apps` is a package name or an app ID. Package
@@ -210,7 +285,8 @@ Prefer package-name keys. App IDs are only known when a wrapper is built, so
 every app-ID key is passed to every wrapper, even one that matches nothing.
 Adding or changing one rebuilds all wrappers. On a desktop that is about 200
 small derivations, against about 15 for a package-name key. An unknown
-package-name key gets a "did you mean" warning. App-ID keys are not checked.
+package-name key gets a "did you mean" warning. App-ID keys are not checked,
+except [with `onlyListedApps`](#sandbox-only-some-apps).
 
 ```nix
 security.flatnix.apps = {
@@ -1768,6 +1844,14 @@ goes to `~/.var/app/<appId>/.mozilla`.
 
 `overlays.default` adds `flatnix-run`, `flatnix-mkprofile`,
 `flatnix-seccomp-filters`, `flatnix-flathub-db` and `flatnixLib` to a
-package set. The modules do not need the overlay. The library's arguments
-are documented in [`lib/README.md`](../lib/README.md) and
-[`interfaces.md`](interfaces.md) §4.
+package set. The modules do not need the overlay.
+
+On NixOS with the module imported and `security.flatnix.enable = false`,
+evaluation warns about wrappers of the library in
+`environment.systemPackages` and lists what the module would add. Wrappers
+made with `config.security.flatnix.wrapPackage` give no warning. To get the
+rest of the module for the same few apps, use
+[`onlyListedApps`](#sandbox-only-some-apps).
+
+The library's arguments are documented in [`lib/README.md`](../lib/README.md)
+and [`interfaces.md`](interfaces.md) §4.

@@ -6,6 +6,7 @@ the current options.
 | File | What it shows |
 |---|---|
 | [`nixos/configuration.nix`](nixos/configuration.nix) | The NixOS module with two GUI apps, a terminal and a terminal program. One of the apps keeps Flathub's grant of the whole file system. |
+| [`one-app/configuration.nix`](one-app/configuration.nix) | Only one browser is sandboxed and every other package stays as it is. |
 | [`narrowing/configuration.nix`](narrowing/configuration.nix) | Taking such a grant away and giving back one folder, and what that breaks. |
 | [`home-manager/home.nix`](home-manager/home.nix) | Home Manager with `home.packages` and an `xdg.desktopEntries` entry of your own that runs in the app's sandbox. |
 | [`flake/flake.nix`](flake/flake.nix) | Where the input and the modules go in a flake, for NixOS and for standalone Home Manager. |

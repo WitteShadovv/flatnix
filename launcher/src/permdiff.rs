@@ -982,7 +982,8 @@ pub fn diff(old: &Value, new: &Value) -> Vec<AppDiff> {
                             Dir::Widen,
                             format!(
                                 "! sandbox removed: {} is still installed and now runs unsandboxed \
-                                 (excluded, not wrapped, or flatnix switched off)",
+                                 (excluded, not listed with onlyListedApps, not wrapped, or flatnix \
+                                 switched off)",
                                 p
                             ),
                         )]
@@ -1169,6 +1170,7 @@ mod tests {
         let text = format(&d);
         assert!(text.contains("org.a.A (firefox-133.0): SANDBOX REMOVED"), "{}", text);
         assert!(text.contains("2 sandbox removed, 1 widened"), "{}", text);
+        assert!(text.contains("not listed with onlyListedApps"), "{}", text);
         let j = to_json(&d);
         assert_eq!(j[0]["status"], "unsandboxed");
         assert_eq!(j[0]["changes"][0]["direction"], "widen");

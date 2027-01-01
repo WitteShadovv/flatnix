@@ -832,6 +832,55 @@ fn desktop_components_states() {
     assert!(has_fix(&i, "security.flatnix.exclude"));
 }
 
+// --- onlyListedApps
+
+#[test]
+fn only_listed_apps() {
+    let bar = |name: &str| serde_json::json!([{ "owner": format!("{}-1", name), "pname": name, "evidence": ["x"] }]);
+    // the system's report and a Home Manager user's, each with a component
+    let host = |key: &str, system: Option<u64>, user: Option<u64>| {
+        let report = |mode: Option<u64>, name: &str| {
+            let mode = mode.map(|n| serde_json::json!({ "leftAlone": n }));
+            serde_json::json!({ "onlyListedApps": mode, key: bar(name) })
+        };
+        let mut v = report(system, "bar");
+        v["sections"] = serde_json::json!([{ "label": "Home Manager user a", "report": report(user, "osd") }]);
+        let mut f = Fake::default();
+        f.reports = vec![("/etc/flatnix/report.json".into(), v.to_string())];
+        f
+    };
+    for (system, user, left, exclude) in [
+        // the default has no line
+        (None, None, None, r#"exclude = [ "bar" "osd" ]"#),
+        (Some(400), None, Some("400"), r#"exclude = [ "osd" ]"#),
+        (None, Some(12), Some("12"), r#"exclude = [ "bar" ]"#),
+        (Some(400), Some(12), Some("412"), ""),
+    ] {
+        // the user chose the mode: no warning
+        let f = host("sandboxedComponents", system, user);
+        let line = run(&f).into_iter().find(|i| i.name == "listed apps");
+        assert_eq!(line.is_some(), left.is_some());
+        if let (Some(i), Some(n)) = (line, left) {
+            assert_eq!((i.status, i.fix.as_ref()), (Status::Pass, None), "{:?}", i);
+            assert!(
+                i.detail.contains("onlyListedApps") && i.detail.ends_with(&format!(" {}", n)),
+                "{:?}",
+                i
+            );
+        }
+        // evaluation warns about a listed app that `exclude` names
+        let all = exclude.is_empty();
+        let i = desktop_components(&f);
+        assert!(has_fix(&i, exclude) && has_fix(&i, "off the list") == all, "{:?}", i);
+        let i = desktop_components(&host("unsandboxedComponents", system, user));
+        assert!(
+            has_fix(&i, "flatnix.exclude") != all && has_fix(&i, "off the list") == all,
+            "{:?}",
+            i
+        );
+    }
+}
+
 // --- flatnix check
 
 #[test]

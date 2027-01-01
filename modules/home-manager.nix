@@ -154,6 +154,7 @@ let
     candidates = candidates ++ glue.variantOrigins false config.home.packages;
     sources = rawSources;
   };
+  unlistedAppIds = glue.unlistedAppIds (builtins.attrNames cfg.apps) config.home.packages;
   unmatchedExcludes = glue.unmatchedExcludes cfg.exclude candidates rawSources;
   excludedApps = glue.builtinExcludedApps candidates;
   selfOptOuts = glue.selfOptOuts candidates;
@@ -196,17 +197,26 @@ let
     // lib.mapAttrs' homeFile (lib.filterAttrs (_: f: f.enable or true) (config.home.file or { }))
     // lib.mapAttrs' (k: v: lib.nameValuePair "home.sessionVariables.${k}" (exec v)) (
       config.home.sessionVariables or { }
-    );
+    )
+    // glue.launcherSources config.home.packages;
   # Inside NixOS the system packages and this user's users.users.<n>.packages
   # count as installed too.
-  osPackages =
+  osPackages = glue.packagesOf osCfg (
     (osConfig.environment.systemPackages or [ ])
     ++ lib.concatMap (u: lib.optionals ((u.name or null) == config.home.username) (u.packages or [ ])) (
       lib.attrValues (osConfig.users.users or { })
-    );
+    )
+  );
   rawRefs = glue.rawReferences (
     config.home.packages ++ lib.optionals insideNixOS osPackages
   ) rawSources;
+  # `onlyListedApps`
+  listedUnwrapped = (glue.listedUnwrapped config.home.packages).skipped;
+  plainCopies = glue.plainCopies config.home.packages (
+    lib.optionals insideNixOS (
+      osPackages ++ glue.packagesOf osCfg (osConfig.services.dbus.packages ++ osConfig.systemd.packages)
+    )
+  );
 
   # Files written by home.file (xdg.configFile, xdg.dataFile and most
   # `programs.*` end up there) into a sandboxed app's configuration
@@ -469,7 +479,7 @@ in
     home.packages = mkOption { apply = applyPackages; };
 
     home.flatnixReport = common.hmReportOption (
-      glue.reportWith (glue.unwrapped config.home.packages) cliGlue.reportSections
+      glue.reportWith config.home.packages cliGlue.reportSections
     );
   };
 
@@ -677,14 +687,7 @@ in
                 the portal. Under the strict default profile they cannot open or save
                 files outside ~/.var/app/<appId>.
               ''
-            ++ lib.optional (rawRefs.sandboxed != [ ]) ''
-              security.flatnix: these programs are started by store path, bypassing the
-              sandbox wrapper of the package that is installed sandboxed:
-                ${lib.concatStringsSep "\n  " rawRefs.sandboxed}
-              They run UNSANDBOXED. Point the option at the wrapper, e.g.
-              `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
-              "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
-            ''
+            ++ lib.optional (rawRefs.sandboxed != [ ]) (glue.rawRefsWarning rawRefs.sandboxed)
             ++ lib.optional (rawRefs.notInstalled != [ ]) ''
               security.flatnix: these graphical apps are started by store path and are not
               installed in this configuration, so nothing sandboxes them:
@@ -704,6 +707,9 @@ in
                 ) appKeys.unmatched}
               ${glue.unmatchedAppsAdvice "home.flatnixReport"}''
             ++ lib.optional (appKeys.launcherApps != [ ]) (glue.launcherAppsWarning appKeys.launcherApps)
+            ++ lib.optional (unlistedAppIds != [ ]) (glue.unlistedAppIdsWarning unlistedAppIds)
+            ++ lib.optional (listedUnwrapped != [ ]) (glue.listedUnwrappedWarning listedUnwrapped)
+            ++ lib.optional (plainCopies != [ ]) (glue.plainCopiesWarning plainCopies)
             ++ lib.optional (unmatchedExcludes != [ ]) ''
               security.flatnix: these `exclude` entries match no package in
               `home.packages` (they are compared with `lib.getName`):

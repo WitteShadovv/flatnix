@@ -130,7 +130,20 @@ machine. For an existing system, follow the
 
 ## Can I try it on one app first?
 
-Yes. Leave the module off and wrap one package with the library:
+Yes. With `onlyListedApps` the module sandboxes only the apps you list:
+
+```nix
+security.flatnix = {
+  enable = true;
+  onlyListedApps = true;
+  apps.gnome-calculator.enable = true;
+};
+```
+
+All other packages [stay as they are](configuration.md#sandbox-only-some-apps) and
+run unsandboxed.
+
+You can also leave the module off and wrap one package with the library:
 
 ```nix
 environment.systemPackages = [
@@ -146,9 +159,9 @@ You get [the sandbox but not the rest](configuration.md#using-the-library-withou
 - The first launch works out the GPU and font files with `nix-store -qR`,
   because `/etc/flatnix/host.json` is missing.
 
-On NixOS, evaluation warns about such wrappers in
-`environment.systemPackages` while `security.flatnix.enable` is `false`, and
-lists what the module would add.
+With the module imported and switched off, evaluation warns about such wrappers
+in `environment.systemPackages` and lists what the module would add. A wrapper made with
+`config.security.flatnix.wrapPackage` gives no warning.
 
 Replace the wrapper with the plain package when you turn the module on. The
 module doesn't wrap a package twice. A wrapper with other settings is passed

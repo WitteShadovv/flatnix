@@ -665,6 +665,9 @@ wrapped copy (sw/) and a raw copy (`services.dbus.packages`) of the same
 service. The test asserts that activation starts the sandboxed copy. If it
 fails, `wrapServicePackages = false` is unsafe with that bus implementation.
 
+The system runs with `onlyListedApps`. The test app is listed. swayimg is not,
+so it has to be the plain package and only counts in `flatnix report`.
+
 ### `vm-dbus-names`
 
 File: `dbusnames.nix`.

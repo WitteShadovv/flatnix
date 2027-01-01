@@ -122,6 +122,18 @@ sudo nixos-rebuild switch --flake .#myhost \
 Standalone Home Manager has
 [its own module](docs/configuration.md#standalone-home-manager).
 
+To start with one app, let flatnix sandbox
+[only the apps you list](docs/configuration.md#sandbox-only-some-apps). All
+other packages stay as they are and run unsandboxed:
+
+```nix
+security.flatnix = {
+  enable = true;
+  onlyListedApps = true;
+  apps.firefox.enable = true;
+};
+```
+
 ## Usage
 
 Start your apps as usual. flatnix sandboxes the graphical apps in

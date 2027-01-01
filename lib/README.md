@@ -21,6 +21,7 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 | `wrapCli`, `mkCliShell` | CLI sandboxes ([`docs/cli-sandbox.md`](../docs/cli-sandbox.md)) |
 | `defaultChromiumSandbox` | the Chromium sandbox defaults for library users: `browsers = "unsandboxed-app"`, `electron = "disabled"`. The modules pass their own ([`docs/spawn.md`](../docs/spawn.md) 6.4) |
 | `strictContext`, `builtinExcludes` | data: the strict profile's context, the built-in excludes |
+| `evalSkipReason cfg p` | why `cfg` leaves `p` unwrapped (`excluded`, `builtin-exclude`, `flatnixSkip`, `disabled`, ...), or null |
 | `genuineWrapper cfg p`, `isClaimedWrapper cfg p`, `isSelfOptOut cfg p` | the rules behind the modules' warnings about packages that decide their own sandbox ([`docs/security-tradeoffs.md`](../docs/security-tradeoffs.md) 5.6) |
 | `mkprofile`, `build-check`, `zypak` | the wrapper builder package, the check of a finished wrapper, the zypak package |
 

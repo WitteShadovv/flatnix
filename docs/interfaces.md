@@ -49,6 +49,7 @@ launcher/                         Cargo package, crate "flatnix"
   fuzz/                           cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
 lib/default.nix                   the Nix library (section 4)
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
+lib/app-options.nix               the options of an `apps.<name>` entry and how two entries merge
 lib/wrapCli.nix                   CLI sandbox wrappers (cli-sandbox.md)
 lib/imperative-run.nix            what `flatnix run` evaluates (the modules apply it to their settings)
 lib/cli-host-executed.nix         default of the CLI sandbox option protectHostExecuted
@@ -613,6 +614,8 @@ zypak and FHS mode add.
   # The same, with other reports appended as sections (the NixOS report
   # appends each Home Manager user's): sections = [ { label; report = <report derivation>; } ].
   reportWithSections = cfg: packages: sections: <derivation>;
+  # Why `cfg` leaves a package unwrapped: "excluded", "flatnixSkip", ...
+  evalSkipReason = cfg: p: <string or null>;
   # The rules behind the modules' warnings (security-tradeoffs.md 5.6):
   # a wrapper that `cfg` made (or in cfg.knownWrappers, or made by one of
   # cfg.knownWrapFns); a package that
@@ -774,6 +777,7 @@ options for Spawn and Chromium sandboxing.
 | option | type | default | meaning |
 |---|---|---|---|
 | `enable` | bool | `false` | turn on wrapping |
+| `onlyListedApps` | bool | `false` | the hooks wrap only packages whose `lib.getName` is a key of `apps` (with `enable`) or a name in `extraPackagesToWrap`. `wrapPackage` ignores it. The report has rows only for these packages and for wrappers (security-tradeoffs.md 5.9) |
 | `package` | package | `pkgs.callPackage ../launcher/package.nix { }` | provides `bin/flatnix-run`, `bin/flatnix-spawn` and `bin/flatpak-shim` |
 | `database` | package | `pkgs.callPackage ../db { }` | Flathub database ([`db/README.md`](../db/README.md)) |
 | `seccompFilters` | package | `pkgs.callPackage ../seccomp/filters.nix { }` | the 16 Flatpak seccomp filters, plus 16 flatnix-only `userns` and 16 flatnix-only `nsnomount` variants |
@@ -902,7 +906,8 @@ and source.
 `report.txt` starts with these lines:
 
 1. `Summary: sandboxed <n>, not sandboxed <n>, skipped <n> (no GUI
-   entry)`, with how many need a look and the errors.
+   entry)`, with how many need a look and the errors. With `onlyListedApps`
+   a line with the number of packages left alone follows.
 2. `Likely not to start: <keys>`: the `apps.<key>` of the apps with a
    `CHECK` that says they may not start or show no window, or `none`.
 3. The Spawn, host, Flathub database, `CVEs:` and `runtimeOverrides` lines
@@ -916,7 +921,7 @@ The packages follow in three sections:
 - `=== Sandboxed ===`
 - `=== Not sandboxed ===`. Packages without a GUI entry (`passthrough
   no-gui-entry`) are one count line there. `report.json` lists every
-  package.
+  package. With `onlyListedApps` each of them has a `CHECK` instead.
 
 Every later section, appended reports included, has a `=== <title> ===`
 header.
@@ -957,6 +962,7 @@ Top-level keys of `report.json`:
 | `flatpakShim` | `{ active }`: whether the module's `flatpak` shim serves flatnix apps (`flatpakShim.active`), or null | the DynamicLauncher line of a group says when the shim is off (a `CHECK` then) |
 | `database` | `{ generated, age }`. `age` is `{ generated, days, maxDays, reference, referenceSource, stale }` from the modules, or null | `Flathub database: generated ...` after the Spawn line, then a `CHECK` line when the database is older than `databaseMaxAgeDays` (updates.md §1) |
 | `cves` | `{ command }` when `security.flatnix.cves.enable` is set, or null. It only says that `flatnix cves` is installed. Its findings are never part of the report (docs/cves.md) | a line starting `CVEs:` after the database lines |
+| `onlyListedApps` | `{ leftAlone }` with `security.flatnix.onlyListedApps`, or null. `leftAlone` is the number of installed packages that are not in `packages` because nobody listed them | the line `Only listed apps are sandboxed (onlyListedApps): ...` below the summary |
 | `runtimeOverrides` | `options.runtimeOverrides` of the configuration (security-tradeoffs.md 4.7) | when true: `NOTE: runtimeOverrides is on: ...` after the Spawn and database lines, then a `NOTE` listing the wrapped apps whose manifest `overrideDirGrants` is not empty |
 | `packages` | one entry per candidate package, with its decision, reason and groups. A package whose build fails has `decision: "error"`, the error as `reason` and no groups. When `broadGrantsCheck` stops it, it keeps its groups and stays in the lists below, and `classified` holds the decision without the check (`"wrapped"`) | one block per package, in the sections above |
 | `broadGrants` | `[{ package, pname, appId, filesystems }]`: groups of wrapped packages whose manifest `broadGrants` is not empty | `host` and `host-root` are marked `CHECK: not meaningfully sandboxed`. This uses the group's `hostGrants`, which also has those from other layers. Writable whole-home grants are `NOTE: write access to your home`, the others `NOTE`. The list is repeated at the end |

@@ -1616,7 +1616,9 @@ in
   # environment.systemPackages, with the module imported but disabled and
   # without the module. The list holds that very wrapper; the disabled
   # module adds nothing to the system and warns about what it would add,
-  # the system without it has no warning.
+  # the system without it has no warning. Nor has a wrapper that the disabled
+  # module's own wrapPackage made: the user knows the module. Settings that
+  # the module refuses do not matter while it is off.
   # vm-compat-lib-* run the wrapper.
   eval-library-without-module =
     let
@@ -1632,8 +1634,21 @@ in
         security.flatnix.enable = false;
       };
       none = baseline.extendModules { modules = [ app ]; };
+      own = mkSystem (
+        { config, ... }:
+        {
+          environment.systemPackages = [ (config.security.flatnix.wrapPackage pkgs.vlc) ];
+        }
+      );
       held = sys: lib.filter (x: x.drvPath == wrapped.drvPath) sys.config.environment.systemPackages;
-      offWarn = lib.filter (lib.hasInfix "flatnix wrappers made") off.config.warnings;
+      madeWarning = sys: lib.filter (lib.hasInfix "flatnix wrappers made") sys.config.warnings;
+      offWarn = madeWarning off;
+      refused =
+        lib.filter (settings: madeWarning (off.extendModules { modules = [ settings ]; }) != offWarn)
+          [
+            { security.flatnix.apps.x.extraBinds = [ { src = "/run/user/1000/bus"; } ]; }
+            { security.flatnix.tools.bwrap = "/run/wrappers/bin/bwrap"; }
+          ];
     in
     assert lib.assertMsg (
       wrapped.flatnixWrapped && held off == [ wrapped ] && held none == [ wrapped ]
@@ -1649,6 +1664,7 @@ in
           "/etc/flatnix/host.json"
           "Spawn for flatnix apps"
           "security.flatnix.enable = true"
+          "security.flatnix.onlyListedApps = true"
         ]
       )
       "eval-library-without-module: the disabled module does not say what it would add: ${toString off.config.warnings}";
@@ -1656,6 +1672,10 @@ in
       "eval-library-without-module: other warnings: ${
         toString (off.config.warnings ++ none.config.warnings)
       }";
+    assert lib.assertMsg (isWrapped (byName own "vlc") && own.config.warnings == [ ])
+      "eval-library-without-module: a wrapper of the module's wrapPackage: ${toString own.config.warnings}";
+    assert lib.assertMsg (refused == [ ])
+      "eval-library-without-module: the warning changes with refused settings: ${builtins.toJSON refused}";
     evalCheck "eval-library-without-module" (
       off.config.system.build.toplevel.drvPath + " " + none.config.system.build.toplevel.drvPath
     );

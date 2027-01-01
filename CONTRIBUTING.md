@@ -140,6 +140,7 @@ exist) |
 | `eval-nixos`, `eval-nixos-disabled`, `eval-home-manager-stub`, `eval-broad-grants`, `eval-narrowing`, `eval-host-x11-tcp`, `eval-graphics-32bit`, `eval-host-userns`, `eval-landlock-kernel`, `eval-fhs-disabled` | module evaluation. With `enable = false` the system is unchanged. The `warnBroadGrants` warning. The default `strictness` leaves every wrapper's spec unchanged and the option reaches it. `fhs.enable = false` names the FHS packages it leaves unsandboxed. The warning for sshd `X11Forwarding` and Xorg `-listen tcp` that stays on, and none for `enableTCP` alone or an ssh client. A host without unprivileged user namespaces is refused. With `hardware.graphics.enable32Bit` the 32-bit driver root is in `/etc/flatnix/host.json` (x86_64 only). A 6.12 or later kernel whose last `lsm=` lacks `landlock` warns, also for CLI sandboxes only and for a quoted list. An older one sets the report's kernel line instead. None of it for `landlock = "off"` everywhere or without a kernel of its own |
 | `activation-commands` | every command in flatnix's Home Manager and NixOS activation snippets is a bash builtin, a function, a store path or on the activation PATH that the pinned Home Manager and nixpkgs set ([`tests/activation-commands.py`](tests/activation-commands.py)). The scanner refuses the bare `systemctl` the shim's check once used |
 | `eval-ignored-config`, `eval-home-manager-shadowed-apps` | the warnings about configuration files a sandboxed app does not read (`warnIgnoredConfig`) and about NixOS `apps` settings a Home Manager entry drops |
+| `eval-only-listed` | `onlyListedApps`: in NixOS and Home Manager only the listed app changes compared with the same system without flatnix. A listed app that would run unsandboxed gives a warning, the other packages none |
 | `eval-app-id-programs` | a `programs.<name>` option's own build next to the plain package in a list (NixOS `programs.firefox`, Home Manager `programs.chromium`) fails the evaluation. The error names both builds' store paths and the option to change. One build in both places does not |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched. A standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces` and `desktopComponents`. Also the type check of `apps.<name>.permissions` |
@@ -487,6 +488,38 @@ is. `just hygiene` checks the names and the contents of the fragments
 every fragment into the `[Unreleased]` section of `CHANGELOG.md`, in file
 name order, and deletes it. `just changelog --dry-run` prints the result
 without changing anything. The section is then renamed for the release.
+
+## Adding a per-app option
+
+An option of `apps.<name>` is a choice such as `"allow"` or `"deny"`, a switch
+or something with rules of its own. A new choice or switch needs these places:
+
+1. `appType` in [`modules/common-options.nix`](modules/common-options.nix): the
+   option with its type and description, for NixOS and Home Manager.
+2. A row in [`lib/app-options.nix`](lib/app-options.nix) with `whenSet`, and an
+   argument of `wrapPackage` in [`lib/wrapPackage.nix`](lib/wrapPackage.nix).
+3. A row in `APP_OPTIONS` in
+   [`wrap.py`](lib/mkprofile/flatnix_mkprofile/wrap.py) with the allowed values,
+   the default, how entries merge and the key in the profile. The comment above
+   the table explains the columns. The builder needs no other code. An option
+   with rules of its own gets a method of `Plan` and the row names it.
+4. The launcher: [`profile.schema.json`](launcher/profile.schema.json),
+   `launcher/src/profile.rs` and the code that acts on the option.
+5. The tests of both tables: `AppOptionTable` in `lib/tests/test_mkprofile.py`,
+   `entry1` and `entry2` in `tests/eval/plumbing.nix`.
+6. The docs: `docs/configuration.md`, `docs/interfaces.md` and
+   `docs/profile-schema.md`.
+
+A value for all apps also needs an option with the same name in
+`common-options.nix`, a line in `wrapCfg.options` in `modules/wrap.nix`,
+`for_all="options"` in the row of `APP_OPTIONS` and a line in `flips` in
+`tests/eval/plumbing.nix`. If the report should name the option, add it to
+`Plan.manifest`, and to `GROUP_KEYS` and `_row_lines` in `cli.py`.
+
+`eval-option-plumbing` fails if the module has an option that one of the two
+tables or `wrapPackage` lacks. It also fails if the value for all apps does not
+arrive in the builder. `AppOptionTable` compares the values with the profile
+schema.
 
 ## Deprecating options
 

@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::context;
 use crate::deferred;
@@ -813,6 +814,24 @@ pub fn info(r: &InfoRequest, path: &str, p: &Profile) -> Result<String, Error> {
 
 // ---------------------------------------------------------------------------
 // report
+
+/// How many installed packages `security.flatnix.onlyListedApps` leaves
+/// alone, by the report.json files `reports` and the Home Manager users'
+/// reports in them. `None`: the mode is off.
+pub fn left_alone(reports: &[(String, String)]) -> Option<u64> {
+    fn count(v: &Value) -> Option<u64> {
+        let users = v["sections"].as_array().into_iter().flatten();
+        v["onlyListedApps"]["leftAlone"]
+            .as_u64()
+            .into_iter()
+            .chain(users.filter_map(|s| count(&s["report"])))
+            .reduce(|a, b| a + b)
+    }
+    reports
+        .iter()
+        .filter_map(|(_, t)| count(&serde_json::from_str(t).ok()?))
+        .reduce(|a, b| a + b)
+}
 
 /// The reports in `dirs` (`report.txt`, or `report.json` with `json`) that
 /// exist and resolve into the store `store_dir`, as `(path, text)`. A file

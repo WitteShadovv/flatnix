@@ -14,6 +14,7 @@ import re
 import shutil
 import stat
 import sys
+from typing import NamedTuple
 
 from . import appid as appid_mod
 from . import component as comp_mod
@@ -528,6 +529,91 @@ AUDIO_PLAYBACK_REASON = (
 )
 # hardening.ioUring (docs/security-tradeoffs.md 1.5): the first is the default
 IO_URING_MODES = ("allow", "deny")
+
+# The options of an `apps.<name>` entry, one row each. Plan.option reads the
+# value for a group and Plan.set_profile_options writes it to the profile, so
+# a new choice or switch needs only a row here and the code that acts on it.
+# An option with rules that do not fit has a method of Plan instead.
+# lib/app-options.nix has the same names for the Nix side. CONTRIBUTING.md,
+# "Adding a per-app option", lists the other places.
+#
+# How the entry for the app ID, the one for the package name and the value
+# for all apps become one. LAST: the package name's if it is set, else the
+# app ID's, else the one for all apps. ANY: on if one of the three is on, so
+# `false` in one entry does not undo `true` in another.
+LAST = "last"
+ANY = "any"
+SWITCH = (True, False)
+
+
+class AppOption(NamedTuple):
+    # The values. Of a choice (the default is a text) only the merged value
+    # is checked, of a switch every entry's. (): not checked, only `true` is on
+    allowed: tuple | None = None
+    default: str | bool | None = None
+    merge: str | None = None
+    # Where the spec has the value for all apps: "options" (in
+    # profileDefaults), "spec" (at the top) or None (it is not read). With an
+    # option for all apps in the modules this must be set, or its value is lost
+    for_all: str | None = None
+    # The key in the profile's `options`, which is absent for the default.
+    # None: not in the profile, or Plan.build writes it with more than that
+    profile: str | None = None
+    # The method of Plan that reads an option with rules of its own
+    method: str | None = None
+
+
+# The profile has its keys in this order: add a new option after the last one
+# with a profile key.
+APP_OPTIONS = {
+    # docs/wayland-only.md 2. The profile has what apply_display_policy makes of it
+    "x11": AppOption(X11_MODES, DEFAULT_X11, LAST, for_all="options"),
+    # always in the profile
+    "landlock": AppOption(LANDLOCK_MODES, DEFAULT_LANDLOCK, LAST, for_all="options"),
+    # docs/security-tradeoffs.md 4.14 (apply_narrowing)
+    "strictness": AppOption(
+        narrowing_mod.STRICTNESS_MODES, narrowing_mod.DEFAULT_STRICTNESS, LAST, for_all="spec"
+    ),
+    # docs/configuration.md, "Network control". It brings pasta into the
+    # profile's tools. The modules have no value for all apps for network,
+    # dynamicLauncher and audio, only the library's `options` can have one
+    "network": AppOption(NETWORK_MODES, "host", LAST, for_all="options"),
+    # architecture.md 6.7. For all apps null is a value too
+    "dynamicLauncher": AppOption(
+        (*SWITCH, None), False, ANY, for_all="options", profile="dynamicLauncher"
+    ),
+    # docs/apps.md, "Firefox-based browsers": no --disable-userns, and the
+    # flatnix-only `nsnomount` seccomp variant
+    "allowUserNamespaces": AppOption(
+        allowed=(), default=False, merge=ANY, profile="userNamespaces"
+    ),
+    # docs/security-tradeoffs.md 1.5: the stacked no-io-uring.bpf
+    "ioUring": AppOption(IO_URING_MODES, "allow", LAST, for_all="options", profile="ioUring"),
+    # docs/configuration.md, "Ephemeral runs"
+    "ephemeral": AppOption(SWITCH, False, ANY, profile="ephemeral"),
+    # docs/configuration.md, "Audio: playback only": the playback-only
+    # server's socket and never /dev/snd
+    "audio": AppOption(AUDIO_MODES, "full", LAST, for_all="options", profile="audio"),
+    # docs/configuration.md, "Notifications for refused D-Bus names"
+    "notifyBlocked": AppOption(SWITCH, False, LAST, for_all="options", profile="notifyBlocked"),
+    # not checked, and any value but an empty one is on
+    "hostTheming": AppOption(method="host_theming"),
+    # null for all apps means no option in the profile, and zypak raises it
+    "spawn": AppOption(method="spawn_access"),
+    # the value for all apps depends on the kind of app
+    "chromiumSandbox": AppOption(method="inner_sandbox_policy"),
+    # merged field by field
+    "limits": AppOption(method="limits"),
+    # lists, layers and what decides whether and as what the app is wrapped
+    "acknowledgedBroadGrants": AppOption(method="check_broad_grants"),
+    "permissions": AppOption(method="build_permissions"),
+    "replacePermissions": AppOption(method="build_permissions"),
+    "extraBinds": AppOption(method="build_permissions"),
+    "environment": AppOption(method="build_permissions"),
+    "envPassthrough": AppOption(method="build_permissions"),
+    "enable": AppOption(method="check_group_policy"),
+    "appId": AppOption(method="resolve_group"),
+}
 # Launcher-only packages (architecture.md 5.1.2): nothing but desktop
 # entries and their icons (makeDesktopItem, Home Manager's
 # xdg.desktopEntries). Each entry is classified by the program it starts.
@@ -3202,6 +3288,47 @@ class Plan:
             out.append((pn, self.overrides[pn]))
         return out
 
+    def option(self, g, name):
+        """The value of the per-app option `name` for the group, as its row
+        in APP_OPTIONS says."""
+        o = APP_OPTIONS[name]
+        assert o.method is None, f"{name}: use {o.method}"
+        for_all = {}
+        if o.for_all == "options":
+            for_all = (self.spec.get("profileDefaults") or {}).get("options") or {}
+        elif o.for_all == "spec":
+            for_all = self.spec
+        entries = [
+            (key, ent[name]) for key, ent in self.override_entries(g) if ent.get(name) is not None
+        ]
+        if isinstance(o.default, str):
+            key, val = entries[-1] if entries else (None, for_all.get(name) or o.default)
+            if val not in o.allowed:
+                where = self.option_name(key, name) if entries else name
+                raise BuildError(f"{where}: {val!r} is not one of {', '.join(o.allowed)}")
+            return val
+        on = for_all.get(name, o.default)
+        if o.allowed and on not in o.allowed:
+            raise BuildError(f"options.{name}: invalid value {on!r}")
+        for key, val in entries:
+            if not o.allowed:
+                val = val is True
+            elif val not in o.allowed:
+                raise BuildError(f"{self.option_name(key, name)}: invalid value {val!r}")
+            on = on or val if o.merge == ANY else val
+        return bool(on)
+
+    def set_profile_options(self, g, opts):
+        """Put the options with a profile key into the profile's `opts`."""
+        for name, o in APP_OPTIONS.items():
+            if o.profile is None:
+                continue
+            value = self.option(g, name)
+            if value != o.default:
+                opts[o.profile] = value
+            else:
+                opts.pop(o.profile, None)
+
     def resolve_group(self, g):
         mi_cands = []
         launchables = []
@@ -3382,7 +3509,7 @@ class Plan:
                 )
             )
         g.gecko = self.is_gecko(g)
-        g.userns = self.user_namespaces(g)
+        g.userns = self.option(g, "allowUserNamespaces")
         if g.userns and g.inner and g.inner[3] == "zypak":
             # zypak's sub-sandboxes join the app's pid namespace (Spawn
             # EXPOSE_PIDS), which needs user namespaces disabled in the
@@ -3393,30 +3520,6 @@ class Plan:
                 " user namespaces). Remove allowUserNamespaces, or set"
                 ' apps.<name>.chromiumSandbox = "disabled"'
             )
-
-    def io_uring(self, g):
-        """`options.ioUring` (docs/security-tradeoffs.md 1.5): the last
-        `apps.<key>.ioUring` that is set (appId-keyed, then pname-keyed
-        entry), else the global `hardening.ioUring`, else "allow"."""
-        return self.app_option(
-            list(reversed(self.override_entries(g))), "ioUring", IO_URING_MODES, IO_URING_MODES[0]
-        )
-
-    def network(self, g):
-        """`apps.<name>.network`: the last entry that sets it (app ID, then
-        package name entry), else "host". Opt-in only: there is no global
-        option."""
-        return self.app_option(
-            list(reversed(self.override_entries(g))), "network", NETWORK_MODES, NETWORK_MODES[0]
-        )
-
-    def audio(self, g):
-        """`apps.<name>.audio`: the last entry that sets it (app ID, then
-        package name entry), else "full". Opt-in only: there is no global
-        option."""
-        return self.app_option(
-            list(reversed(self.override_entries(g))), "audio", AUDIO_MODES, AUDIO_MODES[0]
-        )
 
     @staticmethod
     def sound_server_fs(path):
@@ -3442,31 +3545,6 @@ class Plan:
         p = path.rstrip("/")
         return p in ("/run", "/run/user") or p == "/run/pulse" or p.startswith("/run/pulse/")
 
-    def ephemeral(self, g):
-        """`apps.<name>.ephemeral`: true when an entry that applies to the
-        group (app ID or package name key) sets it. Opt-in only."""
-        for key, ent in self.override_entries(g):
-            v = ent.get("ephemeral")
-            if v not in (None, True, False):
-                raise BuildError(f"{self.option_name(key, 'ephemeral')}: invalid value {v!r}")
-        return any(ent.get("ephemeral") is True for _k, ent in self.override_entries(g))
-
-    def notify_blocked(self, g):
-        """`options.notifyBlocked` (docs/roadmap-v2.md 6.3): the last
-        `apps.<key>.notifyBlocked` that is set (appId-keyed, then
-        pname-keyed entry), else the global option, else off."""
-        defaults = (self.spec.get("profileDefaults") or {}).get("options") or {}
-        on = defaults.get("notifyBlocked", False)
-        if on not in (True, False):
-            raise BuildError(f"options.notifyBlocked: invalid value {on!r}")
-        for key, ent in self.override_entries(g):
-            v = ent.get("notifyBlocked")
-            if v not in (None, True, False):
-                raise BuildError(f"{self.option_name(key, 'notifyBlocked')}: invalid value {v!r}")
-            if v is not None:
-                on = v
-        return on
-
     def limits(self, g):
         """`apps.<name>.limits` as the profile's `options.limits` (fields in
         application order: app ID entry, then package name entry, a later
@@ -3479,12 +3557,6 @@ class Plan:
                 where = self.option_name(key, f"limits.{field}")
                 out[field] = parse_limit(field, v, where)
         return out
-
-    def user_namespaces(self, g):
-        """`apps.<name>.allowUserNamespaces`: true when an entry that applies
-        to the group (app ID or package name key) sets it. Opt-in only: no
-        app gets it by default, whatever its programs are."""
-        return any(ent.get("allowUserNamespaces") is True for _k, ent in self.override_entries(g))
 
     # Sockets of services that may identify a directly connected client by
     # /proc/<pid>/root/.flatpak-info, at their default names: PipeWire and
@@ -3576,7 +3648,7 @@ class Plan:
         dropped = g.dropped
         entries = self.override_entries(g)
         # apps.<name>.audio (docs/configuration.md, "Audio: playback only")
-        g.audio = self.audio(g)
+        g.audio = self.option(g, "audio")
         replace = any(e.get("replacePermissions") for _k, e in entries)
         dconf = {}
         flathub_broad = set()
@@ -3877,23 +3949,6 @@ class Plan:
         )
         return source, layers, ctx.profile_permissions(dconf, extra_binds), passthrough_env, ctx
 
-    def strictness(self, entries):
-        """apps.<name>.strictness (the package-name entry winning over the
-        app-ID one), else the global `strictness` of the spec, else
-        "flathub"."""
-        val = self.spec.get("strictness") or narrowing_mod.DEFAULT_STRICTNESS
-        where = "strictness"
-        for name, ent in reversed(entries):
-            if ent.get("strictness") is not None:
-                val = ent["strictness"]
-                where = self.option_name(name, "strictness")
-                break
-        if val not in narrowing_mod.STRICTNESS_MODES:
-            raise BuildError(
-                f"{where}: {val!r} is not one of {', '.join(narrowing_mod.STRICTNESS_MODES)}"
-            )
-        return val
-
     def file_chooser_portal(self, g):
         """(evidence, complete) for strictness = "narrowed": the chain from a
         program of the group to the first file that carries the
@@ -3922,7 +3977,7 @@ class Plan:
         else what was narrowed and what was kept, and why (the report's
         NOTEs). Returns the layer it merged, or None."""
         g.narrowing = None
-        if self.strictness(entries) != "narrowed":
+        if self.option(g, "strictness") != "narrowed":
             return
         rules, kept_why = narrowing_mod.load()
         acked = set()
@@ -4059,21 +4114,6 @@ class Plan:
                 " ".join(f'"{broad_grant_ack(x)}"' for x in missing),
             )
         )
-
-    def app_option(self, entries, key, allowed, default):
-        """Per-app `apps.<name>.<key>` (the last entry that sets it: app ID,
-        then package name), else the global option, else `default`."""
-        val = ((self.spec.get("profileDefaults") or {}).get("options") or {}).get(key) or default
-        for name, ent in entries:
-            if ent.get(key) is not None:
-                val = ent[key]
-                where = self.option_name(name, key)
-                break
-        else:
-            where = key
-        if val not in allowed:
-            raise BuildError(f"{where}: {val!r} is not one of {', '.join(allowed)}")
-        return val
 
     def wayland_client(self, g, env=None):
         """docs/wayland-only.md 2.6: whether a program of the group can open
@@ -4220,10 +4260,8 @@ class Plan:
         `fhs.x11 = "declared"` an FHS-mode group keeps its declared X11
         without the detection (action `kept-fhs-declared`). Every other
         case loses X11 as without the detection (fail-closed)."""
-        mode = self.app_option(list(reversed(entries)), "x11", X11_MODES, DEFAULT_X11)
-        g.landlock = self.app_option(
-            list(reversed(entries)), "landlock", LANDLOCK_MODES, DEFAULT_LANDLOCK
-        )
+        mode = self.option(g, "x11")
+        g.landlock = self.option(g, "landlock")
         user_x11 = False
         for _k, ent in entries:
             for a in ent.get("permissions") or []:
@@ -4875,42 +4913,7 @@ class Plan:
                 opts["dconf"] = True
             else:
                 opts.pop("dconf", None)
-            # architecture.md 6.7: the DynamicLauncher portal, opt-in only
-            # (absent when off)
-            if self.dynamic_launcher(g):
-                opts["dynamicLauncher"] = True
-            else:
-                opts.pop("dynamicLauncher", None)
-            if g.userns:
-                # [+] no --disable-userns, the flatnix-only `nsnomount`
-                # seccomp variant (launcher; absent = false)
-                opts["userNamespaces"] = True
-            else:
-                opts.pop("userNamespaces", None)
-            # [+] the stacked no-io-uring.bpf (launcher; absent = allow)
-            if self.io_uring(g) == "deny":
-                opts["ioUring"] = "deny"
-            else:
-                opts.pop("ioUring", None)
-            # [+] opt-in only, absent when off (docs/configuration.md,
-            # "Ephemeral runs" and "Resource limits")
-            if self.ephemeral(g):
-                opts["ephemeral"] = True
-            else:
-                opts.pop("ephemeral", None)
-            # [+] opt-in only, absent for "full" (docs/configuration.md,
-            # "Audio: playback only"): the launcher binds the playback-only
-            # server's socket and never /dev/snd
-            if g.audio == "playback-only":
-                opts["audio"] = "playback-only"
-            else:
-                opts.pop("audio", None)
-            # [+] opt-in, absent when off (docs/configuration.md,
-            # "Notifications for refused D-Bus names")
-            if self.notify_blocked(g):
-                opts["notifyBlocked"] = True
-            else:
-                opts.pop("notifyBlocked", None)
+            self.set_profile_options(g, opts)
             limits = self.limits(g)
             if limits:
                 if opts.get("systemdScope") is False:
@@ -4924,7 +4927,7 @@ class Plan:
             # [+] opt-in only, absent for the host's namespace (docs/configuration.md,
             # "Network control"); pasta then joins the profile's tools
             tools = defaults["tools"]
-            network = self.network(g)
+            network = self.option(g, "network")
             if network != "host":
                 if not spec.get("pasta"):
                     raise BuildError(f"{g.app_id}: apps.<name>.network needs pasta in the spec")
@@ -6495,20 +6498,6 @@ class Plan:
                 default = bool(ent["hostTheming"])
         return default
 
-    def dynamic_launcher(self, g):
-        """`options.dynamicLauncher`: on when an `apps.<key>.dynamicLauncher`
-        of the group (appId- or pname-keyed) or the global option says so."""
-        defaults = (self.spec.get("profileDefaults") or {}).get("options") or {}
-        on = defaults.get("dynamicLauncher")
-        if on not in (None, True, False):
-            raise BuildError(f"options.dynamicLauncher: invalid value {on!r}")
-        for key, ent in self.override_entries(g):
-            v = ent.get("dynamicLauncher")
-            if v not in (None, True, False):
-                raise BuildError(f"{self.option_name(key, 'dynamicLauncher')}: invalid value {v!r}")
-            on = on or v
-        return bool(on)
-
     def dconf(self):
         """`options.dconf`: the global `security.flatnix.dconf.enable`, for
         every app; off unless it is set (no per-app key)."""
@@ -6660,12 +6649,12 @@ class Plan:
                 "compatPrograms": None if g.passthrough else getattr(g, "compat_programs", None),
                 "landlock": getattr(g, "landlock", None),
                 # profile options.ioUring (docs/security-tradeoffs.md 1.5)
-                "ioUring": None if g.passthrough else self.io_uring(g),
+                "ioUring": None if g.passthrough else self.option(g, "ioUring"),
                 # profile options.dynamicLauncher (architecture.md 6.7)
-                "dynamicLauncher": None if g.passthrough else self.dynamic_launcher(g),
+                "dynamicLauncher": None if g.passthrough else self.option(g, "dynamicLauncher"),
                 # profile options.ephemeral and options.limits
                 # (docs/configuration.md, "Ephemeral runs", "Resource limits")
-                "ephemeral": None if g.passthrough else self.ephemeral(g),
+                "ephemeral": None if g.passthrough else self.option(g, "ephemeral"),
                 "limits": None if g.passthrough else (self.limits(g) or None),
                 "layers": (g.profile or {}).get("match", {}).get("layers", []),
                 "launcher": g.launcher,
