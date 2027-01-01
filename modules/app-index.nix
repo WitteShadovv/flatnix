@@ -73,7 +73,7 @@ in
       '';
 
   # The list of the apps that a launcher fetches and sandboxes at their first
-  # start (modules/wrap.nix deferredApps), with the sections of the index,
+  # start (modules/findings.nix deferredApps), with the sections of the index,
   # for flatnix-migrate, the `flatnix` command and the `flatpak` shim. A file
   # of its own: readers of the index refuse fields they do not know, also
   # those of an older generation.

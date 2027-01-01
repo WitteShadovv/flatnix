@@ -1682,7 +1682,7 @@ fields of each entry.
   ```
 - **Evidence.** The build check and its message are in `modules/app-index.py`.
   The evaluation check is `explicitAppIdClashes` and `appIdClashMessage` in
-  `modules/wrap.nix`, and `sameNameClashes`, `programsFor` and
+  `modules/findings.nix`, and `sameNameClashes`, `programsFor` and
   `sameNameClashMessage` for two builds of one name. `modules/nixos.nix` and
   `modules/home-manager.nix` have the assertions, and `environment.extraSetup`
   and `home.extraProfileCommands`, which make the profiles depend on the index.

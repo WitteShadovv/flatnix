@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # The warnings and assertions that the NixOS and the Home Manager module have
-# in common, about what modules/wrap.nix finds in their package lists. Each
+# in common, about what ./findings.nix finds in their package lists. Each
 # function takes the lists to look at and gives a list, empty when there is
 # nothing to say. The modules decide which lists these are, and a condition
 # that only one of them has stands in that module.
 {
   lib,
   cfg, # security.flatnix (NixOS or HM)
-  glue, # modules/wrap.nix for the same configuration
+  glue, # ./wrap.nix for the same configuration, which has the findings
   variant, # "nixos" or "home-manager"
 }:
 let
@@ -215,7 +215,7 @@ in
   # `ids`: explicitAppIdClashes, the IDs set explicitly (the app index checks
   # the resolved ones at build time). `builds`: sameNameClashes, two builds of
   # one app, usually a `programs.<name>.enable` next to the package in the
-  # list. `programs`: the arguments of programsFor (all in wrap.nix).
+  # list. `programs`: the arguments of programsFor (all in findings.nix).
   appClashes =
     {
       where,

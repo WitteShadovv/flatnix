@@ -497,7 +497,7 @@ let
   );
 
   # ---------------------------------------------------------------------
-  # diagnostics (warnings only; see wrap.nix and diagnostics.nix)
+  # diagnostics (warnings only; see findings.nix and diagnostics.nix)
 
   diagnostics = import ./diagnostics.nix {
     inherit lib cfg glue;

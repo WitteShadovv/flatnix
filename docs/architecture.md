@@ -266,7 +266,8 @@ read-only project paths and an environment allowlist.
 | `lib/` | `wrapPackage` and related functions (Nix), curated data in `lib/data/*.json`, and the wrapper builder `flatnix-mkprofile` in `lib/mkprofile/` | Nix, Python (standard library only) |
 | `modules/nixos.nix` | NixOS module `security.flatnix` | Nix |
 | `modules/home-manager.nix` | Home Manager module | Nix |
-| `modules/common-options.nix`, `modules/wrap.nix`, `modules/diagnostics.nix` | option declarations, the wrap code and the warnings shared by both modules | Nix |
+| `modules/common-options.nix`, `modules/wrap.nix` | option declarations and the wrap code shared by both modules | Nix |
+| `modules/findings.nix`, `modules/updates.nix`, `modules/diagnostics.nix` | the warnings and assertions shared by both modules: what the package lists say about a configuration, the checks against the Flathub database, and the messages | Nix |
 | `seccomp/` | port of Flatpak's `setup_seccomp()`, 48 pre-generated `.bpf` files (Flatpak's 16, plus 16 each with the flatnix-only flags `userns` and `nsnomount`) | C, Nix |
 | `db/` | Flathub database and scraper | Python, JSON |
 | `tests/vm/` | NixOS VM tests | Nix, Python |
@@ -3993,7 +3994,7 @@ package name get the advice to install one under another `pname` instead.
 (`home.extraProfileCommands`) refer to the index. So this message comes before
 their own collisions on the two packages' files. IDs that the configuration
 sets (`apps.<name>.appId`, a `wrapPackage` `appId`) are checked at evaluation
-too (`modules/wrap.nix` `explicitAppIdClashes`, an assertion in both modules
+too (`modules/findings.nix` `explicitAppIdClashes`, an assertion in both modules
 with the same text). That check does not count local-only launcher packages
 and `userLaunchers`, which take another app's identity. It also skips IDs
 whose `apps.<appId>.enable` is false.

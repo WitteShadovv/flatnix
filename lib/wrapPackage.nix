@@ -1360,7 +1360,7 @@ let
         # options.runtimeOverrides (security-tradeoffs.md 4.7): a report NOTE
         inherit (optionsOf cfg) runtimeOverrides;
         # docs/updates.md 1: when the DB was generated; with the modules,
-        # its age against the nixpkgs date (modules/wrap.nix databaseAge)
+        # its age against the nixpkgs date (modules/updates.nix databaseAge)
         database = {
           meta = "${database}/share/flatnix/flathub-permissions.meta.json";
           age = cfg.databaseAge or null;

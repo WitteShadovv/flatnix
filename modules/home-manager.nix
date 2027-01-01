@@ -146,7 +146,7 @@ let
       lib.drop (builtins.length ps - builtins.length (ownFor [ ])) ps;
   };
 
-  # Diagnostics (warnings only, see wrap.nix and diagnostics.nix). Only this
+  # Diagnostics (warnings only, see findings.nix and diagnostics.nix). Only this
   # module's own `apps` keys are checked. The NixOS module checks its keys
   # against every user.
   diagnostics = import ./diagnostics.nix {
@@ -155,7 +155,7 @@ let
   };
   candidates = glue.unwrapped config.home.packages;
 
-  # Programs started by store path (warnings only, see wrap.nix
+  # Programs started by store path (warnings only, see findings.nix
   # rawReferences): user units, every home.file entry (xdg.configFile and
   # xdg.dataFile end up there) and the session variables. Unit ExecStart
   # and autostart entries count with any reference to a package, the other
