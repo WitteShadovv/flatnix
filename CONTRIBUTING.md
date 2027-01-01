@@ -116,8 +116,8 @@ cuts across components, run `FLATNIX_FULL_CHECK=1 git push` or `just check`.
 
 ## Checks
 
-`nix flake check` runs these. The VM tests are described in
-[`tests/vm/README.md`](tests/vm/README.md).
+`nix flake check` runs these. [`tests/vm/README.md`](tests/vm/README.md)
+lists the VM tests and says how to run them.
 
 | Check | What it covers |
 |---|---|

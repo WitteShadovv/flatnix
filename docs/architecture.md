@@ -465,8 +465,8 @@ to run them.
 The VM tests enable the module and start wrapped apps, under a headless
 compositor where the test needs a display. They run the probe and assert the
 invariants of §1. They check the argv of real launches, so there is no
-golden-argv suite. `tests/vm/ci-groups.json` lists the VM tests and
-`tests/vm/README.md` describes them.
+golden-argv suite. `tests/vm/README.md` lists the VM tests, and the header of
+each test file says what it checks.
 
 The differential test is not a flake check, because it needs a real
 Flatpak. For each reference app, this command must report no

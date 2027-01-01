@@ -239,8 +239,9 @@ flatnix-run --profile <profile.json> --print-bwrap-args
 flatnix-run --profile <profile.json> --show-permissions
 ```
 
-[tests/vm/README.md](../tests/vm/README.md) describes every VM test and
-what it checks. A VM test is also the most useful form for a finding
+[tests/vm/README.md](../tests/vm/README.md) has a table of all VM tests, how
+to run them and what none of them covers. The header of each test file says
+what the test checks. A VM test is also the most useful form for a finding
 ([SECURITY.md](../SECURITY.md#reporting-a-vulnerability)).
 
 ## 7. Existing test and fuzzing coverage

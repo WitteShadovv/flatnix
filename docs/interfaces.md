@@ -1159,18 +1159,17 @@ Spawn.
 flatnix-spawn --flatnix-config=<store json> -- run [options...] <appId>/<arch>/<branch> [args...]
 ```
 
-`flatnix-spawn` is not for direct use. It is the `FLATPAK` program of
-flatpak-portal, started through a generated store script
-(`exec <flatnix-spawn> --flatnix-config=<json> -- "$@"`). Its environment
-is the caller instance's `run-environ`, and the caller's fds are already
-in place.
+`flatnix-spawn` is not for direct use. flatpak-portal starts it through its
+`FLATPAK` program, `<flatnix-spawn-program>/bin/flatnix-spawn-program`. That
+is a compiled wrapper from `modules/spawn.nix`, not a shell script (spawn.md
+§2.2). It runs `flatnix-spawn --flatnix-config=<json> -- "$@"`. The
+environment is the caller instance's `run-environ`, and the caller's fds are
+already in place.
 
 The config JSON (`schemaVersion` 1, unknown keys refused) holds
 `realFlatpak` (absolute path or null) and `maxInstances` (positive
 integer). Tools, seccomp filters and host-closure settings come from the
-caller's profile, named in its instance record. The module builds the
-program flatpak-portal runs as a compiled wrapper,
-`<flatnix-spawn-program>/bin/flatnix-spawn-program` (`modules/spawn.nix`).
+caller's profile, named in its instance record.
 
 What it does depends on the two flatnix markers, `FLATNIX_INSTANCE_ID` and
 `--runtime=org.flatnix.Platform`:
