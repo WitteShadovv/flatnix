@@ -1719,7 +1719,9 @@ past two million entries in one tree, so directory links that multiply the
 paths cannot stall it.
 
 **Autostart** (`etc/xdg/autostart/*.desktop`) is rewritten like desktop
-files, without an alias.
+files, without an alias. The entry that the Background portal writes for the app
+is `<appId>.desktop` in the user's autostart directory (§6.15). It replaces the
+package's entry only if that has the same file name.
 
 **Key-file parsing** follows GKeyFile. A repeated group header continues the
 first group of that name, and the last value of a key wins. A header may be
