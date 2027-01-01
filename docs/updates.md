@@ -457,8 +457,11 @@ the package's own IDs. These are its metainfo ID, launchables, `<provides>` and
   be `<replaces><id>org.example.Old</id></replaces>` in its metainfo or a
   desktop file under the old name. This is a rename. The app gets the new ID,
   and the profile records `match.eolRebasedFrom`, so its data moves (3.2).
+  Settings in `apps."<old ID>"` still apply.
 - **The package matches the new ID and does not declare the old one.** No
-  data moves, because the old ID may belong to another program.
+  data moves, because the old ID may belong to another program. Settings in
+  `apps."<old ID>"` don't apply either, and the report has a `CHECK` if there
+  are any.
 
 An explicit `apps.<name>.appId` is always used as it is.
 
@@ -478,7 +481,7 @@ An explicit `apps.<name>.appId` is always used as it is.
 ```
 
 `report.json` has the same data in each group's `eol`
-(`{message, rebasedFrom, rebasedMessage, rebasedTo}`).
+(`{message, rebasedFrom, rebasedMessage, rebasedTo, unusedEntries}`).
 
 ### 3.2 Data migration
 
@@ -565,9 +568,10 @@ true`. A package can have several entries before or after, with launcher
 entries of their own or two packages with one ID. The pairing is not certain
 then, and they stay "removed" and "new app".
 
-**What to do.** Settings under the old ID (`apps."<old ID>"`) no longer apply.
-Move them to the package name, `apps.<name>`. An entry with the package name
-stays valid when an ID changes. For the data, choose one of these:
+**What to do.** Settings under the package name, `apps.<name>`, stay valid. So
+do those under `org.flatnix.<pname>`, which can only mean this package. Settings
+under any other old ID no longer apply, because another app may have that ID
+now. Move them to the package name. For the data, choose one of these:
 
 - Keep the old ID: `security.flatnix.apps.<name>.appId = "<old ID>";`. The
   app then gets that ID's directory and permission-store entries, and for a

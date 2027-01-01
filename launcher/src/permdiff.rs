@@ -866,12 +866,19 @@ fn entry_app_id<'a>(key: &'a str, v: &'a Value) -> &'a str {
 /// The change line of an app ID change: where the data is, and the two
 /// ways to keep it (docs/updates.md, "When an app's ID changes").
 fn id_change_line(old_id: &str, new_id: &str) -> Change {
+    // an ID that flatnix made up for the package still means it
+    // (override_entries in lib/mkprofile/flatnix_mkprofile/wrap.py)
+    let settings = if old_id.starts_with("org.flatnix.") {
+        String::new()
+    } else {
+        format!("Settings in apps.\"{old_id}\" no longer apply, so move them to apps.<name>. ")
+    };
     change(
         Dir::Other,
         format!(
             "~ app ID: {o} -> {n}. Its data stays in ~/.var/app/{o}, and under the new ID it \
-             starts from ~/.var/app/{n}. Settings in apps.\"{o}\" no longer apply, so move them to \
-             apps.<name>. To keep the old ID, set apps.<name>.appId = \"{o}\". \
+             starts from ~/.var/app/{n}. {settings}To keep the old ID, set \
+             apps.<name>.appId = \"{o}\". \
              To copy the data, run flatnix-migrate --from-app-id {o} {n} (portal permissions, \
              stored by app ID, are not copied)",
             o = old_id,
@@ -1252,6 +1259,10 @@ mod tests {
             "{}",
             text
         );
+        // settings under an ID that flatnix made up still apply
+        let back = format(&diff(&new, &old));
+        assert!(back.contains("app ID changed from org.flatnix.foo"), "{}", back);
+        assert!(!back.contains("no longer apply"), "{}", back);
         assert!(text.contains("0 new, 0 removed"), "{}", text);
         let j = to_json(&d);
         assert_eq!(j[0]["renamedFrom"], "org.example.Foo");

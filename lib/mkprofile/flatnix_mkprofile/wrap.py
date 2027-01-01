@@ -2656,14 +2656,19 @@ class Plan:
         return v
 
     def override_entries(self, g):
-        """[(key, entry)] in application order: appId-keyed, then pname-keyed."""
-        out = []
-        if g.app_id and g.app_id in self.overrides:
-            out.append((g.app_id, self.overrides[g.app_id]))
-        pn = self.group_pname(g)
-        if pn in self.overrides and pn != g.app_id:
-            out.append((pn, self.overrides[pn]))
-        return out
+        """[(key, entry)] in application order: appId-keyed, then pname-keyed.
+        First those under an ID that the app had before an update, so that a
+        narrowed app stays narrowed: the one Flathub renamed, if the package
+        declares it (Database.eol_identity), and the one flatnix makes up for
+        a package that matches nothing. Both can only mean this app. Of any
+        other old ID the report says that its entry is unused (eol_notice)."""
+        pname = self.group_pname(g)
+        keys = ((g.res or {}).get("eolRebasedFrom"), appid_mod.sanitize_pname(pname))
+        return [
+            (key, self.overrides[key])
+            for key in dict.fromkeys((*keys, g.app_id, pname))
+            if key in self.overrides
+        ]
 
     def option(self, g, name):
         """The value of the per-app option `name` for the group, as its row
@@ -3444,16 +3449,9 @@ class Plan:
         # else the app ID, which reaches every wrapper
         key = self.group_pname(g) if SELF in g.owners else g.app_id
         attr = "apps." + nix_attr_name(key)
-        renamed = (g.res or {}).get("eolRebasedFrom")
-        hint = ""
-        if renamed:
-            hint = (
-                f" The app ID was renamed from {renamed} (Flathub end-of-life rebase):"
-                " apps entries keyed by the old ID no longer apply."
-            )
         raise BroadGrantsError(
             "{} (package name {}, app ID {}) keeps the broad Flathub filesystem {} {},"
-            ' which no acknowledgedBroadGrants lists (broadGrantsCheck = "error").{}'
+            ' which no acknowledgedBroadGrants lists (broadGrantsCheck = "error").'
             " Narrow it with {}.permissions = [ {} ]; and add back the directories the"
             ' app needs (such as "--filesystem=xdg-documents"), or accept it with'
             " {}.acknowledgedBroadGrants = [ {} ];"
@@ -3463,7 +3461,6 @@ class Plan:
                 g.app_id,
                 "grants" if len(missing) > 1 else "grant",
                 " ".join(missing),
-                hint,
                 attr,
                 " ".join(f'"--nofilesystem={broad_grant_key(x)}"' for x in missing),
                 attr,
@@ -5693,14 +5690,18 @@ class Plan:
         """The group's end-of-life data in the Flathub DB (docs/updates.md 3):
         the `eol` message of its entry; when the package was recognised as
         a rename (eol-rebase), the old ID and that entry's message; when it
-        kept an ID that Flathub rebased, the eolRebase target. None when
-        there is none of these."""
+        kept an ID that Flathub rebased, the eolRebase target; the `apps`
+        entries under an ID that Flathub moved to this one, which the package
+        does not declare (override_entries). None when there is none of these."""
         if g.passthrough or not g.app_id or not g.res:
             return None
         reb = g.res.get("eolRebasedFrom")
         kept = g.res.get("eolRebaseNotFollowed")
         ent = self.db.entry(g.app_id) or {}
-        if not ent.get("eol") and not reb and not kept:
+        unused = sorted(
+            k for k in self.db.rebased_from(g.app_id) if k in self.overrides and k != reb
+        )
+        if not ent.get("eol") and not reb and not kept and not unused:
             return None
         out = {"message": ent.get("eol")}
         if reb:
@@ -5708,6 +5709,8 @@ class Plan:
             out["rebasedMessage"] = (self.db.entry(reb) or {}).get("eol")
         if kept:
             out["rebasedTo"] = kept
+        if unused:
+            out["unusedEntries"] = unused
         return out
 
     def manifest(self):

@@ -2100,7 +2100,10 @@ App IDs are only known at build time. So the module writes the relevant
 `apps.*` entries into each wrapper's `spec.json`. These are the entries whose
 key == `lib.getName p`, plus all entries whose key looks like an app ID
 (contains a `.`). The builder applies the entry whose key == the resolved
-app ID, then the one keyed by pname. pname wins on conflict.
+app ID, then the one keyed by pname. pname wins on conflict. Before both it
+applies the entries under an ID the app had earlier, so that an update does not
+undo a narrowing: `eolRebasedFrom` ([updates.md](updates.md) 3) and
+`org.flatnix.<pname>`.
 
 Adding or changing an app-ID-keyed override rebuilds every wrapper, even if
 it matches nothing. These are small runCommands. On a desktop it is about 200

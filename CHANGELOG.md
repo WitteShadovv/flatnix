@@ -32,8 +32,8 @@ misspelled name in the Nix library or at `/run` as `dest` in a CLI sandbox.
 - Six apps have a new app ID and start with an empty data directory. Your old data stays
   in `~/.var/app/<old ID>`. Close the app and copy it with
   `flatnix-migrate --from-app-id <old ID> <new ID>`, or keep the old ID with
-  `apps.<name>.appId`. Settings that you wrote under the old ID no longer apply. Move them
-  to the package name, such as `apps.spotube`
+  `apps.<name>.appId`. If you have settings under Spotube's old ID, move them to
+  `apps.spotube`. Settings under the other five still apply
   ([updates](docs/updates.md#33-when-an-apps-id-changes)).
 
   | App | Old ID | New ID |

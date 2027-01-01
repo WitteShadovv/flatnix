@@ -906,6 +906,12 @@ def eol_flags(g):
             " still uses {0}, so it keeps {0}, that entry's permissions and"
             " ~/.var/app/{0}".format(g["appId"], e["rebasedTo"])
         )
+    for key in e.get("unusedEntries") or []:
+        out.append(
+            'CHECK: the settings in apps."{}" do not apply to this app. Flathub moved that ID to'
+            " {}. Move them to apps.<name>, unless they are for another app that still has the old"
+            " ID".format(key, g["appId"])
+        )
     if e.get("message"):
         out.append(
             "NOTE: end-of-life on Flathub: {}. Its Flathub permissions are no"
