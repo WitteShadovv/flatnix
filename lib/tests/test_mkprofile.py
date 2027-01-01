@@ -1458,8 +1458,9 @@ class DbLayer(unittest.TestCase):
     def test_schema_names(self):
         """The permissions, conditions, bus policies and filesystems that the
         profile schema spells out are the ones the builder knows. The
-        launcher's unit test `schema_names` compares them with its own, so a
-        name that only one of the two knows fails here or there."""
+        launcher's unit test `schema_names` compares all but the bus policies
+        with its own, so a name that only one of the two knows fails here or
+        there."""
         with open(SCHEMA) as f:
             defs = json.load(f)["$defs"]
         ctx = defs["context"]["properties"]

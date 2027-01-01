@@ -894,7 +894,10 @@ mod tests {
             };
             let start = text.find(list).unwrap_or_else(|| panic!("{} in {}", list, file));
             let body = &text[start..start + text[start..].find('}').expect("end of the list")];
-            let names: Vec<&str> = body.split('"').filter(|n| n.contains("_v")).collect();
+            // the builder's table also has the families ("layer-shell"), and
+            // no global has a `-` in its name
+            let quoted = body.split('"').skip(1).step_by(2);
+            let names: Vec<&str> = quoted.filter(|n| !n.contains('-')).collect();
             assert!(names.len() >= 5, "{}: {:?}", file, names);
             for n in names {
                 assert!(
