@@ -5,8 +5,9 @@
 # that apply to nothing, two packages with one app ID. The text of each is in
 # ./diagnostics.nix.
 #
-# Evaluation only. The modules find all of it in ./wrap.nix, and no wrapper
-# depends on a finding.
+# Evaluation only. The modules find all of it in ./wrap.nix. No wrapper
+# depends on a finding, and the `apply` hooks never ask for one, so a finding
+# may read the lists that they have changed.
 {
   lib,
   pkgs,
@@ -85,10 +86,8 @@ let
     in
     tryAllOr [ ] found;
 
-  # ---------------------------------------------------------------------
-  # Eval-time diagnostics. Used only by `warnings`, never on the apply path,
-  # so they may read the (already hooked) package lists.
-
+  # The names of the packages `ps`, each once.
+  namesOf = ps: lib.unique (map lib.getName ps);
   isSkipped = p: p.flatnixSkip or (p.passthru.flatnixSkip or false);
 
   # Whether a package name is probably a graphical app. Whether a package
@@ -146,8 +145,9 @@ let
     in
     if context == null then [ ] else context.filesystems or [ ];
   # What the configuration says about a package, as far as the evaluation
-  # knows: its app ID (`apps.<name>.appId`, else the curated aliases) and the
-  # entries of `apps` that apply, in their order (wrap.py override_entries).
+  # knows: its app ID (`apps.<name>.appId`, else the curated aliases), the
+  # entries of `apps` that apply, in their order (wrap.py override_entries),
+  # and the Flathub entry, empty if there is none or `apps` replaces it.
   settingsOf =
     p:
     let
@@ -161,33 +161,12 @@ let
         name
       ];
     in
-    {
+    rec {
       inherit name appId;
       entries = map (k: apps.${k}) (lib.filter (k: apps ? ${k}) (lib.unique keys));
+      flathub =
+        if appId == null || lib.any (e: e.replacePermissions) entries then { } else broadDb.${appId} or { };
     };
-  broadGrantsOf =
-    p:
-    let
-      inherit (settingsOf p) name appId entries;
-      grants = lib.unique (
-        lib.filter (f: builtins.elem (fsKey f) broadFilesystems && !(lib.hasPrefix "!" f)) (
-          entryFilesystems broadDb.${appId}
-        )
-      );
-      gone = revoked ((broadNixOverrides.${appId} or [ ]) ++ lib.concatMap (e: e.permissions) entries);
-      # apps.<name>.acknowledgedBroadGrants: "home" covers any mode,
-      # "home:ro" the read-only grant (wrap.py check_broad_grants)
-      acked = lib.concatMap (e: e.acknowledgedBroadGrants) entries;
-      ackedGrant =
-        f: builtins.elem (fsKey f) acked || (lib.hasSuffix ":ro" f && builtins.elem "${fsKey f}:ro" acked);
-      kept = lib.filter (f: !(builtins.elem (fsKey f) gone) && !(ackedGrant f)) grants;
-    in
-    if
-      appId == null || !(broadDb ? ${appId}) || lib.any (e: e.replacePermissions) entries || kept == [ ]
-    then
-      null
-    else
-      "${name} (${appId}): ${lib.concatStringsSep " " kept}";
 
   # The strings of a value through which a module can start a program:
   # strings, paths and derivations (their outPath), in lists and attribute
@@ -670,11 +649,7 @@ in
   selfOptOuts =
     candidates:
     lib.optionals (!cfg.onlyListedApps) (
-      lib.unique (
-        map lib.getName (
-          lib.filter (p: lib.isDerivation p && flatnixLib.isSelfOptOut reportCfg p) candidates
-        )
-      )
+      namesOf (lib.filter (p: lib.isDerivation p && flatnixLib.isSelfOptOut reportCfg p) candidates)
     );
 
   # Names among `candidates` (originals) that say they are a flatnix wrapper
@@ -683,9 +658,7 @@ in
   # their files have the shape of a wrapper (security-tradeoffs.md 5.6).
   claimedWrappers =
     candidates:
-    lib.unique (
-      lib.filter listed (map lib.getName (lib.filter (flatnixLib.isClaimedWrapper wrapCfg) candidates))
-    );
+    lib.filter listed (namesOf (lib.filter (flatnixLib.isClaimedWrapper wrapCfg) candidates));
 
   # One package per app ID (docs/architecture.md 6.15), as far as evaluation
   # knows it: the GUI wrappers of `packages` (one installation's list) whose
@@ -793,19 +766,14 @@ in
   # (`onlyListedApps`: listedUnwrapped).
   builtinExcludedApps =
     candidates:
-    if !cfg.useBuiltinExcludes || cfg.onlyListedApps then
-      [ ]
-    else
-      lib.unique (
-        lib.filter (
-          n:
-          excludesData ? ${n}
-          && lib.any (c: lib.hasPrefix c excludesData.${n}) warnExcludeCategories
-          && !(builtins.elem n quietExcludes)
-          && !(builtins.elem n wrapCfg.exclude)
-          && !(builtins.elem n forcedNames)
-        ) (map lib.getName (lib.filter (p: lib.isDerivation p && !(isSkipped p)) candidates))
-      );
+    lib.optionals (cfg.useBuiltinExcludes && !cfg.onlyListedApps) (
+      lib.filter (
+        n:
+        excludesData ? ${n}
+        && lib.any (c: lib.hasPrefix c excludesData.${n}) warnExcludeCategories
+        && !(builtins.elem n (quietExcludes ++ wrapCfg.exclude ++ forcedNames))
+      ) (namesOf (lib.filter (p: lib.isDerivation p && !(isSkipped p)) candidates))
+    );
 
   # FHS packages (lib/wrapPackage.nix isFhsPackage) of the hooked list
   # `packages` that run unsandboxed only because `fhs.enable` is false: their
@@ -816,12 +784,13 @@ in
   fhsDisabledApps =
     packages:
     lib.optionals (!(cfg.fhs.enable or true)) (
-      lib.unique (
-        map (p: lib.getName p.unwrapped) (
-          lib.filter (p: isGuiWrapper p && (p.flatnixSpec.fhsEnv.disabled or false)) packages
+      namesOf (
+        map (p: p.unwrapped) (
+          lib.filter (p: isGuiWrapper p && p.flatnixSpec.fhsEnv.disabled or false) packages
         )
       )
     );
+
   # Wrapped multi-arch FHS packages (`fhsEnv.multiArch`, FHS mode on) of the
   # hooked list `packages` whose Spawn access is `none` only because nothing
   # set another: no `apps.<name>.spawn` under their pname or app ID (the
@@ -836,24 +805,47 @@ in
       spawnSet = p: lib.any (e: (e.spawn or null) != null) (settingsOf p).entries;
     in
     lib.optionals ((cfg.spawn.defaultAccess or "none") == "none" && (cfg.spawn.available or true)) (
-      lib.unique (
-        map (p: lib.getName p.unwrapped) (
+      namesOf (
+        map (p: p.unwrapped) (
           lib.filter (
             p:
             isGuiWrapper p
-            && (p.flatnixSpec.fhsEnv.multiArch or false)
+            && p.flatnixSpec.fhsEnv.multiArch or false
             && !(p.flatnixSpec.fhsEnv.disabled or true)
             && !(spawnSet p.unwrapped)
           ) packages
         )
       )
     );
+
   # Wrapped packages (of the hooked list `packages`) that keep a broad
   # Flathub filesystem grant: [ "pname (appId): host home:ro" ].
   broadGrants =
     packages:
     lib.unique (
-      lib.filter (x: x != null) (map (p: broadGrantsOf p.unwrapped) (lib.filter isGuiWrapper packages))
+      lib.concatMap (
+        p:
+        let
+          inherit (settingsOf p.unwrapped)
+            name
+            appId
+            entries
+            flathub
+            ;
+          gone = revoked ((broadNixOverrides.${appId} or [ ]) ++ lib.concatMap (e: e.permissions) entries);
+          # apps.<name>.acknowledgedBroadGrants: "home" covers any mode,
+          # "home:ro" the read-only grant (wrap.py check_broad_grants)
+          acked = lib.concatMap (e: e.acknowledgedBroadGrants) entries;
+          kept = lib.filter (
+            f:
+            builtins.elem (fsKey f) broadFilesystems
+            && !(lib.hasPrefix "!" f)
+            && !(builtins.elem (fsKey f) (gone ++ acked))
+            && !(lib.hasSuffix ":ro" f && builtins.elem "${fsKey f}:ro" acked)
+          ) (lib.unique (entryFilesystems flathub));
+        in
+        lib.optional (kept != [ ]) "${name} (${appId}): ${lib.concatStringsSep " " kept}"
+      ) (lib.filter isGuiWrapper packages)
     );
 
   # Raw (unsandboxed) uses of GUI packages: programs started by store path
@@ -979,8 +971,9 @@ in
     in
     {
       skipped = lib.unique (map (p: "${lib.getName p} (${reason p})") split.wrong);
-      unhooked = lib.unique (map lib.getName split.right);
+      unhooked = namesOf split.right;
     };
+
   # `onlyListedApps`: the names of the packages that are installed sandboxed
   # and as a plain copy, one of both in `own`: a copy next to a wrapper made by
   # hand, or in a list with other settings (`other`: NixOS' for Home Manager).
@@ -996,6 +989,7 @@ in
         ++ lib.intersectLists (names true (own ++ other)) (lib.filter (n: !(listed n)) (names false own))
       )
     );
+
   # `onlyListedApps`: the app IDs among `keys` (of `apps`) that do not look
   # like the app ID of a listed package or a wrapper among `packages` (the
   # hooked lists). Such an entry lists nothing. `hints`: the installed
@@ -1023,15 +1017,16 @@ in
       split = lib.partition (p: p.flatnixWrapped or false || listed (lib.getName p)) (
         lib.filter lib.isDerivation packages
       );
-      right = lib.unique (map lib.getName split.right);
+      right = namesOf split.right;
       isUnlisted = k: lib.hasInfix "." k && listed k && !(lib.any (fits k) right);
     in
     lib.optionals cfg.onlyListedApps (
       map (key: {
         inherit key;
-        hints = lib.filter (fits key) (lib.unique (map lib.getName split.wrong));
+        hints = lib.filter (fits key) (namesOf split.wrong);
       }) (lib.filter isUnlisted keys)
     );
+
   # Configuration that the configuration writes for a sandboxed app where
   # the app does not read it (docs/security-tradeoffs.md 4.20): the app's
   # $XDG_CONFIG_HOME and $XDG_DATA_HOME are ~/.var/app/<appId>/config and
@@ -1083,13 +1078,14 @@ in
         p:
         let
           u = p.unwrapped;
-          inherit (settingsOf u) name appId entries;
-          db = if appId == null then null else broadDb.${appId} or null;
-          dbContext =
-            if db == null || lib.any (e: e.replacePermissions) entries then { } else db.context or { };
-          persistent = dbContext.persistent or [ ];
+          inherit (settingsOf u)
+            name
+            appId
+            entries
+            flathub
+            ;
           granted = map stripMode (
-            lib.optionals (db != null && !(lib.any (e: e.replacePermissions) entries)) (entryFilesystems db)
+            entryFilesystems flathub
             ++ map (lib.removePrefix "--filesystem=") (
               lib.filter (lib.hasPrefix "--filesystem=") (lib.concatMap (e: e.permissions) entries)
             )
@@ -1110,7 +1106,7 @@ in
               ]
             )
           );
-          persistent = map (d: lower (lib.removePrefix "." d)) persistent;
+          persistent = map (d: lower (lib.removePrefix "." d)) ((flathub.context or { }).persistent or [ ]);
         };
       wrapped = map info (
         lib.filter (p: isGuiWrapper p && likelyGui (lib.getName p.unwrapped)) (
