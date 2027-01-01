@@ -62,6 +62,7 @@ lib/data/nix-overrides.json       app ID -> extra finish-args for nixpkgs builds
 lib/tests/                        wrapper builder test suite (check lib-tests)
 modules/common-options.nix        option declarations, shared by the NixOS and Home Manager modules
 modules/wrap.nix                  wrap function and warning helpers, shared
+modules/diagnostics.nix           the warnings and assertions that both modules have in common
 modules/spawn.nix                 Spawn wiring: config JSON, flatnix-spawn program, portal unit and D-Bus file
 modules/flatpak-shim.nix          the `flatpak` shim, shared
 modules/app-index.nix  app-index.py   the app index (app ID -> profile) for the shim and flatnix-migrate

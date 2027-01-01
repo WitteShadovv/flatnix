@@ -651,18 +651,24 @@ let
     ]
   ];
 
+  # the warnings with words of the other module: a message that both modules
+  # give (modules/diagnostics.nix) names the lists and the report of its own
+  mentions = words: lib.filter (w: lib.any (word: lib.hasInfix word w) words);
   results = map (
     c:
     let
       infix = builtins.elemAt c 3;
+      ws = (on (builtins.elemAt c 1)).config.warnings;
     in
     {
       name = builtins.head c;
-      with' = count infix (on (builtins.elemAt c 1)).config.warnings;
+      with' = count infix ws;
       without = count infix (on (builtins.elemAt c 2)).config.warnings;
+      foreign = mentions [ "home.flatnixReport" "`home.packages`" ] ws;
     }
   ) cases;
-  wrong = lib.filter (r: r.with' != 1 || r.without != 0) results;
+  isWrong = r: r.with' != 1 || r.without != 0 || r.foreign != [ ];
+  wrong = lib.filter isWrong results;
   # /etc/set-environment and /etc/pam/environment hold the variables, which
   # are reported under their own names: one line each
   variableLines =
@@ -1286,6 +1292,28 @@ let
       { home.packages = [ claimed ]; }
       claimedInfix
     ]
+    [
+      "exclude with a typo"
+      { security.flatnix.exclude = [ "gnome-calculatr" ]; }
+      "`exclude` entries match no"
+    ]
+    [
+      "FHS mode off"
+      {
+        security.flatnix.fhs.enable = false;
+        home.packages = [ fhsPlain ];
+      }
+      fhsInfix
+    ]
+    # gimp: Flathub's entry has filesystems=host
+    [
+      "broad grant"
+      {
+        security.flatnix.warnBroadGrants = true;
+        home.packages = [ pkgs.gimp ];
+      }
+      "in `home.packages`\nkeep a home/host filesystem grant"
+    ]
   ]
   ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 [
     "multi-arch FHS with Spawn access none by default"
@@ -1297,12 +1325,19 @@ let
     home.packages = [ fhs32 ];
     security.flatnix.apps.flatnix-eval-fhs32.spawn = "none";
   });
-  hmResults = map (c: {
-    name = builtins.head c;
-    with' = count (builtins.elemAt c 2) (hm (builtins.elemAt c 1));
-    without = count (builtins.elemAt c 2) hmStub.config.warnings;
-  }) hmCases;
-  hmWrong = lib.filter (r: r.with' != 1 || r.without != 0) hmResults;
+  hmResults = map (
+    c:
+    let
+      ws = hm (builtins.elemAt c 1);
+    in
+    {
+      name = builtins.head c;
+      with' = count (builtins.elemAt c 2) ws;
+      without = count (builtins.elemAt c 2) hmStub.config.warnings;
+      foreign = mentions [ "system.build.flatnixReport" "installed package" "systemPackages" ] ws;
+    }
+  ) hmCases;
+  hmWrong = lib.filter isWrong hmResults;
   # a data file of the app and the wrapper of a package that is not
   # installed are not raw launches
   hmQuiet = lib.filter (lib.hasInfix "started by store path") (

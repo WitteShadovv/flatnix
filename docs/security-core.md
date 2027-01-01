@@ -408,7 +408,7 @@ scope](security-audit-scope.md#3-in-scope). They are listed here because a
 bug in them does not widen a sandbox by itself.
 
 <!-- security-core: outside -->
-This table lists 44 files.
+This table lists 45 files.
 
 | File | Why it is outside |
 |---|---|
@@ -448,6 +448,7 @@ This table lists 44 files.
 | `modules/deprecated-options.json` | renamed and removed options |
 | `modules/deprecated-options.nix` | applies the renames |
 | `modules/options-doc.nix` | renders the option documentation |
+| `modules/diagnostics.nix` | the warnings and assertions that both modules have in common, from what `wrap.nix` finds. `wrap.nix` itself makes no wrapper with a refused bind or tool. |
 | `seccomp/default.nix` | package set glue |
 | `seccomp/package.nix` | builds the generator |
 | `seccomp/sanitizers.nix` | the generator under sanitizers, for tests |
@@ -529,6 +530,10 @@ network. That case then compares two refusals instead of two launches. The
 same goes for a bind in `/etc` inside a user namespace, where nothing belongs
 to root. Some paths need a listener on the host, such as the warning about an X
 server on a TCP port. They run only where one exists.
+
+A step in `modules/` that should change no message is checked with
+[`scripts/module-messages`](../scripts/module-messages). It prints every warning
+and failed assertion of the evaluation checks, for a `diff` with the base.
 
 ### 6.2 Done
 
