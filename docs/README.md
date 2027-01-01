@@ -33,11 +33,10 @@ it.
 - [`troubleshooting.md`](troubleshooting.md) lists symptoms and fixes, every
   line of the report and the debugging commands.
 - [`tested-apps.md`](tested-apps.md) says for each of Flathub's 300 most
-  installed apps whether it starts. It is generated from the app matrix.
+  installed apps whether it starts and why not. It is generated from the app
+  matrix.
 - [`compatibility.md`](compatibility.md) lists supported platforms, checked
   apps and known issues.
-- [`app-matrix-results.md`](app-matrix-results.md) has the last recorded full
-  run of the app matrix with the cause of each failure.
 
 ## Security
 

@@ -29,8 +29,9 @@ the label `app-matrix` runs the top 300 on the pull request's merge
 commit. Remove the label and add it again for another run. The label has to
 exist in the repository's labels. Its 16 VM jobs share the account's
 concurrent jobs with `ci.yml`, so add it once the pull request's CI is
-green. The results of the latest full run, with the cause of each failure,
-are in [`docs/app-matrix-results.md`](../../docs/app-matrix-results.md).
+green. The verdicts with the cause of each failure are in
+[`docs/tested-apps.md`](../../docs/tested-apps.md), and the raw tables of a run
+in its `app-matrix-results` artifact.
 
 ## Which apps run when
 

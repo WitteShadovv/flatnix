@@ -1250,8 +1250,8 @@ Small gaps left by ephemeral runs, resource limits, `flatnix doctor`, the
 - The scheduled weekly app-matrix run also compares with
   `tests/apps/expected.json`.
 
-[app-matrix-results.md](app-matrix-results.md#the-failures) has the
-verdicts of the app matrix and the open failures.
+[tested-apps.md](tested-apps.md) has the verdicts of the app matrix and the
+open failures.
 
 ### 6.18 Audio isolation
 
