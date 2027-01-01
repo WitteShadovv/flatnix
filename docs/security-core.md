@@ -499,9 +499,10 @@ Three things check a step that should change no sandbox:
 The profiles for the comparison come from the examples in `docs/examples/`.
 They cover GUI apps with few and with many grants, CLI sandboxes, the X11
 policies, private network and ephemeral runs. They also cover file forwarding,
-the binds and the Nix daemon of a CLI sandbox, persistent directories, Flatpak
-override files and an app ID shared with an installed Flatpak. A small session
-bus in the script answers for the document portal and flatpak-session-helper.
+persistent directories and the binds and the Nix daemon of a CLI sandbox.
+Others have Flatpak override files or share the app ID of an installed Flatpak.
+A small session bus in the script answers for the document portal and
+flatpak-session-helper.
 For each profile these outputs must be the same byte for byte:
 
 - the dry run (`--print-bwrap-args=json --with-proxy`), which has the `bwrap`
@@ -513,13 +514,18 @@ The comparison uses the base branch because the arguments name store paths,
 the user's IDs and host files, which differ between machines. A stored copy
 would not match on another machine.
 
+A case names something that only its part of the launcher prints. If the output
+lacks it, the case counts as broken and the comparison fails. So does a case
+that should be refused and starts, or the other way round.
+
 It has limits. A code path that no case reaches is not checked. Both builds run
 on the same kernel, so some paths depend on the machine. On a kernel without
 Landlock ABI 6 (Linux 6.12) the launcher refuses `x11 = "deny"` with the host
-network. That case then compares two refusals instead of two launches. The
-same goes for a bind in `/etc` inside a user namespace, where nothing belongs
-to root. Some paths need a listener on the host, such as the warning about an X
-server on a TCP port. They run only where one exists.
+network. That case then compares two refusals instead of two launches. A few
+cases are broken on a machine that cannot show them. A bind in `/etc` needs a
+`/` that belongs to root, which a user namespace does not have. The Nix daemon
+needs its socket on the host. Some paths need a listener on the host, such as
+the warning about an X server on a TCP port. They run only where one exists.
 
 ### 6.2 Done
 
