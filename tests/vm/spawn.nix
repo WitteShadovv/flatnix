@@ -53,6 +53,7 @@
 #     cannot connect to the host's abstract socket or signal a host
 #     process through a pidfd; Wayland: each SHARE_DISPLAY sub-instance
 #     has its own security-context socket, without the privileged globals;
+#   * a place that the app's settings cover is not in a sub-sandbox;
 #   * argv/cwd: option-looking commands are refused, payload args are
 #     literal;
 #   * host escape: host binaries and store paths outside the closure do not
@@ -173,6 +174,11 @@ in
         common.sessionModule
       ];
       services.flatpak.enable = intercept;
+      # a file with a mode is a copy in /etc, not a link into the store
+      environment.etc."flatnix-vmtest/cover" = {
+        text = "flatnix VM test cover\n";
+        mode = "0444";
+      };
       security.flatnix = {
         enable = true;
         spawn.interceptFlatpakPortal = intercept;
@@ -190,6 +196,22 @@ in
               "--filesystem=~/spawnall"
               # missing until the app puts a link there
               "--filesystem=~/spawnall/sub"
+              # a part of what every sandbox has
+              "--filesystem=/sys/bus:ro"
+              "--nofilesystem=/sys/bus/pci"
+            ];
+            # a file and a directory that every sandbox has
+            extraBinds = [
+              {
+                src = "/etc/flatnix-vmtest/cover";
+                dest = "/etc/machine-id";
+                mode = "ro";
+              }
+              {
+                src = "/var/empty";
+                dest = "/sys/class/net";
+                mode = "ro";
+              }
             ];
           };
           flatnix-vmtest-spawnuserns = {
@@ -1102,6 +1124,19 @@ in
                    "flags": SANDBOX | NO_NETWORK}, ACLIENT)
           check(c["probe"] is not None and not any(c["probe"]["exists"].values()), f"sub-sandbox: {c}")
           alice(f"rm {sub}")
+
+      with subtest("covered paths of every sandbox: not in a sub-sandbox"):
+          paths = ["/etc/machine-id", "/sys/class/net/lo", "/sys/bus/pci/devices", "/sys/class/net", "/etc/passwd"]
+          check(sh("test -e /sys/class/net/lo && test -e /sys/bus/pci/devices && cat /etc/machine-id").strip() != "",
+                "control: nothing to cover")
+          for what, flags, exists in (("relaunch", NO_NETWORK, [True, False, False, True, True]),
+                                      ("sub-sandbox", SANDBOX | NO_NETWORK, [False, False, False, True, True])):
+              c = one({"argv": [APROBE, "m-covered", "exit", "0", *paths], "flags": flags}, ACLIENT)
+              check(c["probe"] is not None, f"{what}: no probe output: {c}")
+              got = [c["probe"]["exists"][p] for p in paths]
+              soft(got == exists, f"{what}: {dict(zip(paths, got))}")
+              if exists[0]:
+                  soft(c["probe"]["readable"][paths[0]].startswith("flatnix VM test"), f"{what}: {c['probe']['readable']}")
 
       with subtest("allowUserNamespaces: no sub-instance joins the app's namespaces"):
           for what, flags in (("SANDBOX|EXPOSE_PIDS", SANDBOX | NO_NETWORK | EXPOSE_PIDS),

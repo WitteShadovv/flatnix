@@ -67,13 +67,13 @@ current numbers.
 |---|---|---|
 | Launcher | 36 | about 18,800 |
 | D-Bus proxy | 3 | about 1,800 |
-| Spawn and shim | 17 | about 4,700 |
+| Spawn and shim | 18 | about 4,800 |
 | Seccomp | 3 | about 900 |
 | Builder | 16 | about 11,300 |
 | Curated data | 6 | about 900 |
 | Module guards | 8 | about 6,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 92 | about 46,400 |
+| **Total** | 93 | about 46,500 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -186,6 +186,7 @@ host.
 | `launcher/src/spawn/record.rs` | the instance records that hold each instance's effective permissions |
 | `launcher/src/spawn/sys.rs` | `openat2` with `RESOLVE_*` flags, pidfds and bounded reads |
 | `launcher/src/run/sub.rs` | the `bwrap` argv of a sandbox-mode sub-instance, reduced from the caller's |
+| `launcher/src/run/covered.rs` | which paths a sub-instance leaves out because the caller's settings cover them |
 | `launcher/src/run/relaunch.rs` | a relaunch of the caller's own profile with the request's modifiers |
 | `launcher/src/shim.rs` | which `flatpak` command lines the shim runs, for which app, and what it passes to the real `flatpak` |
 | `launcher/src/deferred.rs` | which profile the shim runs for an app that a launcher sandboxes at its first start |

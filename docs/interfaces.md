@@ -20,6 +20,7 @@ launcher/                         Cargo package, crate "flatnix"
   src/run/                        instance, bwrap argv, host closures, exports, proxy, Wayland, X11, sockets, portal, env
   src/run/base.rs                 what a launch and a sub-sandbox have in common
   src/run/sub.rs                  sandbox-mode sub-instances (spawn.md 5.2)
+  src/run/covered.rs              what an app's settings cover is not in its sub-sandboxes (spawn.md 5.4)
   src/run/notice.rs               the first-start, failed-start and lost-files notices, rate-limited (troubleshooting.md)
   src/run/userdirs.rs             which user directories an app may write to and does not get (troubleshooting.md)
   src/spawn/                      flatnix-spawn: request grammar, env-fd, identity, narrowing, exposes, instance records
