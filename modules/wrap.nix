@@ -85,10 +85,9 @@ let
   # browsers and Electron apps keep Chromium's sandbox through zypak
   # (`vm-zypak` tests it); without Spawn, browsers are not wrapped and
   # Electron apps run with their sandbox off.
-  zypakByDefault = true;
   autoChromiumSandbox = {
-    browsers = if zypakByDefault && cfg.spawn.available then "zypak" else "unsandboxed-app";
-    electron = if zypakByDefault && cfg.spawn.available then "zypak" else "disabled";
+    browsers = if cfg.spawn.available then "zypak" else "unsandboxed-app";
+    electron = if cfg.spawn.available then "zypak" else "disabled";
   };
   chromiumSandbox = lib.mapAttrs (
     k: auto: if cfg.chromiumSandbox.${k} != null then cfg.chromiumSandbox.${k} else auto
@@ -380,9 +379,7 @@ findings
     wrap
     bindErrors
     toolErrors
-    chromiumSandbox
     zypakRequests
-    zypakByDefault
     ;
   # next to the nix-store of the wrappers (lib/wrapPackage.nix defaultTools)
   nixInstantiate = "${dirOf (checkedTools.nixStore or "${pkgs.nix}/bin/nix-store")}/nix-instantiate";

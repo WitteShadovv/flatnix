@@ -128,6 +128,7 @@ let
     ++ lib.optional ((old.policy or null) != (new.policy or null)) "policy changed";
   baselineFile = cfg.permissionChanges.baseline;
   baselineManifest = if baselineFile == null then null else lib.importJSON baselineFile;
+  # [ "appId: change ..." ]
   baselineChanges =
     if baselineManifest == null then
       [ ]
@@ -166,8 +167,6 @@ in
 {
   # docs/updates.md 1: the database age (report and warning).
   inherit databaseAge;
-  # docs/updates.md 2: [ "appId: change ..." ] against permissionChanges.baseline.
-  inherit baselineChanges;
   # the date arithmetic (tests/flake-checks.nix eval-updates)
   inherit daysOf dateOf;
   # The warnings and assertions of both modules (docs/updates.md 1, 2).

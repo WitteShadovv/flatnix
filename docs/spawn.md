@@ -2119,7 +2119,7 @@ the hostile-identity cases.
 * `lib/mkprofile/flatnix_mkprofile/engine.py` (detection) and `wrap.py`
   (`inner_sandbox_kind`, `inner_sandbox_policy`, the `nix-zypak` layer)
 * `lib/wrapPackage.nix` (`chromiumSandbox`, `zypak` in the spec)
-* `modules/wrap.nix` (`zypakByDefault`, the automatic values,
+* `modules/wrap.nix` (`autoChromiumSandbox`, the automatic values,
   `zypakRequests`)
 * `launcher/src/run/mod.rs` (`with_wrapper`)
 * `launcher/src/spawn/expose.rs` (`check_store`)
