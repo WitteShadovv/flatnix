@@ -4,7 +4,7 @@
 
 Comments in *.nix, *.rs and *.py files cite the documentation by section
 number: `architecture.md 6.4`, `docs/spawn.md 2.2, 2.4`, `cli-sandbox.md
-§5.4`, `roadmap-v2.md section 5`, `roadmap-v2.md 0-2`. A bare `§6.3` cites
+§5.4`, `wayland-only.md section 3`, `spawn.md 1-3`. A bare `§6.3` cites
 the document named last before it in the same file. Every cited number must
 be the number of a heading in that document (`### 6.4 Host closures`).
 

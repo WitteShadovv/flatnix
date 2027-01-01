@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-//! [+] Audit mode, first version (`FLATNIX_AUDIT=1`, docs/roadmap-v2.md
-//! 6.2; the trade-off is in docs/security-tradeoffs/09-smaller-trade-offs.md).
+//! [+] Audit mode, first version (`FLATNIX_AUDIT=1`, "Audit mode" in
+//! docs/troubleshooting.md; the trade-off is in
+//! docs/security-tradeoffs/09-smaller-trade-offs.md).
 //!
 //! With `FLATNIX_AUDIT=1` the session bus proxy runs with `--log` and
 //! writes its log into a pipe that the launcher reads while the sandbox

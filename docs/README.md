@@ -65,8 +65,8 @@ it.
 - [`spawn.md`](spawn.md) covers the Spawn portal, zypak and FHS apps.
 - [`wayland-only.md`](wayland-only.md) covers the X11 policy and Landlock.
 - [`performance.md`](performance.md) has the costs and how to measure them.
-- [`roadmap-v2.md`](roadmap-v2.md) is the design of the `flatpak` shim, the
-  portals and runtime overrides.
+- [`roadmap-v2.md`](roadmap-v2.md) has design notes for ideas that are still
+  open.
 - [`app-matrix.md`](app-matrix.md) explains how the app matrix works.
 - [`media/`](media/README.md) has the logo and demo files.
 - [`examples/`](examples/) has example profiles and a `host.json`.

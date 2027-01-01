@@ -778,8 +778,7 @@ Related documents:
   (hardening beyond Flatpak)
 - [`tests/probe/PARITY.md`](../tests/probe/PARITY.md): measured
   differences for four apps
-- [`docs/roadmap-v2.md`](roadmap-v2.md): the shim, portals, Spawn and
-  overrides
+- [`docs/roadmap-v2.md`](roadmap-v2.md): design notes for open ideas
 - [`TODO.md`](../TODO.md): every open gap below as a checklist
 
 Status words for flatnix:
@@ -798,7 +797,6 @@ Abbreviations in the Evidence column:
 | Abbreviation | Meaning |
 |---|---|
 | `arch` | `docs/architecture.md` |
-| `rm2` | `docs/roadmap-v2.md` |
 | `PARITY` | `tests/probe/PARITY.md` |
 | `run/` | `launcher/src/run/` |
 | `ctx/` | `launcher/src/context/` |
@@ -846,9 +844,9 @@ Abbreviations in the Evidence column:
 | permission source | the app's signed `metadata` | BY DESIGN via Nix | A vendored Flathub snapshot (about 4,200 apps), then curated nixpkgs fixes, then a strict default. The permissions were written for Flathub's build. | `db/`, `lib/data/nix-overrides.json`, arch §5.3 |
 | finish-arg parser | the `flatpak-context.c` option table | HAVE (two refused by design) | Every context option, including the `-if` forms, `--usb-list` and the ignored `--no-desktop`. `--env-fd` is refused because an fd has no meaning in a Nix option. Use `--env`. `--usb-list-file` is refused too. Use `--usb-list=${builtins.readFile ./file}`. An invalid `--usb-list` item is an error, where Flatpak skips it. | `ctx/finish_args.rs`, `mkp/context.py`, `opts:44-90`, `FP:common/flatpak-context.c:2696-2713`, `FP:common/flatpak-usb.c:302-360` |
 | per-app overrides at build time | not applicable | BETTER (declarative) | `security.flatnix.apps.<name>` is checked at evaluation and build. | `opts:409-500`, [Per-app overrides](configuration.md#per-app-overrides) |
-| global (all-app) permissions | `overrides/global` | PARTIAL | No Nix option. The planned `security.flatnix.overrides` is not implemented. | rm2 §5 |
+| global (all-app) permissions | `overrides/global` | PARTIAL | No Nix option. The planned `security.flatnix.overrides` is not implemented. | [roadmap-v2.md](roadmap-v2.md#permission-overrides) |
 | Flatpak override files, Flatseal | grants and restrictions, merged at every run | BETTER | Read for every flatnix app ID. Only restrictions apply. A malformed file aborts the launch, as in Flatpak. So does an unreadable one, which Flatpak treats as absent. | `run/mod.rs` `apply_overrides`, `apply_flatpak_overrides`, `launcher/tests/run_info_cli.rs`, `tests/vm/strict.nix:135-145`, arch §6.11 |
-| flatnix runtime overrides | not applicable | PARTIAL (default off) | `runtimeOverrides` grants and restricts from `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides`. The file and directory checks fail closed. The directory is masked in every flatnix sandbox, also below `/run/host/root` and below `extraBinds` and cli `binds` of a parent. Its writable parent directories are pinned so that they cannot be renamed. A symbolic link on the path inside a writable directory can still be replaced. There is no writer CLI. | `launcher/src/overrides.rs`, `opts:790-803`, rm2 §5 |
+| flatnix runtime overrides | not applicable | PARTIAL (default off) | `runtimeOverrides` grants and restricts from `/etc/flatnix/overrides` and `~/.local/share/flatnix/overrides`. The file and directory checks fail closed. The directory is masked in every flatnix sandbox, also below `/run/host/root` and below `extraBinds` and cli `binds` of a parent. Its writable parent directories are pinned so that they cannot be renamed. A symbolic link on the path inside a writable directory can still be replaced. There is no writer CLI. | `launcher/src/overrides.rs`, `opts:790-803`, [trade-off 4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental) |
 | `flatpak override --show/--reset` | yes | MISSING | | `launcher/src/shim.rs:34-38` |
 | per-launch options (`--filesystem`, `--socket`, `--env`, `--sandbox` and others) | `flatpak run` | MISSING (mostly by design) | Permissions are declarative. The `flatpak` shim refuses these options (exit 125). | `launcher/src/bin/flatnix-run.rs:12-23`, `shim.rs` `parse_run_options` |
 | portal permission store | XDP keyed by the app ID from `/.flatpak-info` | HAVE (host portal) | The `Documents.Lookup` and `Add` checks prove the identity. No test covers the camera, location and screencast portals. | `XDP:shared/xdp-app-info-flatpak.c:664-701`, `tests/vm/helpers.py:1027-1035` |
@@ -914,7 +912,7 @@ Abbreviations in the Evidence column:
 | EOL, eol-rebase | warns, rebases, migrates `~/.var/app` data | EXACT (migration), DIFFERENT (notices, which ID) | A package that ships the old ID keeps it. A package that ships the new ID and declares the old one is a rename (`docs/updates.md` §3). The report shows EOL and rename notices. On a rename `~/.var/app/<old>` is moved and symlinked at launch. An installed Flatpak of the old ID is left alone. | `launcher/src/run/appdata.rs`, `FP:common/flatpak-run.c:3436-3512` |
 | verified and FLOSS flags | shown by software centres | PARTIAL | Stored, unused. | `db/scrape.py:583` |
 | extensions (GL, codecs, locale, Debug, themes) | runtime extensions | PARTIAL | Nix closures cover most. There are no theme or Debug extensions. | arch §7 |
-| software centres, libflatpak | GNOME Software, Discover | MISSING | Flatseal and software centres cannot see flatnix apps. | rm2 §5 |
+| software centres, libflatpak | GNOME Software, Discover | MISSING | Flatseal and software centres cannot see flatnix apps. | [roadmap-v2.md](roadmap-v2.md#permission-overrides) |
 | size reporting, static deltas, bundles | yes | MISSING / Nix-level | `nix path-info -S`, `nix copy`, `nix bundle`. | |
 | parental controls at install | yes | MISSING | | `FP:common/flatpak-dir.c:9869` |
 

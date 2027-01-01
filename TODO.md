@@ -9,8 +9,7 @@ non-code work a security tool needs. Finished work is in
 - [`docs/security-tradeoffs.md`](docs/security-tradeoffs.md) has the trade-offs
   flatnix accepts today, with defaults and recommendations.
 - [`docs/roadmap-v2.md`](docs/roadmap-v2.md) has design notes for several
-  items. Its [section 6](docs/roadmap-v2.md#6-further-ideas-batch-2) has notes
-  for further opt-in features that are not listed here.
+  items and for further opt-in features that are not listed here.
 
 Each item has a priority and an effort:
 
@@ -25,7 +24,8 @@ ordered by the highest priority they contain.
 
 - [ ] **Independent human security review.** Someone outside the project
   reviews the launcher, the wrapper builder and the module guards. The scope is
-  in [`docs/security-audit-scope.md`](docs/security-audit-scope.md). (P1, L)
+  in [`docs/security-audit-scope.md`](docs/security-audit-scope.md). The release,
+  the reviewer and the funding are open. (P1, L)
 - [ ] **aarch64 VM tests and hardware runs.** CI only builds aarch64 today.
   GitHub's arm64 runners and arm64 cloud servers such as Hetzner's have no KVM,
   so this needs a self-hosted runner on arm64 hardware ([Platforms and NixOS
@@ -38,12 +38,12 @@ ordered by the highest priority they contain.
   ID in the name of the systemd scope and the refusal of a setuid `bwrap`
   ([`tests/vm/README.md`, Not covered](tests/vm/README.md#not-covered)). (P2, M)
 - [ ] **`flatpak enter` test.** `kill` is covered by `vm-background` (the
-  shim's own) and `vm-background-flatpak` (the real `flatpak`) ([roadmap-v2.md
-  §4](docs/roadmap-v2.md#4-flatpak-ps-kill-enter)). (P2, S)
+  shim's own) and `vm-background-flatpak` (the real `flatpak`). `enter` needs
+  the real one, the shim has none. (P2, S)
 - [ ] **`flatpak-spawn --host` positive test.** A VM test with an explicit
   `--talk-name=org.freedesktop.Flatpak` grant. `flatpak-spawn` is already on
-  the sandbox `PATH` through `flatpak-xdg-utils` ([roadmap-v2.md
-  §3a](docs/roadmap-v2.md#3a-flatpak-spawn---host-session-helper)). (P2, S)
+  the sandbox `PATH` through `flatpak-xdg-utils` ([security-tradeoffs.md
+  4.3](docs/security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)). (P2, S)
 - [ ] **CI hardening.** Run `nix flake check --option
   allow-import-from-derivation false`, and run the probe parity diff on a
   schedule (`justfile`, [`tests/probe/PARITY.md`](tests/probe/PARITY.md)). (P2,
@@ -91,8 +91,8 @@ ordered by the highest priority they contain.
 - [ ] **`wrap` helper for imperative use.** Imperative installs are not wrapped
   today ([security-tradeoffs.md
   5.5](docs/security-tradeoffs/05-what-stays-unsandboxed.md#55-imperative-installs-and-raw-store-paths-bypass-flatnix)).
-  `flatnix run` (`imperativeRun.enable`, [roadmap-v2.md
-  6.5](docs/roadmap-v2.md#65-sandboxing-imperative-runs-flatnix-run)) tries a
+  `flatnix run` (`imperativeRun.enable`, [Running a package
+  imperatively](docs/configuration.md#running-a-package-imperatively)) tries a
   package with an installed configuration's settings. A `nix run flatnix#wrap
   -- <installable>` helper would work without a flatnix configuration, with the
   library's defaults from the flatnix flake. It could also print a wrapper for
@@ -140,14 +140,11 @@ ordered by the highest priority they contain.
 - [ ] **Graduate runtime overrides.** Add the `host.json` switch and the shim's
   `override` subcommand with `--show` and `--reset`, and decide on
   compatibility with Flatpak's directory. Then reconsider the default
-  ([roadmap-v2.md
-  §5](docs/roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)).
-  (P2, M)
+  ([roadmap-v2.md](docs/roadmap-v2.md#permission-overrides)). (P2, M)
 - [ ] **Override writer and Flatseal grants.** A supported way for users to
   grant permissions per app without a rebuild. Today Flatseal can't list
-  flatnix apps and its grants are ignored ([roadmap-v2.md, Interoperating with
-  Flatpak tooling](docs/roadmap-v2.md#interoperating-with-flatpak-tooling)).
-  (P2, M)
+  flatnix apps and its grants are ignored
+  ([roadmap-v2.md](docs/roadmap-v2.md#permission-overrides)). (P2, M)
 - [ ] **Per-run CLI options.** `--command`, context options, `--cwd`,
   `--die-with-parent`, `--devel` and per-run bus toggles in `flatnix-run` and
   the shim (`parse` in `launcher/src/bin/flatnix-run.rs`). They must not weaken
@@ -159,9 +156,8 @@ ordered by the highest priority they contain.
   6.4](docs/security-tradeoffs/06-host-exposure.md#64-the-document-portal-asks-the-installed-flatpak)).
   (P2, M)
 - [ ] **Global permissions option.** `security.flatnix.overrides`, generating
-  `/etc/flatnix/overrides/global` ([roadmap-v2.md
-  §5](docs/roadmap-v2.md#5-per-user-permission-overrides-flatpak-override-flatseal)).
-  (P3, S)
+  `/etc/flatnix/overrides/global`
+  ([roadmap-v2.md](docs/roadmap-v2.md#permission-overrides)). (P3, S)
 - [ ] **Per-app `no-a11y-bus` and `no-documents-portal`.** Today these are the
   global options `a11yBus` and `documentPortal`. Also align a11y proxying with
   Flatpak when there is no session bus (architecture.md §6.10). (P3, S)
@@ -179,7 +175,7 @@ ordered by the highest priority they contain.
   exists (a restricted `pipewire-pulse` per user, no `/dev/snd`). Four things
   are left ([trade-off
   6.7](docs/security-tradeoffs/06-host-exposure.md#67-audio-is-not-isolated-the-pulseaudio-socket),
-  [roadmap-v2.md §6.18](docs/roadmap-v2.md#618-audio-isolation)). (P2, L)
+  [roadmap-v2.md](docs/roadmap-v2.md#audio-isolation)). (P2, L)
   - a playback-only path for native PipeWire clients (a per-app security
     context on `pipewire-0`)
   - hiding other apps' playback streams
@@ -191,8 +187,7 @@ ordered by the highest priority they contain.
 - [ ] **dconf `[X-DConf]` binds on by default.** They exist behind
   `dconf.enable` (off). Decide whether to turn them on for everyone, as under
   Flatpak ([trade-off
-  4.17](docs/security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path),
-  [roadmap-v2.md §6.6](docs/roadmap-v2.md#66-dconf-binds-and-migrate-path)).
+  4.17](docs/security-tradeoffs/04-identity-permissions-and-data.md#417-dconf-defaults-locks-and-migrate-path)).
   (P2, S)
 - [ ] **Theme extensions.** Flatpak's `org.gtk.Gtk3theme.*` and Kvantum
   extensions have no equivalent, and Qt plugins from a nixpkgs other than the
@@ -211,9 +206,8 @@ ordered by the highest priority they contain.
 - [ ] **Size reporting.** Scrape the sizes in `xa.data`, report `nix path-info
   -S` per wrapped app, or both. (P3, S)
 - [ ] **Software-centre visibility.** A PackageKit or AppStream listing, or a
-  flatnix GUI or CLI. Do not fake a Flatpak deploy ([roadmap-v2.md,
-  Interoperating with Flatpak
-  tooling](docs/roadmap-v2.md#interoperating-with-flatpak-tooling)). (P3, L)
+  flatnix GUI or CLI. Do not fake a Flatpak deploy
+  ([roadmap-v2.md](docs/roadmap-v2.md#permission-overrides)). (P3, L)
 - [ ] **Document Nix equivalents.** `nix copy` and `nix bundle` instead of
   bundles, `auto-optimise-store` instead of OSTree deduplication, and no static
   deltas. (P3, S)

@@ -417,9 +417,9 @@ fields of each entry.
   `~/.nix-profile/bin` first in the user manager's `PATH`
   (`~/.config/environment.d/`).
 - **Evidence.** [The `flatpak`
-  shim](../desktop-integration.md#the-flatpak-shim), [architecture.md
-  §6.15](../architecture.md#615-the-flatpak-shim-launchersrcshimrs-modulesflatpak-shimnix)
-  and [roadmap-v2.md §0](../roadmap-v2.md). Checks: `vm-background` (wiring,
+  shim](../desktop-integration.md#the-flatpak-shim) and [architecture.md
+  §6.15](../architecture.md#615-the-flatpak-shim-launchersrcshimrs-modulesflatpak-shimnix).
+  Checks: `vm-background` (wiring,
   binding, launchers without a signal, planted autostart entries),
   `vm-background-flatpak`, `eval-flatpak-shim` and `flatpak-shim-index`. Tests
   in `launcher/tests/shim_cli.rs`, and the `shim_argv` fuzz target.

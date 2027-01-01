@@ -2,7 +2,7 @@
 #
 # The playback-only PulseAudio server for apps with
 # `apps.<name>.audio = "playback-only"` (docs/configuration.md, "Audio:
-# playback only"; docs/security-tradeoffs.md 6.7; docs/roadmap-v2.md 6.18).
+# playback only"; docs/security-tradeoffs.md 6.7).
 #
 # A second pipewire-pulse per user, socket-activated at
 # $XDG_RUNTIME_DIR/flatnix-pulse-playback/native, which the launcher binds

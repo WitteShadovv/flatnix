@@ -1262,8 +1262,9 @@ private home. A `src` is refused:
 * In `~/.local/share/flatnix/overrides`. A bind of a parent of it (such
   as `~/.local/share`) is allowed, but the directory is masked at the
   bind's destination. For a read-write bind the directories between are
-  pinned so that the tool cannot rename them (roadmap-v2.md §5). Flatpak's
-  user directory `~/.local/share/flatpak` is masked the same way. To give a
+  pinned so that the tool cannot rename them ([security-tradeoffs.md
+  4.7](security-tradeoffs/04-identity-permissions-and-data.md#47-runtimeoverrides-experimental)).
+  Flatpak's user directory `~/.local/share/flatpak` is masked the same way. To give a
   tool that directory, bind it by its own path, after the bind of a parent. A
   later bind covers an earlier one.
 * Read-write, when one of these two directories or a directory above it is a

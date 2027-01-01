@@ -629,7 +629,7 @@ fields of each entry.
     every sandbox, also below `/run/host/root` and below binds of a parent
     (`extraBinds`, cli `binds`). The parent directories that a sandbox can
     write are bound over themselves, so the app can't rename one and plant a
-    fresh directory ([roadmap-v2.md §5](../roadmap-v2.md)).
+    fresh directory.
   - **Limits of the mask.** It does not hold if part of the path is a symbolic
     link in a directory the app can write. The app can replace the link. An app
     with read-write `home` or `xdg-data` can also still write locations the
@@ -672,7 +672,8 @@ fields of each entry.
   - Do not give CLI sandboxes read-write binds of these directories.
   - Check an app's effective permissions with `flatnix info <appId>
     --show-permissions`.
-- **Evidence.** [roadmap-v2.md §5](../roadmap-v2.md) ("Limit of the mask").
+- **Evidence.** [profile-schema.md, Runtime
+  overrides](../profile-schema.md#runtime-overrides).
   - `vm-strict` ("runtime overrides: user files apply, bad ones abort",
     "runtime overrides: a home app cannot see or write the directory"). The
     second also tries to rename each parent and to write through a writable

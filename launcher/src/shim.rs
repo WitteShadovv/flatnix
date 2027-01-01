@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-//! The `flatpak` shim (docs/roadmap-v2.md section 0, docs/architecture.md
-//! 6.15): a program named `flatpak` in front of the real one.
+//! The `flatpak` shim (docs/architecture.md 6.15): a program named `flatpak`
+//! in front of the real one.
 //!
 //! xdg-desktop-portal's Background and DynamicLauncher portals write Exec
 //! lines of the form `flatpak run [--command=CMD] <appId> [args...]`
