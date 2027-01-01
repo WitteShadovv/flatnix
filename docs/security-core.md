@@ -32,18 +32,22 @@ that runs as root.
 - `just hygiene` checks the list. CI runs it on every pull request, also
   when only documentation changed.
 
-The check fails in three cases:
+The check fails in these cases:
 
 - A file under `launcher/src/`, `lib/`, `modules/`, `seccomp/` or `db/` is
   in neither [the core](#3-the-core) nor
   [outside the core](#4-outside-the-core). Every file counts, whatever its
   extension, except Markdown, dotfiles such as `.gitignore`, licence texts
   and tests.
-- A listed file does not exist.
+- A listed file does not exist, or is listed twice.
+- The table of files [outside the core](#4-outside-the-core) or of
+  [generated data](#39-generated-data-and-keys) has more or fewer files than
+  it says. A file that moves there from a core table changes that number.
 - A size in [§2](#2-size) is more than about a quarter off the measured one.
 
 So for a new file under those directories you decide whether it is core and
-add one line saying why.
+add one line saying why. If it goes into one of those two tables, correct the
+number there as well.
 
 Tests are not listed. A test is a file under a `tests` or `fuzz` directory,
 or one of the launcher's test modules next to the code (`*_tests.rs`,
@@ -330,6 +334,8 @@ change. A sample and every changed app are also checked against `flatpak
 remote-info` ([db/README.md](../db/README.md)).
 
 <!-- security-core: uncounted -->
+This table lists 3 files.
+
 | File | What it decides |
 |---|---|
 | `db/flathub-permissions.json` | the Flathub layer of every app's grants |
@@ -402,6 +408,8 @@ scope](security-audit-scope.md#3-in-scope). They are listed here because a
 bug in them does not widen a sandbox by itself.
 
 <!-- security-core: outside -->
+This table lists 44 files.
+
 | File | Why it is outside |
 |---|---|
 | `launcher/src/bin/flatnix.rs` | the `flatnix` command: reports and checks. `flatnix run` evaluates, builds and starts a package through the builder and `flatnix-run`. |
