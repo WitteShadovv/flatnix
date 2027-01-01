@@ -82,8 +82,16 @@ from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import engine as G  # noqa: E402
 from flatnix_mkprofile import exports as X  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
+from flatnix_mkprofile import store as S  # noqa: E402
 from flatnix_mkprofile import wrap as W  # noqa: E402
 from flatnix_mkprofile import wrapcli as WC  # noqa: E402
+
+
+def set_store(path):
+    """Use `path` for /nix/store in every module of the builder that has it."""
+    for name, mod in list(sys.modules.items()):
+        if name.startswith("flatnix_mkprofile.") and hasattr(mod, "STORE"):
+            mod.STORE = path
 
 
 class SizeFormat(unittest.TestCase):
@@ -4256,7 +4264,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp)
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 rootfs = store + "/r-root"
                 pkg = store + "/p-pkg"
@@ -4359,7 +4367,7 @@ class FhsMode(unittest.TestCase):
                 self.assertIn("apps.p.enable = false", str(cm.exception))
                 self.assertNotIn("apps.p-1.0", str(cm.exception))
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_init_programs(self):
         # wayland-only.md 2.6: the build-time detections follow a
@@ -4377,7 +4385,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp)
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 pkg = store + "/p-pkg"
                 os.makedirs(pkg + "/bin")
@@ -4448,7 +4456,7 @@ class FhsMode(unittest.TestCase):
                 # a root outside the store gives nothing
                 self.assertIsNone(F.resolve_in_root(tmp + "/..", "/bin/app"))
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_group_programs_follow_runscript(self):
         # wayland-only.md 2.6: in FHS mode, the programs the X11, Wayland,
@@ -4539,7 +4547,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp)
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 pkg = store + "/" + "a" * 32 + "-app-fhs"
                 os.makedirs(pkg + "/bin")
@@ -4575,7 +4583,7 @@ class FhsMode(unittest.TestCase):
                 # outside FHS mode the list is as before (the bin and the entry)
                 self.assertEqual(scanned, [[prog], [launch, launch], [prog, entry_exec]])
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_fhs_root_lib(self):
         # wayland-only.md 2.6: in FHS mode a library name the RUNPATH does
@@ -4589,7 +4597,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp) + "/store"
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 pkg = store + "/t-tk/lib"
                 os.makedirs(pkg)
@@ -4617,7 +4625,7 @@ class FhsMode(unittest.TestCase):
                     self.assertIsNone(look(name), name)
                 self.assertIsNone(self.plan(None).fhs_root_lib(G()))
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_fhs_init_not_understood(self):
         # an /init flatnix cannot copy into a bash script fails the build
@@ -4630,7 +4638,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp)
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 rootfs = store + "/r-root"
                 cases = {
@@ -4689,7 +4697,7 @@ class FhsMode(unittest.TestCase):
                     )
                 )
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_glibc_etc_from_pt_interp(self):
         # F3: the loaders' store paths come from PT_INTERP of the root's
@@ -4701,7 +4709,7 @@ class FhsMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = os.path.realpath(tmp)
             old = W.STORE
-            W.STORE = store
+            set_store(store)
             try:
                 # loader packages with names no name rule would match, and a
                 # decoy that looks like glibc but no library names
@@ -4757,7 +4765,7 @@ class FhsMode(unittest.TestCase):
                     self.assertEqual(p.fhs_glibc_etc(empty, [empty]), [])
                 self.assertIn("fhs.glibcEtc is empty", err.getvalue())
             finally:
-                W.STORE = old
+                set_store(old)
 
     def test_glibc_etc_cap_at_build(self):
         # more loaders than the launcher accepts fail the build, not the run
@@ -5103,8 +5111,8 @@ class CompatPrograms(unittest.TestCase):
         prog = self.put("a-app/bin/app", _elf_with_interp(2, "/lib64/ld.so"))
         self.put("a-app/lib/app/helper32", self.elf32())
         old = W.STORE
-        W.STORE = self.store.rstrip("/")
-        self.addCleanup(setattr, W, "STORE", old)
+        set_store(self.store.rstrip("/"))
+        self.addCleanup(set_store, old)
         p = W.Plan.__new__(W.Plan)
         p.fhs_env = None
         p.arch = "x86_64"
@@ -10410,14 +10418,14 @@ class ExportPlan(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = os.path.realpath(self._tmp.name)
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
         self.pkg = self.store + "/aaaa-app-1.0"
         self.other = self.store + "/bbbb-other-1.0"
         for d in (self.pkg, self.other):
             os.makedirs(d)
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def put(self, rel, text, root=None):
@@ -10943,7 +10951,7 @@ class LaunchDiscovery(unittest.TestCase):
         self.outside = tmp + "/run"
         os.makedirs(self.outside)
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
         self.pkg = self.store + "/" + "a" * 32 + "-app-1.0"
         self.dep = self.store + "/" + "b" * 32 + "-appdata-1.0"
         os.makedirs(self.dep)
@@ -10954,7 +10962,7 @@ class LaunchDiscovery(unittest.TestCase):
         )
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def put(self, rel, text, root=None, mode=0o644):
@@ -11299,7 +11307,7 @@ class OnePackage(unittest.TestCase):
         tmp = os.path.realpath(self._tmp.name)
         self.store = tmp + "/store"
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
         self.pkg = self.store + "/" + "a" * 32 + "-app-1.0"
         self.dep = self.store + "/" + "b" * 32 + "-appdata-1.0"
         self.tool = self.store + "/" + "c" * 32 + "-tool-1.0"
@@ -11312,7 +11320,7 @@ class OnePackage(unittest.TestCase):
         )
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def put(self, rel, text, root=None, mode=0o644):
@@ -11652,8 +11660,8 @@ class SystemFiles(OnePackage):
 
     def setUp(self):
         super().setUp()
-        ref = W.STORE_REF_RE.pattern.replace("/nix/store", self.store)
-        patch = mock.patch.object(W, "STORE_REF_RE", re.compile(ref))
+        ref = S.STORE_REF_RE.pattern.replace("/nix/store", self.store)
+        patch = mock.patch.object(S, "STORE_REF_RE", re.compile(ref))
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -12651,10 +12659,10 @@ class ForeignWrappers(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = os.path.realpath(self._tmp.name) + "/store"
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def root(self, h, name):
@@ -12802,11 +12810,11 @@ class OtherBubblewrap(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = os.path.realpath(self._tmp.name)
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
         self.bwrap = self.put("1111-bubblewrap-0.11/bin/bwrap", "\x7fELF\0bwrap", 0o755)
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def put(self, rel, text, mode=0o644):
@@ -13826,10 +13834,10 @@ class ImperativeRun(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = os.path.realpath(self._tmp.name) + "/store"
         self._old_store = W.STORE
-        W.STORE = self.store
+        set_store(self.store)
 
     def tearDown(self):
-        W.STORE = self._old_store
+        set_store(self._old_store)
         self._tmp.cleanup()
 
     def pkg(self, desktop_id, prog="good"):

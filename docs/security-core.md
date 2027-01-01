@@ -242,6 +242,7 @@ Invariants: I8, and these:
 | `lib/mkprofile/flatnix_mkprofile/exports.py` | the export rules for desktop files, D-Bus services, units and other launch points |
 | `lib/mkprofile/flatnix_mkprofile/keyfile.py` | how the exported key files are read and rewritten |
 | `lib/mkprofile/flatnix_mkprofile/untrusted.py` | how files, file names and strings from a package are read, resolved and printed, whatever bytes they hold |
+| `lib/mkprofile/flatnix_mkprofile/store.py` | which store path a file, a text or a link belongs to, and whether a link leaves the store |
 | `lib/mkprofile/flatnix_mkprofile/component.py` | desktop-component detection, which leaves a package unsandboxed |
 | `lib/mkprofile/flatnix_mkprofile/engine.py` | Chromium, Electron and Gecko detection, which sets the Chromium sandbox handling |
 | `lib/mkprofile/flatnix_mkprofile/wrapcli.py` | a CLI sandbox's profile and the build-time refusal of its binds |

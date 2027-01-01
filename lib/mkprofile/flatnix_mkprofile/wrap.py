@@ -12,8 +12,6 @@ import json
 import os
 import re
 import shutil
-import stat
-import sys
 from typing import NamedTuple
 
 from . import appid as appid_mod
@@ -56,7 +54,24 @@ from .context import (
     x11_grants,
 )
 from .keyfile import ExecParseError, KeyFile, escape, join_exec, parse_exec
-from .untrusted import printable, read_file, read_text, realpath, shown, to_json
+from .store import (
+    STORE,
+    STORE_PATH_RE,
+    SWEEP_MAX,
+    BuildError,
+    _follow,
+    _link_end,
+    _walk_inside,
+    _walk_tree,
+    is_executable_file,
+    log,
+    mentions,
+    parse_drv_name,
+    store_name,
+    store_refs,
+    store_root,
+)
+from .untrusted import read_file, read_text, realpath, shown, to_json
 
 # The tray name a Chromium 150-152 host asks for first (engine.SNI_WELL_KNOWN;
 # the app is PID 2 in its sandbox, and its first tray icon is 1).
@@ -97,7 +112,6 @@ def declared_ids_not_owned(ids, ctx):
 # which app relaunches itself.
 SPAWN_ACCESS = ("none", "sandbox", "all")
 
-STORE = "/nix/store"
 SELF = "SELF"
 SYNTH = "SYNTH"
 # Every directory of a package that the user manager searches for units
@@ -275,9 +289,6 @@ UNIT_LISTEN_KEYS = ("ListenStream", "ListenDatagram", "ListenSequentialPacket")
 UNIT_STDIO_VALUES = {
     "null", "inherit", "journal", "kmsg", "journal+console", "kmsg+console", "",
 }  # fmt: skip
-STORE_PATH_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+\Z")
-STORE_REF_RE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
-STORE_NAME_RE = re.compile(r"[A-Za-z0-9+._?=-]+\Z")
 FIELD_CODE_RE = re.compile(r"^%[a-zA-Z%]\Z")
 # The field codes that expand to what the user opens (Desktop Entry spec).
 FILE_FIELD_CODES = ("%f", "%F", "%u", "%U")
@@ -397,9 +408,6 @@ def export_rule(rel):
 # and units there, and what is outside the store is decided after the
 # build, e.g. by the app, which can write $XDG_RUNTIME_DIR/app/<appId>.
 OUTSIDE_LINK_TREES = ("bin", "sbin", "etc", "lib", "share")
-# _walk_tree: entries it visits at most before the build fails (fail closed:
-# links to sibling directories can make the paths below a tree exponential)
-WALK_MAX = 2_000_000
 # share/thumbnailers is not on the export allowlist (Flatpak does not
 # export thumbnailers either: host thumbnailers run their Exec as it is, or
 # inside their own bwrap, where the launcher cannot nest).
@@ -432,7 +440,6 @@ SWEEP_SKIP = {
     "share/bash-completion",
     "share/fish",
 }
-SWEEP_MAX = 256 * 1024
 SWEEP_EXEC_RE = re.compile(r"(?m)^[ \t]*(?:Try)?Exec[A-Za-z]*[ \t]*=.*$")
 SWEEP_JSON_PATH_RE = re.compile(r'"path"\s*:\s*"(/nix/store/[^"]+)"')
 # Electron apps (architecture.md 8, item 3): the sandbox has no user namespaces
@@ -760,10 +767,6 @@ def multiarch_granted_by(layers, ctx):
     return out
 
 
-class BuildError(Exception):
-    pass
-
-
 class BroadGrantsError(BuildError):
     """broadGrantsCheck = "error" stopped the build (Plan.check_broad_grants).
     The report catches it to keep the package's classification next to the
@@ -839,25 +842,9 @@ def source_provenance(values):
     return "unknown"
 
 
-def log(msg):
-    sys.stderr.write(printable(f"flatnix-mkprofile: {msg}") + "\n")
-
-
-def store_root(path):
-    if not path.startswith(STORE + "/"):
-        return None
-    name = path[len(STORE) + 1 :].split("/", 1)[0]
-    return STORE + "/" + name if STORE_NAME_RE.match(name) else None
-
-
 def fhs_ld_so_conf(fhs_env):
     """FHS_LD_SO_CONF for the spec's host triplet."""
     return [d.format(triplet=fhs_env["triplet"]) for d in FHS_LD_SO_CONF]
-
-
-def store_name(root):
-    base = os.path.basename(root)
-    return base.split("-", 1)[1] if "-" in base else base
 
 
 def component_mode(spec):
@@ -876,14 +863,6 @@ def component_mode(spec):
     if mode not in ("unsandboxed", "sandboxed"):
         raise BuildError(f"desktopComponents: unknown mode {mode!r}")
     return mode
-
-
-def parse_drv_name(name):
-    """builtins.parseDrvName."""
-    for i, c in enumerate(name):
-        if c == "-" and i + 1 < len(name) and not name[i + 1].isalpha():
-            return name[:i], name[i + 1 :]
-    return name, ""
 
 
 def _polkit_has_exec(path):
@@ -988,134 +967,8 @@ def _unit_cmd_harmless(prog, bin_names, roots):
     )
 
 
-def store_refs(text):
-    return set(STORE_REF_RE.findall(text))
-
-
-def mentions(text, roots):
-    for p in STORE_REF_RE.findall(text):
-        if p in roots:
-            return True
-    return False
-
-
-def _walk_tree(top, stop=frozenset()):
-    """Every path below directory `top`, at any depth, through links to
-    directories too, but not into a directory whose path is in `stop` (the
-    caller may add the path it was just given). A directory that is
-    really one of the directories above it (a link back up) is not entered
-    again: what is below it is visited from there. BuildError past
-    WALK_MAX entries."""
-    if not os.path.isdir(top):
-        return
-    stack = [(top, (realpath(top),))]
-    n = 0
-    while stack:
-        d, above = stack.pop()
-        try:
-            names = sorted(os.listdir(d), reverse=True)
-        except OSError:
-            continue
-        for fn in names:
-            p = os.path.join(d, fn)
-            n += 1
-            if n > WALK_MAX:
-                raise BuildError(f"more than {WALK_MAX} entries below {top}")
-            yield p
-            if p not in stop and os.path.isdir(p):
-                rp = realpath(os.path.join(above[-1], fn))  # `p` may be a long way
-                if rp not in above:
-                    stack.append((p, above + (rp,)))
-
-
-class _LinkLoop(Exception):
-    pass
-
-
-def _off_store(path):
-    """True if `path` is neither in a store path nor the store directory or
-    one of its parents (which the app cannot change)."""
-    return store_root(path) is None and not (
-        path == STORE or STORE.startswith(path.rstrip("/") + "/")
-    )
-
-
-def _follow(cur, rel, hops):
-    """Resolve `rel` from the real directory `cur` the way the kernel does:
-    one component at a time, a link followed before the ".." after it is
-    applied (text normalisation would turn s/.. into the directory holding
-    s, wherever s points). Returns (real path, True if some component on
-    the way, a link's target included, is off the store). Components that
-    do not exist are kept as they are."""
-    off = False
-    if rel.startswith("/"):
-        cur = "/"
-    for comp in rel.split("/"):
-        if comp in ("", "."):
-            continue
-        if comp == "..":
-            cur = os.path.dirname(cur)
-            continue
-        nxt = os.path.join(cur, comp)
-        off = off or _off_store(nxt)
-        if os.path.islink(nxt):
-            hops[0] += 1
-            if hops[0] > 40:
-                raise _LinkLoop(nxt)
-            nxt, o = _follow(cur, os.readlink(nxt), hops)
-            off = off or o
-        cur = nxt
-    return cur, off
-
-
 # out_place gives up on a path after this many parts (a link loop)
 OUT_PLACE_STEPS = 4096
-
-
-def _link_end(p, dirs):
-    """(real path, True if it leaves the store) of link `p`, or None if `p`
-    is no link. A link leaves the store on any hop: every path its target
-    passes through counts, the links followed on the way and their targets
-    included, so a link through /run/... counts even where that leads back
-    into the store at build time. A loop counts as leaving. `dirs`: the
-    directories resolved so far. A package can have many links into one."""
-    if not os.path.islink(p):
-        return None
-    d = os.path.dirname(p)
-    to, last = os.path.split(os.readlink(p))
-    try:
-        if (d, to) not in dirs:
-            # from the directory holding p as it really is (links there are
-            # checked where they are)
-            dirs[d, to] = _follow(realpath(d), to, [1])
-        cur, off = dirs[d, to]
-        real, last_off = _follow(cur, last, [1])
-    except (_LinkLoop, OSError):
-        return p, True
-    return real, off or last_off or _off_store(real)
-
-
-def _walk_inside(top, dirs):
-    """(path, _link_end) of every path below directory `top`, as _walk_tree.
-    Nothing outside the store is visited: at build time a whole system can be
-    there, and plan_outside_links removes the link."""
-    end = os.path.isdir(top) and (_link_end(top, dirs) or (realpath(top), False))
-    if not end or end[1] or _off_store(end[0]):
-        return
-    leaving = set()
-    for p in _walk_tree(top, leaving):
-        end = _link_end(p, dirs)
-        if end and end[1]:
-            leaving.add(p)
-        yield p, end
-
-
-def is_executable_file(path):
-    try:
-        st = os.stat(path)
-    except (OSError, ValueError):
-        return False
-    return stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111)
 
 
 # How icons, AppStream metadata and man pages begin, plain or compressed.

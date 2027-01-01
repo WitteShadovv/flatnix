@@ -42,15 +42,14 @@ from .context import (
     unparse_filesystem_flags,
     writable_home_grants,
 )
+from .store import BuildError, store_root
 from .untrusted import printable, realpath, to_json
 from .wrap import (
     CHROMIUM_NO_SANDBOX_ARGS,
     ELECTRON_NO_SANDBOX_ARGS,
     MANIFEST_REL,
-    BuildError,
     Plan,
     _sq,
-    store_root,
 )
 
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")

@@ -26,8 +26,8 @@ import os
 import re
 import shlex
 
+from .store import SWEEP_MAX, store_root
 from .untrusted import realpath
-from .wrap import SWEEP_MAX, store_root
 
 # `--symlink <store path> /init` in the bubblewrap command (bash words,
 # optionally quoted)
