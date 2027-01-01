@@ -1616,6 +1616,9 @@ mod tests {
             json!({"context": {"shared": ["network"]}, "sessionBus": {"org.x": "talk"}})
         );
         assert_eq!(flathub_permissions(&e, "aarch64"), json!({"context": {"shared": []}}));
+        // every kind of permission is taken over
+        let all = json!({"context": {}, "sessionBus": {}, "systemBus": {}, "usb": {}, "policy": {}});
+        assert_eq!(flathub_permissions(&all, "x86_64"), all);
     }
 
     #[test]
