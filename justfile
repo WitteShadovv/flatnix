@@ -317,6 +317,7 @@ unit-scripts:
     python3 -I -B scripts/pyunit.py scripts/tests/test_security_core.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_compare_bwrap_args.py
     python3 -I -B scripts/pyunit.py scripts/tests/test_ci_build.py
+    python3 -I -B scripts/pyunit.py scripts/tests/test_check_changed.py
 
 # The launcher's tests (the dry-run launches of
 # launcher/tests/run_refusals_cli.rs need real seccomp filters), and the fuzz

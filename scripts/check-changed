@@ -14,6 +14,9 @@
 #   launcher/profile.schema.json,
 #   docs/examples/                       json-lint unit-launcher unit-lib
 #   lib/                                 unit-lib
+#   lib/data/*.json                      flake-eval-all (read at evaluation)
+#   lib/data/escape-bus-names.json,
+#   lib/data/shared-lists.json           unit-launcher (the launcher embeds them)
 #   db/                                  unit-db
 #   seccomp/                             unit-seccomp
 #   migrate/                             unit-migrate
@@ -114,6 +117,13 @@ while IFS= read -r f; do
         launcher/profile.schema.json | docs/examples/*)
             add json-lint unit-launcher unit-lib
             known=1
+            ;;
+        lib/data/escape-bus-names.json | lib/data/shared-lists.json)
+            # the launcher embeds them, Nix reads the second
+            add unit-launcher flake-eval-all
+            ;;
+        lib/data/*.json)
+            add flake-eval-all
             ;;
     esac
     case "$f" in

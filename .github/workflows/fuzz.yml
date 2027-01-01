@@ -27,6 +27,8 @@ on:
   pull_request:
     paths:
       - "launcher/**"
+      - "lib/data/escape-bus-names.json"
+      - "lib/data/shared-lists.json"
       - "nix/fuzzshell.nix"
       - ".github/workflows/fuzz.yml"
 
