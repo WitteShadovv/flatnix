@@ -260,7 +260,7 @@ let
       broadDb
       ;
   };
-  inherit (updates) databaseAge dbGenerated;
+  inherit (updates) databaseAge;
 
   # The command on PATH (passthru.flatnixSkip: never wrapped itself).
   permissionsDiffTool =
@@ -394,6 +394,7 @@ findings
   permissionsManifest =
     packages:
     let
+      inherit (databaseAge) generated;
       wrappers = lib.filter (p: lib.isDerivation p && (isCliWrapper p || isKnownWrapper p)) packages;
       outs =
         p:
@@ -454,7 +455,7 @@ findings
       ''
         ${cfg.package}/bin/flatnix-permissions-diff --write-manifest "$out" --roots "$rootsPath" --installed "$installedPath" \
           --db ${cfg.database}/share/flatnix/flathub-permissions.json --arch ${flatnixLib.flatpakArch} \
-          ${lib.optionalString (dbGenerated != null) "--db-generated ${lib.escapeShellArg dbGenerated}"}
+          ${lib.optionalString (generated != null) "--db-generated ${lib.escapeShellArg generated}"}
       '';
   inherit permissionsDiffTool;
 

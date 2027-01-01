@@ -61,34 +61,24 @@ let
       pkgs.lib.trivial.versionSuffix
     ]
   );
-  nixpkgsDay = if nixpkgsDate == null then null else daysOf (builtins.head nixpkgsDate);
-  dbMeta = cfg.database.meta' or { };
-  dbGenerated = dbMeta.generated or null;
+  nixpkgsDay = lib.mapNullable (m: daysOf (builtins.head m)) nixpkgsDate;
   # The age of the database against the nixpkgs date: the same in a pure
   # and an impure evaluation (no clock). The age against the current time
   # is `flatnix doctor`'s, at run time (launcher/src/doctor.rs).
   databaseAge =
     let
-      ref =
-        if nixpkgsDay != null then
-          {
-            day = nixpkgsDay;
-            source = "the date of the nixpkgs you build with";
-          }
-        else
-          null;
-      genDay = if dbGenerated == null then null else daysOf dbGenerated;
-      days = if ref == null || genDay == null then null else ref.day - genDay;
+      generated = (cfg.database.meta' or { }).generated or null;
+      genDay = lib.mapNullable daysOf generated;
+      days = if nixpkgsDay == null || genDay == null then null else nixpkgsDay - genDay;
       maxDays = cfg.databaseMaxAgeDays;
     in
     {
-      generated = dbGenerated;
-      inherit days maxDays;
-      reference = if ref == null then null else dateOf ref.day;
+      inherit generated days maxDays;
+      reference = lib.mapNullable dateOf nixpkgsDay;
       referenceSource =
-        if ref != null then
-          ref.source
-        else if dbGenerated == null then
+        if nixpkgsDay != null then
+          "the date of the nixpkgs you build with"
+        else if generated == null then
           "the database has no generation date"
         else
           "a nixpkgs without a date in lib.trivial.versionSuffix";
@@ -174,7 +164,6 @@ let
   '';
 in
 {
-  inherit dbGenerated;
   # docs/updates.md 1: the database age (report and warning).
   inherit databaseAge;
   # docs/updates.md 2: [ "appId: change ..." ] against permissionChanges.baseline.
