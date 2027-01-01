@@ -611,7 +611,11 @@ fields of each entry.
   `pipewire-pulse` per user in place of the session's. The NixOS module runs it
   (`security.flatnix.audio.playbackOnlyServer`). The server knows its clients
   by the socket they connect to, not by what they declare or by
-  `/.flatpak-info`. Every client of it is restricted.
+  `/.flatpak-info`. Every client of it is restricted. Rules for single apps in
+  the session's own server would have to trust `/.flatpak-info`, which an app
+  with user namespaces can hide or forge
+  ([1.1](01-kernel-surface.md#11-appsnameallowusernamespaces)). They would also
+  apply to a real Flatpak with the same ID.
 
   Enforced:
   - **No record stream, from any source.** `pipewire-pulse` refuses the

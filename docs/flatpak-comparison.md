@@ -878,7 +878,7 @@ Abbreviations in the Evidence column:
 | bus toggles (`--no-a11y-bus`, `--no-documents-portal`, `--log-*-bus`) | per run | PARTIAL | Global options `a11yBus` and `documentPortal`, and `FLATNIX_LOG_DBUS`. | `opts:774-788` |
 | `flatpak ps` | instance directories | HAVE | With a real `flatpak` (`vm-sandbox`, `vm-background-flatpak`), and natively in the shim without one (`vm-background`). | `inspect.rs` `ps`, `tests/vm/helpers.py` |
 | `flatpak kill` | yes | HAVE | The real `flatpak`, or the shim's own, which checks the sandbox's `/.flatpak-info` first (`vm-background`, `vm-background-flatpak`). | `shim.rs` `kill` |
-| `flatpak enter` | yes | PARTIAL (no test) | `/run/.userns` is bound. | `run/mod.rs:688`, rm2 §4 |
+| `flatpak enter` | yes | PARTIAL (no test) | `/run/.userns`, which it needs, is bound. The shim has no `enter`, so it takes a real `flatpak`. | `run/mod.rs:688`, `shim.rs` |
 | `flatpak info`, `list` | yes | PARTIAL | `flatnix info` and `flatnix list`. The shim answers `flatpak info` for flatnix apps, and `flatpak list` when there is no real flatpak. There is no deploy, so no commit, size or metadata. | `inspect.rs`, `shim_cli.rs`, vm-background |
 | Background portal (autostart) | writes `Exec=flatpak run ...` | HAVE | Through the `flatpak` shim. Next to a system Flatpak only with `flatpakShim.enable = true`. | arch §6.15, `vm-background` |
 | background monitor | instance list | HAVE | `BackgroundApps`, `SetStatus`, kill without permission. | `vm-background` |
