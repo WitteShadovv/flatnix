@@ -2761,7 +2761,7 @@ class UnconfirmedIdGrants(unittest.TestCase):
 
         line = CLI.identity_check(g)
         self.assertTrue(line.startswith("CHECK: app ID dev.zed.Zed not confirmed"), line)
-        self.assertIn("signals: id, program, but 3 needed", line)
+        self.assertIn("(desktop-id match, signals: id, program, but 3 needed)", line)
         self.assertIn("withheld: --filesystem=home.", line)
         self.assertIn('security.flatnix.apps.evil-notes.appId = "dev.zed.Zed";', line)
         # no device withheld: no word of devices
@@ -2999,14 +2999,22 @@ class UpdateTrust(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         lines = database_lines({"meta": meta, "age": age | {"days": -5, "stale": False}})
         self.assertIn(". 5 days newer than 2026-05-01", lines[0])
-        lines = database_lines({"meta": meta, "age": {"days": None, "referenceSource": "none"}})
-        self.assertIn("age unknown", lines[0])
+        lines = database_lines({"meta": meta, "age": {"days": None, "referenceSource": "nixpkgs"}})
+        self.assertIn(", age unknown (no reference date: nixpkgs)", lines[0])
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as f:
+            f.write('{"generated": "2026-01-01", "counts": {"apps": 3000}}')
+            f.flush()
+            self.assertEqual(
+                database_lines({"meta": f.name, "age": None}),
+                ["Flathub database: generated 2026-01-01 (3000 apps)"],
+            )
         # an unreadable meta file does not break the report
         self.assertIn("generated unknown", database_lines({"meta": "/nonexistent", "age": None})[0])
         self.assertEqual(
             database_json({"meta": meta, "age": None}),
             {"generated": "2026-01-01T00:00:00Z", "age": None},
         )
+        self.assertEqual(database_json({"meta": meta, "age": age})["age"], age)
 
 
 class AppOptionTable(unittest.TestCase):
@@ -6474,6 +6482,8 @@ class BroadGrantsCheck(unittest.TestCase):
         # its broadGrants entry stay in the report next to the error
         from flatnix_mkprofile import cli
 
+        services = {"exported": ["org.example.Fake"], "removed": ["org.example.Other"]}
+
         def classify(spec, graph=None):
             if spec.get("other"):
                 raise W.BuildError("some other error")
@@ -6485,7 +6495,25 @@ class BroadGrantsCheck(unittest.TestCase):
                 "broadGrants": grants,
                 "userHomeGrants": [{"grant": "~/.config/fake", "option": "apps.fake.permissions"}],
             }
-            return {"decision": "wrapped", "reason": "gui", "groups": [group], "unwrappedBins": []}
+            return {
+                "decision": "wrapped",
+                "reason": "gui",
+                "groups": [group | {"dbusServices": services, "newFact": "x"}],
+                "desktopComponents": {"mode": "sandboxed", "detected": []},
+                **dict.fromkeys(
+                    (
+                        "unwrappedBins",
+                        "unwrappedMembers",
+                        "systemUnits",
+                        "udevRules",
+                        "leftOut",
+                        "unsandboxedGui",
+                        "chromiumSandbox",
+                        "foreignWrappers",
+                    ),
+                    [],
+                ),
+            }
 
         old = cli.classify_spec
         cli.classify_spec = classify
@@ -6505,6 +6533,9 @@ class BroadGrantsCheck(unittest.TestCase):
         self.assertIn("error", text.splitlines()[0])
         self.assertIn("NOTE: write access to your home (home):", text)
         self.assertIn("writable home grant", text)
+        self.assertIn("NOTE: D-Bus services removed: org.example.Other. ", text)
+        # a fact that no list names gets into report.json all the same
+        self.assertEqual(row["groups"][0]["newFact"], "x")
         # any other build error: the row as before, without groups
         self.assertEqual(other["decision"], "error")
         self.assertEqual(other["groups"], [])
@@ -12768,6 +12799,169 @@ class ForeignWrappers(unittest.TestCase):
         )
 
 
+class ReportOfPackages(unittest.TestCase):
+    """`report` from packages to report.json and report.txt."""
+
+    OWN, SH = ForeignWrappers.OWN, ForeignWrappers.SH
+    setUp, tearDown = ForeignWrappers.setUp, ForeignWrappers.tearDown
+    root, put, marker = (
+        ForeignWrappers.root,
+        staticmethod(ForeignWrappers.put),
+        ForeignWrappers.marker,
+    )
+    wrapper, app, spec = ForeignWrappers.wrapper, ForeignWrappers.app, ForeignWrappers.spec
+
+    def launcher(self, h, name, program):
+        r = self.root(h, name + ".desktop")
+        self.put(
+            r,
+            f"share/applications/{name}.desktop",
+            f"[Desktop Entry]\nType=Application\nName={name}\nExec={program}\n",
+        )
+        return r
+
+    def report(self, *specs, out="out", sections=()):
+        from flatnix_mkprofile.cli import cmd_report
+
+        out, attrs = f"{self._tmp.name}/{out}", self._tmp.name + "/attrs.json"
+        entries = [
+            {"name": s["package"]["name"], "pname": s["package"].get("pname"), "spec": s}
+            for s in specs
+        ]
+        sections = [{"label": x, "path": f"{self._tmp.name}/{x}"} for x in sections]
+        flatnix = {"report": entries, "spawn": None, "database": None, "sections": sections}
+        with open(attrs, "w", encoding="utf-8") as f:
+            json.dump({"flatnix": flatnix, "outputs": {"out": out}}, f)
+        with (
+            mock.patch.dict(os.environ, {"NIX_ATTRS_JSON_FILE": attrs}),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            cmd_report([])
+        with open(out + "/report.txt", encoding="utf-8") as f:
+            text = report_entries(f.read())
+        with open(out + "/report.json", encoding="utf-8") as f:
+            return text, json.load(f)
+
+    def test_grants_and_shared_ids(self):
+        db = self._tmp.name + "/db.json"
+        with open(db, "w", encoding="utf-8") as f:
+            json.dump({"org.example.Editor": {"context": {"filesystems": ["home"]}}}, f)
+        editor = self.spec(self.app("a", "editor-1.0", "org.example.Editor", "editor"))
+        editor["db"] = {"permissions": db}
+        # the system and a user have another version of the same tool, which
+        # is not on Flathub and gets a folder and a socket
+        grants = ["--filesystem=~/tool", "--filesystem=xdg-run/tool"]
+        tools = []
+        for h, version in (("b", "1.0"), ("c", "2.0")):
+            tool = self.spec(self.app(h, "tool-" + version, "tool", "tool"))
+            tool["package"]["pname"] = "tool"
+            tools.append(tool | {"overrides": {"tool": {"permissions": grants}}})
+        self.report(editor, out="alice")
+        text, rep = self.report(editor, *tools, sections=["alice", "bob"])
+
+        def grant(x):
+            return [{"grant": x, "option": "apps.tool.permissions"}]
+
+        self.assertEqual(
+            [(x["appId"], x["filesystems"]) for x in rep["broadGrants"]],
+            [("org.example.Editor", ["home"])],
+        )
+        self.assertEqual(
+            [(x["package"], x["grants"]) for x in rep["userHomeGrants"]],
+            [("tool-1.0", grant("~/tool")), ("tool-2.0", grant("~/tool"))],
+        )
+        self.assertEqual(
+            [(x["package"], x["grants"]) for x in rep["runtimeDirGrants"]],
+            [("tool-1.0", grant("xdg-run/tool")), ("tool-2.0", grant("xdg-run/tool"))],
+        )
+        self.assertEqual(rep["sharedAppIds"], {"org.flatnix.tool": ["tool-1.0", "tool-2.0"]})
+        alice, bob = rep["sections"]
+        self.assertEqual(
+            (alice["label"], alice["report"]["broadGrants"]), ("alice", rep["broadGrants"])
+        )
+        self.assertEqual(bob, {"label": "bob", "report": None})
+        tool = "    tool" + " " * 37 + "org.flatnix.tool" + " " * 25
+        for line, n in (
+            ("    org.flatnix.tool" + " " * 25 + "tool-1.0 tool-2.0, e.g. apps.tool.appId", 1),
+            ("    editor-1.0" + " " * 31 + "org.example.Editor" + " " * 23 + "home", 2),
+            (tool + "~/tool (apps.tool.permissions)", 2),
+            (tool + "xdg-run/tool (apps.tool.permissions)", 2),
+            ("=== alice ===", 1),
+        ):
+            self.assertEqual(text.count(line), n, (line, text))
+        self.assertTrue(text[-1].startswith(f"(cannot read {self._tmp.name}/bob: "), text[-1])
+
+    def test_entries_that_stay_as_they_are(self):
+        from flatnix_mkprofile.cli import GROUP_KEYS, PACKAGE_KEYS, GroupFacts, _row_lines
+
+        # packages with nothing but a desktop entry for a program of another
+        # one (architecture.md 5.1.2), here a bar that the user runs
+        # unsandboxed: an entry from a package needs a look, the user's own
+        # (userLaunchers) does not
+        bar = self.app("b", "bar-1.0", "bar", "bar")
+        self.put(
+            bar,
+            "lib/systemd/user/bar.service",
+            "[Unit]\nPartOf=graphical-session.target\n[Service]\nExecStart=bar\n",
+        )
+        its_own, theirs, mine = (
+            self.spec(r) | {"desktopComponents": "unsandboxed"}
+            for r in (
+                bar,
+                self.launcher("c", "theirs", f"{bar}/bin/bar"),
+                self.launcher("d", "mine", f"{bar}/bin/bar"),
+            )
+        )
+        # an entry for an app that flatnix has sandboxed already
+        app = self.wrapper("e", "app-1.0", self.OWN, "io.example.App", "app")
+        sandboxed = self.spec(self.launcher("f", "sandboxed", f"{app}/bin/app"))
+        # the user's own entry for an app is sandboxed as that app
+        editor = self.app("g", "editor-1.0", "org.example.Editor", "editor")
+        notes = self.spec(self.launcher("h", "notes", f"{editor}/bin/editor notes"))
+        for x in (mine, notes):
+            x["package"]["userLauncher"] = {
+                "via": "security.flatnix.userLaunchers",
+                "desktopIds": None,
+            }
+        text, rep = self.report(its_own, theirs, mine, sandboxed, notes)
+        line = "launcher entries {}.desktop stay UNSANDBOXED (launcher:desktop-component): "
+        for start in (
+            "    CHECK: " + line.format("theirs"),
+            "    " + line.format("mine"),
+            "    launcher entries sandboxed.desktop start an already sandboxed app: Exec starts ",
+            "    bar-1.0 (started by launcher entries theirs.desktop of theirs.desktop)",
+            "    (UNSANDBOXED desktop component with desktop entries bar.desktop: systemd user",
+        ):
+            self.assertEqual(sum(x.startswith(start) for x in text), 1, (start, text))
+        (app,) = (x for x in text if x.startswith("    org.example.Editor "))
+        self.assertIn(" launcher: Exec starts ", app)
+        self.assertEqual(
+            [(x["owner"], x.get("desktopFiles")) for x in rep["unsandboxedComponents"]],
+            [("bar-1.0", None), ("bar-1.0", ["theirs.desktop"]), ("bar-1.0", ["mine.desktop"])],
+        )
+        self.assertEqual(
+            [(x["desktopFiles"], bool(x["evidence"])) for x in rep["unsandboxedLaunchers"]],
+            [(["theirs.desktop"], True), (["mine.desktop"], True)],
+        )
+        # report.json has the same facts for every app. One that the manifest
+        # gains has to get into GROUP_KEYS or MANIFEST_ONLY
+        for row in rep["packages"]:
+            self.assertLessEqual(set(row), set(PACKAGE_KEYS))
+        apps = [g for row in rep["packages"] for g in row["groups"]]
+        self.assertEqual([list(g) for g in apps], [list(GROUP_KEYS)] * 4)
+        # a name that is not in the list stops the report (its lists read
+        # launcherTargets, its lines launcherTrusted), and the rows of a test
+        row = rep["packages"][1]
+        for name, read in (
+            ("launcherTargets", lambda: self.report(theirs, out="again")),
+            ("launcherTrusted", lambda: self.report(theirs, out="again")),
+            ("launcherTrusted", lambda: _row_lines(row)),
+        ):
+            names = [x for x in GROUP_KEYS if x != name]
+            with mock.patch.object(GroupFacts, "names", names), self.assertRaises(KeyError):
+                read()
+
+
 class OtherBubblewrap(unittest.TestCase):
     """bwrap_launcher (security-tradeoffs.md 7.3): a program that starts
     another tool's bubblewrap sandbox, from its own text only."""
@@ -12934,6 +13128,9 @@ class OtherBubblewrap(unittest.TestCase):
         row["pname"] = g["pname"] = "other+1.0"
         text = "\n".join(_row_lines(row))
         self.assertIn('apps."other+1.0".enable = false', text)
+        # a package without a pname: its app's name
+        del row["pname"]
+        self.assertEqual("\n".join(_row_lines(row)), text)
 
 
 def report_entries(text):

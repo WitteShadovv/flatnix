@@ -144,7 +144,7 @@ exist) |
 | `eval-app-id-programs` | a `programs.<name>` option's own build next to the plain package in a list (NixOS `programs.firefox`, Home Manager `programs.chromium`) fails the evaluation. The error names both builds' store paths and the option to change. One build in both places does not |
 | `eval-home-manager-nixos`, `eval-home-manager-standalone`, `home-manager-standalone` | the real Home Manager: as a NixOS module (`useUserPackages`) each package is wrapped on its own and `home-manager-path` passes the NixOS hook untouched. A standalone configuration evaluates without warnings and its `activationPackage` builds |
 | `eval-spawn-modes`, `eval-spawn-portal-version`, `eval-flatpak-shim`, `eval-cli`, `eval-chromium-sandbox`, `eval-allow-userns`, `eval-desktop-components`, `eval-finish-arg-type` | evaluation of the Spawn modes and the required flatpak-portal version, the `flatpak` shim, CLI sandboxes, the Chromium sandbox defaults, `allowUserNamespaces` and `desktopComponents`. Also the type check of `apps.<name>.permissions` |
-| `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `report-runtime-overrides`, `report-stock-system`, `flatpak-shim-report`, `flatpak-shim-index` | built checks of the report, the Spawn portal set-up and the shim's app index |
+| `spawn-host-portal-check`, `spawn-portal-conflict`, `spawn-report`, `report-user-home-grants`, `report-home-manager-nixos`, `doctor-reads-report`, `report-runtime-overrides`, `report-stock-system`, `flatpak-shim-report`, `flatpak-shim-index` | built checks of the report, `flatnix doctor` on real reports, the Spawn portal set-up and the shim's app index |
 | `eval-programs-modules`, `eval-home-manager-firefox`, `eval-library-without-module`, `template-default`, `template-home-manager`, `examples` | `programs.firefox` and `programs.thunderbird` (NixOS) and `programs.firefox` (Home Manager) put flatnix wrappers into the package lists. A `flatnix.lib.wrapPackage` wrapper without the module. The flake templates evaluate. Every file under `examples/` evaluates without warnings, with the apps it names handed to the wrapper builder (`tests/eval/examples.nix`, nothing is built) |
 | `eval-previous-release` | the previous release's flake template (`tests/fixtures/previous-release`) evaluates against this flatnix without warnings. Two packages with one app ID fail with the one-package-per-app-ID message only ([releasing.md 2](docs/releasing.md#2-cutting-a-release)) |
 | `consumer` | a minimal NixOS system that uses the module builds |
@@ -513,8 +513,12 @@ or something with rules of its own. A new choice or switch needs these places:
 A value for all apps also needs an option with the same name in
 `common-options.nix`, a line in `wrapCfg.options` in `modules/wrap.nix`,
 `for_all="options"` in the row of `APP_OPTIONS` and a line in `flips` in
-`tests/eval/plumbing.nix`. If the report should name the option, add it to
-`Plan.manifest`, and to `GROUP_KEYS` and `_row_lines` in `cli.py`.
+`tests/eval/plumbing.nix`.
+
+A new fact for the report goes into `Plan.manifest`, and into `GROUP_KEYS` and
+`_row_lines` in `cli.py`. A fact about the whole package goes into
+`PACKAGE_KEYS` and `_report_row` instead of `GROUP_KEYS`. The report refuses a
+name that is not in its list.
 
 `eval-option-plumbing` fails if the module has an option that one of the two
 tables or `wrapPackage` lacks. It also fails if the value for all apps does not
