@@ -3196,7 +3196,7 @@ class AppOptionTable(unittest.TestCase):
 
 class EnvAndPaths(unittest.TestCase):
     def test_env_prog_index(self):
-        from flatnix_mkprofile.wrap import env_prog_index
+        from flatnix_mkprofile.keyfile import env_prog_index
 
         self.assertEqual(env_prog_index(["prog", "a"]), 0)
         self.assertEqual(env_prog_index(["env", "A=1", "prog"]), 2)
@@ -3209,7 +3209,7 @@ class EnvAndPaths(unittest.TestCase):
     def test_env_assignments(self):
         """What an `env` in front of an Exec program sets (wayland-only.md
         2.6: an X11 backend forced in the Exec line)."""
-        f = W.env_assignments
+        f = K.env_assignments
         self.assertEqual(f(["prog", "GDK_BACKEND=x11"]), (False, {}))
         self.assertEqual(f(["env", "GDK_BACKEND=x11", "prog"]), (False, {"GDK_BACKEND": "x11"}))
         self.assertEqual(

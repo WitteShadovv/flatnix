@@ -53,7 +53,16 @@ from .context import (
     x11_fallback_applies,
     x11_grants,
 )
-from .keyfile import ExecParseError, KeyFile, escape, join_exec, parse_exec
+from .keyfile import (
+    ExecParseError,
+    KeyFile,
+    env_assignments,
+    env_prog_index,
+    escape,
+    field_codes,
+    join_exec,
+    parse_exec,
+)
 from .scripts import bwrap_launcher, url_opener
 from .store import (
     STORE,
@@ -874,86 +883,6 @@ def _polkit_has_exec(path):
         return b"org.freedesktop.policykit.exec.path" in read_file(path)
     except OSError:
         return False
-
-
-def env_prog_index(argv):
-    """Index of the program in an `env [OPTION]... [NAME=VALUE]... PROG ...`
-    argv (0 if argv[0] is not env), or None if there is none or it cannot be
-    determined statically (env -S)."""
-    if not argv:
-        return None
-    if os.path.basename(argv[0]) != "env":
-        return 0
-    i = 1
-    while i < len(argv):
-        a = argv[i]
-        if a == "--":
-            i += 1
-            break
-        if a in ("-u", "--unset", "-C", "--chdir"):
-            i += 2
-            continue
-        if (
-            a in ("-S", "--split-string")
-            or a.startswith("--split-string=")
-            or (a.startswith("-S") and not a.startswith("--"))
-        ):
-            return None
-        if a.startswith("-"):
-            i += 1
-            continue
-        if "=" in a:
-            i += 1
-            continue
-        break
-    while i < len(argv) and "=" in argv[i] and not argv[i].startswith("/"):
-        i += 1
-    return i if i < len(argv) else None
-
-
-def env_assignments(argv):
-    """What an `env [OPTION]... [NAME=VALUE]... PROG` argv does for PROG:
-    (it starts from an empty environment (`-i`), {name: value, or None for
-    `-u NAME`}); (False, {}) when argv[0] is not env or the program cannot
-    be determined (env_prog_index)."""
-    end = env_prog_index(argv)
-    if not end:
-        return False, {}
-    out = {}
-    clear = False
-    i = 1
-    while i < end:
-        a = argv[i]
-        if a in ("-i", "--ignore-environment", "-"):
-            clear = True
-        if a in ("-u", "--unset") and i + 1 < end:
-            out[argv[i + 1]] = None
-            i += 2
-            continue
-        if a.startswith("--unset="):
-            out[a[len("--unset=") :]] = None
-        elif a in ("-C", "--chdir"):
-            i += 2
-            continue
-        elif not a.startswith("-") and "=" in a:
-            k, _sep, v = a.partition("=")
-            out[k] = v
-        i += 1
-    return clear, out
-
-
-def field_codes(arg):
-    """The field code letters in one Exec argument ("%" for "%%"). Desktops
-    expand a code anywhere in an argument, not only as a whole one."""
-    out = []
-    i = 0
-    while i < len(arg) - 1:
-        if arg[i] == "%":
-            out.append(arg[i + 1])
-            i += 2
-        else:
-            i += 1
-    return out
 
 
 def _unit_cmd_harmless(prog, bin_names, roots):
