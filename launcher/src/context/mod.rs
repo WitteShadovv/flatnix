@@ -913,6 +913,7 @@ pub struct Context {
 pub fn for_terminal(s: &str, max: usize) -> String {
     let mut out: String = s
         .chars()
+        .take(max + 1) // the rest would be cut: a file's line can be long
         .flat_map(|c| {
             if c != ' ' && !crate::unichar::is_graph(c) {
                 c.escape_default().collect::<Vec<_>>()
@@ -1438,7 +1439,7 @@ impl Context {
             }
         }
         if kf.has_group("Accessibility Bus Policy") {
-            dropped.push("[Accessibility Bus Policy]: not read from files".into());
+            crate::debug("[Accessibility Bus Policy] is not read from files");
         }
         if kf.has_group("Environment") {
             for key in kf.keys("Environment") {

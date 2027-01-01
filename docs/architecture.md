@@ -3308,11 +3308,25 @@ silently. A file is broken in these cases:
 * It exists but cannot be read (a directory, no read permission).
 
 Flatpak also aborts `flatpak run` on the first two. It treats a file it
-cannot read as absent, and flatnix does not. Filesystem entries of an unknown
-kind are skipped with a warning, as in Flatpak. The runtime override files of
-`options.runtimeOverrides` are parsed the same way, and a broken one aborts
-the launch too. Unlike Flatpak's override files, they can grant
-(docs/roadmap-v2.md §5).
+cannot read as absent, and flatnix does not.
+
+**Unknown names do not stop the launch.** A newer Flatpak may have written the
+file. Like Flatpak, flatnix skips a group, key, permission, bus policy or
+filesystem that it does not know, and a condition that it does not know is never
+met. It prints a warning with the file and the line, and suggests the valid name
+if one is close. Otherwise a misspelled restriction (`shared=!netwrk;`) would
+leave the permission on without notice.
+
+* A file gets at most ten such warnings and then a count. They are escaped and
+  cut like the grants above.
+* A key that is close to no valid one is named without its value, which can be
+  a secret from the wrong group.
+* Groups that Flatpak knows but does not read from override files, such as
+  `[Accessibility Bus Policy]`, give no warning.
+
+The runtime override files of `options.runtimeOverrides` are parsed the same
+way, with the same warnings, and a broken one aborts the launch too. Unlike
+Flatpak's override files, they can grant (docs/roadmap-v2.md §5).
 
 *Trade-off: unreadable override files stop the launch.* An unreadable file may
 hold the only restriction the user made (`!network`). Starting without it would
@@ -3331,7 +3345,7 @@ world-readable under the usual umask 022. Check a new restriction with
 `flatnix-run --show-permissions <appId>` (§6.16). The tests are in
 `launcher/tests/run_info_cli.rs`
 (`malformed_flatpak_override_fails_closed`) and `launcher/src/overrides.rs`
-(`keyfile_syntax_like_glib`).
+(`keyfile_syntax_like_glib`, `unknown_names_are_reported`).
 
 **Smaller points:**
 
