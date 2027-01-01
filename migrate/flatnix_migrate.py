@@ -65,7 +65,7 @@ DEFAULT_CONFIG = {
     "nixInstantiate": "/run/current-system/sw/bin/nix-instantiate",
     "storeDir": "/nix/store",
 }
-VERSION = "0.4.0"
+VERSION = "0.4.2"
 # exit status of a bad command line (as flatnix-run and flatnix-shell)
 EXIT_USAGE = 125
 # 128 + SIGINT and 128 + SIGPIPE, as a shell reports them
