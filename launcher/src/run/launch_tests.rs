@@ -235,7 +235,7 @@ relaunch: -- /bin/sh -c true
 !relaunch: -- @app/bin/app
 ";
 
-fn launched<T: serde::de::DeserializeOwned>(h: &TestHost, kind: &str, start: bool) -> T {
+pub(super) fn launched<T: serde::de::DeserializeOwned>(h: &TestHost, kind: &str, start: bool) -> T {
     let mut v = profile(kind == "fhs");
     // the test host has no bus
     v["options"]["a11yBus"] = json!(false);
@@ -247,6 +247,14 @@ fn launched<T: serde::de::DeserializeOwned>(h: &TestHost, kind: &str, start: boo
         "all" => (&["ipc"][..], &["all"][..], &["per-app-dev-shm"][..]),
         _ => (&["ipc", "network"][..], &["dri"][..], &["per-app-dev-shm"][..]),
     };
+    let filesystems = match kind {
+        "covered" => &["/sys/class:ro", "!/sys/class/net"][..],
+        "no-tmp" => &["!/tmp"],
+        _ => &[],
+    };
+    if kind == "covered" {
+        v["permissions"]["extraBinds"] = json!([{ "src": "/srv/ro", "dest": "/sys/class/tty", "mode": "ro" }]);
+    }
     let sockets = if start {
         &[][..]
     } else {
@@ -257,7 +265,7 @@ fn launched<T: serde::de::DeserializeOwned>(h: &TestHost, kind: &str, start: boo
         "sockets": sockets,
         "devices": devices,
         "features": features,
-        "filesystems": [],
+        "filesystems": filesystems,
         "persistent": [],
     });
     if kind == "cli" {

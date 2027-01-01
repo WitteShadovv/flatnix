@@ -16,6 +16,7 @@ mod base;
 pub mod busconf;
 pub mod bwrap;
 pub mod cli;
+pub mod covered;
 pub mod env;
 pub mod ephemeral;
 pub mod etcfiles;

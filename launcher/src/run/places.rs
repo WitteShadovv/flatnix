@@ -55,7 +55,7 @@ pub struct Place {
 /// wait.
 pub fn settle(bw: &mut Bwrap) -> Vec<Place> {
     // a mount that is left out may be what makes the target of a link
-    for (i, dest) in resolved(&bw.mount_args()) {
+    for (i, dest) in resolved(&bw.mount_args()).0 {
         bw.set(i, dest);
     }
     bw.replace(covered(&bw.mount_args(), bw.dry));
@@ -172,11 +172,20 @@ fn id(st: Option<libc::stat>) -> (u64, u64) {
     st.map_or((0, 0), |st| (st.st_dev, st.st_ino))
 }
 
+/// The links that the launcher makes: where one is, and where it leads.
+type Links<'a> = Vec<(String, &'a str)>;
+
+/// `path` as the sandbox with these mounts resolves it, but for its last part.
+pub(super) fn resolve(mounts: &[MountArg], path: &str) -> String {
+    let (dir, name) = (util::dirname(path), util::basename(path));
+    util::canonicalize_filename(&format!("{}/{}", inside(&dir, &resolved(mounts).1), name))
+}
+
 /// The destinations of `mounts` as the sandbox resolves them through the
-/// links the launcher makes, with the index of the argument. Not the last part
-/// of the path: bwrap refuses to mount on a link.
-fn resolved(mounts: &[MountArg]) -> Vec<(usize, String)> {
-    let mut links: Vec<(String, &str)> = Vec::new();
+/// links the launcher makes, with the index of the argument, and these links.
+/// Not the last part of the path: bwrap refuses to mount on a link.
+fn resolved<'a>(mounts: &[MountArg<'a>]) -> (Vec<(usize, String)>, Links<'a>) {
+    let mut links = Links::new();
     let mut out = Vec::new();
     for m in mounts {
         let dest = util::canonicalize_filename(m.dest);
@@ -191,7 +200,7 @@ fn resolved(mounts: &[MountArg]) -> Vec<(usize, String)> {
         }
         out.push((m.at.end - 1, dest));
     }
-    out
+    (out, links)
 }
 
 fn inside(path: &str, links: &[(String, &str)]) -> String {

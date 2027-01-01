@@ -458,6 +458,11 @@ refused. Use a bind mount instead of the link. Filesystem grants follow the same
 rule
 ([security-tradeoffs.md 6.12](security-tradeoffs/06-host-exposure.md#612-flatpaks-directory-is-hidden-below-broader-grants)).
 
+A bind can also replace a file that every sandbox has, such as
+`/etc/machine-id`. The helper sandboxes that browsers and Electron apps start
+get neither your binds nor the file you replaced
+([spawn.md 5.4](spawn.md#54-narrowing-invariant-i9)).
+
 ### Confirming an app ID
 
 flatnix takes an app's Flathub identity from what the package says about
