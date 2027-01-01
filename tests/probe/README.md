@@ -282,8 +282,8 @@ create their transient `app-*.scope` through
 allowlists and flags.
 
 ```sh
-./parity.sh                      # the parity experiment, see PARITY.md
-# or by hand, with an existing throwaway installation:
+./parity.sh                      # the parity experiment in a VM, see PARITY.md
+# or by hand on this system, with an existing throwaway installation:
 FLATPAK_USER_DIR=/var/tmp/x/flatpak ./make-references.sh \
     --flatnix org.gnome.Calculator=/nix/store/...-gnome-calculator-51.1 \
     org.gnome.Calculator@org.freedesktop.Platform//24.08
@@ -302,13 +302,12 @@ that tree. `make-references.sh` writes it after a run with `--flatnix`.
 `launcher/src` changed since: the committed `flatnix-*.json` (and so the
 flake check `probe-compare`) then describe an older launcher. CI runs it as
 a warning (`--check --warn`, lint job) until the references are taken again,
-since every launcher change would otherwise fail CI until someone with a
-Flatpak installation re-runs the capture.
+since every launcher change would otherwise need a new capture.
 
 Age does fail. Captures taken before the previous release line (0.3.x
 captures once `VERSION` is 0.5.0, any 0.x once it is 1.0.0), or a stamp
-without a version, fail `launcher_stamp.py --check-age`. Both the flake
-check `probe-compare` and the lint job's `--check --warn` run that check,
+without a version, fail `launcher_stamp.py --check-age`. `just hygiene`, the
+flake check `probe-compare` and the lint job's `--check --warn` run that check,
 so every release line is compared with Flatpak at least once
 ([releasing.md](../../docs/releasing.md), section 4).
 `test_launcher_stamp.py` tests the rule. What also fails on every run is

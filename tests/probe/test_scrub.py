@@ -164,6 +164,39 @@ class T(unittest.TestCase):
         self.assertIn("session.names: ambient names visible", more)
         self.assertTrue(any(m.endswith("/Documents exists") for m in more))
 
+    def test_mount_of_its_own_below_a_writable_one(self):
+        """A directory mounted on itself is as writable as through the mount
+        above it. Another place, a read-only mount or one in between is not."""
+
+        def more(above, root="/home/u/x", dev="1:1"):
+            own = {
+                "mountpoint": "/home/u/x",
+                "root": root,
+                "dev": dev,
+                "fstype": "ext4",
+                "ro": False,
+            }
+            a = {"filesystem": {"mounts": above}}
+            b = {"filesystem": {"mounts": [*above, own]}}
+            d = compare.diff(compare.facts(a), compare.facts(b))
+            back = compare.diff(compare.facts(b), compare.facts(a))
+            item = ("mounts", "/home/u/x writable")
+            self.assertEqual(
+                [x[:2] for x in d["more"]].count(item), [x[:2] for x in back["less"]].count(item)
+            )
+            return item in [x[:2] for x in d["more"]]
+
+        home = {"mountpoint": "/home", "root": "/home", "dev": "1:1", "fstype": "ext4", "ro": False}
+        self.assertFalse(more([home]))
+        self.assertFalse(more([{**home, "mountpoint": "/", "root": "/"}]))
+        self.assertTrue(more([]))
+        self.assertTrue(more([{**home, "ro": True}]))
+        self.assertTrue(more([home], root="/home/other"))
+        self.assertTrue(more([home], dev="2:2"))
+        between = {**home, "mountpoint": "/home/u", "root": "/", "fstype": "tmpfs", "dev": "0:9"}
+        self.assertTrue(more([home, between]))
+        self.assertTrue(more([{**home, "mountpoint": "/ho"}]))
+
     def test_device_nodes_normalised(self):
         def dev_report(label, nodes):
             return {

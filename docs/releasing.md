@@ -209,6 +209,11 @@ when the next one is released.
    or a new assertion. Assert the expected message in
    `tests/eval/previous-release.nix`, as for the one-package-per-app-ID
    assertion.
+9. **Take the probe references again** in the same pull request, with
+   `tests/probe/parity.sh`. It runs flatnix and a real Flatpak in a VM and
+   writes `tests/probe/reference/`. It needs KVM, a network connection and
+   6 GB of disk. Explain every new MORE PERMISSIVE line in
+   [`tests/probe/PARITY.md`](../tests/probe/PARITY.md), or fix it.
 
 ## 3. Fixes for a released version
 
@@ -285,11 +290,9 @@ the previous release. Look at every new failure before tagging.
 
 The probe's Flatpak comparison ([`tests/probe/README.md`](../tests/probe/README.md),
 "How new the references are") compares flatnix with captures of a real Flatpak
-sandbox. Only someone with a Flatpak installation can take them again. They
-may lag by one release line, and `probe-compare` fails once they were taken
-before the previous line. If the launcher changed since the captures, take
-them again with `tests/probe/make-references.sh` before a release. You must do
-so before the release after next.
+sandbox. They may lag by one release line. `just hygiene` and `probe-compare`
+fail once they were taken before the previous line. Step 9 of section 2 takes
+them again.
 
 ## 5. Deprecations and changed defaults
 

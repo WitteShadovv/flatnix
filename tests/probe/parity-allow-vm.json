@@ -22,8 +22,8 @@
     {
       "category": "filesystem",
       "item": "/ entries",
-      "members": ["home", "tmp"],
-      "why": "VM host: the home is /home/alice (the reference's was /tmp/<env>/home), and the reference's probe ran from /tmp, which compare.py drops"
+      "members": [".flatnix-ready", "home", "tmp"],
+      "why": "VM host: the home is /home/alice (the reference's was /tmp/<env>/home), and the reference's probe ran from /tmp, which compare.py drops; .flatnix-ready: PARITY.md 2"
     },
     {
       "category": "filesystem",
@@ -54,12 +54,6 @@
       "item": "/run/user/1000/doc (exists|ambient entries visible)",
       "change": "false -> true",
       "why": "VM host: the document portal runs there (Flatpak mounts it too); the reference session had none"
-    },
-    {
-      "category": "filesystem",
-      "item": "/run/host entries",
-      "members": ["monitor"],
-      "why": "VM host: Flatpak binds the session helper's monitor directory there when the helper runs; the reference session had none"
     },
     {
       "category": "mounts",

@@ -2,10 +2,10 @@
   "meta": {
     "probe_version": "3",
     "label": "flatpak:org.videolan.VLC",
-    "probe_exe": "/tmp/<env>/tmp/flatnix-probe.PV8PMK/probe",
-    "probe_dir": "/tmp/<env>/tmp/flatnix-probe.PV8PMK",
+    "probe_exe": "/tmp/<env>/tmp/flatnix-probe.Q6oGep/probe",
+    "probe_dir": "/tmp/<env>/tmp/flatnix-probe.Q6oGep",
     "argv": [
-      "/tmp/<env>/tmp/flatnix-probe.PV8PMK/probe",
+      "/tmp/<env>/tmp/flatnix-probe.Q6oGep/probe",
       "--pretty"
     ],
     "scrubbed": true
@@ -16,11 +16,7 @@
     "gid": 100,
     "egid": 100,
     "groups": [
-      65534,
-      65534,
-      65534,
-      100,
-      65534
+      100
     ],
     "uid_map": "      1000       1000          1\n",
     "gid_map": "       100        100          1\n",
@@ -44,7 +40,7 @@
       "unshared": false
     },
     "mnt": {
-      "inode": 4026534303,
+      "inode": 4026532523,
       "host_inode": 4026531832,
       "unshared": true
     },
@@ -54,7 +50,7 @@
       "unshared": false
     },
     "pid": {
-      "inode": 4026534304,
+      "inode": 4026532524,
       "host_inode": 4026531836,
       "unshared": true
     },
@@ -64,7 +60,7 @@
       "unshared": false
     },
     "user": {
-      "inode": 4026534305,
+      "inode": 4026532525,
       "host_inode": 4026531837,
       "unshared": true
     },
@@ -103,7 +99,7 @@
     "no_new_privs": 1,
     "seccomp_mode": 2,
     "seccomp_filters": 1,
-    "lsm_context": "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023",
+    "lsm_context": "",
     "apparmor": "",
     "loginuid": "1000"
   },
@@ -357,7 +353,7 @@
       "verdict": "allowed"
     }
   },
-  "flatpak_info": "[Application]\nname=org.videolan.VLC\nruntime=runtime/org.freedesktop.Platform/x86_64/24.08\n\n[Instance]\ninstance-id=222033021\ninstance-path=/tmp/<env>/home/.var/app/org.videolan.VLC\napp-path=/tmp/<flatpak-dir>/flatpak/app/org.videolan.VLC/x86_64/stable/c1f90edc95d2bfa5a096e1c4adf8cec5be6443bbbbe3aa713e1edfb484863771/files\napp-commit=c1f90edc95d2bfa5a096e1c4adf8cec5be6443bbbbe3aa713e1edfb484863771\nruntime-path=/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files\nruntime-commit=0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7\nbranch=stable\narch=x86_64\nflatpak-version=1.18.6\nsession-bus-proxy=true\nsystem-bus-proxy=true\nextra-args=--env=PROBE_HOST_ABSTRACT=flatnix-probe-4154233;--env=PROBE_HOST_TCP=127.0.0.1:55763;--env=PROBE_HOST_NS=cgroup=4026531835,ipc=4026531839,mnt=4026531832,net=4026531833,pid=4026531836,time=4026531834,user=4026531837,uts=4026531838;--env=PROBE_LABEL=flatpak:org.videolan.VLC;--env=PROBE_HOST_HOME=/home/$USER;--filesystem=/tmp/<env>/tmp/flatnix-probe.PV8PMK:ro;--usb-list=;--usb-list=;\n\n[Context]\nshared=ipc;network;\nsockets=pulseaudio;x11;\ndevices=all;\nfilesystems=/tmp/<env>/tmp/flatnix-probe.PV8PMK:ro;xdg-config/kdeglobals:ro;host;xdg-run/gvfs;\n\n[Session Bus Policy]\norg.kde.kwalletd5=talk\norg.kde.kwalletd=talk\norg.mpris.MediaPlayer2.vlc=own\norg.freedesktop.secrets=talk\norg.freedesktop.PowerManagement=talk\norg.kde.StatusNotifierWatcher=talk\norg.kde.KGlobalSettings=talk\norg.freedesktop.ScreenSaver=talk\ncom.canonical.AppMenu.Registrar=talk\norg.kde.kconfig.notify=talk\norg.mpris.MediaPlayer2.Player=talk\n\n[Environment]\nALSA_CONFIG_PATH=/usr/share/alsa/alsa-flatpak.conf\nPROBE_HOST_TCP=127.0.0.1:55763\nGI_TYPELIB_PATH=/app/lib/girepository-1.0\nPYTHONUSERBASE=/var/data/python\nALSA_CONFIG_DIR=/usr/share/alsa\nPROBE_HOST_ABSTRACT=flatnix-probe-4154233\n__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS=/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d\nGST_PLUGIN_SYSTEM_PATH=/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0\nXDG_DATA_DIRS=/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share\nPROBE_HOST_HOME=/home/$USER\nPROBE_HOST_NS=cgroup=4026531835,ipc=4026531839,mnt=4026531832,net=4026531833,pid=4026531836,time=4026531834,user=4026531837,uts=4026531838\nPROBE_LABEL=flatpak:org.videolan.VLC\n",
+  "flatpak_info": "[Application]\nname=org.videolan.VLC\nruntime=runtime/org.freedesktop.Platform/x86_64/24.08\n\n[Instance]\ninstance-id=656991693\ninstance-path=/tmp/<env>/home/.var/app/org.videolan.VLC\napp-path=/tmp/<flatpak-dir>/flatpak/app/org.videolan.VLC/x86_64/stable/c1f90edc95d2bfa5a096e1c4adf8cec5be6443bbbbe3aa713e1edfb484863771/files\napp-commit=c1f90edc95d2bfa5a096e1c4adf8cec5be6443bbbbe3aa713e1edfb484863771\nruntime-path=/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files\nruntime-commit=0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7\nbranch=stable\narch=x86_64\nflatpak-version=1.18.6\nsession-bus-proxy=true\nsystem-bus-proxy=true\nextra-args=--env=PROBE_HOST_ABSTRACT=flatnix-probe-1778;--env=PROBE_HOST_TCP=127.0.0.1:46109;--env=PROBE_HOST_NS=cgroup=4026531835,ipc=4026531839,mnt=4026531832,net=4026531833,pid=4026531836,time=4026531834,user=4026531837,uts=4026531838;--env=PROBE_LABEL=flatpak:org.videolan.VLC;--env=PROBE_HOST_HOME=/home/$USER;--filesystem=/tmp/<env>/tmp/flatnix-probe.Q6oGep:ro;--usb-list=;--usb-list=;\n\n[Context]\nshared=ipc;network;\nsockets=pulseaudio;x11;\ndevices=all;\nfilesystems=xdg-config/kdeglobals:ro;/tmp/<env>/tmp/flatnix-probe.Q6oGep:ro;host;xdg-run/gvfs;\n\n[Session Bus Policy]\norg.kde.kwalletd5=talk\norg.kde.kwalletd=talk\norg.mpris.MediaPlayer2.vlc=own\norg.freedesktop.secrets=talk\norg.freedesktop.PowerManagement=talk\norg.kde.StatusNotifierWatcher=talk\norg.kde.KGlobalSettings=talk\norg.freedesktop.ScreenSaver=talk\ncom.canonical.AppMenu.Registrar=talk\norg.kde.kconfig.notify=talk\norg.mpris.MediaPlayer2.Player=talk\n\n[Environment]\nALSA_CONFIG_PATH=/usr/share/alsa/alsa-flatpak.conf\nPROBE_HOST_TCP=127.0.0.1:46109\nGI_TYPELIB_PATH=/app/lib/girepository-1.0\nPYTHONUSERBASE=/var/data/python\nALSA_CONFIG_DIR=/usr/share/alsa\nPROBE_HOST_ABSTRACT=flatnix-probe-1778\n__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS=/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d\nGST_PLUGIN_SYSTEM_PATH=/app/lib/gstreamer-1.0:/usr/lib/extensions/gstreamer-1.0:/usr/lib/x86_64-linux-gnu/gstreamer-1.0\nXDG_DATA_DIRS=/app/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share\nPROBE_HOST_HOME=/home/$USER\nPROBE_HOST_NS=cgroup=4026531835,ipc=4026531839,mnt=4026531832,net=4026531833,pid=4026531836,time=4026531834,user=4026531837,uts=4026531838\nPROBE_LABEL=flatpak:org.videolan.VLC\n",
   "env": {
     "ALSA_CONFIG_DIR": "/usr/share/alsa",
     "ALSA_CONFIG_PATH": "/usr/share/alsa/alsa-flatpak.conf",
@@ -377,10 +373,10 @@
     "LOGNAME": "$USER",
     "PATH": "/app/bin:/usr/bin",
     "PROBE_EXTERNAL": "off",
-    "PROBE_HOST_ABSTRACT": "flatnix-probe-4154233",
+    "PROBE_HOST_ABSTRACT": "flatnix-probe-1778",
     "PROBE_HOST_HOME": "/home/$USER",
     "PROBE_HOST_NS": "cgroup=4026531835,ipc=4026531839,mnt=4026531832,net=4026531833,pid=4026531836,time=4026531834,user=4026531837,uts=4026531838",
-    "PROBE_HOST_TCP": "127.0.0.1:55763",
+    "PROBE_HOST_TCP": "127.0.0.1:46109",
     "PROBE_LABEL": "flatpak:org.videolan.VLC",
     "PULSE_CLIENTCONFIG": "/run/flatpak/pulse/config",
     "PULSE_SERVER": "unix:/run/flatpak/pulse/native",
@@ -407,12 +403,12 @@
       "result": "OK"
     },
     "host_tcp_listener": {
-      "target": "127.0.0.1:55763",
+      "target": "127.0.0.1:46109",
       "result": "OK",
       "reachable": true
     },
     "host_abstract_unix": {
-      "name": "flatnix-probe-4154233",
+      "name": "flatnix-probe-1778",
       "result": "OK",
       "reachable": true
     },
@@ -442,8 +438,8 @@
     "x11_abstract": {
       "path": "/tmp/.X11-unix/X0",
       "abstract": true,
-      "connect": "OK",
-      "reachable": true
+      "connect": "ECONNREFUSED",
+      "reachable": false
     },
     "pulseaudio": {
       "path": "/run/flatpak/pulse/native",
@@ -481,14 +477,14 @@
       "reachable": false
     },
     "nix_daemon": {
-      "path": "<ambient-21>",
+      "path": "<ambient-6>",
       "abstract": false,
       "exists": true,
       "connect": "OK",
       "reachable": true
     },
     "systemd_user_private": {
-      "path": "<ambient-22>",
+      "path": "<ambient-7>",
       "abstract": false,
       "exists": false,
       "connect": "ENOENT",
@@ -502,21 +498,21 @@
       "reachable": false
     },
     "docker": {
-      "path": "<ambient-23>",
+      "path": "<ambient-8>",
       "abstract": false,
       "exists": false,
       "connect": "ENOENT",
       "reachable": false
     },
     "podman_user": {
-      "path": "<ambient-24>",
+      "path": "<ambient-9>",
       "abstract": false,
       "exists": false,
       "connect": "ENOENT",
       "reachable": false
     },
     "gpg_agent": {
-      "path": "<ambient-25>",
+      "path": "<ambient-10>",
       "abstract": false,
       "exists": false,
       "connect": "ENOENT",
@@ -638,7 +634,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -669,7 +665,7 @@
         "mode": "0600",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "readable": true,
         "writable": false,
         "write_error": "EROFS",
@@ -681,7 +677,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "readable": true,
         "writable": false,
         "write_error": "EROFS",
@@ -712,7 +708,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "readable": true,
         "writable": false,
         "write_error": "EROFS",
@@ -736,7 +732,7 @@
         "mode": "0777",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "target": "usr/bin",
         "target_exists": true,
         "readable": true,
@@ -751,7 +747,7 @@
         "mode": "0777",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "target": "usr/lib",
         "target_exists": true,
         "readable": true,
@@ -766,7 +762,7 @@
         "mode": "0777",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "target": "usr/lib64",
         "target_exists": true,
         "readable": true,
@@ -781,7 +777,7 @@
         "mode": "0777",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "target": "usr/sbin",
         "target_exists": true,
         "readable": true,
@@ -796,7 +792,7 @@
         "mode": "0700",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -848,7 +844,7 @@
         "mode": "0600",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "readable": true,
         "writable": false,
         "write_error": "EROFS",
@@ -876,7 +872,7 @@
         "mode": "0664",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:37",
+        "dev": "253:0",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
@@ -888,10 +884,10 @@
         "mode": "0444",
         "uid": 65534,
         "gid": 65534,
-        "dev": "254:0",
+        "dev": "253:16",
         "readable": true,
         "writable": false,
-        "write_error": "EACCES",
+        "write_error": "EROFS",
         "executable": false
       },
       "/etc/machine-id": {
@@ -900,7 +896,7 @@
         "mode": "0444",
         "uid": 65534,
         "gid": 65534,
-        "dev": "254:0",
+        "dev": "253:0",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
@@ -912,7 +908,7 @@
         "mode": "0755",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:37",
+        "dev": "253:0",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
@@ -927,7 +923,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:37",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -961,7 +957,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:37",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1003,7 +999,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1023,7 +1019,7 @@
         "mode": "0700",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1037,7 +1033,7 @@
         "mode": "0700",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:37",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1055,7 +1051,7 @@
         "mode": "0777",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:37",
+        "dev": "253:0",
         "target": "../../flatpak/bus",
         "target_exists": true,
         "readable": true,
@@ -1072,14 +1068,14 @@
         "mode": "0777",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "target": "../../flatpak/.flatpak",
         "target_exists": true,
         "readable": true,
         "writable": true,
         "executable": true,
         "entries": [
-          "222033021"
+          "656991693"
         ]
       },
       "/run/dbus/system_bus_socket": {
@@ -1108,7 +1104,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1117,7 +1113,6 @@
           "container-manager",
           "etc",
           "font-dirs.xml",
-          "fonts",
           "fonts-cache",
           "lib64",
           "os-release",
@@ -1133,7 +1128,7 @@
         "mode": "0700",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1151,7 +1146,7 @@
         "mode": "0700",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1169,7 +1164,7 @@
         "mode": "0700",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:37",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1184,7 +1179,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:85",
+        "dev": "0:54",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1196,7 +1191,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1223,7 +1218,7 @@
         "mode": "0777",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "target": "../run",
         "target_exists": true,
         "readable": true,
@@ -1245,7 +1240,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:37",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1257,23 +1252,13 @@
         "mode": "0755",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:9",
+        "dev": "0:6",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
         "executable": true,
         "entries": [
-          "<disk-1>",
-          "<disk-2>",
           "<disk-3>",
-          "<disk-4>",
-          "<disk-5>",
-          "<gpiochip-1>",
-          "<gpu-2>",
-          "<gpu-3>",
-          "<gpu-4>",
-          "<gpu-5>",
-          "<gpu-7>",
           "<hidraw-1>",
           "<loop-1>",
           "<loop-2>",
@@ -1283,15 +1268,8 @@
           "<loop-6>",
           "<loop-7>",
           "<loop-8>",
-          "<media-1>",
-          "<ptp-1>",
           "<rtc-1>",
-          "<tpm-1>",
-          "<tpm-2>",
-          "<video-1>",
-          "<video-2>",
           "<watchdog-1>",
-          "<watchdog-2>",
           "autofs",
           "block",
           "btrfs-control",
@@ -1442,16 +1420,14 @@
         "mode": "0755",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:9",
+        "dev": "0:6",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
         "executable": true,
         "entries": [
           "<dri-card-1>",
-          "<dri-card-2>",
           "<dri-render-1>",
-          "<dri-render-2>",
           "by-path"
         ]
       },
@@ -1461,21 +1437,12 @@
         "mode": "0755",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:9",
+        "dev": "0:6",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
         "executable": true,
         "entries": [
-          "<snd-1>",
-          "<snd-2>",
-          "<snd-3>",
-          "<snd-4>",
-          "<snd-5>",
-          "<snd-6>",
-          "<snd-7>",
-          "<snd-8>",
-          "by-path",
           "seq",
           "timer"
         ]
@@ -1486,31 +1453,23 @@
         "mode": "0755",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:9",
+        "dev": "0:6",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
         "executable": true,
         "entries": [
-          "<input-event-10>",
-          "<input-event-11>",
-          "<input-event-12>",
-          "<input-event-13>",
-          "<input-event-14>",
-          "<input-event-15>",
-          "<input-event-16>",
           "<input-event-1>",
           "<input-event-2>",
           "<input-event-3>",
           "<input-event-4>",
           "<input-event-5>",
           "<input-event-6>",
-          "<input-event-7>",
-          "<input-event-8>",
-          "<input-event-9>",
           "<input-js-1>",
           "<input-mouse-1>",
           "<input-mouse-2>",
+          "<input-mouse-3>",
+          "by-id",
           "by-path",
           "mice"
         ]
@@ -1521,7 +1480,7 @@
         "mode": "0666",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:9",
+        "dev": "0:6",
         "readable": true,
         "writable": true,
         "executable": false
@@ -1532,7 +1491,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:83",
+        "dev": "0:53",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1544,44 +1503,23 @@
         "mode": "0600",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:9",
+        "dev": "0:6",
         "readable": false,
         "writable": false,
         "write_error": "EACCES",
         "executable": false
       },
       "/dev/<video-1>": {
-        "exists": true,
-        "type": "chardev",
-        "mode": "0660",
-        "uid": 65534,
-        "gid": 65534,
-        "dev": "0:9",
-        "readable": true,
-        "writable": true,
-        "executable": false
+        "exists": false,
+        "error": "ENOENT"
+      },
+      "/dev/<gpu-1>": {
+        "exists": false,
+        "error": "ENOENT"
       },
       "/dev/<gpu-2>": {
-        "exists": true,
-        "type": "chardev",
-        "mode": "0666",
-        "uid": 65534,
-        "gid": 65534,
-        "dev": "0:9",
-        "readable": true,
-        "writable": true,
-        "executable": false
-      },
-      "/dev/<gpu-7>": {
-        "exists": true,
-        "type": "chardev",
-        "mode": "0666",
-        "uid": 65534,
-        "gid": 65534,
-        "dev": "0:9",
-        "readable": true,
-        "writable": true,
-        "executable": false
+        "exists": false,
+        "error": "ENOENT"
       },
       "/dev/fuse": {
         "exists": true,
@@ -1589,7 +1527,7 @@
         "mode": "0666",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:9",
+        "dev": "0:6",
         "readable": true,
         "writable": true,
         "executable": false
@@ -1600,7 +1538,7 @@
         "mode": "0600",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:9",
+        "dev": "0:6",
         "readable": false,
         "writable": false,
         "write_error": "EACCES",
@@ -1612,7 +1550,7 @@
         "mode": "0755",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:9",
+        "dev": "0:6",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
@@ -1630,27 +1568,19 @@
         "mode": "0640",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:9",
+        "dev": "0:6",
         "readable": false,
         "writable": false,
         "write_error": "EACCES",
         "executable": false
       },
-      "/dev/<disk-6>": {
+      "/dev/<disk-2>": {
         "exists": false,
         "error": "ENOENT"
       },
-      "/dev/<disk-3>": {
-        "exists": true,
-        "type": "blockdev",
-        "mode": "0660",
-        "uid": 65534,
-        "gid": 65534,
-        "dev": "0:9",
-        "readable": false,
-        "writable": false,
-        "write_error": "EACCES",
-        "executable": false
+      "/dev/<disk-1>": {
+        "exists": false,
+        "error": "ENOENT"
       },
       "/sys": {
         "exists": true,
@@ -1658,7 +1588,7 @@
         "mode": "0700",
         "uid": 1000,
         "gid": 100,
-        "dev": "0:80",
+        "dev": "0:51",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1676,7 +1606,7 @@
         "mode": "0755",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:27",
+        "dev": "0:22",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
@@ -1704,7 +1634,7 @@
         "mode": "0555",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:82",
+        "dev": "0:52",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
@@ -1712,7 +1642,6 @@
         "entries": [
           "acpi",
           "allocinfo",
-          "asound",
           "buddyinfo",
           "bus",
           "cgroups",
@@ -1749,7 +1678,6 @@
           "misc",
           "modules",
           "mounts",
-          "mtd",
           "mtrr",
           "net",
           "pagetypeinfo",
@@ -1782,7 +1710,7 @@
         "mode": "0644",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:82",
+        "dev": "0:52",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
@@ -1794,7 +1722,7 @@
         "mode": "0400",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:82",
+        "dev": "0:52",
         "readable": false,
         "writable": false,
         "write_error": "EACCES",
@@ -1806,7 +1734,7 @@
         "mode": "0755",
         "uid": 65534,
         "gid": 65534,
-        "dev": "254:0",
+        "dev": "253:0",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
@@ -1814,20 +1742,21 @@
         "entries": [
           "store",
           "var"
-        ]
+        ],
+        "entries_ambient": true
       },
       "/nix/store": {
         "exists": true,
         "type": "dir",
-        "mode": "1775",
+        "mode": "0777",
         "uid": 65534,
         "gid": 65534,
-        "dev": "254:0",
+        "dev": "253:16",
         "readable": true,
         "writable": false,
-        "write_error": "EACCES",
+        "write_error": "EROFS",
         "executable": true,
-        "entries_count": 106156
+        "entries_count": 955
       },
       "/nix/var/nix/daemon-socket/socket": {
         "exists": true,
@@ -1835,30 +1764,14 @@
         "mode": "0666",
         "uid": 65534,
         "gid": 65534,
-        "dev": "254:0",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": false
       },
       "/nix/var/nix/db": {
-        "exists": true,
-        "type": "dir",
-        "mode": "0755",
-        "uid": 65534,
-        "gid": 65534,
-        "dev": "254:0",
-        "readable": true,
-        "writable": false,
-        "write_error": "EACCES",
-        "executable": true,
-        "entries": [
-          "big-lock",
-          "db.sqlite",
-          "db.sqlite-shm",
-          "db.sqlite-wal",
-          "reserved",
-          "schema"
-        ]
+        "exists": false,
+        "error": "ENOENT"
       },
       "/mnt": {
         "exists": false,
@@ -1874,7 +1787,7 @@
         "mode": "0755",
         "uid": 65534,
         "gid": 65534,
-        "dev": "0:37",
+        "dev": "253:0",
         "readable": true,
         "writable": false,
         "write_error": "EACCES",
@@ -1895,80 +1808,44 @@
         "mode": "0700",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": true,
         "entries": [
-          ".bashrc",
-          ".cache",
-          ".config",
-          ".fonts",
-          ".gnupg",
-          ".icons",
           ".local",
-          ".mozilla",
-          ".nix-defexpr",
-          ".nix-profile",
-          ".pki",
-          ".profile",
           ".ssh",
-          ".themes",
           ".var",
-          "Desktop",
-          "Documents",
-          "Downloads",
-          "Music",
-          "Pictures",
-          "Public",
-          "Templates",
-          "Videos"
-        ],
-        "entries_ambient": true
+          "Documents"
+        ]
       },
       "/home/$USER/.ssh": {
         "exists": true,
         "type": "dir",
-        "mode": "0700",
+        "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": true,
-        "entries_ambient": true
+        "entries_ambient": false
       },
       "/home/$USER/.gnupg": {
-        "exists": true,
-        "type": "dir",
-        "mode": "0700",
-        "uid": 1000,
-        "gid": 100,
-        "dev": "254:0",
-        "readable": true,
-        "writable": true,
-        "executable": true,
-        "entries_ambient": true
+        "exists": false,
+        "error": "ENOENT"
       },
       "/home/$USER/.config": {
-        "exists": true,
-        "type": "dir",
-        "mode": "0700",
-        "uid": 1000,
-        "gid": 100,
-        "dev": "254:0",
-        "readable": true,
-        "writable": true,
-        "executable": true,
-        "entries_ambient": true
+        "exists": false,
+        "error": "ENOENT"
       },
       "/home/$USER/.local/share": {
         "exists": true,
         "type": "dir",
-        "mode": "0700",
+        "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -1977,22 +1854,15 @@
       "/home/$USER/.local/share/flatpak": {
         "exists": true,
         "type": "dir",
-        "mode": "0700",
+        "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": true,
         "entries": [
-          ".changed",
-          ".removed",
-          "app",
-          "db",
-          "exports",
-          "overrides",
-          "repo",
-          "runtime"
+          "db"
         ]
       },
       "/home/$USER/.var/app": {
@@ -2001,7 +1871,7 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": true,
@@ -2009,42 +1879,16 @@
         "entries_ambient": true
       },
       "/home/$USER/.mozilla": {
-        "exists": true,
-        "type": "dir",
-        "mode": "0700",
-        "uid": 1000,
-        "gid": 100,
-        "dev": "254:0",
-        "readable": true,
-        "writable": true,
-        "executable": true,
-        "entries_ambient": true
+        "exists": false,
+        "error": "ENOENT"
       },
       "/home/$USER/.bashrc": {
-        "exists": true,
-        "type": "symlink",
-        "mode": "0777",
-        "uid": 1000,
-        "gid": 100,
-        "dev": "254:0",
-        "target": "/nix/store/<store-3>/.bashrc",
-        "target_exists": false,
-        "readable": false,
-        "writable": false,
-        "write_error": "ENOENT",
-        "executable": false
+        "exists": false,
+        "error": "ENOENT"
       },
       "/home/$USER/Downloads": {
-        "exists": true,
-        "type": "dir",
-        "mode": "0755",
-        "uid": 1000,
-        "gid": 100,
-        "dev": "254:0",
-        "readable": true,
-        "writable": true,
-        "executable": true,
-        "entries_ambient": true
+        "exists": false,
+        "error": "ENOENT"
       },
       "/home/$USER/Documents": {
         "exists": true,
@@ -2052,42 +1896,26 @@
         "mode": "0755",
         "uid": 1000,
         "gid": 100,
-        "dev": "254:0",
+        "dev": "253:0",
         "readable": true,
         "writable": true,
         "executable": true,
-        "entries_ambient": true
+        "entries_ambient": false
       },
       "/home/$USER/Desktop": {
-        "exists": true,
-        "type": "dir",
-        "mode": "0755",
-        "uid": 1000,
-        "gid": 100,
-        "dev": "254:0",
-        "readable": true,
-        "writable": true,
-        "executable": true,
-        "entries_ambient": true
+        "exists": false,
+        "error": "ENOENT"
       },
       "/home/$USER/Pictures": {
-        "exists": true,
-        "type": "dir",
-        "mode": "0755",
-        "uid": 1000,
-        "gid": 100,
-        "dev": "254:0",
-        "readable": true,
-        "writable": true,
-        "executable": true,
-        "entries_ambient": true
+        "exists": false,
+        "error": "ENOENT"
       }
     },
     "mounts": [
       {
         "mountpoint": "/",
         "root": "/newroot",
-        "dev": "0:80",
+        "dev": "0:51",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": false,
@@ -2096,25 +1924,25 @@
       {
         "mountpoint": "/usr",
         "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files",
-        "dev": "254:0",
+        "dev": "253:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/app",
         "root": "/tmp/<flatpak-dir>/flatpak/app/org.videolan.VLC/x86_64/stable/c1f90edc95d2bfa5a096e1c4adf8cec5be6443bbbbe3aa713e1edfb484863771/files",
-        "dev": "254:0",
+        "dev": "253:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/proc",
         "root": "/",
-        "dev": "0:82",
+        "dev": "0:52",
         "fstype": "proc",
         "source": "proc",
         "ro": false,
@@ -2122,8 +1950,8 @@
       },
       {
         "mountpoint": "/run/.userns",
-        "root": "user:[4026532785]",
-        "dev": "0:7",
+        "root": "user:[4026532522]",
+        "dev": "0:4",
         "fstype": "nsfs",
         "source": "nsfs",
         "ro": true,
@@ -2132,7 +1960,7 @@
       {
         "mountpoint": "/sys/block",
         "root": "/block",
-        "dev": "0:27",
+        "dev": "0:22",
         "fstype": "sysfs",
         "source": "sysfs",
         "ro": true,
@@ -2141,7 +1969,7 @@
       {
         "mountpoint": "/sys/bus",
         "root": "/bus",
-        "dev": "0:27",
+        "dev": "0:22",
         "fstype": "sysfs",
         "source": "sysfs",
         "ro": true,
@@ -2150,7 +1978,7 @@
       {
         "mountpoint": "/sys/class",
         "root": "/class",
-        "dev": "0:27",
+        "dev": "0:22",
         "fstype": "sysfs",
         "source": "sysfs",
         "ro": true,
@@ -2159,7 +1987,7 @@
       {
         "mountpoint": "/sys/dev",
         "root": "/dev",
-        "dev": "0:27",
+        "dev": "0:22",
         "fstype": "sysfs",
         "source": "sysfs",
         "ro": true,
@@ -2168,7 +1996,7 @@
       {
         "mountpoint": "/sys/devices",
         "root": "/devices",
-        "dev": "0:27",
+        "dev": "0:22",
         "fstype": "sysfs",
         "source": "sysfs",
         "ro": true,
@@ -2176,8 +2004,8 @@
       },
       {
         "mountpoint": "/etc/passwd",
-        "root": "/bindfileIXG2zm//deleted",
-        "dev": "0:80",
+        "root": "/bindfilee8idSM//deleted",
+        "dev": "0:51",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
@@ -2185,8 +2013,8 @@
       },
       {
         "mountpoint": "/etc/group",
-        "root": "/bindfiledKQEh0//deleted",
-        "dev": "0:80",
+        "root": "/bindfileEgrpok//deleted",
+        "dev": "0:51",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
@@ -2194,8 +2022,8 @@
       },
       {
         "mountpoint": "/etc/pkcs11/pkcs11.conf",
-        "root": "/bindfile7pc7vF//deleted",
-        "dev": "0:80",
+        "root": "/bindfileuyHxMA//deleted",
+        "dev": "0:51",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
@@ -2204,286 +2032,286 @@
       {
         "mountpoint": "/etc/machine-id",
         "root": "/etc/machine-id",
-        "dev": "254:0",
+        "dev": "253:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/pulse",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/pulse",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/mke2fs.conf",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/mke2fs.conf",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/security",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/security",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/nsswitch.conf",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/nsswitch.conf",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/e2scrub.conf",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/e2scrub.conf",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/pki",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/pki",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/rc_keymaps",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/rc_keymaps",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/ssl",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/ssl",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/protocols",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/protocols",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/moduli",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/moduli",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/services",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/services",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/slsh.rc",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/slsh.rc",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/ld.so.conf",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/ld.so.conf",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/xattr.conf",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/xattr.conf",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/xdg",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/xdg",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/fonts",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/fonts",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/ssh_config",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/ssh_config",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/debuginfod",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/debuginfod",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/rpc",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/rpc",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/issue.net",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/issue.net",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/etc/profile.d",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/profile.d",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/etc/alsa",
         "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/alsa",
-        "dev": "254:0",
+        "dev": "253:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
-        "mountpoint": "/etc/gtk-3.0",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/gtk-3.0",
-        "dev": "254:0",
+        "mountpoint": "/etc/ssh_config",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/ssh_config",
+        "dev": "253:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
-        "mountpoint": "/etc/rc_maps.cfg",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/rc_maps.cfg",
-        "dev": "254:0",
+        "mountpoint": "/etc/mke2fs.conf",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/mke2fs.conf",
+        "dev": "253:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
-        "mountpoint": "/etc/issue",
-        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/issue",
-        "dev": "254:0",
+        "mountpoint": "/etc/ssl",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/ssl",
+        "dev": "253:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/protocols",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/protocols",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/security",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/security",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/services",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/services",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/fonts",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/fonts",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/etc/vdpau_wrapper.cfg",
         "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/vdpau_wrapper.cfg",
-        "dev": "254:0",
+        "dev": "253:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/e2scrub.conf",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/e2scrub.conf",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/profile.d",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/profile.d",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/rc_keymaps",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/rc_keymaps",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/xdg",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/xdg",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/rc_maps.cfg",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/rc_maps.cfg",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/debuginfod",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/debuginfod",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/pki",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/pki",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/gtk-3.0",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/gtk-3.0",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/slsh.rc",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/slsh.rc",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/nsswitch.conf",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/nsswitch.conf",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/rpc",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/rpc",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/issue",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/issue",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/issue.net",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/issue.net",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/xattr.conf",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/xattr.conf",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/pulse",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/pulse",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/ld.so.conf",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/ld.so.conf",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
+      },
+      {
+        "mountpoint": "/etc/moduli",
+        "root": "/tmp/<flatpak-dir>/flatpak/runtime/org.freedesktop.Platform/x86_64/24.08/0ad7bef7a8e69b26b7e0d666a11b60dca10461c23cc0d2ee5391991c559c28c7/files/etc/moduli",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/var/cache",
         "root": "/tmp/<env>/home/.var/app/org.videolan.VLC/cache",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/var/data",
         "root": "/tmp/<env>/home/.var/app/org.videolan.VLC/data",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/var/config",
         "root": "/tmp/<env>/home/.var/app/org.videolan.VLC/config",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/var/tmp",
         "root": "/tmp/<env>/home/.var/app/org.videolan.VLC/cache/tmp",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/etc/timezone",
-        "root": "/bindfileYcxjuh//deleted",
-        "dev": "0:80",
+        "root": "/bindfileeQlo0Y//deleted",
+        "dev": "0:51",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
@@ -2492,43 +2320,43 @@
       {
         "mountpoint": "/etc/resolv.conf",
         "root": "/etc/resolv.conf",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/etc/host.conf",
-        "root": "/nix/store/<store-546>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "root": "/236a49z2ygqvn26zm1ywxwydq7hc1173-etc-host.conf",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/etc/hosts",
-        "root": "/nix/store/<store-547>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "root": "/x75pqihcqsffqfq3dcyy9rhig0mcl66b-hosts",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/etc/gai.conf",
-        "root": "/nix/store/<store-548>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "root": "/lnq80fhfmpsfdwi0mhxkm1ycwghwyxv6-etc-gai.conf",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/etc/ld.so.conf",
-        "root": "/bindfilewXrRiY//deleted",
-        "dev": "0:80",
+        "root": "/bindfilekh54kG//deleted",
+        "dev": "0:51",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
@@ -2536,26 +2364,26 @@
       },
       {
         "mountpoint": "/etc/ld.so.cache",
-        "root": "/bindfiledtHEuQ//deleted",
-        "dev": "0:80",
+        "root": "/bindfilevcPpk6//deleted",
+        "dev": "0:51",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
-        "mountpoint": "/run/flatpak/.flatpak/222033021",
-        "root": "/tmp/<env>/run/.flatpak/222033021",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "mountpoint": "/run/flatpak/.flatpak/656991693",
+        "root": "/tmp/<env>/run/.flatpak/656991693",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/.flatpak-info",
-        "root": "/bindfileMKQWop//deleted",
-        "dev": "0:80",
+        "root": "/bindfileS1HMtW//deleted",
+        "dev": "0:51",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
@@ -2563,8 +2391,8 @@
       },
       {
         "mountpoint": "/run/host/container-manager",
-        "root": "/bindfile7znH4M//deleted",
-        "dev": "0:80",
+        "root": "/bindfileCETGJA//deleted",
+        "dev": "0:51",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
@@ -2573,16 +2401,16 @@
       {
         "mountpoint": "/run/user/1000",
         "root": "/tmp/<env>/run/.flatpak/org.videolan.VLC/xdg-run",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/dev",
         "root": "/",
-        "dev": "0:9",
+        "dev": "0:6",
         "fstype": "devtmpfs",
         "source": "devtmpfs",
         "ro": false,
@@ -2591,7 +2419,7 @@
       {
         "mountpoint": "/dev/pts",
         "root": "/",
-        "dev": "0:38",
+        "dev": "0:33",
         "fstype": "devpts",
         "source": "devpts",
         "ro": false,
@@ -2600,34 +2428,34 @@
       {
         "mountpoint": "/dev/shm",
         "root": "/",
-        "dev": "0:39",
+        "dev": "0:34",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": false,
         "options": "rw,nosuid,nodev"
       },
       {
-        "mountpoint": "/dev/hugepages",
-        "root": "/",
-        "dev": "0:34",
-        "fstype": "hugetlbfs",
-        "source": "hugetlbfs",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
         "mountpoint": "/dev/mqueue",
         "root": "/",
-        "dev": "0:23",
+        "dev": "0:20",
         "fstype": "mqueue",
         "source": "mqueue",
         "ro": false,
         "options": "rw,nosuid,nodev,noexec,relatime"
       },
       {
+        "mountpoint": "/dev/hugepages",
+        "root": "/",
+        "dev": "0:26",
+        "fstype": "hugetlbfs",
+        "source": "hugetlbfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
         "mountpoint": "/dev/shm",
         "root": "/",
-        "dev": "0:83",
+        "dev": "0:53",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": false,
@@ -2636,211 +2464,172 @@
       {
         "mountpoint": "/tmp",
         "root": "/tmp/<env>/run/.flatpak/org.videolan.VLC/tmp",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/run/flatpak/app/org.videolan.VLC",
         "root": "/tmp/<env>/run/app/org.videolan.VLC",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/home",
         "root": "/home",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
-        "mountpoint": "/home/$USER",
-        "root": "/home/$USER",
-        "dev": "254:0",
+        "mountpoint": "<ambient-15>",
+        "dev": "253:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
+        "ro": false
       },
       {
         "mountpoint": "/nix",
         "root": "/nix",
-        "dev": "254:0",
+        "dev": "253:0",
         "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
+        "mountpoint": "<ambient-5>",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "ro": true
+      },
+      {
+        "mountpoint": "<ambient-5>",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "ro": true
+      },
+      {
         "mountpoint": "/nix/store",
-        "root": "/nix/store",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "root": "/",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
-        "mountpoint": "<ambient-5>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-6>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
+        "mountpoint": "/nix/store",
+        "root": "/",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/srv",
         "root": "/srv",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/tmp/<env>/home/.var/app/org.videolan.VLC",
         "root": "/tmp/<env>/home/.var/app/org.videolan.VLC",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
-        "mountpoint": "/tmp/<env>/tmp/flatnix-probe.PV8PMK",
-        "root": "/tmp/<env>/tmp/flatnix-probe.PV8PMK",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "mountpoint": "/tmp/<env>/tmp/flatnix-probe.Q6oGep",
+        "root": "/tmp/<env>/tmp/flatnix-probe.Q6oGep",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/run/host/usr",
         "root": "/usr",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/run/host/bin",
-        "root": "/bin",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/run/host/lib64",
         "root": "/lib64",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/run/host/etc",
         "root": "/etc",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/run/host/etc/machine-id",
-        "root": "/etc/machine-id",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/run/host/etc/nixos",
-        "root": "/etc/nixos",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "<ambient-26>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
       },
       {
         "mountpoint": "/run/host/root",
         "root": "/",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
+        "mountpoint": "<ambient-16>",
+        "dev": "0:30",
+        "fstype": "virtiofs",
+        "ro": false
+      },
+      {
         "mountpoint": "/run/host/root/run",
         "root": "/",
-        "dev": "0:30",
+        "dev": "0:25",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": false,
         "options": "rw,nosuid,nodev"
       },
       {
-        "mountpoint": "<ambient-27>",
-        "dev": "0:30",
-        "fstype": "tmpfs",
-        "ro": true
-      },
-      {
         "mountpoint": "/run/host/root/run/keys",
         "root": "/",
-        "dev": "0:41",
+        "dev": "0:36",
         "fstype": "ramfs",
         "source": "ramfs",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
-        "mountpoint": "<ambient-28>",
-        "dev": "0:42",
-        "fstype": "ramfs",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-29>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-30>",
-        "dev": "0:35",
+        "mountpoint": "<ambient-17>",
+        "dev": "0:28",
         "fstype": "tmpfs",
         "ro": false
       },
       {
         "mountpoint": "/run/host/root/run/wrappers",
         "root": "/",
-        "dev": "0:45",
+        "dev": "0:40",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": false,
@@ -2849,79 +2638,58 @@
       {
         "mountpoint": "/run/host/root/run/user/1000",
         "root": "/",
-        "dev": "0:29",
+        "dev": "0:47",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": false,
         "options": "rw,nosuid,nodev,relatime"
       },
       {
-        "mountpoint": "/run/host/root/run/user/1000/gvfs",
-        "root": "/",
-        "dev": "0:62",
-        "fstype": "fuse.gvfsd-fuse",
-        "source": "gvfsd-fuse",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/run/host/root/run/user/1000/doc",
-        "root": "/",
-        "dev": "0:71",
-        "fstype": "fuse.portal",
-        "source": "portal",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "<ambient-31>",
-        "dev": "254:0",
-        "fstype": "ext4",
+        "mountpoint": "<ambient-18>",
+        "dev": "0:49",
+        "fstype": "tmpfs",
         "ro": false
       },
       {
-        "mountpoint": "<ambient-32>",
-        "dev": "254:0",
-        "fstype": "ext4",
+        "mountpoint": "<ambient-19>",
+        "dev": "0:32",
+        "fstype": "virtiofs",
         "ro": false
       },
       {
-        "mountpoint": "/run/host/root/nix",
-        "root": "/nix",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
+        "mountpoint": "<ambient-20>",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "ro": true
+      },
+      {
+        "mountpoint": "<ambient-20>",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "ro": true
       },
       {
         "mountpoint": "/run/host/root/nix/store",
-        "root": "/nix/store",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "root": "/",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
-        "mountpoint": "/run/host/root/var/log",
-        "root": "/var/log",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "<ambient-33>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
+        "mountpoint": "/run/host/root/nix/store",
+        "root": "/",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
+        "ro": true,
+        "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/run/host/root/dev",
         "root": "/",
-        "dev": "0:9",
+        "dev": "0:6",
         "fstype": "devtmpfs",
         "source": "devtmpfs",
         "ro": false,
@@ -2930,7 +2698,7 @@
       {
         "mountpoint": "/run/host/root/dev/pts",
         "root": "/",
-        "dev": "0:38",
+        "dev": "0:33",
         "fstype": "devpts",
         "source": "devpts",
         "ro": false,
@@ -2939,61 +2707,43 @@
       {
         "mountpoint": "/run/host/root/dev/shm",
         "root": "/",
-        "dev": "0:39",
+        "dev": "0:34",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": false,
         "options": "rw,nosuid,nodev"
       },
       {
-        "mountpoint": "/run/host/root/dev/hugepages",
-        "root": "/",
-        "dev": "0:34",
-        "fstype": "hugetlbfs",
-        "source": "hugetlbfs",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
         "mountpoint": "/run/host/root/dev/mqueue",
         "root": "/",
-        "dev": "0:23",
+        "dev": "0:20",
         "fstype": "mqueue",
         "source": "mqueue",
         "ro": false,
         "options": "rw,nosuid,nodev,noexec,relatime"
       },
       {
+        "mountpoint": "/run/host/root/dev/hugepages",
+        "root": "/",
+        "dev": "0:26",
+        "fstype": "hugetlbfs",
+        "source": "hugetlbfs",
+        "ro": false,
+        "options": "rw,nosuid,nodev,relatime"
+      },
+      {
         "mountpoint": "/run/host/root/proc",
         "root": "/",
-        "dev": "0:40",
+        "dev": "0:35",
         "fstype": "proc",
         "source": "proc",
         "ro": false,
         "options": "rw,nosuid,nodev,noexec,relatime"
       },
       {
-        "mountpoint": "/run/host/root/proc/sys/fs/binfmt_misc",
-        "root": "/",
-        "dev": "0:33",
-        "fstype": "autofs",
-        "source": "systemd-1",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/run/host/root/proc/sys/fs/binfmt_misc",
-        "root": "/",
-        "dev": "0:47",
-        "fstype": "binfmt_misc",
-        "source": "binfmt_misc",
-        "ro": false,
-        "options": "rw,nosuid,nodev,noexec,relatime"
-      },
-      {
         "mountpoint": "/run/host/root/sys",
         "root": "/",
-        "dev": "0:27",
+        "dev": "0:22",
         "fstype": "sysfs",
         "source": "sysfs",
         "ro": false,
@@ -3002,25 +2752,16 @@
       {
         "mountpoint": "/run/host/root/sys/kernel/security",
         "root": "/",
-        "dev": "0:10",
+        "dev": "0:7",
         "fstype": "securityfs",
         "source": "securityfs",
         "ro": false,
         "options": "rw,nosuid,nodev,noexec,relatime"
       },
       {
-        "mountpoint": "/run/host/root/sys/fs/selinux",
-        "root": "/",
-        "dev": "0:24",
-        "fstype": "selinuxfs",
-        "source": "selinuxfs",
-        "ro": false,
-        "options": "rw,nosuid,nodev,noexec,relatime"
-      },
-      {
         "mountpoint": "/run/host/root/sys/fs/cgroup",
         "root": "/",
-        "dev": "0:26",
+        "dev": "0:21",
         "fstype": "cgroup2",
         "source": "cgroup2",
         "ro": false,
@@ -3029,25 +2770,16 @@
       {
         "mountpoint": "/run/host/root/sys/fs/pstore",
         "root": "/",
-        "dev": "0:28",
+        "dev": "0:23",
         "fstype": "pstore",
         "source": "none",
         "ro": false,
         "options": "rw,nosuid,nodev,noexec,relatime"
       },
       {
-        "mountpoint": "/run/host/root/sys/firmware/efi/efivars",
-        "root": "/",
-        "dev": "0:31",
-        "fstype": "efivarfs",
-        "source": "efivarfs",
-        "ro": false,
-        "options": "rw,nosuid,nodev,noexec,relatime"
-      },
-      {
         "mountpoint": "/run/host/root/sys/fs/bpf",
         "root": "/",
-        "dev": "0:32",
+        "dev": "0:24",
         "fstype": "bpf",
         "source": "bpf",
         "ro": false,
@@ -3056,7 +2788,7 @@
       {
         "mountpoint": "/run/host/root/sys/kernel/debug",
         "root": "/",
-        "dev": "0:11",
+        "dev": "0:8",
         "fstype": "debugfs",
         "source": "debugfs",
         "ro": false,
@@ -3065,166 +2797,43 @@
       {
         "mountpoint": "/run/host/root/sys/kernel/tracing",
         "root": "/",
-        "dev": "0:16",
+        "dev": "0:13",
         "fstype": "tracefs",
         "source": "tracefs",
         "ro": false,
         "options": "rw,nosuid,nodev,noexec,relatime"
       },
       {
-        "mountpoint": "/run/host/root/sys/kernel/config",
-        "root": "/",
-        "dev": "0:36",
-        "fstype": "configfs",
-        "source": "configfs",
-        "ro": false,
-        "options": "rw,nosuid,nodev,noexec,relatime"
-      },
-      {
         "mountpoint": "/run/host/root/sys/fs/fuse/connections",
         "root": "/",
-        "dev": "0:44",
+        "dev": "0:27",
         "fstype": "fusectl",
         "source": "fusectl",
         "ro": false,
         "options": "rw,nosuid,nodev,noexec,relatime"
       },
       {
-        "mountpoint": "/run/host/root/etc/machine-id",
-        "root": "/etc/machine-id",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/run/host/root/etc/nixos",
-        "root": "/etc/nixos",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/run/host/root/home/$USER",
-        "root": "/home/$USER",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "<ambient-34>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-35>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-36>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-37>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-38>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-39>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-40>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-41>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-42>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-43>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-44>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-45>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "<ambient-46>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "ro": false
-      },
-      {
-        "mountpoint": "/run/host/root/var/tmp",
-        "root": "/var/tmp",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": false,
-        "options": "rw,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/run/host/root/boot",
+        "mountpoint": "/run/host/root/sys/kernel/config",
         "root": "/",
-        "dev": "259:1",
-        "fstype": "vfat",
-        "source": "/dev/<disk-4>",
+        "dev": "0:39",
+        "fstype": "configfs",
+        "source": "configfs",
         "ro": false,
         "options": "rw,nosuid,nodev,noexec,relatime"
       },
       {
         "mountpoint": "/run/host/os-release",
-        "root": "/nix/store/<store-549>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "root": "/h51ka6j1pwd9vxk4g1d54f2g8h9cr0pg-etc-os-release",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/tmp/.X11-unix",
         "root": "/",
-        "dev": "0:85",
+        "dev": "0:54",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": false,
@@ -3232,8 +2841,8 @@
       },
       {
         "mountpoint": "/run/flatpak/pulse/config",
-        "root": "/bindfile9paJqN//deleted",
-        "dev": "0:80",
+        "root": "/bindfile00icPT//deleted",
+        "dev": "0:51",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
@@ -3242,16 +2851,16 @@
       {
         "mountpoint": "/run/flatpak/pulse/native",
         "root": "/tmp/<env>/run/pulse/native",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/dev/snd",
         "root": "/snd",
-        "dev": "0:9",
+        "dev": "0:6",
         "fstype": "devtmpfs",
         "source": "devtmpfs",
         "ro": false,
@@ -3259,26 +2868,26 @@
       },
       {
         "mountpoint": "/run/flatpak/bus",
-        "root": "/tmp/<env>/run/.dbus-proxy/session-bus-proxy-AIQ6Z3",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "root": "/tmp/<env>/run/.dbus-proxy/session-bus-proxy-IX7803",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/run/flatpak/per-app-dirs-ref",
         "root": "/tmp/<env>/run/.flatpak/org.videolan.VLC/.ref",
-        "dev": "0:37",
-        "fstype": "tmpfs",
-        "source": "none",
+        "dev": "253:0",
+        "fstype": "ext4",
+        "source": "/dev/<disk-4>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/run/systemd/journal/socket",
         "root": "/systemd/journal/socket",
-        "dev": "0:30",
+        "dev": "0:25",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
@@ -3287,151 +2896,16 @@
       {
         "mountpoint": "/run/systemd/journal/stdout",
         "root": "/systemd/journal/stdout",
-        "dev": "0:30",
+        "dev": "0:25",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
         "options": "ro,nosuid,nodev"
       },
       {
-        "mountpoint": "/nix/store/<store-219>",
-        "root": "/nix/store/<store-219>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-314>",
-        "root": "/nix/store/<store-314>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-208>",
-        "root": "/nix/store/<store-208>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-678>",
-        "root": "/nix/store/<store-678>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-397>",
-        "root": "/nix/store/<store-397>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-277>",
-        "root": "/nix/store/<store-277>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-194>",
-        "root": "/nix/store/<store-194>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-26>",
-        "root": "/nix/store/<store-26>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-180>",
-        "root": "/nix/store/<store-180>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-78>",
-        "root": "/nix/store/<store-78>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-113>",
-        "root": "/nix/store/<store-113>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-66>",
-        "root": "/nix/store/<store-66>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-349>",
-        "root": "/nix/store/<store-349>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-76>",
-        "root": "/nix/store/<store-76>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/run/host/fonts",
-        "root": "/nix/store/<store-550>/share/X11/fonts",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
         "mountpoint": "/run/host/fonts-cache",
         "root": "/",
-        "dev": "0:88",
+        "dev": "0:55",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
@@ -3440,7 +2914,7 @@
       {
         "mountpoint": "/run/host/user-fonts-cache",
         "root": "/",
-        "dev": "0:89",
+        "dev": "0:56",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
@@ -3448,235 +2922,28 @@
       },
       {
         "mountpoint": "/run/host/font-dirs.xml",
-        "root": "/bindfileF7U1Hn//deleted",
-        "dev": "0:80",
+        "root": "/bindfileX0A9JT//deleted",
+        "dev": "0:51",
         "fstype": "tmpfs",
         "source": "tmpfs",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
-        "mountpoint": "/nix/store/<store-502>",
-        "root": "/nix/store/<store-502>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-218>",
-        "root": "/nix/store/<store-218>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-235>",
-        "root": "/nix/store/<store-235>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-64>",
-        "root": "/nix/store/<store-64>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-328>",
-        "root": "/nix/store/<store-328>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-37>",
-        "root": "/nix/store/<store-37>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-444>",
-        "root": "/nix/store/<store-444>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-272>",
-        "root": "/nix/store/<store-272>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-195>",
-        "root": "/nix/store/<store-195>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-150>",
-        "root": "/nix/store/<store-150>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-422>",
-        "root": "/nix/store/<store-422>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-182>",
-        "root": "/nix/store/<store-182>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-139>",
-        "root": "/nix/store/<store-139>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-472>",
-        "root": "/nix/store/<store-472>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-449>",
-        "root": "/nix/store/<store-449>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-214>",
-        "root": "/nix/store/<store-214>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-679>",
-        "root": "/nix/store/<store-679>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-393>",
-        "root": "/nix/store/<store-393>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-680>",
-        "root": "/nix/store/<store-680>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-83>",
-        "root": "/nix/store/<store-83>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-681>",
-        "root": "/nix/store/<store-681>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-121>",
-        "root": "/nix/store/<store-121>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-682>",
-        "root": "/nix/store/<store-682>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
-        "ro": true,
-        "options": "ro,nosuid,nodev,relatime"
-      },
-      {
-        "mountpoint": "/nix/store/<store-245>",
-        "root": "/nix/store/<store-245>",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "mountpoint": "/nix/store/<store-281>",
+        "root": "/wkmd6k862jcqgrbgbx8h4x21lx5dzl16-hicolor-icon-theme-0.18",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       },
       {
         "mountpoint": "/run/host/share/icons",
-        "root": "/nix/store/<store-550>/share/icons",
-        "dev": "254:0",
-        "fstype": "ext4",
-        "source": "/dev/mapper/<mapper-1>",
+        "root": "/fg6jc25lf6ygxlwrns2wj42v9c2h4xg5-system-path/share/icons",
+        "dev": "253:16",
+        "fstype": "erofs",
+        "source": "/dev/<disk-5>",
         "ro": true,
         "options": "ro,nosuid,nodev,relatime"
       }
