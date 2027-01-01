@@ -24,7 +24,6 @@
   listed,
   outPathOf,
   broadDb,
-  broadArch,
 }:
 let
   # The wrappers (`wrapped`) or the plain packages among `ps`.
@@ -122,7 +121,7 @@ let
   entryFilesystems =
     e:
     let
-      ov = (e.archOverrides or { }).${broadArch} or null;
+      ov = (e.archOverrides or { }).${flatnixLib.flatpakArch} or null;
       context = if ov != null && ov ? context then ov.context else e.context or null;
     in
     if context == null then [ ] else context.filesystems or [ ];

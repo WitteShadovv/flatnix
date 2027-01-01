@@ -44,6 +44,8 @@ let
   };
 in
 {
+  # Flatpak's name of the architecture, which keys `archOverrides`.
+  inherit (impl.cliShared) flatpakArch;
   # Sandboxes for command-line tools (docs/cli-sandbox.md).
   inherit (cli) wrapCli mkCliShell cliReport;
   inherit (impl)

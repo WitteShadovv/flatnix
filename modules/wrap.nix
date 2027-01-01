@@ -227,19 +227,6 @@ let
 
   # Parsed once, not per package (the permissions DB is several MB).
   broadDb = cfg.database.permissions or (lib.importJSON ../db/flathub-permissions.json);
-  # Flatpak arch name of the host (lib/wrapPackage.nix flatpakArch).
-  broadArch =
-    let
-      host = pkgs.stdenv.hostPlatform;
-    in
-    if host.isx86_64 then
-      "x86_64"
-    else if host.isAarch64 then
-      "aarch64"
-    else if host.isx86_32 then
-      "i386"
-    else
-      "arm";
 
   # What the package lists say about the configuration, and the checks
   # against the Flathub database. Both are part of the result of this file,
@@ -261,7 +248,6 @@ let
       listed
       outPathOf
       broadDb
-      broadArch
       ;
   };
   inherit (findings) deferredLauncher;
@@ -270,8 +256,8 @@ let
       lib
       pkgs
       cfg
+      flatnixLib
       broadDb
-      broadArch
       ;
   };
   inherit (updates) databaseAge dbGenerated;
@@ -467,7 +453,7 @@ findings
       }
       ''
         ${cfg.package}/bin/flatnix-permissions-diff --write-manifest "$out" --roots "$rootsPath" --installed "$installedPath" \
-          --db ${cfg.database}/share/flatnix/flathub-permissions.json --arch ${broadArch} \
+          --db ${cfg.database}/share/flatnix/flathub-permissions.json --arch ${flatnixLib.flatpakArch} \
           ${lib.optionalString (dbGenerated != null) "--db-generated ${lib.escapeShellArg dbGenerated}"}
       '';
   inherit permissionsDiffTool;

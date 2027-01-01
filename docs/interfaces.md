@@ -616,6 +616,7 @@ zypak and FHS mode add.
   parseFinishArgs = [ "--share=network" ... ]: <context layer JSON derivation>;   # the build fails on invalid strings
   strictContext = { shared = [ "ipc" ]; sockets = [ "fallback-x11" "wayland" ]; devices = [ "dri" ]; features = [ ]; filesystems = [ ]; persistent = [ ]; };
   builtinExcludes = [ /* pnames from lib/data/excludes.json */ ];
+  flatpakArch = "x86_64";   # Flatpak's name of the architecture, the keys of archOverrides
   defaultChromiumSandbox = { browsers = "unsandboxed-app"; electron = "disabled"; };   # library default; the modules pass their own (6.5)
   # Report derivation (builder: `flatnix-mkprofile report`): report.json and report.txt.
   report = cfg: packages: <derivation>;

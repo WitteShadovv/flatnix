@@ -8,8 +8,8 @@
   pkgs,
   cfg, # security.flatnix (NixOS or HM)
   # as in ./wrap.nix
+  flatnixLib,
   broadDb,
-  broadArch,
 }:
 let
   # ---------------------------------------------------------------------
@@ -103,7 +103,7 @@ let
   flathubPermissions =
     e:
     let
-      ov = (e.archOverrides or { }).${broadArch} or { };
+      ov = (e.archOverrides or { }).${flatnixLib.flatpakArch} or { };
     in
     lib.filterAttrs (_: v: v != null) (
       # an override's null drops the key (`or` keeps a present null)
