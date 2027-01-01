@@ -32,10 +32,14 @@ class Compare(unittest.TestCase):
         # any directory will do: the fakes open no filter
         self.old_env = os.environ.get(cmp.FILTERS_VAR)
         os.environ[cmp.FILTERS_VAR] = self.dir
+        # the fakes show nothing of what a case is there for
+        self.cases = cmp.CASES
+        cmp.CASES = [{k: v for k, v in c.items() if k != "shows"} for c in self.cases]
         if cmp.store_paths(self.dir) is None:
             self.skipTest("no store path with programs in $PATH")
 
     def tearDown(self):
+        cmp.CASES = self.cases
         if self.old_env is None:
             os.environ.pop(cmp.FILTERS_VAR, None)
         else:
@@ -83,6 +87,15 @@ class Compare(unittest.TestCase):
     def test_a_case_that_must_succeed_and_fails_is_broken(self):
         a = self.fake("a", "exit 1")
         rc, out = self.run_cmp(a, a)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("BROKEN gui-example", out)
+
+    def test_a_case_that_does_not_show_what_it_is_for_is_broken(self):
+        cmp.CASES = [dict(cmp.CASES[0], shows="--bind")]
+        a = self.fake("a", "echo --bind")
+        b = self.fake("b", "echo --ro-bind")
+        self.assertEqual(self.run_cmp(a, a), (0, "same gui-example\n"))
+        rc, out = self.run_cmp(a, b)
         self.assertEqual(rc, 2, out)
         self.assertIn("BROKEN gui-example", out)
 
