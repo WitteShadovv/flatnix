@@ -704,9 +704,10 @@ in
                   Enable security.flatnix in the NixOS configuration too, or set
                   security.flatnix.chromiumSandbox here to silence this warning.
                 ''
-            ++ lib.optional (cfg.defaultPolicy == "unsandboxed") ''
+            ++ lib.optional (cfg.defaultPolicy == "unsandboxed" && !cfg.onlyListedApps) ''
               security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without a
-              Flathub entry or an `apps.*` override run without any sandbox.
+              Flathub entry run without any sandbox, unless `apps.<name>.appId` gives
+              them an app ID.
             ''
             # Inside NixOS an inherited value is the NixOS module's, which
             # already warns when it is enabled.

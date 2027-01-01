@@ -78,7 +78,7 @@ app in `exclude`.
 |---|---|---|
 | `enable` | `false` | Wrap GUI apps. |
 | `onlyListedApps` | `false` | Wrap only the apps that `apps.<name>` or `extraPackagesToWrap` lists. See [Sandbox only some apps](#sandbox-only-some-apps). |
-| `defaultPolicy` | `"strict"` | What apps without a Flathub match get. `strict` gives them the strict profile. `unsandboxed` leaves them unwrapped. |
+| `defaultPolicy` | `"strict"` | What apps without a Flathub match get. `strict` gives them the strict profile. `unsandboxed` leaves them unwrapped, but not those you list with `onlyListedApps`. |
 | `apps.<name>` | `{ }` | Per-app overrides, see [Per-app overrides](#per-app-overrides). |
 | `exclude` | `[ ]` | Never wrap these (package names or packages). |
 | `useBuiltinExcludes` | `true` | Apply the curated list `lib/data/excludes.json`. |

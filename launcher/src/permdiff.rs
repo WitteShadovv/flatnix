@@ -870,7 +870,8 @@ fn id_change_line(old_id: &str, new_id: &str) -> Change {
         Dir::Other,
         format!(
             "~ app ID: {o} -> {n}. Its data stays in ~/.var/app/{o}, and under the new ID it \
-             starts from ~/.var/app/{n}. To keep the old ID, set apps.<name>.appId = \"{o}\". \
+             starts from ~/.var/app/{n}. Settings in apps.\"{o}\" no longer apply, so move them to \
+             apps.<name>. To keep the old ID, set apps.<name>.appId = \"{o}\". \
              To copy the data, run flatnix-migrate --from-app-id {o} {n} (portal permissions, \
              stored by app ID, are not copied)",
             o = old_id,
@@ -1243,6 +1244,11 @@ mod tests {
         assert!(text.contains("appId = \"org.example.Foo\""), "{}", text);
         assert!(
             text.contains("flatnix-migrate --from-app-id org.example.Foo org.flatnix.foo"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("Settings in apps.\"org.example.Foo\" no longer apply"),
             "{}",
             text
         );

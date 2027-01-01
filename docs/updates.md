@@ -565,7 +565,9 @@ true`. A package can have several entries before or after, with launcher
 entries of their own or two packages with one ID. The pairing is not certain
 then, and they stay "removed" and "new app".
 
-**What to do.** Choose one of these:
+**What to do.** Settings under the old ID (`apps."<old ID>"`) no longer apply.
+Move them to the package name, `apps.<name>`. An entry with the package name
+stays valid when an ID changes. For the data, choose one of these:
 
 - Keep the old ID: `security.flatnix.apps.<name>.appId = "<old ID>";`. The
   app then gets that ID's directory and permission-store entries, and for a
