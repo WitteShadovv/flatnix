@@ -77,9 +77,7 @@ security.flatnix.apps.firefox = {
 ```
 
 The same works for `librewolf`, `thunderbird` and other Gecko-based apps.
-You need no `--nofilesystem` line for PipeWire, because flatnix withholds
-the socket by itself (below). Leave
-`security.flatnix.wayland.securityContext` at `"auto"`, or set it to
+Leave `security.flatnix.wayland.securityContext` at `"auto"`, or set it to
 `"require"` (see the end of this section).
 
 #### The PipeWire socket is withheld
@@ -412,12 +410,9 @@ What this means:
 **Flathub's Gecko profiles.** Flathub's Firefox, LibreWolf and Thunderbird
 profiles grant neither `xdg-run/pipewire-0` nor `host` nor `host-root`. The
 PipeWire case therefore does not apply unless you grant one of them
-yourself. Some other Gecko browsers on Flathub do grant
-`xdg-run/pipewire-0`. With the option flatnix withholds it
-([The PipeWire socket is withheld](#the-pipewire-socket-is-withheld)). All
-three have `wayland` and `pulseaudio`. The option changes nothing measurable
-on `pulseaudio` (see above). The Wayland case does not apply when your
-compositor supports the security context.
+yourself. All three have `wayland` and `pulseaudio`. The option changes
+nothing measurable on `pulseaudio` (see above). The Wayland case does not
+apply when your compositor supports the security context.
 
 ### Cost 3: Spawn requests that would join the app's namespaces are refused
 
@@ -463,7 +458,7 @@ How to read the `CHECK`:
   `Gecko-based browsers`. It stands for
   [Cost 1](#cost-1-more-kernel-attack-surface). If the app does not build
   its own namespace sandbox, remove the option.
-- The part from `with chroot` on appears only if the app has a grant
+- The part from `With chroot` on appears only if the app has a grant
   through which it may reach such a service
   ([Cost 2](#cost-2-app-identity-towards-services-that-read-flatpak-info)).
   The list after `reached through:` names those grants, taken from the
@@ -493,11 +488,10 @@ How to read the `CHECK`:
   `pipewire-0`, or a `WAYLAND_DISPLAY` not named `wayland-*`. A grant of
   that path is not recognised, so check such grants yourself.
 - If the list contains `xdg-run/pipewire-0`, the whole runtime directory,
-  `host` or `host-root`, the PipeWire case applies. flatnix withholds the
-  direct PipeWire sockets when the Flathub or nix-overrides layers grant them.
-  So `xdg-run/pipewire-0` appears here only when your own
-  `apps.<name>.permissions` grant it. If the list contains `wayland`, check
-  that your compositor supports the security context.
+  `host` or `host-root`, the PipeWire case applies. `xdg-run/pipewire-0`
+  appears here only when your own `apps.<name>.permissions` grant it. If the
+  list contains `wayland`, check that your compositor supports the security
+  context.
 - A `NOTE: direct PipeWire socket withheld ...` line means that flatnix
   took the socket away
   ([The PipeWire socket is withheld](#the-pipewire-socket-is-withheld)).
@@ -542,7 +536,7 @@ How to read it:
   keeps the browser's IPC namespace. Gecko sets it up that way.
 - The pid namespace stays the browser's in both runs.
 
-The seccomp behaviour check (`seccomp-behaviour`) runs 42 probes against
+The seccomp behaviour check (`seccomp-behaviour`) runs the same probes against
 each of the 48 filters. For example, `unshare -Ur chroot / true` works under
 `nsnomount.bpf`, and `unshare -Urm mount -t tmpfs none /tmp` is refused
 under `devel-nsnomount.bpf`.
@@ -580,9 +574,9 @@ what happens: `security.flatnix.chromiumSandbox.browsers`,
   (`spawn.available`). Spawn is on by default, but off next to
   `services.flatpak.enable` unless `spawn.interceptFlatpakPortal` is set.
   The app is wrapped and keeps Chromium's sandbox. flatnix starts it through
-  zypak, which runs every sandboxed child process (renderers, sandboxed
-  utilities) in a Spawn sub-sandbox. That has its own pid and network
-  namespace, no home directory, no app data and no D-Bus. Chromium's
+  zypak, which runs the sandboxed child processes (renderers, sandboxed
+  utilities) together in one Spawn sub-sandbox. That has its own pid and
+  network namespace, no home directory, no app data and no D-Bus. Chromium's
   seccomp-bpf filter runs on top of flatnix's. `chrome://sandbox` says "You
   are adequately sandboxed". Electron windows that the app itself creates
   with `webPreferences.sandbox = false`, such as Signal's main window, stay
@@ -875,10 +869,10 @@ An app keeps its X11 when the build can show that it needs it
   `NOTE: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code`.
 - Apps whose wrapper, desktop entry `Exec` line or own environment sets a
   toolkit's backend variable to X11 only, such as nixpkgs' ppsspp. The
-  variables are `SDL_VIDEODRIVER=x11`, `GDK_BACKEND=x11`,
-  `QT_QPA_PLATFORM=xcb` and `ELECTRON_OZONE_PLATFORM_HINT=x11`. The report
-  says `NOTE: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11
-  whatever Wayland code the app has`.
+  variables are `SDL_VIDEODRIVER=x11` (or `SDL_VIDEO_DRIVER`),
+  `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb` and
+  `ELECTRON_OZONE_PLATFORM_HINT=x11`. The report says
+  `NOTE: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11 whatever Wayland code the app has`.
 - Qt programs that set `QT_QPA_PLATFORM=xcb` in their own code, with Qt's
   xcb platform plugin in their package or in qtbase. Zoom's launcher is one.
   The line says `sets QT_QPA_PLATFORM=xcb in its own code`.
@@ -919,14 +913,10 @@ The first setting applies to:
   - They link a library whose package ships a Wayland window backend they
     do not use.
 
-Zoom (`zoom-us`, `us.zoom.Zoom`) works with the defaults. It ships Qt's Wayland
-platform plugin, but its launcher sets Qt's `xcb` platform in its own code. On
-a Wayland session it runs only through Xwayland. The build reads that from the
-launcher ([`wayland-only.md` 2.6](wayland-only.md#26-x11-client-detection),
-"X11 forced in a program's own code"). The report says `NOTE: X11 kept:
-zoom-<version>/opt/zoom/ZoomLauncher sets QT_QPA_PLATFORM=xcb in its own code`.
-An app matrix run opened its window through Xwayland.
-`security.flatnix.apps.zoom.x11 = "flatpak"` gives it the same X11 explicitly.
+Zoom (`zoom-us`, `us.zoom.Zoom`) works with the defaults, because the build
+finds `QT_QPA_PLATFORM=xcb` in its launcher. It ships Qt's Wayland platform
+plugin, but on a Wayland session it runs only through Xwayland. An app matrix
+run opened its window there.
 
 The detection reads only what is in the Nix store when the wrapper is
 built. It does not see a toolkit or native library that an app downloads at
@@ -1035,7 +1025,7 @@ in the binary cache may not build at the nixpkgs revision you use.
 
 The app matrix records such apps as `not-flatnix` in
 [`tests/apps/expected.json`](../tests/apps/expected.json). After a failed
-start it runs the package's own command without flatnix to check. Two of the
+start it runs the package's own command without flatnix to check. Three of the
 tested apps are in that state:
 
 - Warehouse exits at start with
@@ -1047,6 +1037,8 @@ tested apps are in that state:
   `flake.lock`, and its build fails there in a C library it bundles. On a
   newer nixos-unstable it builds and passes the matrix. The next
   `flake.lock` update should fix it.
+- MakeMKV does not build. The vendor replaced the source file of this version,
+  so its hash no longer matches the one in nixpkgs.
 
 To tell such a failure from one that flatnix causes:
 

@@ -15,6 +15,7 @@ on:
       - tests/permissions-diff-action/**
       - launcher/src/permdiff.rs
       - launcher/src/bin/flatnix-permissions-diff.rs
+      - lib/data/shared-lists.json
       # the default tool is flatnix-run, built through these
       - flake.nix
       - flake.lock

@@ -266,7 +266,7 @@ read-only project paths and an environment allowlist.
 | `lib/` | `wrapPackage` and related functions (Nix), curated data in `lib/data/*.json`, and the wrapper builder `flatnix-mkprofile` in `lib/mkprofile/` | Nix, Python (standard library only) |
 | `modules/nixos.nix` | NixOS module `security.flatnix` | Nix |
 | `modules/home-manager.nix` | Home Manager module | Nix |
-| `modules/common-options.nix`, `modules/wrap.nix` | option declarations and the wrap and warning code shared by both modules | Nix |
+| `modules/common-options.nix`, `modules/wrap.nix`, `modules/diagnostics.nix` | option declarations, the wrap code and the warnings shared by both modules | Nix |
 | `seccomp/` | port of Flatpak's `setup_seccomp()`, 48 pre-generated `.bpf` files (Flatpak's 16, plus 16 each with the flatnix-only flags `userns` and `nsnomount`) | C, Nix |
 | `db/` | Flathub database and scraper | Python, JSON |
 | `tests/vm/` | NixOS VM tests | Nix, Python |
@@ -465,8 +465,8 @@ to run them.
 The VM tests enable the module and start wrapped apps, under a headless
 compositor where the test needs a display. They run the probe and assert the
 invariants of §1. They check the argv of real launches, so there is no
-golden-argv suite. `tests/vm/ci-groups.json` lists the VM tests and
-`tests/vm/README.md` describes them.
+golden-argv suite. `tests/vm/README.md` lists the VM tests, and the header of
+each test file says what it checks.
 
 The differential test is not a flake check, because it needs a real
 Flatpak. For each reference app, this command must report no
@@ -1233,8 +1233,8 @@ sockets are matched before that, on the path as granted.
   `org.freedesktop.impl.portal.*` or `org.a11y.Bus`, or of a wildcard over
   one (context.py `REFUSED_OWN_NAMES`), with a `refused:` reason. This one is
   refused in every layer. An override that grants it fails the build, and the
-  launcher refuses a profile or an app ID that owns one
-  (`profile::REFUSED_OWN_NAMES`).
+  launcher refuses a profile or an app ID that owns one. Both read the names
+  from `lib/data/shared-lists.json`.
 * Filesystems naming docker, podman, libvirt, containerd, incus or lxd
   sockets or the user manager's `xdg-run/systemd`.
 * Compositor IPC sockets in any mode (context.py `_COMPOSITOR_IPC_RE`), and
@@ -1453,13 +1453,14 @@ layout (`/var/data/...`, `/var/config/...`, `/var/cache/...`, `/tmp`,
 
 **Refused filesystems.** These paths expose other instances' `info` files and
 proxy sockets. With them an app could change its own identity or impersonate
-another app. So these are refused:
+another app. So these are refused, by the builder and by the launcher
+(`refusedXdgRun` and `refusedRuntimeSubdirs` in `lib/data/shared-lists.json`):
 
 * any `xdg-run/<sub>` whose first component of `<sub>` is `.flatpak`,
   `.flatpak-helper`, `.dbus-proxy`, `.flatnix` or `flatpak-info`
 * any absolute or `~` path that lexically lies under
-  `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy}` (checked again at
-  launch after realpath, §6.3 H)
+  `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix}` (checked
+  again at launch after realpath, §6.3 H)
 * everything Flatpak itself refuses (`dont_export_in`, `..`, `/`), so the
   profile is clean
 
@@ -2980,8 +2981,8 @@ accessibility proxy connects to. xdg-desktop-portal calls the backends under
 So a session-bus `own` grant of a name in `org.freedesktop.portal.*`,
 `org.freedesktop.impl.portal.*` or `org.a11y.Bus`, or of a wildcard over one,
 is refused in every layer. An app ID whose implicit `--own=<appId>.*` covers
-one is refused too (`profile::REFUSED_OWN_NAMES`, lib/mkprofile
-`REFUSED_OWN_NAMES`). Flatpak allows both.
+one is refused too (`refusedOwnNames` in `lib/data/shared-lists.json`).
+Flatpak allows both.
 
 An app with the whole session bus can still take a name that is free, so the
 answers are checked too (`portal.rs`). The mount point must be
@@ -4259,8 +4260,8 @@ the other. The wrapper's `exec` line names it.
 ## 9. Spawn, sub-sandboxes, zypak and FHS apps
 
 This section summarises [`docs/spawn.md`](spawn.md), which has the full
-design, the source analysis of the clients and the test plan. spawn.md §13
-has the implementation notes. Everything here is implemented:
+design, the source analysis of the clients and the tests. Everything here is
+implemented:
 
 * Spawn sandbox mode and relaunch mode (§9.1), tested by `spawn-units`,
   `vm-spawn` and `vm-spawn-intercept`
@@ -4321,7 +4322,7 @@ Spawn adds these invariants (spawn.md §9.2):
 flatnix packages zypak (BSD-3-Clause, two patches). It starts Chromium-family
 browsers and Electron apps through `flatnix-zypak-launch` (profile
 `command.wrapper`). This hands the Chromium binary at the end of nixpkgs'
-wrapper scripts to zypak (spawn.md §13). Chromium's sandboxed zygote runs in a
+wrapper scripts to zypak (spawn.md §6.2). Chromium's sandboxed zygote runs in a
 sandbox-mode sub-instance, and so does every renderer and sandboxed utility it
 forks. Chromium's own seccomp-bpf layer is on top of Flatpak's there.
 Processes Chromium starts unsandboxed (GPU, network service) stay in the
@@ -4402,5 +4403,5 @@ Steam runs as `com.valvesoftware.Steam` with Flathub's permissions
 `persistent=.`) and the 32-bit GPU closure. If you set
 `apps.steam.spawn = "all"`, pressure-vessel can start Steam Linux Runtime
 containers through Spawn with `usr-fd`. This is not derived from the app
-(spawn.md §5.1). Steam is not in the built-in excludes (spawn.md §7.8, §13).
+(spawn.md §5.1). Steam is not in the built-in excludes (spawn.md §7.8).
 spawn.md §10.5 and `tests/vm/README.md` list what no test covers offline.

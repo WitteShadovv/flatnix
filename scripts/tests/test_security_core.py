@@ -26,10 +26,10 @@ PAGE = textwrap.dedent(
     # Core
 
     <!-- security-core: sizes -->
-    | Area | Files | Lines of code |
-    |---|---|---|
-    | Launcher | 2 | about 1,000 |
-    | **Total** | 2 | about 1,000 |
+    | Area | Lines of code |
+    |---|---|
+    | Launcher | about 1,000 |
+    | **Total** | about 1,000 |
     <!-- security-core: end -->
 
     <!-- security-core: core Launcher -->
@@ -42,6 +42,8 @@ PAGE = textwrap.dedent(
     | `launcher/src/ignored.rs` | not between markers |
 
     <!-- security-core: outside -->
+    This table lists 1 files.
+
     | File | Why |
     |---|---|
     | `launcher/src/c.rs` | c |
@@ -54,15 +56,21 @@ MEASURED = {"launcher/src/a.rs": 600, "launcher/src/b.rs": 400}
 
 class Page(unittest.TestCase):
     def test_tables(self):
-        c, outside, sizes, uncounted = core.parse_doc(PAGE)
+        c, outside, sizes, uncounted, counts = core.parse_doc(PAGE)
         self.assertEqual(uncounted, [])
         self.assertEqual(c, {"Launcher": ["launcher/src/a.rs", "launcher/src/b.rs"]})
         self.assertEqual(outside, ["launcher/src/c.rs"])
-        self.assertEqual(sizes, {"Launcher": (2, 1000), "Total": (2, 1000)})
+        self.assertEqual(sizes, {"Launcher": 1000, "Total": 1000})
+        self.assertEqual(counts, {"outside": 1})
 
     def test_unclosed_marker(self):
         with self.assertRaises(ValueError):
             core.parse_doc("<!-- security-core: core X -->\n| `a` | b |\n")
+
+    def test_second_number_of_files(self):
+        line = "This table lists 1 files.\n"
+        with self.assertRaises(ValueError):
+            core.parse_doc(PAGE.replace(line, line + "This table lists 2 files.\n"))
 
     def test_no_core(self):
         with self.assertRaises(ValueError):
@@ -71,8 +79,8 @@ class Page(unittest.TestCase):
 
 class Check(unittest.TestCase):
     def run_check(self, page=PAGE, tree=TREE, measured=MEASURED):
-        c, outside, sizes, uncounted = core.parse_doc(page)
-        return core.check(c, outside, sizes, measured, tree, uncounted)
+        c, outside, sizes, uncounted, counts = core.parse_doc(page)
+        return core.check(c, outside, sizes, measured, tree, uncounted, counts)
 
     def test_agrees(self):
         self.assertEqual(self.run_check(), [])
@@ -102,12 +110,43 @@ class Check(unittest.TestCase):
         self.assertEqual(len(errors), 2, errors)
         self.assertTrue(all("update the page" in e for e in errors))
 
-    def test_file_count(self):
-        page = PAGE.replace("| Launcher | 2 |", "| Launcher | 3 |")
-        self.assertTrue(any("says 3 files" in e for e in self.run_check(page=page)))
+    def test_new_file_listed(self):
+        # a small new core file needs its line in the list and no new size
+        page = PAGE.replace(
+            "| `launcher/src/b.rs` | b |",
+            "| `launcher/src/b.rs` | b |\n| `launcher/src/new.rs` | new |",
+        )
+        measured = {**MEASURED, "launcher/src/new.rs": 50}
+        tree = TREE + ["launcher/src/new.rs"]
+        self.assertEqual(self.run_check(page=page, tree=tree, measured=measured), [])
+
+    def test_move_out_of_the_core(self):
+        # a file small enough that the sizes still fit without it
+        row = "| `launcher/src/b.rs` | b |\n"
+        outside = "| `launcher/src/c.rs` | c |\n"
+        page = PAGE.replace(row, "").replace(outside, outside + row)
+        measured = {"launcher/src/a.rs": 950, "launcher/src/b.rs": 50}
+        self.assertEqual(self.run_check(measured=measured), [])
+        errors = self.run_check(page=page, measured=measured)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("outside: says 1 files, the table lists 2", errors[0])
+        # with the number corrected, the move is a visible decision
+        page = page.replace("This table lists 1 files.", "This table lists 2 files.")
+        self.assertEqual(self.run_check(page=page, measured=measured), [])
+
+    def test_no_number_of_files(self):
+        page = PAGE.replace("This table lists 1 files.\n", "")
+        errors = self.run_check(page=page)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("outside: says 0 files", errors[0])
+
+    def test_row_with_a_file_count(self):
+        # the old form of a row, as a merge can bring it back, is not read
+        page = PAGE.replace("| Launcher | about", "| Launcher | 2 | about")
+        self.assertTrue(any("no row for `Launcher`" in e for e in self.run_check(page=page)))
 
     def test_missing_size_row(self):
-        page = PAGE.replace("| **Total** | 2 | about 1,000 |\n", "")
+        page = PAGE.replace("| **Total** | about 1,000 |\n", "")
         self.assertTrue(any("no row for `Total`" in e for e in self.run_check(page=page)))
 
 
@@ -115,6 +154,8 @@ class Uncounted(unittest.TestCase):
     PAGE = PAGE + textwrap.dedent(
         """\
         <!-- security-core: uncounted -->
+        This table lists 1 files.
+
         | File | What it decides |
         |---|---|
         | `db/grants.json` | generated grants |
@@ -124,23 +165,34 @@ class Uncounted(unittest.TestCase):
     TREE = TREE + ["db/grants.json"]
 
     def test_parsed_apart_from_the_core(self):
-        c, _outside, _sizes, uncounted = core.parse_doc(self.PAGE)
+        c, _outside, _sizes, uncounted, _counts = core.parse_doc(self.PAGE)
         self.assertEqual(uncounted, ["db/grants.json"])
         self.assertNotIn("db/grants.json", [p for ps in c.values() for p in ps])
 
     def test_listed_and_not_counted(self):
-        c, outside, sizes, uncounted = core.parse_doc(self.PAGE)
-        # the sizes stay those of PAGE: an uncounted file adds no lines or files
-        self.assertEqual(core.check(c, outside, sizes, MEASURED, self.TREE, uncounted), [])
+        c, outside, sizes, uncounted, counts = core.parse_doc(self.PAGE)
+        # the sizes stay those of PAGE: an uncounted file adds no lines
+        self.assertEqual(core.check(c, outside, sizes, MEASURED, self.TREE, uncounted, counts), [])
+
+    def test_move_out_of_the_sizes(self):
+        row = "| `launcher/src/b.rs` | b |\n"
+        generated = "| `db/grants.json` | generated grants |\n"
+        page = self.PAGE.replace(row, "").replace(generated, generated + row)
+        c, outside, sizes, uncounted, counts = core.parse_doc(page)
+        errors = core.check(
+            c, outside, sizes, {"launcher/src/a.rs": 950}, self.TREE, uncounted, counts
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("uncounted: says 1 files, the table lists 2", errors[0])
 
     def test_unlisted_without_the_table(self):
-        c, outside, sizes, uncounted = core.parse_doc(PAGE)
-        errors = core.check(c, outside, sizes, MEASURED, self.TREE, uncounted)
+        c, outside, sizes, uncounted, counts = core.parse_doc(PAGE)
+        errors = core.check(c, outside, sizes, MEASURED, self.TREE, uncounted, counts)
         self.assertTrue(any("db/grants.json: not listed" in e for e in errors), errors)
 
     def test_missing(self):
-        c, outside, sizes, uncounted = core.parse_doc(self.PAGE)
-        errors = core.check(c, outside, sizes, MEASURED, TREE, uncounted)
+        c, outside, sizes, uncounted, counts = core.parse_doc(self.PAGE)
+        errors = core.check(c, outside, sizes, MEASURED, TREE, uncounted, counts)
         self.assertTrue(any("db/grants.json: listed, but no such" in e for e in errors), errors)
 
 

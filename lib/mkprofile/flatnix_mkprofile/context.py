@@ -59,11 +59,29 @@ XDG_DIR_PREFIXES = ["xdg-data", "xdg-cache", "xdg-config"]
 
 POLICIES = ["none", "see", "talk", "own"]
 
+
+def _data_file(name):
+    """lib/data/<name>: the installed package has it next to this module, a
+    source tree two levels up."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (
+        os.path.join(here, "data", name),
+        os.path.join(here, "..", "..", "data", name),
+    ):
+        if os.path.isfile(p):
+            return p
+    raise RuntimeError(name + " not found next to " + here)
+
+
+# The lists that the launcher and the modules use too
+with open(_data_file("shared-lists.json"), encoding="utf-8") as _f:
+    SHARED_LISTS = json.load(_f)
+
 # flatnix: xdg-run/<sub> whose first component is one of these is refused
 # (architecture.md 5.3): it would expose other instances' identity files and
 # proxy sockets.
-REFUSED_XDG_RUN = {".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix", "flatpak-info"}
-REFUSED_RUNTIME_SUBDIRS = {".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"}
+REFUSED_XDG_RUN = tuple(SHARED_LISTS["refusedXdgRun"])
+REFUSED_RUNTIME_SUBDIRS = tuple(SHARED_LISTS["refusedRuntimeSubdirs"])
 _RUN_USER_RE = re.compile(r"^/run(/user(/[0-9]+)?)?\Z")
 _RUN_USER_SUB_RE = re.compile(r"^/run/user/[0-9]+/([^/]+)(/|$)")
 
@@ -822,37 +840,7 @@ class Context:
 # ---------------------------------------------------------------------------
 # finish-args strings (flatpak override / flatpak run syntax)
 
-ACCEPTED_OPTIONS = [
-    "share",
-    "unshare",
-    "share-if",
-    "socket",
-    "nosocket",
-    "socket-if",
-    "device",
-    "nodevice",
-    "device-if",
-    "allow",
-    "disallow",
-    "allow-if",
-    "filesystem",
-    "nofilesystem",
-    "persist",
-    "env",
-    "unset-env",
-    "own-name",
-    "talk-name",
-    "no-talk-name",
-    "system-own-name",
-    "system-talk-name",
-    "system-no-talk-name",
-    "a11y-own-name",
-    "add-policy",
-    "remove-policy",
-    "usb",
-    "nousb",
-    "usb-list",
-]
+ACCEPTED_OPTIONS = SHARED_LISTS["finishArgs"]
 
 # Options without a value. `--no-desktop` is deprecated and ignored by
 # Flatpak; it is accepted (and ignored) so finish-args copied from a
@@ -1089,21 +1077,7 @@ def load_db_entry(entry, dropped):
 # dropped: about a quarter of Flathub uses it.)
 
 
-def _escape_bus_names_file():
-    """lib/data/escape-bus-names.json, which the launcher reads as well
-    (launcher/src/profile.rs): the installed package has it next to this
-    module, a source tree two levels up."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    for p in (
-        os.path.join(here, "data", "escape-bus-names.json"),
-        os.path.join(here, "..", "..", "data", "escape-bus-names.json"),
-    ):
-        if os.path.isfile(p):
-            return p
-    raise RuntimeError("escape-bus-names.json not found next to " + here)
-
-
-ESCAPE_BUS_NAMES_FILE = _escape_bus_names_file()
+ESCAPE_BUS_NAMES_FILE = _data_file("escape-bus-names.json")
 with open(ESCAPE_BUS_NAMES_FILE, encoding="utf-8") as _f:
     _ESCAPE_BUS_DATA = json.load(_f)
 
@@ -1142,14 +1116,7 @@ TRAY_BUS_NAMES = {"org.kde.StatusNotifierWatcher": "talk"} | {
 # unlocked collection (KWallet asks per application name, which the client
 # states itself). Not an escape: the grant stays as under Flatpak, and the
 # report says what it gives (manifest `secretService`, a NOTE).
-# launcher/src/run/info.rs SECRET_SERVICE_NAMES keeps the same list for
-# `flatnix info --show-permissions` (a unit test compares them).
-SECRET_SERVICE_NAMES = (
-    "org.freedesktop.secrets",
-    "org.kde.kwalletd",
-    "org.kde.kwalletd5",
-    "org.kde.kwalletd6",
-)
+SECRET_SERVICE_NAMES = tuple(SHARED_LISTS["secretServiceNames"])
 
 
 def secret_service_grants(session_bus):
@@ -1196,19 +1163,6 @@ _RAW_SOCKET_RE = re.compile(r"^(xdg-run|/run/user/[0-9]+)/(bus|wayland-[^/]*|at-
 # of a whole base directory, xdg-config or xdg-data or home, is reported as
 # a broad grant instead: BROAD_FILESYSTEMS.) The curated table, with the
 # reason for each group, is lib/data/host-exec-locations.json.
-def _data_file(name):
-    """lib/data/<name>: the installed package has it next to this module, a
-    source tree two levels up."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    for p in (
-        os.path.join(here, "data", name),
-        os.path.join(here, "..", "..", "data", name),
-    ):
-        if os.path.isfile(p):
-            return p
-    raise RuntimeError(name + " not found next to " + here)
-
-
 HOST_EXEC_LOCATIONS_FILE = _data_file("host-exec-locations.json")
 with open(HOST_EXEC_LOCATIONS_FILE, encoding="utf-8") as _f:
     _HOST_EXEC_DATA = json.load(_f)
@@ -1446,9 +1400,8 @@ def escape_grants_kept(ctx, app_id):
 # org.freedesktop.portal.Documents for the mount it binds into the
 # sandbox and org.a11y.Bus for the bus it proxies (launcher/src/run/
 # portal.rs), and xdg-desktop-portal calls its backends for the files the
-# user picks. The launcher refuses such a grant as well
-# (launcher/src/profile.rs REFUSED_OWN_NAMES).
-REFUSED_OWN_NAMES = ("org.freedesktop.portal", "org.freedesktop.impl.portal", "org.a11y.Bus")
+# user picks. The launcher refuses such a grant as well.
+REFUSED_OWN_NAMES = tuple(SHARED_LISTS["refusedOwnNames"])
 
 
 def refused_own_name_reason(granted):
@@ -1556,17 +1509,7 @@ def flathub_base_context(entry, dropped):
 # `broadGrants` so that they can be narrowed with apps.<name>.permissions.
 # The whole configuration and data directories hold the PERSIST_LOCATIONS
 # too.
-BROAD_FILESYSTEMS = (
-    "host",
-    "host-os",
-    "host-root",
-    "home",
-    "xdg-config",
-    "xdg-data",
-    "~/.config",
-    "~/.local",
-    "~/.local/share",
-)
+BROAD_FILESYSTEMS = tuple(SHARED_LISTS["broadFilesystems"])
 
 
 # The grants of a Flathub entry that need a confirmed app ID
@@ -1596,8 +1539,8 @@ def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
 # programs of the same configuration keep their data too
 # (docs/configuration.md, "Sharing data with unsandboxed programs"). Which
 # host program reads which path is not known at build time, so every writable
-# one an apps.<name> entry adds is listed (`userHomeGrants`) and the report
-# says CHECK. xdg-run (the runtime directory) and the host-os/host-etc trees
+# one an apps.<name> entry adds is listed (`userHomeGrants`) in a NOTE of
+# the report. xdg-run (the runtime directory) and the host-os/host-etc trees
 # are not the home directory. An absolute path under /home or /root is in
 # some user's home directory: the build does not know whose, and a grant
 # into another user's home is no safer.

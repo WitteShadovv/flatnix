@@ -16,6 +16,8 @@ let
   inherit (shared)
     defaultTools
     defaultHostClosures
+    checkProfileNames
+    normBinds
     closureRoots
     flatpakArch
     bash
@@ -37,14 +39,25 @@ let
   mainProgramOf = p: p.meta.mainProgram or (lib.getName p);
 
   # One bind entry with the defaults of the option type.
-  normBind = b: {
-    inherit (b) src;
-    dest = b.dest or null;
-    mode = b.mode or "ro";
-    optional = b.optional or false;
-    create = b.create or false;
-    readOnly = b.readOnly or [ ];
-  };
+  normBind =
+    {
+      src,
+      dest ? null,
+      mode ? "ro",
+      optional ? false,
+      create ? false,
+      readOnly ? [ ],
+    }:
+    {
+      inherit
+        src
+        dest
+        mode
+        optional
+        create
+        readOnly
+        ;
+    };
 
   # wrapCli { name; package ? null; ... } (docs/cli-sandbox.md 6.1). The
   # result is the wrapper (hiPrio, so that it shadows an unwrapped copy of
@@ -80,7 +93,8 @@ let
       hostClosures ? defaultHostClosures,
       tools ? { },
       options ? { },
-      ...
+      # internal (`rewrap` below): the priority an override gave the package
+      flatnixPriority ? null,
     }:
     let
       outs = if package == null then [ ] else outputsToInstallOf package;
@@ -129,7 +143,7 @@ let
           # 5.9): the builder checks that it runs one
           nixDaemonNix =
             if allowNixDaemon && nixPackage != null then "${lib.getBin nixPackage}/bin/nix" else null;
-          binds = map normBind binds;
+          binds = normBinds "cli.${name}.binds" normBind binds;
         };
         launcher = "${flatnix-run}/bin/flatnix-run";
         wrapperShell = pkgs.runtimeShell;
@@ -144,11 +158,11 @@ let
         ];
         closureRoots = map toString closureRoots;
         profileDefaults = {
-          hostClosures = defaultHostClosures // hostClosures;
+          hostClosures = defaultHostClosures // checkProfileNames "cli.${name}." "hostClosures" hostClosures;
           seccomp.filtersDir = "${seccomp-filters}";
           tools =
             defaultTools
-            // tools
+            // checkProfileNames "cli.${name}." "tools" tools
             // {
               waylandSecurityContext = "builtin";
             }
@@ -163,7 +177,7 @@ let
             arch = flatpakArch;
             flatpakVersion = pkgs.flatpak.version;
           };
-          inherit options;
+          options = checkProfileNames "cli.${name}." "options" options;
         };
       };
       drv = derivation {
@@ -196,7 +210,6 @@ let
       # the wrapper's, kept through later overrides (`flatnixPriority`,
       # internal). Otherwise the wrapper keeps its own (hiPrio by
       # default). A priority the package already had is not a change.
-      priority = args.flatnixPriority or null;
       rewrap =
         p:
         let
@@ -213,7 +226,7 @@ let
               else
                 p;
             flatnixPriority =
-              if prio != null && prio != (package.meta.priority or null) then prio else priority;
+              if prio != null && prio != (package.meta.priority or null) then prio else flatnixPriority;
           }
         );
       overriders = lib.optionalAttrs (package != null) (
@@ -230,7 +243,7 @@ let
     in
     # the overriders after setPrio: lib.addMetaAttrs calls a package's
     # overrideAttrs when it has one
-    lib.setPrio (if priority == null then -10 else priority) (
+    lib.setPrio (if flatnixPriority == null then -10 else flatnixPriority) (
       drv
       // {
         flatnixWrapped = true;

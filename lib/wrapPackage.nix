@@ -91,6 +91,65 @@ let
   appOptions = import ./app-options.nix { inherit lib; };
   emptyEntry = lib.mapAttrs (_: o: o.default) appOptions;
 
+  # `given`, or a throw for each name in it that is not in `known`.
+  checkNames =
+    where: known: given:
+    let
+      errors = import ./unknown-names.nix { inherit lib; } where known given;
+    in
+    if errors == [ ] then given else throw (lib.concatMapStringsSep "\n" (e: "flatnix: ${e}") errors);
+  # `given`, whose names become those of the profile's `part` (`options`,
+  # `tools` or `hostClosures`). The launcher refuses a profile with another
+  # one. `prefix` is what messages put before `part`.
+  profileParts = (lib.importJSON ../launcher/profile.schema.json)."$defs";
+  checkProfileNames =
+    prefix: part: checkNames "${prefix}${part}" (lib.attrNames profileParts.${part}.properties);
+  optionsOf = cfg: defaultOptions // checkProfileNames "" "options" (cfg.options or { });
+
+  # The settings (`cfg`) of mkWrapFn and the functions around it. The modules
+  # pass them too (modules/wrap.nix wrapCfg).
+  settingNames = [
+    "broadGrantsCheck"
+    "chromiumSandbox"
+    "desktopComponents"
+    "exclude"
+    "extraPackagesToWrap"
+    "fhs"
+    "force"
+    "homeManagerPaths"
+    "hostClosures"
+    "imperativeRun"
+    "knownWrapFns"
+    "knownWrappers"
+    "options"
+    "origin"
+    "overrides"
+    "ownPackages"
+    "permissionOrigins"
+    "policy"
+    "strictness"
+    "tools"
+    "useBuiltinExcludes"
+    "userLaunchers"
+    "zypak"
+  ];
+  # What only the report reads (modules/wrap.nix reportCfg).
+  reportSettingNames = [
+    "cves"
+    "databaseAge"
+    "flatpakShim"
+    "host"
+    "onlyListedApps"
+    "spawn"
+  ];
+  # Functions whose first argument may only have the names in `known`.
+  refusing =
+    known:
+    lib.mapAttrs (
+      n: f: given:
+      f (checkNames "flatnix.lib.${n}" known given)
+    );
+
   # docs/spawn.md 6.4: what happens to Chromium's own sandbox. Defaults for
   # library users (the modules pass their own, see modules/wrap.nix).
   defaultChromiumSandbox = {
@@ -98,9 +157,42 @@ let
     electron = "disabled";
   };
 
+  # FHS mode (buildFHSEnv packages)
+  defaultFhs = {
+    enable = true;
+    x11 = "policy";
+  };
+  fhsOf = cfg: defaultFhs // checkNames "fhs" (lib.attrNames defaultFhs) (cfg.fhs or { });
+
+  # One bind entry with the defaults of the option type.
+  normBind =
+    {
+      src,
+      dest ? null,
+      mode ? "ro",
+      optional ? false,
+      create ? false,
+    }:
+    {
+      inherit
+        src
+        mode
+        optional
+        create
+        ;
+      dest = if dest == null then src else dest;
+    };
+  # The binds in `option`, each one given to `norm`, which has the names.
+  normBinds =
+    option: norm:
+    lib.imap0 (
+      i: b: norm (checkNames "${option}[${toString i}]" (lib.attrNames (lib.functionArgs norm)) b)
+    );
+
   # Normalize one apps.<name> entry (module submodule or plain attrset).
+  # Messages call it `where`.
   normEntry =
-    e:
+    where: e:
     let
       e' = emptyEntry // lib.filterAttrs (_: v: v != null) (e // { appId = e.appId or null; });
     in
@@ -109,14 +201,22 @@ let
       appId = e.appId or null;
       # the fields that are set (the module's submodule has every one)
       limits = lib.filterAttrs (_: v: v != null) (e'.limits or { });
-      extraBinds = map (b: {
-        inherit (b) src;
-        dest = if (b.dest or null) == null then b.src else b.dest;
-        mode = b.mode or "ro";
-        optional = b.optional or false;
-        create = b.create or false;
-      }) (e'.extraBinds or [ ]);
+      extraBinds = normBinds "${where}.extraBinds" normBind (e'.extraBinds or [ ]);
     };
+  # The arguments of wrapPackage or mkProfile that are entry options.
+  directOrigin = cfg: cfg.origin.direct or "flatnix.lib.wrapPackage";
+  normDirect = cfg: normEntry (directOrigin cfg);
+
+  # The `overrides` entry `key`, normalised (nothing set if there is none).
+  # The modules refuse a wrong option name themselves, the library here.
+  entryOf =
+    cfg: key:
+    let
+      where = "${cfg.origin.apps or "overrides"}.\"${key}\"";
+    in
+    normEntry where (
+      checkNames where (lib.attrNames appOptions) ((cfg.overrides or { }).${key} or { })
+    );
 
   # Combine the module entry with direct wrapPackage arguments (direct last).
   mergeEntry = a: b: lib.mapAttrs (n: o: o.merge a.${n} b.${n}) appOptions;
@@ -206,9 +306,7 @@ let
             let
               of = variant.of or null;
               force = variant.force or null;
-              hasEntry =
-                o:
-                builtins.isString o && (cfg.overrides or { }) ? ${o} && normEntry cfg.overrides.${o} != emptyEntry;
+              hasEntry = o: builtins.isString o && entryOf cfg o != emptyEntry;
             in
             if
               builtins.isAttrs variant
@@ -266,10 +364,7 @@ let
   # first one the original's (mkWrapper rewrapVariant): each name's entry,
   # merged under the entry before it.
   variantDirect =
-    cfg: of:
-    builtins.foldl' (
-      d: o: mergeEntry (normEntry ((cfg.overrides or { }).${o} or emptyEntry)) (normEntry d)
-    ) emptyEntry of;
+    cfg: of: builtins.foldl' (d: o: mergeEntry (entryOf cfg o) (normDirect cfg d)) emptyEntry of;
   # Variants of variants that genuineWrapper follows: a bound on the work a
   # package's claim can ask for.
   maxVariantDepth = 8;
@@ -336,7 +431,7 @@ let
   # every entry whose key looks like an app ID.
   selectOverrides =
     cfg: pname:
-    lib.mapAttrs (_: normEntry) (
+    lib.mapAttrs (k: _: entryOf cfg k) (
       lib.filterAttrs (k: _: k == pname || lib.hasInfix "." k) (cfg.overrides or { })
     );
 
@@ -476,7 +571,7 @@ let
     cfg: p:
     if !isFhsPackage p then
       null
-    else if !(cfg.fhs.enable or true) then
+    else if !(fhsOf cfg).enable then
       { disabled = true; }
     else
       let
@@ -514,7 +609,7 @@ let
   fhsX11 =
     cfg:
     let
-      v = cfg.fhs.x11 or "policy";
+      v = (fhsOf cfg).x11;
     in
     if
       builtins.elem v [
@@ -557,7 +652,8 @@ let
     let
       pname = lib.getName package;
       sel = selectOverrides cfg pname;
-      pnameEntry = mergeEntry (sel.${pname} or emptyEntry) (normEntry direct);
+      directEntry = normDirect cfg direct;
+      pnameEntry = mergeEntry (sel.${pname} or emptyEntry) directEntry;
       overrides = checkBinds package.name (
         lib.mapAttrs (_: specEntry) (
           sel // lib.optionalAttrs (pnameEntry != emptyEntry) { ${pname} = pnameEntry; }
@@ -565,7 +661,9 @@ let
       );
       outs = outputsOf package;
       built = builtOutputsOf package;
-      chromiumSandbox = defaultChromiumSandbox // (cfg.chromiumSandbox or { });
+      chromiumSandbox =
+        defaultChromiumSandbox
+        // checkNames "chromiumSandbox" (lib.attrNames defaultChromiumSandbox) (cfg.chromiumSandbox or { });
       # The zypak package is an input only when some app may use it.
       usesZypak =
         builtins.elem "zypak" (builtins.attrValues chromiumSandbox)
@@ -620,7 +718,7 @@ let
       # entry.
       launcherOverrides = lib.optionalAttrs (isLocalOnly package || userLauncherOf cfg package != null) (
         checkBinds package.name (
-          lib.mapAttrs (_: e: specEntry (normEntry e)) (
+          lib.mapAttrs (k: _: specEntry (entryOf cfg k)) (
             lib.filterAttrs (k: _: k != pname && !lib.hasInfix "." k) (cfg.overrides or { })
           )
         )
@@ -677,12 +775,12 @@ let
       origin = {
         apps = cfg.origin.apps or "overrides";
         direct =
-          if normEntry direct == emptyEntry then
+          if directEntry == emptyEntry then
             null
           else
             {
               key = pname;
-              via = cfg.origin.direct or "flatnix.lib.wrapPackage";
+              via = directOrigin cfg;
               alsoOverride = sel ? ${pname};
             };
       };
@@ -693,8 +791,9 @@ let
         binSh = "${bash}/bin/sh";
         usrBinEnv = "${coreutils}/bin/env";
       };
-      # FHS mode (buildFHSEnv packages); null for every other package
-      fhsEnv = fhsInfo cfg package;
+      # FHS mode (buildFHSEnv packages); null for every other package, which
+      # refuses a wrong name in `fhs` too
+      fhsEnv = builtins.seq (fhsOf cfg) (fhsInfo cfg package);
       extraPath = [
         "${xdgUtils}/bin"
         "${coreutils}/bin"
@@ -712,16 +811,21 @@ let
           null;
       inherit propagated;
       profileDefaults = {
-        hostClosures = defaultHostClosures // (cfg.hostClosures or { });
+        hostClosures = defaultHostClosures // checkProfileNames "" "hostClosures" (cfg.hostClosures or { });
         seccomp.filtersDir = "${seccomp-filters}";
-        tools = defaultTools // (cfg.tools or { }) // { waylandSecurityContext = "builtin"; };
+        tools =
+          defaultTools
+          // checkProfileNames "" "tools" (cfg.tools or { })
+          // {
+            waylandSecurityContext = "builtin";
+          };
         flatpakInfo = {
           runtime = "runtime/org.flatnix.Platform/${flatpakArch}/${lib.trivial.release}";
           branch = "stable";
           arch = flatpakArch;
           flatpakVersion = pkgs.flatpak.version;
         };
-        options = defaultOptions // (cfg.options or { });
+        options = optionsOf cfg;
       };
     };
 
@@ -878,7 +982,7 @@ let
       # holds (`flatnixVariant`), so that genuineWrapper can make it again
       # and know it as this configuration's own. variantDirect makes the
       # same `direct` from those names: the two must stay in step.
-      origEntry = normEntry ((cfg.overrides or { }).${lib.getName package} or emptyEntry);
+      origEntry = entryOf cfg (lib.getName package);
       rewrapVariant =
         p:
         if lib.getName p == lib.getName package || origEntry == emptyEntry then
@@ -887,7 +991,7 @@ let
           mkWrapper cfg wrapFn {
             inherit force;
             package = p;
-            direct = mergeEntry origEntry (normEntry direct);
+            direct = mergeEntry origEntry (normDirect cfg direct);
             variantOf = variantOf ++ [ (lib.getName package) ];
           };
       passthruFns = lib.mapAttrs (_: v: if lib.isFunction v then rewrapResults v else v) (
@@ -1251,7 +1355,7 @@ let
         # null: one report line, never the findings
         cves = cfg.cves or null;
         # options.runtimeOverrides (security-tradeoffs.md 4.7): a report NOTE
-        inherit (defaultOptions // (cfg.options or { })) runtimeOverrides;
+        inherit (optionsOf cfg) runtimeOverrides;
         # docs/updates.md 1: when the DB was generated; with the modules,
         # its age against the nixpkgs date (modules/wrap.nix databaseAge)
         database = {
@@ -1273,27 +1377,19 @@ in
   inherit
     wrapPackage
     wrapImperative
-    mkWrapFn
-    mkProfile
-    resolveAppId
     parseFinishArgs
-    report
-    reportWithSections
     builtinExcludes
-    evalSkipReason
-    genuineWrapper
-    isClaimedWrapper
-    isSelfOptOut
     mkSpec
     defaultChromiumSandbox
     ;
-  wrapPackages = cfg: map (mkWrapFn cfg);
   # Shared with ./wrapCli.nix (cli sandboxes).
   cliShared = {
     inherit
       defaultTools
       defaultHostClosures
       defaultOptions
+      checkProfileNames
+      normBinds
       closureRoots
       flatpakArch
       bash
@@ -1301,4 +1397,20 @@ in
       xdgUtils
       ;
   };
+}
+# the arguments of wrapPackage
+// refusing (lib.attrNames (lib.functionArgs wrapPackage)) { inherit mkProfile resolveAppId; }
+// refusing settingNames {
+  inherit mkWrapFn;
+  wrapPackages = cfg: map (mkWrapFn cfg);
+}
+// refusing (settingNames ++ reportSettingNames) {
+  inherit
+    evalSkipReason
+    genuineWrapper
+    isClaimedWrapper
+    isSelfOptOut
+    report
+    reportWithSections
+    ;
 }

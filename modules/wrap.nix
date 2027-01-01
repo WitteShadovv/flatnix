@@ -464,13 +464,7 @@ let
   # a reviewed manifest recorded against the current database. The keys and
   # the archOverrides rule are those of launcher/src/permdiff.rs
   # (flathub_permissions), which writes the manifests.
-  flathubKeys = [
-    "context"
-    "sessionBus"
-    "systemBus"
-    "usb"
-    "policy"
-  ];
+  inherit (lib.importJSON ../lib/data/shared-lists.json) flathubKeys;
   flathubPermissions =
     e:
     let
@@ -977,7 +971,11 @@ let
         rel = lib.removePrefix (toString ../. + "/") (toString p);
         under = d: rel == d || lib.hasPrefix "${d}/" rel;
       in
-      (under "lib" && !(under "lib/tests")) || under "modules";
+      (under "lib" && !(under "lib/tests"))
+      || under "modules"
+      # the names lib/wrapPackage.nix takes in `options`, `tools` and `hostClosures`
+      || rel == "launcher"
+      || rel == "launcher/profile.schema.json";
   };
   imperativeRunSettings = pkgs.writeText "flatnix-imperative-run.json" (
     builtins.toJSON {
@@ -1045,6 +1043,7 @@ let
     ''
     # for the evaluation test (tests/eval/imperative-run.nix)
     // {
+      source = imperativeRunSource;
       settings = imperativeRunSettings;
       globalSettings = lib.attrNames wrapCfg;
     };

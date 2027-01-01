@@ -40,8 +40,7 @@ if [ -n "$nixpkgs" ]; then
     )
 fi
 # In CI, download the inputs first and retry: each `nix` below would fetch what
-# is missing itself, and one GitHub timeout there fails the job. The builds are
-# not retried, a failure of theirs counts.
+# is missing itself, and one GitHub timeout there fails the job.
 if [ -n "${CI:-}" ]; then
     for try in 1 2 3; do
         nix flake archive "${override[@]}" > /dev/null && break
@@ -98,6 +97,48 @@ esac
 installables=()
 for a in "${attrs[@]}"; do installables+=(".#${a%%.*}.$system.${a#*.}"); done
 echo "nixpkgs $branch${nixpkgs:+ ($nixpkgs)}, $system: ${attrs[*]}"
+log=$(mktemp) low=$(mktemp) watch=
+trap '[ -z "$watch" ] || kill "$watch" 2> /dev/null; rm -f "$log" "$low"' EXIT
+
+# In CI, print how little memory was free. A GitHub runner that runs out of it
+# is gone without an error, so each new low is printed at once.
+free_mb() { awk '/^MemAvailable:/ { print int($2 / 1024) }' "${MEMINFO:-/proc/meminfo}"; }
+if [ -n "${CI:-}" ]; then
+    free_mb > "$low"
+    while sleep "${CI_MEMORY_DELAY:-5}" > /dev/null 2>&1; do
+        now=$(free_mb)
+        [ "$now" -lt "$(cat "$low")" ] || continue
+        echo "$now" > "$low"
+        [ "$now" -ge 3000 ] || echo "$0: only $now MB of memory are free" >&2
+    done &
+    watch=$!
+fi
+
+# Evaluate in processes of their own, a few attributes each. One `nix build`
+# for all of them keeps the whole evaluation in memory, several GB, while it
+# compiles.
+drvs=$(printf '%s\n' "${installables[@]}" |
+    xargs -n "${CI_EVAL_SHARE:-8}" -P 2 nix path-info --derivation --no-eval-cache "${override[@]}")
+[ -n "$drvs" ] || { echo "$0: nothing evaluated" >&2; exit 1; }
+mapfile -t drvs <<< "$drvs"
+[ -z "${CI:-}" ] || echo "$0: evaluated, at least $(cat "$low") MB of memory were free"
+
 # --fallback: build locally what a substituter fails to deliver (a Cachix
 # timeout once failed whole runs)
-exec nix build -L --no-link --fallback "${override[@]}" "${installables[@]}"
+build() {
+    nix build -L --no-link --fallback "${drvs[@]/%/^*}" 2>&1 | tee "$log"
+    local rc=$?
+    [ -z "${CI:-}" ] || echo "$0: at least $(cat "$low") MB of memory were free"
+    return "$rc"
+}
+if build; then exit 0; fi
+# A failed build counts, but for one case: if a binary cache does not answer
+# once, Nix leaves it out for a minute and builds compilers from source, which
+# fails. Not after a failed test, or one that fails now and then could hide.
+if [ -z "${CI:-}" ] || ! grep -q 'disabling binary cache' "$log" ||
+    grep -qE 'Traceback|AssertionError|panicked at|test result: FAILED|timeout reached' "$log"; then
+    exit 1
+fi
+echo "::warning title=Binary cache::a binary cache did not answer, building once more: ${attrs[*]}"
+sleep "${CI_RETRY_DELAY:-60}"
+build || exit 1

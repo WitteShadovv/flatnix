@@ -20,6 +20,7 @@ launcher/                         Cargo package, crate "flatnix"
   src/run/                        instance, bwrap argv, host closures, exports, proxy, Wayland, X11, sockets, portal, env
   src/run/base.rs                 what a launch and a sub-sandbox have in common
   src/run/sub.rs                  sandbox-mode sub-instances (spawn.md 5.2)
+  src/run/covered.rs              what an app's settings cover is not in its sub-sandboxes (spawn.md 5.4)
   src/run/notice.rs               the first-start, failed-start and lost-files notices, rate-limited (troubleshooting.md)
   src/run/userdirs.rs             which user directories an app may write to and does not get (troubleshooting.md)
   src/spawn/                      flatnix-spawn: request grammar, env-fd, identity, narrowing, exposes, instance records
@@ -49,6 +50,7 @@ launcher/                         Cargo package, crate "flatnix"
 lib/default.nix                   the Nix library (section 4)
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
 lib/app-options.nix               the options of an `apps.<name>` entry and how two entries merge
+lib/unknown-names.nix             the messages for option names that the library does not know
 lib/wrapCli.nix                   CLI sandbox wrappers (cli-sandbox.md)
 lib/imperative-run.nix            what `flatnix run` evaluates (the modules apply it to their settings)
 lib/cli-host-executed.nix         default of the CLI sandbox option protectHostExecuted
@@ -57,9 +59,11 @@ lib/buildcheck/                   flatnix-build-check, the check of a finished w
 lib/data/aliases.json             curated nixpkgs -> Flathub app ID table
 lib/data/excludes.json            built-in excluded pnames, each with a reason
 lib/data/nix-overrides.json       app ID -> extra finish-args for nixpkgs builds
+lib/data/shared-lists.json        security lists that the builder, the launcher and the modules use
 lib/tests/                        wrapper builder test suite (check lib-tests)
 modules/common-options.nix        option declarations, shared by the NixOS and Home Manager modules
 modules/wrap.nix                  wrap function and warning helpers, shared
+modules/diagnostics.nix           the warnings and assertions that both modules have in common
 modules/spawn.nix                 Spawn wiring: config JSON, flatnix-spawn program, portal unit and D-Bus file
 modules/flatpak-shim.nix          the `flatpak` shim, shared
 modules/app-index.nix  app-index.py   the app index (app ID -> profile) for the shim and flatnix-migrate
@@ -589,6 +593,7 @@ zypak and FHS mode add.
     { overrides ? { }, policy ? "strict", desktopComponents ? "sandboxed", exclude ? [ ]
     , useBuiltinExcludes ? true, extraPackagesToWrap ? [ ], options ? { }, hostClosures ? { ... }
     , tools ? { }, fhs ? { }, chromiumSandbox ? { }, zypak ? <the zypak argument above>
+    , broadGrantsCheck ? "off", strictness ? "flathub", permissionOrigins ? false
     , userLaunchers ? { paths = [ /* store paths */ ];
                         # Home Manager: what each xdg.desktopEntries.<key> says (architecture.md 5.1.2)
                         desktopEntries = { "<key>.desktop" = { exec; name; icon; path; actions = { "<action>" = exec; }; }; }; } }:
@@ -602,7 +607,9 @@ zypak and FHS mode add.
   # `imperativeRun = true`: app ID org.flatnix.run.<pname> unless `appId`.
   wrapImperative = { package, appId ? null, settings ? { } }: <derivation>;
   # Profiles only ($out/<appId>.profile.json, <appId>.closure, manifest.json at the top of $out).
+  # The arguments of wrapPackage.
   mkProfile = args: <derivation>;
+  # It takes the other arguments of wrapPackage too, they change nothing here.
   resolveAppId = { package, appId ? null, overrides ? { }, policy ? "strict", desktopComponents ? "sandboxed", userLauncher ? false, force ? false }: <classification JSON derivation>;
   parseFinishArgs = [ "--share=network" ... ]: <context layer JSON derivation>;   # the build fails on invalid strings
   strictContext = { shared = [ "ipc" ]; sockets = [ "fallback-x11" "wayland" ]; devices = [ "dri" ]; features = [ ]; filesystems = [ ]; persistent = [ ]; };
@@ -645,6 +652,18 @@ zypak and FHS mode add.
 The flake exposes the library as `lib.mkFlatnix pkgs`, as `lib.<system>`
 (instantiated with the flake's nixpkgs) and as
 `lib.wrapPackage { pkgs, package, ... }`.
+
+A name that the library does not know fails the evaluation, and the message
+suggests the closest valid one. This covers arguments, the settings in `cfg`,
+the options of an `overrides` entry that applies, the fields of a bind entry
+and the names in `options`, `tools`, `hostClosures`, `fhs` and the Chromium
+defaults. Three things are not checked:
+
+* `wrapImperative` ignores the other `settings`, as described above.
+* A key of `overrides` that matches no package is no error, because no function
+  sees every package. The modules warn about such a key in `apps`.
+* `wrapCli` takes every name of `options` but reads only `systemdScope`,
+  `landlock` and `ioUring`.
 
 ### 4.1 Wrapper derivation attributes
 
@@ -1147,8 +1166,7 @@ compares `$oldGenPath` with `$newGenPath` after `linkGeneration`
 ## 6. Spawn, zypak and FHS mode
 
 These interfaces extend the sections above. [spawn.md](spawn.md) describes
-Spawn. Its §12 and §13 list where the implementation differs from the
-design.
+Spawn.
 
 ### 6.1 `flatnix-spawn`
 
@@ -1156,18 +1174,17 @@ design.
 flatnix-spawn --flatnix-config=<store json> -- run [options...] <appId>/<arch>/<branch> [args...]
 ```
 
-`flatnix-spawn` is not for direct use. It is the `FLATPAK` program of
-flatpak-portal, started through a generated store script
-(`exec <flatnix-spawn> --flatnix-config=<json> -- "$@"`). Its environment
-is the caller instance's `run-environ`, and the caller's fds are already
-in place.
+`flatnix-spawn` is not for direct use. flatpak-portal starts it through its
+`FLATPAK` program, `<flatnix-spawn-program>/bin/flatnix-spawn-program`. That
+is a compiled wrapper from `modules/spawn.nix`, not a shell script (spawn.md
+§2.2). It runs `flatnix-spawn --flatnix-config=<json> -- "$@"`. The
+environment is the caller instance's `run-environ`, and the caller's fds are
+already in place.
 
 The config JSON (`schemaVersion` 1, unknown keys refused) holds
 `realFlatpak` (absolute path or null) and `maxInstances` (positive
 integer). Tools, seccomp filters and host-closure settings come from the
-caller's profile, named in its instance record. The module builds the
-program flatpak-portal runs as a compiled wrapper,
-`<flatnix-spawn-program>/bin/flatnix-spawn-program` (`modules/spawn.nix`).
+caller's profile, named in its instance record.
 
 What it does depends on the two flatnix markers, `FLATNIX_INSTANCE_ID` and
 `--runtime=org.flatnix.Platform`:

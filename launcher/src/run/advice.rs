@@ -20,7 +20,7 @@
 //!   to `$XDG_RUNTIME_DIR/.flatnix/last-failure/<appId>.log` (0600, at most
 //!   about `RECORD_CAP`), so that a bug report can carry them without a
 //!   second run. The sandbox never sees `$XDG_RUNTIME_DIR/.flatnix`
-//!   (profile::REFUSED_XDG_RUN), so the app cannot rewrite the file.
+//!   (`refused_xdg_run` in profile.rs), so the app cannot rewrite the file.
 //!
 //! The app's own output is not captured: it stays on the terminal or in
 //! the journal, where it went before.

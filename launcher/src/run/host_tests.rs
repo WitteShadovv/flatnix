@@ -321,3 +321,22 @@ pub(super) fn difference(got: &[String], want: &[String]) -> Option<String> {
     let (new, gone) = (not_in(got, want), not_in(want, got));
     (got != want).then(|| format!("new {:?}, gone {:?}, or another order", new, gone))
 }
+
+/// The user of `TestHost`.
+pub(super) fn test_user() -> Host {
+    let dir = |name: &str| format!("/home/user/{}", name);
+    let rt = format!("/run/user/{}", UID);
+    Host {
+        uid: UID,
+        gid: UID,
+        user: "user".into(),
+        real_name: "A User".into(),
+        home: "/home/user".into(),
+        pw_home: "/home/user".into(),
+        runtime_dir: rt.clone(),
+        real_rt: rt,
+        config_home: dir(".config"),
+        cache_home: dir(".cache"),
+        data_home: dir(".local/share"),
+    }
+}

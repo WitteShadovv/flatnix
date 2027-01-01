@@ -161,7 +161,7 @@ turns it off without a warning. Standalone Home Manager with the default
 |---|---|---|
 | `chromiumSandbox.browsers` | `null` | Chromium-family browsers: `zypak`, `disabled` or `unsandboxed-app`. `null` means `zypak` when Spawn is available (`spawn.available`) and `unsandboxed-app` otherwise. |
 | `chromiumSandbox.electron` | `null` | Electron apps, same values. `null` means `zypak` when Spawn is available and `disabled` otherwise. |
-| `zypakPackage` | `flatnix.packages.<system>.zypak` | zypak, for apps in zypak mode. |
+| `zypakPackage` | built from flatnix's source with your `pkgs` | zypak, for apps in zypak mode. |
 
 [Chromium and Electron apps](apps.md#chromium-and-electron-apps) explains
 the three modes.
@@ -196,7 +196,7 @@ See [Theming](desktop-integration.md#theming).
 
 | Option | Default | Meaning |
 |---|---|---|
-| `package`, `database`, `seccompFilters` | from this flake | The launcher, the Flathub database and the seccomp filters. |
+| `package`, `database`, `seccompFilters` | built from flatnix's source with your `pkgs` | The launcher, the Flathub database and the seccomp filters. |
 | `wrapPackage` | read-only | The configured wrap function, for packages set elsewhere. |
 | `flatpakShim.active` | read-only | Whether the shim serves flatnix apps. |
 | `spawn.available` | read-only | Whether Spawn is wired. `false` when flatnix gave way to Flatpak. `apps.<name>.spawn`, such as Steam's `"all"`, works only when this is `true`. |
@@ -457,6 +457,11 @@ above it. If the directory is a symbolic link, a read-write bind above it is
 refused. Use a bind mount instead of the link. Filesystem grants follow the same
 rule
 ([security-tradeoffs.md 6.12](security-tradeoffs/06-host-exposure.md#612-flatpaks-directory-is-hidden-below-broader-grants)).
+
+A bind can also replace a file that every sandbox has, such as
+`/etc/machine-id`. The helper sandboxes that browsers and Electron apps start
+get neither your binds nor the file you replaced
+([spawn.md 5.4](spawn.md#54-narrowing-invariant-i9)).
 
 ### Confirming an app ID
 
@@ -941,8 +946,8 @@ default.
   `Delegate=cpu cpuset io memory pids`.
 
 The scope holds the app, the launcher and its D-Bus proxy. Each Spawn
-sub-sandbox, such as a browser's renderer process under zypak, gets its own
-scope with the same limits. The limits apply to each scope, not to their
+sub-sandbox, such as the one a browser's renderers share under zypak, gets its
+own scope with the same limits. The limits apply to each scope, not to their
 sum. Services that the app starts through D-Bus or a portal run outside the
 scope.
 
@@ -1558,16 +1563,17 @@ without `sudo`.
 
 The modules build the launcher, the seccomp filters and zypak from your
 system's `pkgs`. A store path is in the cache only if CI built it from
-the same nixpkgs revision. CI builds two (`.github/workflows/ci.yml`,
-`scripts/ci-build`):
+the same nixpkgs revision. With `inputs.nixpkgs.follows = "nixpkgs"`, as in
+the quick start, that is the revision in your own lock. CI builds three
+(`.github/workflows/ci.yml`, `scripts/ci-build`) and pull requests do not push
+to the cache:
 
-- **The flake's own `flake.lock`** (nixos-unstable), on every push to `main`,
-  in the daily run and in manual runs on `main` or `development`. Pull requests
-  do not push to the cache. flatnix's lock is updated about once a
+- **The head of nixos-unstable**, in the daily run. The cache hits if your lock
+  points at the commit that a daily run built.
+- **The flake's own `flake.lock`** (nixos-unstable), on every push to `main`
+  and in manual runs on `main` or `development`. It is updated about once a
   month (`.github/dependabot.yml`), so it is usually older than the
-  nixos-unstable you update to. With `inputs.nixpkgs.follows = "nixpkgs"`,
-  as in the quick start, flatnix uses your own lock's nixpkgs. On
-  nixos-unstable the cache then rarely hits.
+  nixos-unstable you update to.
 - **The head of the NixOS release CI tests**, currently nixos-26.11 ([Platforms
   and NixOS releases](compatibility.md#platforms-and-nixos-releases)). Each
   run, including the daily one, resolves it at the start. The cache hits if

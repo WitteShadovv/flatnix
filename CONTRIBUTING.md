@@ -80,8 +80,9 @@ If that branch does not exist it uses `origin/main`, and
 | Changed | Recipes |
 |---|---|
 | `launcher/` Rust, `Cargo.*`, `rustfmt.toml` | `rs-lint` (rustfmt, clippy), `unit-launcher` |
-| `launcher/profile.schema.json`, `docs/examples/` | `json-lint`, `unit-launcher`, `unit-lib` |
+| `launcher/profile.schema.json`, `docs/examples/` | `json-lint`, `unit-launcher`, `unit-lib`, `flake-eval-all` |
 | `lib/` | `unit-lib` |
+| `lib/data/*.json` | `flake-eval-all` (Nix reads them), and `unit-launcher` for the two files that the launcher embeds |
 | `db/` | `unit-db` |
 | `seccomp/` | `unit-seccomp` |
 | `migrate/` | `unit-migrate` |
@@ -116,8 +117,8 @@ cuts across components, run `FLATNIX_FULL_CHECK=1 git push` or `just check`.
 
 ## Checks
 
-`nix flake check` runs these. The VM tests are described in
-[`tests/vm/README.md`](tests/vm/README.md).
+`nix flake check` runs these. [`tests/vm/README.md`](tests/vm/README.md)
+lists the VM tests and says how to run them.
 
 | Check | What it covers |
 |---|---|

@@ -24,7 +24,7 @@
 //! the launcher's own log path and the names of the permissions. Each
 //! kind is sent at most once per app within `Kind::interval`, recorded in
 //! `$XDG_RUNTIME_DIR/.flatnix/notices` (0700, which the sandbox never sees:
-//! profile::REFUSED_XDG_RUN), so a crash loop or an autostart retry does not
+//! `refused_xdg_run` in profile.rs), so a crash loop or an autostart retry does not
 //! flood the desktop. Everything here is best effort: a failure is a debug
 //! line, never an error.
 

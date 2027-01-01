@@ -14,9 +14,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, OwnedFd};
 
-use super::etcfiles;
-use crate::profile::{Cli, CliBind};
-use crate::util;
+use super::exports::{ExportError, Exports};
+use super::{bind_refusal, etcfiles, expand_bind_path, homes_real, Host};
+use crate::context::FsMode;
+use crate::profile::{Cli, CliBind, SHARED_LISTS};
+use crate::util::{self, Error};
 
 /// The directories that every launch creates in a tool's private home.
 pub const HOME_SUBDIRS: &[&str] = &[".config", ".local/share", ".cache", ".local/state"];
@@ -998,8 +1000,11 @@ enum Found {
     Unchecked(i32),
 }
 
+/// A bind: the bwrap option, the source and the destination.
+pub type Bind = (String, String, String);
+
 /// One `cli.binds` entry: `~/` in `src` is the real home, in `dest` the
-/// sandbox home. Returns (bwrap option, src, dest) or why it is refused.
+/// sandbox home. Returns the bind or why it is refused.
 /// `None` in the Ok case: an optional source that does not exist. `create`
 /// makes the directory of a `create` entry. `homes`: as in `refuse_root`.
 pub fn user_bind(
@@ -1009,7 +1014,7 @@ pub fn user_bind(
     sandbox_home: &str,
     runtime_dir: &str,
     create: &dyn Fn(&str),
-) -> Result<Option<(String, String, String)>, String> {
+) -> Result<Option<Bind>, String> {
     let exp = |s: &str, h: &str| match s.strip_prefix("~/") {
         Some(r) => util::build_filename(h, r),
         None => s.to_string(),
@@ -1062,7 +1067,7 @@ pub fn user_bind(
 /// Why a resolved cli bind source `real` is refused, or None
 /// (docs/cli-sandbox.md 5.5): your home directory or above it; in or above
 /// `~/.var` (the data of the sandboxes) or the runtime directory; at, under
-/// or above a path of the extraBinds source rules (SYSTEM_SECRETS).
+/// or above a path of the extraBinds source rules (`system_secrets`).
 /// `homes`: as in `refuse_root`.
 pub fn refused_bind_source(real: &str, homes: &[String], runtime_dir: &str) -> Option<String> {
     let mut bad = vec![(runtime_dir.to_string(), "the runtime directory".to_string())];
@@ -1072,7 +1077,7 @@ pub fn refused_bind_source(real: &str, homes: &[String], runtime_dir: &str) -> O
         }
         bad.push((util::build_filename(home, ".var"), "sandbox data".to_string()));
     }
-    for s in super::SYSTEM_SECRETS {
+    for s in &SHARED_LISTS.system_secrets {
         for p in std::iter::once(s.to_string()).chain(util::realpath(s)) {
             bad.push((p, "never bound".to_string()));
         }
@@ -1087,6 +1092,77 @@ pub fn refused_bind_source(real: &str, homes: &[String], runtime_dir: &str) -> O
         }
     }
     None
+}
+
+/// Where the source of the bind `b` leads now, or None if it does not exist.
+/// This is the answer that counts: a link can have changed since `user_bind`
+/// looked at it. `homes`: as in `refuse_root`, `store_ok`: as in
+/// `bind_sources`.
+fn source_now(
+    b: &CliBind,
+    homes: &[String],
+    ex: &Exports,
+    h: &Host,
+    store_ok: &dyn Fn(&str) -> Result<(), String>,
+) -> util::Result<Option<String>> {
+    let src = expand_bind_path(&b.src, h, false);
+    let mode = if b.mode == "rw" {
+        FsMode::ReadWrite
+    } else {
+        FsMode::ReadOnly
+    };
+    let check = |r: &str, app_made: bool| {
+        if let Some(why) = refused_bind_source(r, homes, &h.real_rt) {
+            return Err(format!("it is {}", why));
+        }
+        if app_made {
+            store_ok(r)
+        } else {
+            Ok(())
+        }
+    };
+    match ex.source(&src, mode, true, &check) {
+        Ok(s) => Ok(Some(s.path)),
+        Err(ExportError::NotFound(_)) => Ok(None),
+        Err(e) => Err(Error::usage(format!(
+            "binds: source {}: {}",
+            b.src,
+            bind_refusal(&e, h)
+        ))),
+    }
+}
+
+/// The `binds` of a tool whose sandbox has its home at `sandbox_home`, each
+/// with its bind from the real path of its source, which was checked. An
+/// optional one without its source is left out.
+/// `store_ok`: whether a link that the tool may have made can lead to this
+/// store path.
+pub(super) fn bind_sources<'a>(
+    binds: &'a [CliBind],
+    sandbox_home: &str,
+    ex: &Exports,
+    h: &Host,
+    store_ok: &dyn Fn(&str) -> Result<(), String>,
+) -> util::Result<Vec<(&'a CliBind, Bind)>> {
+    let mut resolved = Vec::new();
+    let homes = homes_real(h);
+    for b in binds {
+        let create = |s: &str| {
+            if let Err(e) = ex.create_dir(s, 0o700) {
+                crate::debug(&format!("Unable to create directory {}: {}", s, e));
+            }
+        };
+        match user_bind(b, &h.home, &homes, sandbox_home, &h.real_rt, &create).map_err(Error::usage)? {
+            // bound where the checked links lead
+            Some((opt, _, dest)) => match source_now(b, &homes, ex, h, store_ok)? {
+                Some(path) => resolved.push((b, (opt, path, dest))),
+                None if b.optional => {}
+                None => return Err(Error::usage(format!("binds: source {} does not exist", b.src))),
+            },
+            None => crate::debug(&format!("optional bind {} does not exist", b.src)),
+        }
+    }
+    Ok(resolved)
 }
 
 /// The `readOnly` paths of a `binds` entry (docs/cli-sandbox.md 5.5): the
@@ -2623,7 +2699,7 @@ mod tests {
 
     #[test]
     fn bind_sources_refused_like_extra_binds() {
-        // the extraBinds source rules (SYSTEM_SECRETS: the raw system bus,
+        // the extraBinds source rules (`system_secrets`: the raw system bus,
         // systemd's sockets, Flatpak's state, /proc, Nix's state, the raw
         // X11 sockets) hold for cli binds too, at, under or above them,
         // judged on the resolved source
@@ -2666,6 +2742,100 @@ mod tests {
         ] {
             assert_eq!(refused_bind_source(real, &homes, rt), None, "{}", real);
         }
+    }
+
+    /// A host with its home and its runtime directory below `d`, and a bind.
+    fn host_and_bind(d: &str, src: &str) -> (Host, CliBind) {
+        let h = Host {
+            home: format!("{}/home", d),
+            pw_home: format!("{}/home", d),
+            real_rt: format!("{}/rt", d),
+            ..crate::run::host_tests::test_user()
+        };
+        let b = CliBind {
+            src: src.into(),
+            dest: Some("/x".into()),
+            mode: "ro".into(),
+            optional: false,
+            create: false,
+            read_only: vec![],
+        };
+        (h, b)
+    }
+
+    /// A link into the store is followed even where the tool may have made
+    /// it, so `store_ok` has to agree to where it leads. The user's own link
+    /// may lead anywhere in the store.
+    #[test]
+    fn a_tools_link_into_the_store_needs_the_stores_consent() {
+        let Some(store) = std::fs::read_dir("/nix/store").ok().and_then(|rd| {
+            rd.flatten()
+                .map(|e| format!("/nix/store/{}", e.file_name().to_string_lossy()))
+                .find(|p| util::is_store_root(p) && util::is_dir(p))
+        }) else {
+            crate::test_skip("no directory in /nix/store");
+            return;
+        };
+        let d = tmp("storeok");
+        for dir in ["data", "other"] {
+            std::fs::create_dir_all(format!("{}/home/{}", d, dir)).unwrap();
+            std::os::unix::fs::symlink(&store, format!("{}/home/{}/link", d, dir)).unwrap();
+        }
+        let mut ex = Exports::new(vec![]);
+        // the sandbox can write ~/data
+        ex.settle(&[format!("{}/home/data", d)]);
+        ex.add_path_expose(FsMode::ReadWrite, &format!("{}/home/data", d))
+            .unwrap();
+        let bind = |src: &str, mode: &str, store_ok: &dyn Fn(&str) -> Result<(), String>| {
+            let (h, mut b) = host_and_bind(&d, src);
+            b.mode = mode.into();
+            bind_sources(&[b], "/sandbox", &ex, &h, store_ok)
+                .map(|r| r.into_iter().map(|(_, (_, path, _))| path).collect::<Vec<_>>())
+                .map_err(|e| e.to_string())
+        };
+        let no = |r: &str| Err(format!("no to {}", r));
+        for mode in ["ro", "rw"] {
+            let e = bind("~/data/link", mode, &no).expect_err(mode);
+            assert!(e.contains(&format!("~/data/link: no to {}", store)), "{}: {}", mode, e);
+            assert_eq!(bind("~/data/link", mode, &|_| Ok(())), Ok(vec![store.clone()]));
+            assert_eq!(bind("~/other/link", mode, &no), Ok(vec![store.clone()]));
+        }
+    }
+
+    /// A link that changes after `user_bind` accepted it is judged again,
+    /// where it leads then.
+    #[test]
+    fn a_link_that_changes_is_judged_where_it_leads_now() {
+        let d = tmp("bsnow");
+        for dir in ["home/notes", "home/.var/cli/other", "rt/app"] {
+            std::fs::create_dir_all(format!("{}/{}", d, dir)).unwrap();
+        }
+        let (h, b) = host_and_bind(&d, "~/link");
+        let (homes, ex) = (homes_real(&h), Exports::new(vec![]));
+        let link = |to: &str| {
+            let at = format!("{}/home/link", d);
+            let _ = std::fs::remove_file(&at);
+            std::os::unix::fs::symlink(to, at).unwrap();
+        };
+        let now = || source_now(&b, &homes, &ex, &h, &|_| Ok(())).map_err(|e| e.to_string());
+        link("notes");
+        let (_, before, _) = user_bind(&b, &h.home, "/sandbox", &h.real_rt).unwrap().unwrap();
+        assert_eq!(now(), Ok(Some(before)));
+        for (to, why) in [
+            (".var/cli/other", "sandbox data"),
+            ("../rt/app", "the runtime directory"),
+        ] {
+            link(to);
+            let e = now().expect_err(to);
+            assert!(
+                e.contains("source ~/link: it is in ") && e.contains(why),
+                "{}: {}",
+                to,
+                e
+            );
+        }
+        link("gone");
+        assert_eq!(now(), Ok(None));
     }
 
     #[test]

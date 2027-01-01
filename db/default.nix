@@ -62,9 +62,10 @@ let
       ./gvariant.py
       # all of it: appid.py and context.py import other modules of it
       (lib.fileset.fileFilter (f: f.hasExt "py") ../lib/mkprofile/flatnix_mkprofile)
-      # context.py reads them (the escape bus names and locations)
+      # context.py reads them (the escape bus names and locations, the shared lists)
       ../lib/data/escape-bus-names.json
       ../lib/data/host-exec-locations.json
+      ../lib/data/shared-lists.json
     ];
   };
   checkAliases = writeShellApplication {

@@ -5040,6 +5040,32 @@ fn link_bind_sources_are_refused() {
     assert!(e.args(&[]).iter().any(|a| a == "/notes"));
 }
 
+/// A tool that can write ~/Documents gets no bind of the link `notes` in it.
+fn refused_cli_link(e: &Env, mode: &str) {
+    let proj = e.p("home/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    e.cli_profile(|v| {
+        v["permissions"]["context"]["filesystems"] = json!(["~/Documents"]);
+        v["cli"]["binds"] = json!([{ "src": "~/Documents/notes", "dest": "/notes", "mode": mode }]);
+    });
+    let o = cli_dry(e, &proj).expect_err(mode);
+    refused(&o, 125, "binds: source ~/Documents/notes: it leads to", mode);
+    refused(&o, 125, "the host's system configuration or a Nix profile", mode);
+}
+
+/// The same for the user's Nix profile, which every host can have.
+#[test]
+fn a_tools_link_to_a_nix_profile_is_not_bound() {
+    let Some(e) = Env::new("profile-link") else { return };
+    std::fs::create_dir_all(e.p("home/Documents")).unwrap();
+    for at in ["home/.nix-profile", "home/Documents/notes"] {
+        symlink(&e.s.a, e.p(at)).unwrap();
+    }
+    for mode in ["ro", "rw"] {
+        refused_cli_link(&e, mode);
+    }
+}
+
 /// A granted link into the store does not bring the host's system in.
 #[test]
 fn granted_link_to_the_system_is_not_bound() {
@@ -5060,6 +5086,8 @@ fn granted_link_to_the_system_is_not_bound() {
             v["permissions"]["extraBinds"] = json!([{ "src": "~/Documents/notes", "dest": "/notes", "mode": mode }]);
         });
         refused(&e.dry(&[]), 125, "the host's system configuration", mode);
+        // nor in a tool's sandbox
+        refused_cli_link(&e, mode);
     }
     // and is not shown as the user directories' file
     symlink(sys, e.p("home/.config/user-dirs.dirs")).unwrap();
