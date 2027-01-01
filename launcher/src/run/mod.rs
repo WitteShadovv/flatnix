@@ -3479,50 +3479,7 @@ fn prepare_full(
             // the directories above the project show them again
             mask_dirs(&mut bw, masked, dest);
         }
-        let mut resolved = Vec::new();
-        let homes = homes_real(&h);
-        for b in &cfg.binds {
-            // before `create` makes a directory through a link
-            let src = expand_bind_path(&b.src, &h, false);
-            let mode = if b.mode == "rw" {
-                FsMode::ReadWrite
-            } else {
-                FsMode::ReadOnly
-            };
-            let check = |r: &str, app_made: bool| {
-                if let Some(why) = cli::refused_bind_source(r, &homes, &h.real_rt) {
-                    return Err(format!("it is {}", why));
-                }
-                if app_made {
-                    store_ok(r)
-                } else {
-                    Ok(())
-                }
-            };
-            let follow = || match ex.source(&src, mode, true, &check) {
-                Ok(s) => Ok(Some(s.path)),
-                Err(ExportError::NotFound(_)) => Ok(None),
-                Err(e) => Err(Error::usage(format!(
-                    "binds: source {}: {}",
-                    b.src,
-                    bind_refusal(&e, &h)
-                ))),
-            };
-            let create = |s: &str| {
-                if let Err(e) = ex.create_dir(s, 0o700) {
-                    crate::debug(&format!("Unable to create directory {}: {}", s, e));
-                }
-            };
-            match cli::user_bind(b, &h.home, &homes, &c.home, &h.real_rt, &create).map_err(Error::usage)? {
-                // bound where the checked links lead
-                Some((opt, _, dest)) => match follow()? {
-                    Some(path) => resolved.push((b, (opt, path, dest))),
-                    None if b.optional => {}
-                    None => return Err(Error::usage(format!("binds: source {} does not exist", b.src))),
-                },
-                None => crate::debug(&format!("optional bind {} does not exist", b.src)),
-            }
-        }
+        let resolved = cli::bind_sources(&cfg.binds, &c.home, &ex, &h, &store_ok)?;
         // Every host directory the sandbox can write, other than through a
         // bind itself: readOnly is refused below one (5.5).
         let real = |p: &str| util::realpath(p).unwrap_or_else(|| p.to_string());
