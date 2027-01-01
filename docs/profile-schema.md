@@ -108,8 +108,8 @@ Examples of `dropped` entries:
   (`wrapper[0] wrapper[1..] <command> <extraArgs> <args>`). The launcher
   refuses an entry outside the closure. The builder writes
   `["<zypak>/bin/flatnix-zypak-launch"]` for Chromium and Electron apps
-  with `chromiumSandbox = "zypak"` (layer `nix-zypak:*`, spawn.md §6.2,
-  §13). Sub-instances started through Spawn never get it.
+  with `chromiumSandbox = "zypak"` (layer `nix-zypak:*`, spawn.md
+  §6.2). Sub-instances started through Spawn never get it.
 
 ### Command acceptance rule
 

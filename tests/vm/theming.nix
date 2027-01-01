@@ -17,8 +17,8 @@
 #     gtk-3.0/gtk-4.0 files over the app's own config dirs (read-only, no
 #     bookmarks), kdeglobals through XDG_CONFIG_DIRS; never a link that
 #     leads out of the store and the theme directories (~/.themes/Evil ->
-#     ~/.ssh, gtk-4.0/colors.css -> ~/secret.txt); qt5ct's directory only
-#     with QT_QPA_PLATFORMTHEME=qt5ct;
+#     ~/.ssh, gtk-4.0/colors.css -> ~/secret.txt); never qt5ct's directory,
+#     since this app has no Qt, also with QT_QPA_PLATFORMTHEME=qt5ct;
 #   * the host's ~/.var/app/<id> keeps the app's own files unchanged (only
 #     the empty mount points are added);
 #   * the dry run obeys the common bwrap invariants (theme binds are single

@@ -150,7 +150,7 @@ that decide what a sandboxed app can reach, with their invariants and size.
 - **Files the app can write** and the launcher, the shim or host programs read
   later: `~/.var/app/<appId>`, `persist=` directories, caches and
   `$XDG_RUNTIME_DIR/app/<appId>`. Symlinks planted in any of them count too
-  (the CVE-2024-42472 class). CVE-2024-42472 class).
+  (the CVE-2024-42472 class).
 - **Display protocols**: Wayland through a security context where the
   compositor offers one, X11 only on positive evidence
   ([security-tradeoffs.md 2](security-tradeoffs/02-display.md#2-display)).
@@ -239,8 +239,9 @@ flatnix-run --profile <profile.json> --print-bwrap-args
 flatnix-run --profile <profile.json> --show-permissions
 ```
 
-[tests/vm/README.md](../tests/vm/README.md) describes every VM test and
-what it checks. A VM test is also the most useful form for a finding
+[tests/vm/README.md](../tests/vm/README.md) has a table of all VM tests, how
+to run them and what none of them covers. The header of each test file says
+what the test checks. A VM test is also the most useful form for a finding
 ([SECURITY.md](../SECURITY.md#reporting-a-vulnerability)).
 
 ## 7. Existing test and fuzzing coverage

@@ -3798,7 +3798,7 @@ in
     '';
 
   # Default Spawn mode on NixOS, a Flatpak portal from a package without
-  # services.flatpak.enable (docs/spawn.md 2.2, 12): the system's build-time
+  # services.flatpak.enable (docs/spawn.md 2.2): the system's build-time
   # check fails with the choices, for a user's packages (built for real:
   # same system path as `consumer`) and for environment.systemPackages
   # (system.path is one of the checked packages); flatnix's own service file
