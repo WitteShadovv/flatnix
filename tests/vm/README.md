@@ -862,7 +862,7 @@ Linux Runtime, 32-bit GPU drivers.
 File: `steam.nix`.
 
 Steam in FHS mode and pressure-vessel-shaped Spawn relaunches (docs/spawn.md
-§10.4, §13), offline, x86_64 only, 3 GiB guest RAM. `programs.steam.enable`
+§5.3, §10.4), offline, x86_64 only, 3 GiB guest RAM. `programs.steam.enable`
 with Steam (unfree) from a second nixpkgs instance with
 `allowUnfreePredicate`. `programs.steam.extraPackages` has a test-tools
 package (checker, probes, Spawn client) and a 32-bit test program. The real
@@ -1498,7 +1498,7 @@ The same checks in the opt-in mode B: `services.flatpak.enable` and
 
 File: `zypak.nix` (`mode = "zypak"`).
 
-Chromium's own sandbox through zypak (docs/spawn.md §6, §10.3, §13):
+Chromium's own sandbox through zypak (docs/spawn.md §6, §10.3):
 chromium, element-desktop and signal-desktop from the binary cache with
 `chromiumSandbox = { browsers = "zypak"; electron = "zypak"; }`, Spawn in
 its default mode A (`flatnix-flatpak-portal.service`).
@@ -2205,7 +2205,7 @@ sandboxed Steam, check these on a real machine with
    `relaunch`.
 4. A Windows game through Proton (5.13 or later, also pressure-vessel)
    starts and renders with the GPU, through pressure-vessel's
-   graphics-driver capture from `/run/parent` (docs/spawn.md §13). No test
+   graphics-driver capture from `/run/parent` (docs/spawn.md §5.3). No test
    has checked this step.
 5. A controller works in Steam Input (`/dev/uinput`, `hidraw*`, needs
    `hardware.steam-hardware`, which `programs.steam` sets).

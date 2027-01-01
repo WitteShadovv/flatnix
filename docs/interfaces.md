@@ -1151,8 +1151,7 @@ compares `$oldGenPath` with `$newGenPath` after `linkGeneration`
 ## 6. Spawn, zypak and FHS mode
 
 These interfaces extend the sections above. [spawn.md](spawn.md) describes
-Spawn. Its §12 and §13 list where the implementation differs from the
-design.
+Spawn.
 
 ### 6.1 `flatnix-spawn`
 

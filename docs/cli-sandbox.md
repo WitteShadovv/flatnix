@@ -22,7 +22,7 @@ Contents:
 6. [Interfaces](#6-interfaces)
 7. [Decisions and trade-offs](#7-decisions-and-trade-offs)
 8. [Tests](#8-tests)
-9. [Implementation notes](#9-implementation-notes)
+9. [Code and limits](#9-code-and-limits)
 10. [Not implemented](#10-not-implemented)
 
 ---------------------------------------------------------------------------
@@ -265,12 +265,9 @@ The message names the link and the entries that lead through it. If the link
 is yours, drop those entries for that project's sandbox, as shown below. A
 link inside a protected directory is fine, but its target stays writable.
 
-Mercurial is not on the list. hg reads several files that the tool can
-add next to `.hg/hgrc`: `hgrc-not-shared`, and a `sharedpath` with
-`shared` in `requires`. `hg init` creates no hgrc at all, so a read-only
-hgrc would protect almost nothing. For a Mercurial project, list
+Mercurial is not on the list. If all projects of an entry use it, list
 `.hg/hgrc`, `.hg/hgrc-not-shared` and `.hg/requires` in `projectReadOnly`.
-§9.3 explains the limits.
+§9.3 says why.
 
 To shorten the list or turn it off:
 
@@ -407,7 +404,8 @@ configuration file, with any token in it.
 
 If a linked worktree's or submodule's git directory lies outside the
 project root, the tool does not see it unless you bind it. Nothing
-protects its configuration then.
+protects its configuration then, unless you name it in the bind's
+`readOnly` (next section).
 
 ### Read-only paths in a writable bind
 
@@ -1036,8 +1034,10 @@ the path from the root (C4):
   the way is a file and not a directory, that file is bound read-only
   instead. In a linked worktree or a submodule checkout, `.git` is a file.
   There `.git/config` protects the `.git` file, and the tool cannot point
-  it at a git directory of its own. The git directory it names is outside
-  the project there and not visible at all (§9.2).
+  it at a git directory of its own. If the git directory it names is
+  outside the project, it is not visible at all. git then works inside only
+  with a `binds` entry for that directory. Nothing protects its
+  configuration, unless the bind's `readOnly` names it (§5.5).
 * If a component cannot be checked, the launch is refused (exit 125) with
   the path and the directory's mode, for both options. This is when a
   directory on the way is not searchable (`EACCES`), or on any error other
@@ -1070,6 +1070,16 @@ the tool runs, the launcher also checks that each of these mounts is in its plac
 
 A path below a read-only entry is never bound read-write again. A path in
 both lists is masked when missing.
+
+Another running sandbox of the same project could swap in a link at the path
+of a mask while bwrap sets it up. bwrap refuses symbolic-link destinations,
+so the launch then fails and nothing escapes.
+
+The read-only binds and mount points exist only in the sandbox that set them
+up. Another sandbox on the same project whose entry does not list the same
+paths can change, remove or rename them. That also detaches the binds in the
+first one (§9.4). Give every entry you use on a project the same
+`projectReadOnly` and `protectHostExecuted`.
 
 In a git checkout with the default list, objects, refs and the index stay
 writable, so commits work. The configuration and hooks are read-only, and
@@ -2159,7 +2169,9 @@ These tests need no VM:
 * `seccomp-filters` and `seccomp-behaviour`: the filters of
   `allowUserNamespaces` allow the listed system calls and no others.
 
-## 9. Implementation notes
+## 9. Code and limits
+
+The section numbers have gaps, because code and other pages cite them.
 
 ### 9.1 Where the code is
 
@@ -2176,12 +2188,6 @@ and for `/etc/nix`, are in `launcher/src/run/etcfiles.rs`.
 
 The NixOS module adds `system.build.flatnixCliReport`. Home Manager has no
 separate CLI report, only the section in `home.flatnixReport` (§6.1).
-
-### 9.2 Repositories whose git directory is outside the project
-
-A linked worktree or submodule whose git directory is outside the project
-works inside only with a `binds` entry for that directory, which you
-choose. Nothing then protects that directory's configuration.
 
 ### 9.3 What `protectHostExecuted` leaves out
 
@@ -2210,10 +2216,10 @@ These are not on the list:
 * `.tool-versions`. It holds versions and no commands.
 * Files of less common tools that run project configuration, such as mise
   and other version-control systems. Add them to `projectReadOnly`.
-* Mercurial's `.hg/hgrc` (see below).
+* Mercurial's `.hg/hgrc`.
 
-`hg init` creates no hgrc, so an entry for `.hg/hgrc` would be skipped and
-the tool could write one. In any repository, hg also reads
+**Mercurial.** `hg init` creates no hgrc, so an entry for `.hg/hgrc` would be
+skipped and the tool could write one. In any repository, hg also reads
 `.hg/hgrc-not-shared`. With `shared` in `.hg/requires` it reads the hgrc of
 the repository that `.hg/sharedpath` names. The tool can add all these
 files. With Mercurial 7.2.2 each of them ran a hook on the next `hg
@@ -2224,11 +2230,10 @@ is a second kind of entry, which git's `config.worktree` must not get. A
 directory there breaks git on the host once `extensions.worktreeConfig` is
 on. A read-only hgrc alone would suggest a protection that is not there.
 
-For a Mercurial project, list `.hg/hgrc`, `.hg/hgrc-not-shared` and
-`.hg/requires` in `projectReadOnly`, where they are masked when missing.
-hg 7.2.2 accepts an empty directory in place of either hgrc. In a project
-without `.hg` the mask is an empty `.hg` directory, so do this only for
-entries whose projects all use Mercurial.
+In `projectReadOnly` the three files are masked when missing. hg 7.2.2
+accepts an empty directory in place of either hgrc. In a project without
+`.hg` the mask is an empty `.hg` directory, so do this only for entries
+whose projects all use Mercurial.
 
 The module does not warn about a shortened list. The report flags dropped
 defaults.
@@ -2270,32 +2275,6 @@ find ~/.var/cli ~/.var/app -type f -empty -perm 0444
 ```
 
 Stop the tool before you delete one of them.
-
-### 9.5 Protection is per sandbox
-
-The read-only binds and mount points exist in the sandbox that set them
-up. Another sandbox on the same project whose entry does not list the
-same paths can change, remove or rename them. That also detaches the binds
-in the first one (§9.4). Give every entry you use on a project the same
-`projectReadOnly` and `protectHostExecuted`.
-
-### 9.6 Masks and swapped links
-
-A missing path is masked with `--tmpfs` at its path, and bwrap resolves
-that destination. Another running sandbox of the same project could swap in
-a link at that moment. bwrap refuses symbolic-link destinations, so the
-launch then fails and nothing escapes.
-
-### 9.7 Not covered by a VM test
-
-* `portals` (implemented as the filtered session-bus proxy plus the
-  document portal). The test VM runs no portal stack.
-* The C3 tmpfs on `~/.var/cli` in GUI sandboxes that can see the home
-  directory.
-
-The Landlock scopes are covered. `vm-cli` checks that the `agent` entry
-(with `network`) gets `EPERM` for a host abstract socket that the host
-reaches.
 
 ---------------------------------------------------------------------------
 ## 10. Not implemented
