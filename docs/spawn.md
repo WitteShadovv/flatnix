@@ -69,7 +69,10 @@ Other options: `sandbox-expose`, `sandbox-expose-ro` (as),
 `supports & EXPOSE_PIDS`. Otherwise zypak falls back to the "mimic"
 strategy, which runs the `flatpak-spawn` binary.
 `src/preload/host/spawn_strategy/spawn_launcher_delegate.cc` makes this
-call for every Chromium child process (renderer, GPU, utility):
+call for each process that Chromium starts through its sandbox helper. That
+is the sandboxed zygote. The renderers and sandboxed utilities that it forks
+need no call of their own. The GPU process and the network service start
+without the helper and stay in the app's sandbox (§6.3). The call:
 
 | field | value |
 |---|---|
@@ -822,9 +825,9 @@ so a relaunch counts towards `maxInstances` (§5.10).
 checks). It is mounted with `--ro-bind-fd` at `/usr`. The FHS root, or the
 two shims of a non-FHS app, is not mounted.
 
-* The FHS top-level links `/lib`, `/lib32`, `/lib64`, `/bin` and `/sbin`
-  to `usr/...` are created for those that exist in the tree (a port of
-  `flatpak_run_setup_usr_links`).
+* The FHS top-level links `/lib`, `/lib32`, `/lib64`, `/libx32`, `/bin` and
+  `/sbin` to `usr/...` are created for those that exist in the tree (a port
+  of `flatpak_run_setup_usr_links`).
 * The tree's `etc` is bound read-only at `/run/flatnix/usr-etc`, and each
   entry is linked into `/etc`. There can be at most 4096. The names that
   flatnix synthesises (FHS mode's `RESERVED_ETC`, §7.3) keep flatnix's
@@ -1175,11 +1178,13 @@ sub-instance is accounted in its own scope.
 
 ### 5.11 Performance
 
-Each Chromium child process is one sub-instance. It has one bwrap with the
-caller's store closure and no proxy. That is a few hundred to two thousand
-binds, about 50 µs each (architecture.md §8.5). The sub-sandbox takes the
-host closures from the launcher's cache (§3.2), so they are not computed
-again per child. Flathub's zypak pays a comparable `flatpak run` per child.
+Chromium's sandboxed zygote is one sub-instance. The renderers and sandboxed
+utilities that it forks run in it and need no bwrap of their own (§6.3). The
+sub-instance has one bwrap with the caller's store closure and no proxy.
+That is a few hundred to two thousand binds, about 50 µs each
+(architecture.md §8.5). It takes the host closures from the launcher's cache
+(§3.2), so they are not computed again. Flathub's zypak pays a comparable
+`flatpak run`.
 
 ### 5.12 Relaunch deviations from Flatpak: loader cache and display (trade-offs)
 
@@ -1546,8 +1551,8 @@ which sets `LD_PRELOAD` to zypak's host libraries and execs the binary:
 * If `ZYPAK_SANDBOX_FILENAME` is not set, it gets the file name in
   `CHROME_DEVEL_SANDBOX`, which nixpkgs' wrappers set (chromium:
   `__chromium-suid-sandbox`). zypak's preload reports that helper as setuid
-  root and redirects its exec to `zypak-sandbox`, which turns each child
-  launch into a `Spawn`.
+  root and redirects its exec to `zypak-sandbox`, which turns that launch
+  into a `Spawn`.
 
 Every other exec keeps the library in `LD_PRELOAD`. That covers chains of
 wrappers (element-desktop, then electron, then electron-unwrapped). If the

@@ -150,7 +150,7 @@ that decide what a sandboxed app can reach, with their invariants and size.
 - **Files the app can write** and the launcher, the shim or host programs read
   later: `~/.var/app/<appId>`, `persist=` directories, caches and
   `$XDG_RUNTIME_DIR/app/<appId>`. Symlinks planted in any of them count too
-  (the CVE-2024-42472 class). CVE-2024-42472 class).
+  (the CVE-2024-42472 class).
 - **Display protocols**: Wayland through a security context where the
   compositor offers one, X11 only on positive evidence
   ([security-tradeoffs.md 2](security-tradeoffs/02-display.md#2-display)).

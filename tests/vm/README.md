@@ -464,6 +464,17 @@ run `start_session()`, then
 QEMU_OPTS="-nographic" nix run -L --impure --expr '...same expression....vm-sandbox.driverInteractive'
 ```
 
+### Adding a test, and when one fails
+
+A new test is a file in this directory and an entry in `default.nix`. Its
+header says what it checks and what it does not cover. Add it to one group in
+`ci-groups.json` (`just hygiene` fails until it is in one) and to the table
+and the sections of this README.
+
+When a test fails, its log names the subtest. To look around in the VM, start
+the interactive driver as above. If the test passes the next time, count how
+often it fails with `scripts/ci-flake-rate <name>`.
+
 ### Isolation from your desktop
 
 Everything a test asserts happens inside the QEMU guest: its own headless
