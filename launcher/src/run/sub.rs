@@ -178,9 +178,10 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
     if profile.private_network() {
         g.shares &= !SHARED_NETWORK;
     }
-    let covers = covered::covers(profile, s.caller_exports, &h);
+    let hidden = covered::by_grants(s.caller_exports);
+    let covers = covered::by_binds(profile, &h);
     // without the host's /dev it needs bwrap's own
-    if covers.iter().any(|c| c.takes("/dev", "--dev-bind")) {
+    if hidden.iter().chain(&covers).any(|c| c.takes("/dev", "--dev-bind")) {
         g.devices &= !DEVICE_ALL;
     }
     let (shares, sockets, devices, features) = (g.shares, g.sockets, g.devices, g.features);
@@ -383,6 +384,8 @@ fn build_sandbox(s: SubSandbox, h: Host) -> Result<(Outcome, Option<Record>)> {
         bw.add(&["--symlink", &home_real, &h.home]);
     }
     bw.add(&["--tmpfs", "/tmp", "--tmpfs", "/var/tmp"]);
+    // a launch has its grants here, and its extraBinds after sockets and fonts
+    covered::leave_out(&mut bw, &hidden, &[]);
     // exposes, after the tmpfs they may land on
     let mut exports: Vec<Export> = Vec::new();
     for (i, e) in s.exposes.into_iter().enumerate() {

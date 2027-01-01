@@ -844,11 +844,18 @@ binds from the host, S has an empty file or directory there. The rule compares
 everything S would mount with the caller's profile and record. It has no list
 of paths.
 
+* The order is that of a launch. An extra bind covers everything. A `!path`
+  covers only what a launch mounts before the grants. Sockets and fonts come
+  after them. So an app with `!/tmp` keeps its X11 socket, and so does S.
 * S does not show what the user put there instead. S has none of the user's
   files, and the replacement is one of them. So a program in S that needs the
-  file has to do without it. An app with a CA bundle of its own has none in S.
-  If such a program fails, remove the bind or give the app the file at another
-  path.
+  file has to do without it. If it fails, remove the bind or give the app the
+  file at another path.
+* Only the covered name is gone. With a bind over
+  `/etc/ssl/certs/ca-bundle.crt`, S still has the host's CA bundle under its
+  other names.
+* A link into the store stays, such as `/bin/sh`. It shows only what both have
+  in their store.
 * A bind of the host's own path to the same place covers nothing if it allows
   as much as S would get. With `mode = "ro"` on a device S does not get the
   device.
@@ -1880,7 +1887,8 @@ and the test enables `allowUnfreePredicate` for it.
   and its seccomp variant is no wider than the caller's.
 * Covered places (`run::sub`): each path that a sub-sandbox binds, and each
   directory above it, is covered once with `extraBinds`. Exactly this part is
-  gone from the sub-sandbox then. A new path is in the test by itself.
+  gone from the sub-sandbox then. A new path is in the test by itself. Another
+  test compares the order of the mounts with that of a launch.
 * env-fd parser: limits, malformed entries, random input.
 * Expose checks with a fake caller root: symlinks, `..`, sockets, FIFOs,
   reserved destinations, rw outside rw exports, directories with hidden
@@ -1972,9 +1980,9 @@ Further cases:
 * Host escape: host binaries and store paths outside the closure do not
   run.
 * A sub-sandbox's record has `spawn = none`.
-* Covered places (§5.4): a file in `/etc` and two directories below `/sys` that
-  the caller's `extraBinds` or a `!path` grant covers are not in its
-  sub-sandbox. A relaunch has what the binds show.
+* Covered places (§5.4): the caller's settings cover a file in `/etc` and two
+  directories below `/sys`. Its sub-sandbox has none of them. A relaunch has
+  what the binds show.
 
 ### 10.3 `vm-zypak`
 

@@ -11,6 +11,7 @@ use serde_json::json;
 use super::super::host_tests::{
     answer, app_host, difference, expected, full_host, input, options, profile, store, test_user, TestHost, ENV, UID,
 };
+use super::super::launch_tests::launched;
 use super::*;
 
 /// A sub-sandbox to build.
@@ -717,7 +718,7 @@ fn a_covered_place_in_a_directory_is_empty() {
     h.link("/sys/class/link", "net");
     h.file("/dev/dri/card0", "");
     let tmpfs = |at: &str| format!("--tmpfs {}", at);
-    let empty = |at: &str| format!("--ro-bind-data {{fd:covered:{}}} {}", at, at);
+    let empty = |at: &str| format!("--ro-bind-data {{fd:covered}} {}", at);
     let app = store("app/bin/app");
     let zurich = "/etc/zoneinfo/Europe/Zurich";
     let other = "/srv/ro";
@@ -773,12 +774,13 @@ fn a_covered_place_in_a_directory_is_empty() {
     }));
     // a grant with an exception
     input.push(Case {
-        caller_exports: [("/sys", record::MODE_RO), ("/sys/class/net", record::MODE_HIDDEN)]
-            .map(|(path, mode)| Export {
-                path: path.into(),
-                mode: mode.into(),
-            })
-            .into(),
+        caller_exports: vec![
+            Export {
+                path: "/sys".into(),
+                mode: record::MODE_RO.into(),
+            },
+            hidden("/sys/class/net"),
+        ],
         ..base.clone()
     });
     let mut got = built_on(&h, &input).into_iter().map(|g| g.options);
@@ -791,12 +793,112 @@ fn a_covered_place_in_a_directory_is_empty() {
     let wrong = want.zip(got).filter_map(|((what, new, gone), got)| {
         let mut want = full.clone();
         want.retain(|o| !gone.contains(&o.as_str()));
-        let end = want.iter().position(|o| o == "--remount-ro /").unwrap();
-        want.splice(end..end, new.iter().cloned());
+        // where the grants of a launch are, or its extraBinds
+        let next = if what == "hidden" {
+            "--tmpfs /tmp/.X11-unix"
+        } else {
+            "--remount-ro /"
+        };
+        let at = want.iter().position(|o| o == next).unwrap();
+        want.splice(at..at, new.iter().cloned());
         Some(format!("{}: {}", what, difference(&got, &want)?))
     });
     let wrong = Vec::from_iter(wrong);
     assert!(wrong.is_empty(), "{:#?}", wrong);
+}
+
+fn hidden(path: &str) -> Export {
+    Export {
+        path: path.into(),
+        mode: record::MODE_HIDDEN.into(),
+    }
+}
+
+/// Of what a launch and a sub-sandbox both mount, the same part comes before
+/// the grants, the same between these and the `extraBinds`, and the same after.
+/// So each covers the same in both.
+#[test]
+fn covers_come_where_a_launch_has_them() {
+    let Some(h) = full_host("cover-order") else {
+        return; // skip-ok: TestHost::new reports the skip
+    };
+    h.dir("/sys/class/net");
+    h.dir("/sys/class/tty");
+    let launch: Vec<String> = launched(&h, "covered", false);
+    let sub = Case {
+        binds: vec![("/srv/ro".into(), "/sys/class/tty".into(), "ro".into())],
+        caller_exports: vec![hidden("/sys/class/net")],
+        ..case_of(&["network", "ipc", "wayland", "x11", "sound", "dri"])
+    };
+    let sub = built_on(&h, &[sub]).remove(0).options;
+    let parts = |options: &[String], bind: &str| {
+        let at = |o: &str| options.iter().position(|x| x == o).unwrap();
+        let (grants, binds) = (at("--tmpfs /sys/class/net"), at(bind));
+        assert!(grants < binds, "{:#?}", options);
+        let mounts = options.iter().enumerate();
+        let mounts = mounts.filter(|(i, o)| ![grants, binds].contains(i) && !o.starts_with("--setenv"));
+        BTreeMap::from_iter(mounts.map(|(i, o)| (o.clone(), (i > grants) as u8 + (i > binds) as u8)))
+    };
+    let launch = parts(&launch, "--ro-bind /srv/ro /sys/class/tty");
+    let sub = parts(&sub, "--tmpfs /sys/class/tty");
+    let of = |what: &str| Vec::from_iter(sub.iter().filter(|(o, _)| o.contains(what)).map(|(_, part)| *part));
+    // each kind is there
+    for (what, part) in [
+        (" /etc/machine-id", 0),
+        (" /dev/dri", 0),
+        (" /run/flatpak/wayland-0", 1),
+        (" /tmp/.X11-unix/X7", 1),
+        (" /run/flatpak/pulse/native", 1),
+        (" /run/host/user-fonts", 1),
+        (" /run/opengl-driver", 1),
+    ] {
+        assert!(of(what).contains(&part), "{}: {:?}", what, of(what));
+    }
+    let wrong = sub.iter().filter_map(|(o, part)| {
+        let there = launch.get(o)?;
+        (there != part).then(|| format!("{}: part {} of a launch, here {}", o, there, part))
+    });
+    let wrong = Vec::from_iter(wrong);
+    assert!(wrong.is_empty(), "{:#?}", wrong);
+}
+
+/// The display comes after the grants, so an app without /tmp has it. So have
+/// its sub-sandboxes.
+#[test]
+fn a_hidden_tmp_leaves_the_display() {
+    let Some(h) = full_host("hidden-tmp") else {
+        return; // skip-ok: TestHost::new reports the skip
+    };
+    let x11 = "--ro-bind /tmp/.X11-unix/X7 /tmp/.X11-unix/X7".to_string();
+    let launch: Vec<String> = launched(&h, "no-tmp", false);
+    assert!(launch.contains(&x11), "{:#?}", launch);
+    let with = case_of(&["ipc", "x11"]);
+    let without = Case {
+        caller_exports: vec![hidden("/tmp")],
+        ..with.clone()
+    };
+    let got = built_on(&h, &[with, without]);
+    assert!(got[0].options.contains(&x11), "{:#?}", got[0].options);
+    assert_eq!(difference(&got[1].options, &got[0].options), None);
+}
+
+/// The kernel allows 249 bytes for the name of a file in memory.
+#[test]
+fn a_covered_place_can_have_a_long_path() {
+    let Some(h) = full_host("long") else {
+        return; // skip-ok: TestHost::new reports the skip
+    };
+    let path = format!("/sys/class/{}/{}", "a".repeat(200), "b".repeat(200));
+    h.file(&path, "of the host");
+    let case = Case {
+        binds: vec![("/srv/ro".into(), path.clone(), "ro".into())],
+        start: true,
+        ..case_of(&["network"])
+    };
+    let got = built_on(&h, &[case]).remove(0);
+    let empty = format!("--ro-bind-data {{fd:covered}} {}", path);
+    assert!(got.options.contains(&empty), "{:#?}", got.options);
+    assert_eq!(got.files["{fd:covered}"], "");
 }
 
 /// Without the host's /dev there is still one. What the caller exposes stays.

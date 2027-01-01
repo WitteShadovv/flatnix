@@ -3,9 +3,10 @@
 //! [+] A sub-sandbox shows no place that the settings of the app cover
 //! (docs/spawn.md 5.4).
 //!
-//! In a launch `extraBinds` come last, and so does what a `!path` hides below a
-//! grant. A sub-sandbox has none of the user's files, so it cannot show what is
-//! there instead. It leaves these places out.
+//! A launch mounts the grants, then sockets and fonts, then the `extraBinds`.
+//! So a `!path` covers only what comes before the grants, and an extra bind
+//! covers everything. A sub-sandbox takes both out at the same points. It has
+//! none of the user's files, so it cannot show what is there instead.
 //!
 //! No list names the places. Whatever a sub-sandbox sets up is compared with
 //! what the settings cover, so this holds for a new path too. The settings come
@@ -24,22 +25,26 @@ pub struct Cover {
     own: Option<u8>,
 }
 
-/// The places that a launch with this profile covers, and those that its record
-/// `exports` names as hidden. An optional bind counts always: nothing tells now
-/// whether its source was there then.
-pub(super) fn covers(profile: &Profile, exports: &[record::Export], h: &Host) -> Vec<Cover> {
+/// The places that the `extraBinds` of this profile cover. An optional one
+/// counts always: nothing tells now whether its source was there at the launch.
+pub(super) fn by_binds(profile: &Profile, h: &Host) -> Vec<Cover> {
     let binds = profile.permissions.extra_binds.iter().map(|b| {
         let place = |p: &str, sandbox| util::canonicalize_filename(&expand_bind_path(p, h, sandbox));
         let at = place(b.dest.as_deref().unwrap_or(&b.src), true);
         let own = (place(&b.src, false) == at).then(|| rights(&format!("--{}-bind", b.mode)));
         Cover { at, own }
     });
+    binds.collect()
+}
+
+/// The places that the grants of the caller hide, from its record.
+pub(super) fn by_grants(exports: &[record::Export]) -> Vec<Cover> {
     let hidden = exports.iter().filter(|e| e.mode == record::MODE_HIDDEN);
     let hidden = hidden.map(|e| Cover {
         at: e.path.clone(),
         own: None,
     });
-    binds.chain(hidden).collect()
+    hidden.collect()
 }
 
 /// What a bind of bwrap allows: to read, to write, to use a device.
@@ -73,7 +78,7 @@ impl Cover {
     }
 }
 
-/// Takes the covered places out of the options `bw` of a sub-sandbox: what lies
+/// Takes the covered places out of the options `bw` so far: what lies
 /// at or below one, and the place itself where a directory of the host would
 /// show it. What bwrap makes empty stays, and so do the `exposes`, which the
 /// caller has seen itself (spawn::expose).
@@ -84,7 +89,7 @@ pub(super) fn leave_out(bw: &mut Bwrap, covers: &[Cover], exposes: &[record::Exp
     let covers = Vec::from_iter(covers.iter().map(|c| (places::resolve(&mounts, &c.at), c)));
     for m in &mounts {
         let made = matches!(m.src, MountSrc::None | MountSrc::Node);
-        // its target is in the store of both
+        // it shows only what is in the store of both
         let to_store = matches!(m.src, MountSrc::Link(to) if util::store_root(to).is_some());
         if made || to_store || exposes.iter().any(|e| e.path == m.dest) {
             continue;
@@ -122,7 +127,7 @@ pub(super) fn leave_out(bw: &mut Bwrap, covers: &[Cover], exposes: &[record::Exp
         if dir {
             bw.add(&["--tmpfs", &at]);
         } else {
-            bw.add_data(&format!("covered:{}", at), b"", &at);
+            bw.add_data("covered", b"", &at);
         }
     }
 }
