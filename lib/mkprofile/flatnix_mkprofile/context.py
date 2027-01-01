@@ -82,6 +82,7 @@ with open(_data_file("shared-lists.json"), encoding="utf-8") as _f:
 # proxy sockets.
 REFUSED_XDG_RUN = tuple(SHARED_LISTS["refusedXdgRun"])
 REFUSED_RUNTIME_SUBDIRS = tuple(SHARED_LISTS["refusedRuntimeSubdirs"])
+RESERVED_DESTINATIONS = tuple(SHARED_LISTS["reservedDestinations"])
 _RUN_USER_RE = re.compile(r"^/run(/user(/[0-9]+)?)?\Z")
 _RUN_USER_SUB_RE = re.compile(r"^/run/user/[0-9]+/([^/]+)(/|$)")
 
@@ -513,6 +514,24 @@ def refused_filesystem_reason(fs):
         if m and m.group(1) in REFUSED_RUNTIME_SUBDIRS:
             return f"{fs} lies under $XDG_RUNTIME_DIR/{m.group(1)}"
     return None
+
+
+def at_or_below(path, *tops):
+    """Whether the canonical `path` is one of `tops` or below one."""
+    return any(path == t or path.startswith(t + "/") for t in tops)
+
+
+def is_reserved_destination(dest):
+    """Whether neither an extraBinds nor a cli binds entry may be mounted at
+    the absolute path `dest`, as is_reserved_destination in
+    launcher/src/run/mod.rs decides it."""
+    dest = canonical_host_path(dest)
+    return (
+        dest in ("", "/")
+        or at_or_below(dest, *RESERVED_DESTINATIONS)
+        or refused_filesystem_reason(dest) is not None
+        or re.match(r"/run/user/[^/]+/flatpak-info\Z", dest) is not None
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -681,10 +681,7 @@ fn a_covered_place_is_not_in_the_sub_sandbox() {
             let at = at.replace('@', &store(""));
             places.extend(Path::new(&at).ancestors().map(|a| a.to_str().unwrap().to_string()));
         }
-        places.retain(|at| {
-            let closure = [store("app"), store("fhs")].into();
-            check_extra_bind("/srv/ro", at, "ro", &test_user(), &closure).is_ok()
-        });
+        places.retain(|at| check_extra_bind("/srv/ro", at, "ro", &test_user()).is_ok());
         for known in ["/etc", "/etc/machine-id", "/dev/ntsync", "/sys/class", "/etc/timezone"] {
             assert!(places.contains(known), "{}: {:?}", known, places);
         }

@@ -49,7 +49,7 @@ fn host(d: &str) -> Host {
 }
 
 fn check(src: &str, dest: &str, mode: &str, h: &Host) -> std::result::Result<(), String> {
-    check_extra_bind(src, dest, mode, h, &BTreeSet::new()).map_err(|e| {
+    check_extra_bind(src, dest, mode, h).map_err(|e| {
         assert_eq!(e.code, util::EXIT_USAGE, "{}", e.msg);
         e.msg
     })
@@ -180,11 +180,10 @@ fn extra_bind_destinations_and_modes() {
     let ok = format!("{}/ok", d);
     let store = "/nix/store/00000000000000000000000000000000-x";
     let other = "/nix/store/11111111111111111111111111111111-y";
-    let closure: BTreeSet<String> = [store.to_string()].into();
-    let c = |src: &str, dest: &str, mode: &str| check_extra_bind(src, dest, mode, &h, &closure).map_err(|e| e.msg);
+    let c = |src: &str, dest: &str, mode: &str| check_extra_bind(src, dest, mode, &h).map_err(|e| e.msg);
     for (dest, mode, want) in [
         ("/", "ro", "destination / is forbidden"),
-        ("//", "ro", "destination / is forbidden"),
+        ("//", "ro", "destination // is forbidden"),
         ("/proc/x", "ro", "forbidden"),
         ("/proc", "ro", "forbidden"),
         ("/run/host/x", "ro", "forbidden"),
@@ -194,6 +193,7 @@ fn extra_bind_destinations_and_modes() {
         ("/run/user/1000/.flatpak/1/info", "ro", "forbidden"),
         ("/srv/../proc/1", "ro", "forbidden"),
         (other, "ro", "under /nix is forbidden"),
+        (store, "ro", "under /nix is forbidden"),
         ("/nix/var/nix", "ro", "under /nix is forbidden"),
         ("/nix", "ro", "under /nix is forbidden"),
         (store, "rw", "under /nix is forbidden"),
@@ -202,12 +202,7 @@ fn extra_bind_destinations_and_modes() {
         let e = c(&ok, dest, mode).expect_err(dest);
         assert!(e.contains(want), "{} {}: {}", dest, mode, e);
     }
-    for (dest, mode) in [
-        (store, "ro"),
-        ("/dev/dri", "dev"),
-        ("/srv/x", "rw"),
-        ("/run/user/1000/x", "ro"),
-    ] {
+    for (dest, mode) in [("/dev/dri", "dev"), ("/srv/x", "rw"), ("/run/user/1000/x", "ro")] {
         assert_eq!(c(&ok, dest, mode), Ok(()), "{} {}", dest, mode);
     }
     // a store path to itself, read-only, even outside the closure
@@ -220,6 +215,43 @@ fn extra_bind_destinations_and_modes() {
     ] {
         let e = c(&src, "/srv/x", "ro").expect_err(&src);
         assert!(e.contains("permission override directory"), "{}: {}", src, e);
+    }
+}
+
+/// A home directory may have a reserved name in its path. A directory next to
+/// it whose name begins like it is no part of it.
+#[test]
+fn the_home_directory_may_have_any_name() {
+    let d = tmp("home-name");
+    let mut h = host(&d.0);
+    let at = |h: &Host, dest: &str| check("/srv/src", dest, "ro", h).is_ok();
+    assert!(at(&h, &format!("{}.flatnix/x", h.home)));
+    assert!(!at(&h, &format!("{}/.flatnix/x", h.home)));
+    h.home = "/srv/.flatnix/u".into();
+    assert!(at(&h, "/srv/.flatnix/u/x"));
+    assert!(!at(&h, "/srv/.flatnix/u/.flatpak"));
+    assert!(!at(&h, "/srv/.flatnix/u2/x"));
+}
+
+/// The builder's test reads the same file (lib/tests/test_mkprofile.py): both
+/// sides refuse the same destinations.
+#[test]
+fn the_shared_bind_destinations() {
+    let d = tmp("table");
+    let h = host(&d.0);
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/bind-destinations.json")).unwrap();
+    for (list, refused) in [("refused", true), ("accepted", false)] {
+        let rows = table[list].as_array().unwrap();
+        assert!(!rows.is_empty(), "{}", list);
+        let wrong = rows.iter().filter(|row| {
+            let dest = expand_bind_path(row["dest"].as_str().unwrap(), &h, true);
+            let (src, mode) = (row["src"].as_str(), row["mode"].as_str());
+            let got = check_extra_bind(src.unwrap_or("/srv/src"), &dest, mode.unwrap_or("ro"), &h);
+            got.is_err() != refused
+        });
+        let wrong: Vec<String> = wrong.map(|row| row.to_string()).collect();
+        assert!(wrong.is_empty(), "not {}:\n{}", list, wrong.join("\n"));
     }
 }
 

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, OwnedFd};
 
 use super::exports::{ExportError, Exports};
-use super::{bind_refusal, etcfiles, expand_bind_path, homes_real, Host};
+use super::{bind_refusal, etcfiles, expand_bind_path, homes_real, is_reserved_destination, Host};
 use crate::context::FsMode;
 use crate::profile::{Cli, CliBind, SHARED_LISTS};
 use crate::util::{self, Error};
@@ -1004,7 +1004,9 @@ enum Found {
 pub type Bind = (String, String, String);
 
 /// One `cli.binds` entry: `~/` in `src` is the real home, in `dest` the
-/// sandbox home. Returns the bind or why it is refused.
+/// sandbox home. Returns the bind or why it is refused. The builder refuses
+/// the same destinations (`refused_bind_dest` in
+/// lib/mkprofile/flatnix_mkprofile/wrapcli.py).
 /// `None` in the Ok case: an optional source that does not exist. `create`
 /// makes the directory of a `create` entry. `homes`: as in `refuse_root`.
 pub fn user_bind(
@@ -1041,19 +1043,9 @@ pub fn user_bind(
     if let Some(why) = etcfiles::refused_dest(&dest, &b.mode) {
         return Err(format!("binds: destination {} is {}", dest, why));
     }
-    for f in [
-        "/",
-        "/.flatpak-info",
-        "/proc",
-        "/run/flatpak",
-        "/run/host",
-        "/nix",
-        "/dev",
-        "/usr",
-    ] {
-        if dest == f || (f != "/" && util::has_path_prefix(&dest, f)) {
-            return Err(format!("binds: destination {} is reserved", dest));
-        }
+    let mut dirs = SHARED_LISTS.cli_reserved_destinations.iter();
+    if is_reserved_destination(&dest) || dirs.any(|d| util::has_path_prefix(&dest, d)) {
+        return Err(format!("binds: destination {} is reserved", dest));
     }
     let opt = match (b.mode.as_str(), b.optional) {
         ("rw", false) => "--bind",
@@ -2664,11 +2656,27 @@ mod tests {
         }
         // below /etc read-only, and not where flatnix has files of its own
         // (etcfiles.rs, which also checks who can change the source)
-        let etc = |dest: &str, mode: &str| user_bind(&b("~/.ssh", Some(dest), mode, false), &home, &sh, "/run/user/1");
-        assert!(etc("/etc/tool", "ro").is_ok());
-        assert!(etc("/etc/tool", "rw").unwrap_err().contains("read-only"));
+        let at = |dest: &str, mode: &str| user_bind(&b("~/.ssh", Some(dest), mode, false), &home, &sh, "/run/user/1");
+        assert!(at("/etc/tool", "ro").is_ok());
+        assert!(at("/etc/tool", "rw").unwrap_err().contains("read-only"));
         for d in ["/etc", "/etc/passwd", "/etc/../etc/passwd", "/etc/shadow"] {
-            assert!(etc(d, "ro").unwrap_err().contains("reserved"), "{}", d);
+            assert!(at(d, "ro").unwrap_err().contains("reserved"), "{}", d);
+        }
+        // the builder refuses the same: its test reads this file too
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/bind-destinations.json")).unwrap();
+        for verdict in ["refused", "accepted"] {
+            for row in table[verdict].as_array().unwrap() {
+                let (dest, mode) = (row["dest"].as_str().unwrap(), row["mode"].as_str().unwrap_or("ro"));
+                let extra_only = mode == "dev" || dest.starts_with("$XDG_RUNTIME_DIR/");
+                let got = ["accepted", "refused"][at(dest, mode).is_err() as usize];
+                assert!(
+                    extra_only || got == row["cli"].as_str().unwrap_or(verdict),
+                    "{} {}",
+                    got,
+                    row
+                );
+            }
         }
         // the runtime directory, a directory above it (every host socket
         // in it, flatpak's and flatnix's state) and one above Nix's state

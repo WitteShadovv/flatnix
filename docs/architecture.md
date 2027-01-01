@@ -3359,14 +3359,21 @@ world-readable under the usual umask 022. Check a new restriction with
 
 **`extraBinds` validation.** These rules apply everywhere:
 
-* No destination at or under `/`, `/.flatpak-info`, `/proc`, `/run/flatpak`,
-  `/run/host`, `/run/user/<uid>/.flatpak` or `/nix/store` (except ro store
-  paths).
-* No source or destination under `.flatpak`, `.flatpak-helper`, `.dbus-proxy`
-  or `.flatnix`.
+* No destination at or under `/.flatpak-info`, `/proc`, `/run/flatpak`,
+  `/run/host` or `/nix`. Only a store path can be bound read-only at its own
+  place.
+* The destination is not `/`, `/run`, `/run/user`, `/run/user/<uid>`,
+  `/run/user/<uid>/flatpak-info` or `/var` itself. Places below `/run` and
+  `/var` are fine, such as `/run/media` and `/var/lib/x`.
+* No destination with a part named `.flatpak`, `.flatpak-helper`,
+  `.dbus-proxy`, `.flatnix` or `..`. At build time this holds for the source
+  too.
 * `dev` mode only for `/dev/*`.
 * Paths are canonicalised first (`//`, `/./`). `/var/run` becomes `/run`, and
   `/run/user/<n>` becomes `$XDG_RUNTIME_DIR`.
+
+`tests/fixtures/bind-destinations.json` lists destinations of both kinds. The
+tests of the builder and of the launcher read it.
 
 The modules and the Nix library (`wrapPackage`, `mkWrapFn` overrides) refuse
 more at evaluation time:

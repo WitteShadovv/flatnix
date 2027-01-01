@@ -8,7 +8,7 @@
 #   python3 -I -B lib/tests/test_mkprofile.py <path to lib/mkprofile> <fixture db dir> \
 #     [<db/flathub-permissions.json> [<lib/data/aliases.json> \
 #     [<launcher/profile.schema.json> [<lib/data/nix-overrides.json> \
-#     [<tests/fixtures/size-format.json>]]]]]
+#     [<tests/fixtures/size-format.json> [<tests/fixtures/bind-destinations.json>]]]]]]
 # Permission tests are ports of Flatpak's own internal tests
 # (common/flatpak-context.c, flatpak_permissions_test_*).
 #   Copyright © 2014-2018 Red Hat, Inc
@@ -73,6 +73,16 @@ SIZE_CASES = (
     if len(sys.argv) > 1
     else os.path.join(
         os.path.dirname(__file__), "..", "..", "tests", "fixtures", "size-format.json"
+    )
+)
+
+# where an extraBinds entry may be mounted (tests/fixtures/bind-destinations.json),
+# shared with the launcher's check_extra_bind (launcher/src/run/mod.rs)
+BIND_DESTINATIONS = (
+    sys.argv.pop(1)
+    if len(sys.argv) > 1
+    else os.path.join(
+        os.path.dirname(__file__), "..", "..", "tests", "fixtures", "bind-destinations.json"
     )
 )
 
@@ -3304,6 +3314,35 @@ class EnvAndPaths(unittest.TestCase):
         for fs in ["/var/run/user/1000/.flatpak", "/var/run", "/run//user/1000/./.dbus-proxy"]:
             self.assertIsNotNone(C.refused_filesystem_reason(fs), fs)
         self.assertIsNone(C.refused_filesystem_reason("/run/media"))
+
+    def test_bind_destinations(self):
+        """The launcher's test reads the same file (refusal_tests.rs): both
+        sides refuse the same destinations."""
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self):
+                self.pkg = {"name": "x"}
+                self.spec = {}
+
+        def refused(row):
+            bind = {"src": "/srv/src", "mode": "ro"}
+            bind.update((k, row[k]) for k in ("src", "dest", "mode") if k in row)
+            try:
+                P().check_bind("k", bind)
+            except BuildError:
+                return True
+            return False
+
+        with open(BIND_DESTINATIONS) as f:
+            table = json.load(f)
+        self.assertTrue(table["refused"] and table["accepted"])
+        for row in table["refused"]:
+            with self.subTest(row):
+                self.assertEqual(refused(row), not row.get("buildAccepts", False))
+        for row in table["accepted"]:
+            with self.subTest(row):
+                self.assertFalse(refused(row))
 
     def test_spawn_access(self):
         from types import SimpleNamespace
@@ -8362,6 +8401,43 @@ class CliWrapper(unittest.TestCase):
         spec, closures = self.full_spec(binds=[{"dest": "/x"}])
         with self.assertRaises(W.BuildError):
             WC.plan(spec, closures)
+
+    def test_bind_destinations(self):
+        """A `dest` that the launcher refuses is refused at build time. The
+        launcher's test reads the same file (user_binds in cli.rs)."""
+
+        def refusal(**bind):
+            try:
+                WC.plan(*self.full_spec(binds=[{"src": "/srv/src", **bind}]))
+            except W.BuildError as e:
+                return str(e)
+            return None
+
+        with open(BIND_DESTINATIONS) as f:
+            table = json.load(f)
+        for verdict in ("refused", "accepted"):
+            for row in table[verdict]:
+                dest, mode = row["dest"], row.get("mode", "ro")
+                if mode == "dev" or dest.startswith("$XDG_RUNTIME_DIR/"):
+                    continue
+                with self.subTest(row):
+                    got = refusal(dest=dest, mode=mode)
+                    want = row.get("cli", verdict)
+                    self.assertEqual("refused" if got else "accepted", want, got)
+                    if got:
+                        self.assertIn(f"cli.t.binds: destination {dest} is ", got)
+        # without a dest the source is the place, and the message says so
+        self.assertEqual(
+            "cli.t.binds: /usr/share/x cannot have the same path in the sandbox, which is"
+            " reserved (flatnix sets it up itself). Set dest to another path",
+            refusal(src="/usr/share/x"),
+        )
+        # the tool starts without an optional source, such as a device that is
+        # not plugged in, so only the launcher refuses those
+        self.assertIsNone(refusal(src="/dev/ttyUSB0", optional=True))
+        self.assertIsNone(refusal(dest="/usr", optional=True))
+        self.assertIsNone(refusal(src="/usr/share/x", dest="/srv/x"))
+        self.assertIsNone(refusal(src="~/x"))
 
     def test_cli_report(self):
         # flatnix-mkprofile cli-report: the eval-time grants of each entry,

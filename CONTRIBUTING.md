@@ -641,7 +641,7 @@ documentation to the new name.
   Python test file is added to `just unit` without the wrapper.
 - Code that exists in both the launcher and the Python builder is tested
   against one shared fixture under `tests/fixtures/` that both test suites
-  read (`flatpak-vectors.json`, `size-format.json`).
+  read (`flatpak-vectors.json`, `size-format.json`, `bind-destinations.json`).
 - The differential probe ([`tests/probe/README.md`](tests/probe/README.md))
   compares a flatnix sandbox with real Flatpak. Its reference captures are
   scrubbed of personal and host-specific data. Check a recapture's diff

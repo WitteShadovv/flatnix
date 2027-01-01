@@ -629,6 +629,14 @@ fn expand_bind_path(s: &str, h: &Host, sandbox: bool) -> String {
     }
 }
 
+/// /var/run is /run (also where /var/run does not exist).
+fn without_var_run(path: &str) -> String {
+    match path.strip_prefix("/var/run") {
+        Some(r) if r.is_empty() || r.starts_with('/') => format!("/run{}", r),
+        _ => path.to_string(),
+    }
+}
+
 /// [+] The launch-time half of the modules' extraBinds source rules
 /// (`bindErrors` in modules/common-options.nix; that check is lexical and
 /// cannot see symbolic links or an absolute spelling of `$HOME` or
@@ -637,11 +645,7 @@ fn expand_bind_path(s: &str, h: &Host, sandbox: bool) -> String {
 /// being at or under it, or by being above it (a bind of a parent shows
 /// everything below).
 fn secret_bind_source(src_real: &str, h: &Host) -> Option<String> {
-    // /var/run is /run (also where /var/run does not exist)
-    let src_real = &match src_real.strip_prefix("/var/run") {
-        Some(r) if r.is_empty() || r.starts_with('/') => format!("/run{}", r),
-        _ => src_real.to_string(),
-    };
+    let src_real = &without_var_run(src_real);
     let reaches = |p: &str| util::has_path_prefix(src_real, p) || util::has_path_prefix(p, src_real);
     // the whole runtime directory, or above it
     let rts: Vec<String> = [h.real_rt.clone(), h.runtime_dir.clone()]
@@ -702,31 +706,45 @@ fn homes_real(h: &Host) -> Vec<String> {
     v
 }
 
-/// architecture.md 6.11: forbidden extraBinds destinations / sources.
-fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host, closure: &BTreeSet<String>) -> Result<()> {
+/// Whether neither an extraBinds nor a cli `binds` entry may be mounted at
+/// `dest`: `/`, the `reserved_destinations` of SHARED_LISTS, `/run`,
+/// `/run/user` and the runtime directory themselves, and in the runtime
+/// directory the `refused_runtime_subdirs` and `flatpak-info`. Any uid counts,
+/// as for a filesystem grant. The builder has the same function
+/// (lib/mkprofile/flatnix_mkprofile/context.py).
+fn is_reserved_destination(dest: &str) -> bool {
+    let dest = without_var_run(&util::canonicalize_filename(dest));
+    let in_runtime_dir = dest.strip_prefix("/run/user/").and_then(|r| r.split_once('/'));
+    dest == "/"
+        || SHARED_LISTS
+            .reserved_destinations
+            .iter()
+            .any(|r| util::has_path_prefix(&dest, r))
+        || crate::profile::run_path_is_refused(&dest)
+        || in_runtime_dir.is_some_and(|(_, sub)| sub == "flatpak-info")
+}
+
+/// architecture.md 6.11: forbidden extraBinds destinations / sources. The
+/// builder's `check_bind` (lib/mkprofile/flatnix_mkprofile/wrap.py) refuses
+/// the same destinations, tests/fixtures/bind-destinations.json has them.
+fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host) -> Result<()> {
+    let refuse = |why: &str| Err(Error::usage(format!("extraBinds: destination {} {}", dest, why)));
     let dest_c = util::canonicalize_filename(dest);
-    let fl_rt = format!("/run/user/{}/.flatpak", h.uid);
-    if dest_c == "/" {
-        return Err(Error::usage("extraBinds: destination / is forbidden"));
-    }
-    for f in ["/.flatpak-info", "/proc", "/run/flatpak", "/run/host", fl_rt.as_str()] {
-        if util::has_path_prefix(&dest_c, f) {
-            return Err(Error::usage(format!("extraBinds: destination {} is forbidden", dest)));
-        }
+    // the home directory itself may have any name
+    let in_home = util::has_path_prefix(dest, &h.home);
+    let given = dest.strip_prefix(h.home.as_str()).filter(|_| in_home).unwrap_or(dest);
+    let forbidden = |c: &str| c == ".." || SHARED_LISTS.refused_runtime_subdirs.contains(&c);
+    if is_reserved_destination(dest) || dest_c == "/var" || given.split('/').any(forbidden) {
+        return refuse("is forbidden");
     }
     if util::has_path_prefix(&dest_c, "/nix") {
-        let ok = mode == "ro"
-            && util::store_root(&dest_c)
-                .map(|r| closure.contains(&r) || dest_c == src)
-                .unwrap_or(false);
-        if !ok {
-            return Err(Error::usage(format!(
-                "extraBinds: destination {} under /nix is forbidden",
-                dest
-            )));
+        // only a store path at its own place
+        let itself = util::store_root(&dest_c).is_some() && dest_c == util::canonicalize_filename(src);
+        if mode != "ro" || !itself {
+            return refuse("under /nix is forbidden");
         }
     }
-    if mode == "dev" && !util::has_path_prefix(&dest_c, "/dev") {
+    if mode == "dev" && !dest_c.starts_with("/dev/") {
         return Err(Error::usage("extraBinds: mode dev is only allowed for /dev/*"));
     }
     // A source that does not exist yet (`create`) is judged by where it
@@ -3344,7 +3362,7 @@ fn prepare_full(
     for b in &profile.permissions.extra_binds {
         let src = expand_bind_path(&b.src, &h, false);
         let dest = expand_bind_path(b.dest.as_deref().unwrap_or(&b.src), &h, true);
-        check_extra_bind(&src, &dest, &b.mode, &h, &closure)?;
+        check_extra_bind(&src, &dest, &b.mode, &h)?;
         if b.create && !dry {
             if let Err(e) = ex.create_dir(&src, 0o755) {
                 crate::debug(&format!("Unable to create directory {}: {}", src, e));
@@ -3485,7 +3503,7 @@ fn prepare_full(
         }
         for (i, (b, (opt, src, dest))) in resolved.iter().enumerate() {
             let ro = opt.starts_with("--ro-bind");
-            check_extra_bind(src, dest, if ro { "ro" } else { "rw" }, &h, &closure)?;
+            check_bind_source(src, &realpath_existing_prefix(src), &h).map_err(Error::usage)?;
             // what the launcher hides in it, its readOnly paths and the
             // project's protected paths where it shows them again
             let hidden = hidden_below(&h, src, !ro, dry, &kept)

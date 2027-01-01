@@ -32,9 +32,11 @@ from .context import (
     SHARED_LISTS,
     Context,
     ContextError,
+    at_or_below,
     canonical_host_path,
     escape_filesystem_reason,
     home_filesystem,
+    is_reserved_destination,
     parse_finish_args,
     runtime_dir_filesystem,
     runtime_dir_grants,
@@ -63,6 +65,10 @@ REFUSED_SRC_RE = re.compile(r"^(/run(/user(/.*)?)?|/nix)\Z")
 # the raw system bus, systemd's sockets, Flatpak's state, host processes,
 # Nix's state (the daemon socket) and the raw X11 sockets
 SYSTEM_SECRETS = tuple(SHARED_LISTS["systemSecrets"])
+# what the launcher sets up itself: whole directories, and in /etc
+RESERVED_DIRS = tuple(SHARED_LISTS["cliReservedDestinations"])
+RESERVED_ETC = tuple(SHARED_LISTS["cliReservedEtc"])
+ETC_SECRETS = tuple(SHARED_LISTS["cliEtcSecrets"])
 
 
 def refused_bind_source(src):
@@ -86,6 +92,31 @@ def refused_bind_source(src):
     for s in SYSTEM_SECRETS:
         if c == s or c.startswith(s + "/") or s.startswith(c + "/"):
             return f"at, under or above {s}"
+    return None
+
+
+def refused_bind_dest(dest, mode):
+    """Why a cli bind may not be mounted at `dest`, or None, as the launcher
+    decides it (cli.rs user_bind, tests/fixtures/bind-destinations.json). Only
+    the launcher knows where a `~/..` leads."""
+    if dest.startswith("~/"):
+        return None
+    dest = os.path.normpath("/" + dest.lstrip("/"))
+    if dest == "/etc":
+        return "reserved (name a file or directory below /etc)"
+    if dest.startswith("/etc/"):
+        rel = dest[len("/etc/") :]
+        for own in RESERVED_ETC:
+            if at_or_below(rel, own) or at_or_below(own, rel):
+                return f"reserved (flatnix sets up /etc/{own} itself)"
+        host_key = rel.startswith("ssh/") and os.path.basename(rel).startswith("ssh_host_")
+        if at_or_below(rel, *ETC_SECRETS) or host_key:
+            return "reserved (it holds secrets of the system)"
+        if mode != "ro":
+            return 'in /etc, where a bind has to be read-only (mode = "ro")'
+        return None
+    if is_reserved_destination(dest) or at_or_below(dest, *RESERVED_DIRS):
+        return "reserved (flatnix sets it up itself)"
     return None
 
 
@@ -434,6 +465,16 @@ def plan(spec, graph, nix_probe=None):
         why = refused_bind_source(src)
         if why:
             raise BuildError(f"cli.{name}.binds: source {src} is refused: {why}")
+        # An optional source may never exist on this machine, and the tool
+        # starts without it. So the launcher decides about those.
+        why = None if b.get("optional") else refused_bind_dest(dest or src, mode)
+        if why and dest is None:
+            raise BuildError(
+                f"cli.{name}.binds: {src} cannot have the same path in the sandbox,"
+                f" which is {why}. Set dest to another path"
+            )
+        if why:
+            raise BuildError(f"cli.{name}.binds: destination {dest} is {why}")
         # paths below the bind made read-only (docs/cli-sandbox.md 5.5)
         bind_ro = list(b.get("readOnly") or [])
         for r in bind_ro:

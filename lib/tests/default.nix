@@ -2473,10 +2473,12 @@ let
         ''
           # the real database directory (flathub-permissions.json and the
           # desktop-ID index next to it), the curated aliases, the curated
-          # nix-overrides and the size formatter's shared cases
+          # nix-overrides, the size formatter's shared cases and the shared
+          # extraBinds destinations
           python3 -I -B ${./test_mkprofile.py} ${mkprofileLib} ${./fixtures/db} \
             ${../../db}/flathub-permissions.json ${../data/aliases.json} ${schema} \
-            ${../data/nix-overrides.json} ${../../tests/fixtures/size-format.json} 2>&1 | tee $out
+            ${../data/nix-overrides.json} ${../../tests/fixtures/size-format.json} \
+            ${../../tests/fixtures/bind-destinations.json} 2>&1 | tee $out
           # the check of a finished wrapper
           python3 -I -B ${./test_build_check.py} ${../buildcheck} ${mkprofileLib} ${../data} \
             ${./fixtures/db} 2>&1 | tee -a $out
@@ -2513,6 +2515,12 @@ let
             {
               src = "~/x";
               mode = "rwx";
+            }
+          ];
+          "cli.bad.binds: destination /run is reserved".binds = [
+            {
+              src = "~/x";
+              dest = "/run";
             }
           ];
           "cli.bad.env: invalid variable name 'A=B'".env."A=B" = "x";
