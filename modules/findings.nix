@@ -2,8 +2,8 @@
 #
 # What the package lists of a configuration say about it, for the warnings
 # and assertions of both modules: apps that run outside a sandbox, settings
-# that apply to nothing, two packages with one app ID. Each finding stands
-# next to its text. ./diagnostics.nix puts the messages together.
+# that apply to nothing, two packages with one app ID. The text of each is in
+# ./diagnostics.nix.
 #
 # Evaluation only. The modules find all of it in ./wrap.nix, and no wrapper
 # depends on a finding.
@@ -84,29 +84,6 @@ let
       }) (lib.filterAttrs (_: same: builtins.length same > 1) groups);
     in
     tryAllOr [ ] found;
-
-  # A package name as a Nix attribute name (quoted where it must be), for
-  # the `security.flatnix.apps.<name>` lines of messages.
-  nixAttr =
-    n:
-    if
-      builtins.match "[A-Za-z_][A-Za-z0-9_'-]*" n != null
-      && !(builtins.elem n [
-        "assert"
-        "else"
-        "if"
-        "in"
-        "inherit"
-        "let"
-        "or"
-        "rec"
-        "then"
-        "with"
-      ])
-    then
-      n
-    else
-      builtins.toJSON n;
 
   # ---------------------------------------------------------------------
   # Eval-time diagnostics. Used only by `warnings`, never on the apply path,
@@ -686,73 +663,6 @@ in
       } (lib.unique (lib.filter lib.isString excl)) candidates
     );
 
-  # The end of both modules' warnings about them. `report`: the option with
-  # the report.
-  unmatchedAppsAdvice =
-    report:
-    ''
-      An entry still applies to a package of that name that the configuration
-      wraps with `security.flatnix.wrapPackage` outside the package lists (in a
-      script or a unit). Evaluation cannot always see that. ''
-    # an app ID lists nothing, and the report has only the listed packages
-    + (
-      if cfg.onlyListedApps then
-        ''
-          If that is not
-          the case, the entry sandboxes nothing (`onlyListedApps`). Use the package
-          name of the app (`lib.getName`).
-        ''
-      else
-        ''
-          If that is the case,
-          use the app ID as the key (e.g. "io.mpv.Mpv"), which is not checked here.
-          If not, use the package name shown in `${report}`, or the app ID.
-        ''
-    );
-  # The warning of both modules about `launcherApps` of unmatchedAppKeys. A
-  # launcher without the package of its app (`nameOnly`) has a name for it
-  # that may not be the package name, and no wrapper can be made of it.
-  launcherAppsWarning =
-    entries:
-    let
-      kinds = lib.partition (e: e.nameOnly) entries;
-      keys = lib.concatMapStringsSep ", " (e: "\"${e.key}\"");
-    in
-    ''
-      security.flatnix: of the apps of these `apps.<name>` entries, only a launcher
-      is installed that fetches the app later and does not use the entry:
-        ${lib.concatMapStringsSep "\n  " (
-          e: "apps.\"${e.key}\" (installed: ${lib.concatMapStringsSep ", " (l: "\"${l}\"") e.launchers})"
-        ) entries}
-    ''
-    + lib.optionalString (kinds.right != [ ]) ''
-      The launcher of ${keys kinds.right} knows only a name and not the package of
-      the app. flatnix cannot sandbox such an app, and its package name may be
-      another one. Give the launcher the app as a package. For deferred-apps move it
-      from `apps` to `packages` (from `cliApps` to `cliPackages`) or set
-      `extraApps.<name>.package`. Then use its package name (`lib.getName`) in the
-      entry.
-    ''
-    + lib.optionalString (kinds.wrong != [ ]) ''
-      Keep the name of the entry${
-        lib.optionalString (kinds.right != [ ]) " for ${keys kinds.wrong}"
-      }. An entry with the launcher's name does not reach
-      the app.
-    ''
-    + ''
-      The entry applies when the launcher starts the app through flatnix with this
-      configuration, or when the app itself is installed. For deferred-apps set
-      `programs.deferredApps.flatnix.enable = true` and take the app out of
-      `programs.deferredApps.flatnix.ignore`. If the app is meant to run without
-      flatnix, remove the entry.
-    '';
-  unmatchedExcludesAdvice = report: ''
-    An entry still applies to a package of that name that the configuration
-    passes to `security.flatnix.wrapPackage` outside the package lists.
-    Evaluation cannot always see that. If that is not the case, use the
-    package name shown in `${report}`.
-  '';
-
   # Names among `candidates` (originals) that stay unwrapped only because
   # they say so (passthru.flatnixSkip), not listed in `exclude` and not
   # flatnix's own (security-tradeoffs.md 5.6). (`onlyListedApps`:
@@ -793,93 +703,6 @@ in
     in
     clashes "appId" idOf outPathOf (
       lib.filter (p: ownsAppId p && idOf p != null && (apps.${idOf p} or { }).enable or true) packages
-    );
-
-  # The message for one entry of explicitAppIdClashes, in `where` (the
-  # list's option). The same text as modules/app-index.py conflict_message.
-  appIdClashMessage =
-    where: c:
-    let
-      lastOf = id: lib.toLower (lib.last (lib.splitString "." id));
-      # modules/app-index.py suggested_app_id
-      suggested =
-        pname:
-        let
-          last = lastOf c.appId;
-          n0 = lib.toLower pname;
-          ll = builtins.stringLength last;
-          stripped =
-            if
-              lib.hasPrefix last n0
-              && builtins.stringLength n0 > ll + 1
-              && builtins.elem (builtins.substring ll 1 n0) [
-                "-"
-                "_"
-                "."
-              ]
-            then
-              builtins.substring (ll + 1) (builtins.stringLength n0) n0
-            else
-              n0;
-          n1 = lib.concatMapStrings (ch: if builtins.match "[a-z0-9_]" ch != null then ch else "_") (
-            lib.stringToCharacters stripped
-          );
-          n = if n1 == "" || builtins.match "[0-9].*" n1 != null then "_" + n1 else n1;
-          s = "${c.appId}.${n}";
-        in
-        # modules/app-index.py is_valid_app_id
-        if
-          builtins.stringLength s <= 255
-          &&
-            builtins.match "[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+\\.[A-Za-z_-][A-Za-z0-9_-]*" s
-            != null
-        then
-          s
-        else
-          null;
-      keep = lib.findFirst (
-        h: lib.toLower h.pname == lastOf c.appId
-      ) (builtins.head c.packages) c.packages;
-      others = lib.filter (h: h != keep) c.packages;
-      # two builds of one name: the store paths tell the lines apart
-      twice = lib.length (lib.unique (map (h: h.name) c.packages)) < lib.length c.packages;
-      pnames = map (h: h.pname) c.packages;
-      isShared = h: builtins.length (lib.filter (n: n == h.pname) pnames) > 1;
-      shared = lib.unique (map (h: h.pname) (lib.filter isShared others));
-      fixes = lib.concatMap (
-        h:
-        let
-          s = suggested h.pname;
-        in
-        lib.optional (s != null) "  security.flatnix.apps.${nixAttr h.pname}.appId = \"${s}\";"
-      ) (lib.filter (h: !(isShared h)) others);
-    in
-    lib.concatStringsSep "\n" (
-      [
-        "security.flatnix: the app ID ${c.appId} belongs to more than one installed package in ${where}:"
-      ]
-      ++ map (
-        h: "  ${h.name} (security.flatnix.apps.${nixAttr h.pname})" + lib.optionalString twice ", ${h.path}"
-      ) c.packages
-      ++ [
-        "Like Flatpak, flatnix installs one package per app ID. The app ID names the data directory (~/.var/app/${c.appId}), the portal permissions, the desktop file and the sandbox profile, so these packages would share them and one profile would silently win."
-      ]
-      ++ (
-        if fixes != [ ] then
-          [ "Keep one of them, or give the others an app ID of their own:" ]
-          ++ fixes
-          ++ [
-            "An app ID that is not in the Flathub database starts from the strict profile: add what the app needs with security.flatnix.apps.<name>.permissions."
-          ]
-        else
-          [ "Keep one of them." ]
-      )
-      ++ lib.optional twice "Packages with one name are usually one app listed twice, for example by a programs.<name>.enable option and in a package list, or in users.users.<name>.packages and in home.packages: remove one of them. A programs.<name>.enable option installs a build of its own (with its policies, plugins or scripts): keep that one, and to install another build, set programs.<name>.package to it instead of listing it."
-      ++ map (
-        p:
-        "Packages with one package name (${p}) share security.flatnix.apps.${nixAttr p}. To keep more than one, install the others under a package name of their own, e.g. (<package> // { pname = \"${p}-<variant>\"; }), and set security.flatnix.apps.\"${p}-<variant>\".appId = \"${c.appId}.<variant>\";"
-      ) shared
-      ++ [ "See docs/troubleshooting.md, \"Two packages with one app ID\"." ]
     );
 
   # One package per app ID (docs/architecture.md 6.15) for the IDs that only
@@ -965,38 +788,6 @@ in
         ]
       );
 
-  # The message for one entry of sameNameClashes, in `where` (the list's
-  # option). `programs`: programsFor of the module system the list is in.
-  sameNameClashMessage =
-    where: programs: c:
-    let
-      progs = programs c.pname;
-      by = h: lib.filter (pr: builtins.elem h.path pr.paths) progs;
-      line =
-        h:
-        "  ${h.name} (security.flatnix.apps.${nixAttr c.pname}), ${h.path}"
-        + lib.concatMapStrings (pr: ", installed by ${pr.option}.enable") (by h);
-      fix =
-        if progs != [ ] then
-          lib.concatMapStringsSep "\n" (
-            pr:
-            "${pr.option}.enable installs a build of ${c.pname} of its own. Keep that one and remove ${c.pname} from ${where}. To install another build of it, set ${pr.option}.package to that build instead of listing it."
-          ) progs
-        else
-          "Keep one of them. Packages with one package name (${c.pname}) share security.flatnix.apps.${nixAttr c.pname}. To keep more than one, install the others under a package name of their own, e.g. (<package> // { pname = \"${c.pname}-<variant>\"; }), and set security.flatnix.apps.\"${c.pname}-<variant>\".appId to an app ID of its own.";
-    in
-    lib.concatStringsSep "\n" (
-      [
-        "security.flatnix: ${where} has more than one build of ${c.pname}, which would get one app ID:"
-      ]
-      ++ map line c.packages
-      ++ [
-        "Like Flatpak, flatnix installs one package per app ID. The app ID names the data directory (~/.var/app/<appId>), the portal permissions, the desktop file and the sandbox profile, so these packages would share them and one profile would silently win."
-        fix
-        "See docs/troubleshooting.md, \"Two packages with one app ID\"."
-      ]
-    );
-
   # Names among `candidates` (originals) that stay unwrapped only because of
   # the built-in excludes, in categories Flathub normally sandboxes
   # (`onlyListedApps`: listedUnwrapped).
@@ -1031,16 +822,6 @@ in
         )
       )
     );
-  # The warning of both modules; `where` names the package list.
-  fhsDisabledWarning = where: names: ''
-    security.flatnix: `fhs.enable = false`, so these FHS environments
-    (`buildFHSEnv` packages) in ${where} run UNSANDBOXED:
-      ${lib.concatStringsSep ", " names}
-    Keep FHS mode on (the default) and add only a package that does not
-    work in it to `security.flatnix.exclude`. That also acknowledges it and
-    removes it from this warning.
-  '';
-
   # Wrapped multi-arch FHS packages (`fhsEnv.multiArch`, FHS mode on) of the
   # hooked list `packages` whose Spawn access is `none` only because nothing
   # set another: no `apps.<name>.spawn` under their pname or app ID (the
@@ -1067,23 +848,6 @@ in
         )
       )
     );
-  # The warning of both modules.
-  fhsSpawnNoneWarning = names: ''
-    security.flatnix: these sandboxed multi-arch FHS environments
-    (`buildFHSEnv` packages with 32-bit libraries) have Spawn access `none`,
-    the default of `spawn.defaultAccess`:
-      ${lib.concatStringsSep ", " names}
-    Game launchers and Wine front-ends packaged this way often start their
-    container runtime (such as the Steam Linux Runtime) through the Spawn
-    portal of `org.freedesktop.portal.Flatpak` once they see a Flatpak
-    sandbox. With access `none` the session-bus proxy refuses those calls,
-    and such an app can stop at its first start with its own error, for
-    example that it needs a working flatpak-portal service. If an app needs
-    Spawn, set `apps.<name>.spawn = "all"` for it (relaunches; "sandbox"
-    allows only sub-sandboxes, docs/spawn.md 5.1). To keep Spawn off for it,
-    set `apps.<name>.spawn = "none"`, which also silences this warning.
-  '';
-
   # Wrapped packages (of the hooked list `packages`) that keep a broad
   # Flathub filesystem grant: [ "pname (appId): host home:ro" ].
   broadGrants =
@@ -1162,23 +926,6 @@ in
       notInstalled = lib.concatMap (x: x.notInstalled) all;
     };
 
-  # The warning of both modules about `sandboxed`. "can": a copied desktop file
-  # may name its program without a path, which finds the wrapper.
-  rawRefsWarning =
-    refs:
-    ''
-      security.flatnix: these programs are started by store path, bypassing the
-      sandbox wrapper of the package that is installed sandboxed:
-        ${lib.concatStringsSep "\n  " refs}
-      They ${lib.optionalString cfg.onlyListedApps "can "}run UNSANDBOXED. Point the option at the wrapper, e.g.
-      `services.<x>.package = config.security.flatnix.wrapPackage pkgs.<x>;` or
-      "''${config.security.flatnix.wrapPackage pkgs.<x>}/bin/<x>", or remove it.
-    ''
-    + lib.optionalString cfg.onlyListedApps ''
-      An autostart item takes the wrapper in `programs.<x>.package` or in
-      `makeAutostartItem { package = ...; }`.
-    '';
-
   # `onlyListedApps`: the packages among `packages` that the configuration
   # built itself, as sources for rawReferences. The hooks leave them alone, so
   # a store path in them starts the plain app. They have no `version`: every
@@ -1234,17 +981,6 @@ in
       skipped = lib.unique (map (p: "${lib.getName p} (${reason p})") split.wrong);
       unhooked = lib.unique (map lib.getName split.right);
     };
-  listedUnwrappedWarning = names: ''
-    security.flatnix: these apps are listed (`onlyListedApps`) and still run
-    UNSANDBOXED:
-      ${lib.concatStringsSep "\n  " names}
-    The reason is `security.flatnix.exclude` (excluded), the built-in list of
-    programs that need the host (builtin-exclude) or the package itself
-    (flatnixSkip). Remove the entry of an app that should stay as it is. To
-    sandbox one, take it out of `exclude` and add the package to
-    `security.flatnix.extraPackagesToWrap`.
-  '';
-
   # `onlyListedApps`: the names of the packages that are installed sandboxed
   # and as a plain copy, one of both in `own`: a copy next to a wrapper made by
   # hand, or in a list with other settings (`other`: NixOS' for Home Manager).
@@ -1260,15 +996,6 @@ in
         ++ lib.intersectLists (names true (own ++ other)) (lib.filter (n: !(listed n)) (names false own))
       )
     );
-  plainCopiesWarning = names: ''
-    security.flatnix: these apps are installed sandboxed and as a plain package
-    too, which can run UNSANDBOXED:
-      ${lib.concatStringsSep "\n  " names}
-    List them with `security.flatnix.apps.<name>.enable = true` where the plain
-    package is installed (NixOS entries also apply to Home Manager), or remove
-    it.
-  '';
-
   # `onlyListedApps`: the app IDs among `keys` (of `apps`) that do not look
   # like the app ID of a listed package or a wrapper among `packages` (the
   # hooked lists). Such an entry lists nothing. `hints`: the installed
@@ -1305,21 +1032,6 @@ in
         hints = lib.filter (fits key) (lib.unique (map lib.getName split.wrong));
       }) (lib.filter isUnlisted keys)
     );
-  unlistedAppIdsWarning = ids: ''
-    security.flatnix: with `onlyListedApps` an entry lists an app by its package
-    name. An app ID selects no package, so these entries sandbox nothing:
-      ${lib.concatMapStringsSep "\n  " (
-        u:
-        "apps.\"${u.key}\""
-        +
-          lib.optionalString (u.hints != [ ])
-            " (add ${lib.concatMapStringsSep " or " (n: "apps.${nixAttr n}.enable = true") u.hints})"
-      ) ids}
-    Add an entry with the package name (`lib.getName`) of each app. The settings
-    under its app ID apply to it then. If the app is sandboxed already, move the
-    settings to an entry with its package name.
-  '';
-
   # Configuration that the configuration writes for a sandboxed app where
   # the app does not read it (docs/security-tradeoffs.md 4.20): the app's
   # $XDG_CONFIG_HOME and $XDG_DATA_HOME are ~/.var/app/<appId>/config and
@@ -1488,43 +1200,6 @@ in
           (a: e: ''apps.${a.n}.extraBinds = [ { src = "/etc/${first e}"; mode = "ro"; } ];'')
           etcFiles
     );
-
-  # The warning for the hits of ignoredConfigFiles (both modules): every
-  # file, and one example of a grant per app.
-  ignoredConfigWarning =
-    hits:
-    let
-      fixes = lib.unique (
-        lib.concatMap (
-          app:
-          let
-            mine = lib.filter (h: h.app == app && h.fix != null) hits;
-            dot = h: lib.hasPrefix "." (lib.last (lib.splitString "/" h.file));
-          in
-          # a file that is not a dotfile is the clearer example
-          lib.take 1 (map (h: h.fix) (lib.filter (h: !(dot h)) mine ++ lib.filter dot mine))
-        ) (lib.unique (map (h: h.app) hits))
-      );
-    in
-    ''
-      security.flatnix: this configuration writes files for these sandboxed apps
-      where they most likely do not read them:
-        ${lib.concatMapStringsSep "\n  " (h: "${h.app}: ${h.file}") hits}
-      A sandboxed app reads its configuration from ~/.var/app/<appId>
-      ($XDG_CONFIG_HOME, $XDG_DATA_HOME and its persistent directories point
-      there), and its /etc is the sandbox's own, so settings and policies
-      written by Home Manager's `programs.*`, `xdg.configFile`, `home.file` or
-      NixOS's `environment.etc` (`programs.chromium.extraOpts` too) have no
-      effect on it. To have the app read a file, grant that file read-only
-      where the app reads it${
-        if fixes != [ ] then ", for example\n  ${lib.concatStringsSep "\n  " fixes}\n" else " "
-      }(for a file in the home, a grant of its directory is not enough: Home
-      Manager's links lead into the store, which the sandbox does not show.
-      The file's directory must exist in ~/.var/app/<appId>/config).
-      This does not suit files the app writes itself, such as a browser
-      profile. See "A sandboxed app ignores my configuration" in
-      docs/troubleshooting.md, and docs/security-tradeoffs.md 4.20. Set `security.flatnix.warnIgnoredConfig = false` to silence this.
-    '';
 
   # The file sources of environment.etc and home.file entries: `text`, and
   # `source` or, for a derivation, the string `text` (pkgs.writeTextFile)
