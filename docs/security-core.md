@@ -130,7 +130,7 @@ Invariants: I1 to I7 and C1 to C5. Two more apply:
 | `launcher/src/run/storelinks.rs` | read-only binds of host paths whose symbolic links lead into the store |
 | `launcher/src/run/fhs.rs` | the root of a `buildFHSEnv` package, without the host directories its own script would bind |
 | `launcher/src/run/cli.rs` | a CLI sandbox's project root (C1), private home (C3), read-only paths (C4) and user binds |
-| `launcher/src/run/nixdaemon.rs` | the untrusted Nix daemon proxy a CLI sandbox gets with `allowNixDaemon` |
+| `launcher/src/run/nixdaemon.rs` | the Nix daemon a CLI sandbox gets with `allowNixDaemon`, and its untrusted proxy |
 | `launcher/src/run/ephemeral.rs` | the throwaway data directory of an ephemeral run |
 | `launcher/src/run/appdata.rs` | which earlier data directory a renamed app takes over |
 | `launcher/src/run/theming.rs` | the host theme and toolkit files mounted read-only with `hostTheming` |
@@ -159,7 +159,7 @@ would start one for it.
 | File | What it decides |
 |---|---|
 | `launcher/src/run/proxy.rs` | the proxy's arguments: Flatpak's default rules, the profile's `talk`, `own`, `see` and `call` rules, and the proxy's own `bwrap` |
-| `launcher/src/run/portal.rs` | the document portal mount, the USB portal check, the accessibility bus address and the transient systemd unit |
+| `launcher/src/run/portal.rs` | the document portal mount, file forwarding, the files of flatpak-session-helper, the USB portal check, the accessibility bus address and the transient systemd unit |
 | `launcher/src/run/busconf.rs` | the session bus's service directories, used to refuse owning a name the bus would start another program for |
 <!-- security-core: end -->
 
@@ -501,8 +501,10 @@ Three things check a step that should change no sandbox:
 The profiles for the comparison come from the examples in `docs/examples/`.
 They cover GUI apps with few and with many grants, CLI sandboxes, the X11
 policies, private network and ephemeral runs. They also cover file forwarding,
-Flatpak override files and an app ID shared with an installed Flatpak. For each
-profile these outputs must be the same byte for byte:
+the binds and the Nix daemon of a CLI sandbox, persistent directories, Flatpak
+override files and an app ID shared with an installed Flatpak. A small session
+bus in the script answers for the document portal and flatpak-session-helper.
+For each profile these outputs must be the same byte for byte:
 
 - the dry run (`--print-bwrap-args=json --with-proxy`), which has the `bwrap`
   and proxy argv, the environment, the Landlock plan and the network helper
@@ -516,9 +518,10 @@ would not match on another machine.
 It has limits. A code path that no case reaches is not checked. Both builds run
 on the same kernel, so some paths depend on the machine. On a kernel without
 Landlock ABI 6 (Linux 6.12) the launcher refuses `x11 = "deny"` with the host
-network. That case then compares two refusals instead of two launches. Some
-paths need a listener on the host, such as the warning about an X server on a
-TCP port. They run only where one exists.
+network. That case then compares two refusals instead of two launches. The
+same goes for a bind in `/etc` inside a user namespace, where nothing belongs
+to root. Some paths need a listener on the host, such as the warning about an X
+server on a TCP port. They run only where one exists.
 
 ### 6.2 Done
 

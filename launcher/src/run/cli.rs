@@ -14,9 +14,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, OwnedFd};
 
-use super::etcfiles;
+use super::exports::{ExportError, Exports};
+use super::{bind_refusal, etcfiles, expand_bind_path, homes_real, Host};
+use crate::context::FsMode;
 use crate::profile::{Cli, CliBind, SHARED_LISTS};
-use crate::util;
+use crate::util::{self, Error};
 
 /// The directories that every launch creates in a tool's private home.
 pub const HOME_SUBDIRS: &[&str] = &[".config", ".local/share", ".cache", ".local/state"];
@@ -998,8 +1000,11 @@ enum Found {
     Unchecked(i32),
 }
 
+/// A bind: the bwrap option, the source and the destination.
+pub type Bind = (String, String, String);
+
 /// One `cli.binds` entry: `~/` in `src` is the real home, in `dest` the
-/// sandbox home. Returns (bwrap option, src, dest) or why it is refused.
+/// sandbox home. Returns the bind or why it is refused.
 /// `None` in the Ok case: an optional source that does not exist. `create`
 /// makes the directory of a `create` entry. `homes`: as in `refuse_root`.
 pub fn user_bind(
@@ -1009,7 +1014,7 @@ pub fn user_bind(
     sandbox_home: &str,
     runtime_dir: &str,
     create: &dyn Fn(&str),
-) -> Result<Option<(String, String, String)>, String> {
+) -> Result<Option<Bind>, String> {
     let exp = |s: &str, h: &str| match s.strip_prefix("~/") {
         Some(r) => util::build_filename(h, r),
         None => s.to_string(),
@@ -1087,6 +1092,65 @@ pub fn refused_bind_source(real: &str, homes: &[String], runtime_dir: &str) -> O
         }
     }
     None
+}
+
+/// The `binds` of a tool whose sandbox has its home at `sandbox_home`, each
+/// with its bind from the real path of its source, which was checked. An
+/// optional one without its source is left out.
+/// `store_ok`: whether a link that the tool may have made can lead to this
+/// store path.
+pub(super) fn bind_sources<'a>(
+    binds: &'a [CliBind],
+    sandbox_home: &str,
+    ex: &Exports,
+    h: &Host,
+    store_ok: &dyn Fn(&str) -> Result<(), String>,
+) -> util::Result<Vec<(&'a CliBind, Bind)>> {
+    let mut resolved = Vec::new();
+    let homes = homes_real(h);
+    for b in binds {
+        // before `create` makes a directory through a link
+        let src = expand_bind_path(&b.src, h, false);
+        let mode = if b.mode == "rw" {
+            FsMode::ReadWrite
+        } else {
+            FsMode::ReadOnly
+        };
+        let check = |r: &str, app_made: bool| {
+            if let Some(why) = refused_bind_source(r, &homes, &h.real_rt) {
+                return Err(format!("it is {}", why));
+            }
+            if app_made {
+                store_ok(r)
+            } else {
+                Ok(())
+            }
+        };
+        let follow = || match ex.source(&src, mode, true, &check) {
+            Ok(s) => Ok(Some(s.path)),
+            Err(ExportError::NotFound(_)) => Ok(None),
+            Err(e) => Err(Error::usage(format!(
+                "binds: source {}: {}",
+                b.src,
+                bind_refusal(&e, h)
+            ))),
+        };
+        let create = |s: &str| {
+            if let Err(e) = ex.create_dir(s, 0o700) {
+                crate::debug(&format!("Unable to create directory {}: {}", s, e));
+            }
+        };
+        match user_bind(b, &h.home, &homes, sandbox_home, &h.real_rt, &create).map_err(Error::usage)? {
+            // bound where the checked links lead
+            Some((opt, _, dest)) => match follow()? {
+                Some(path) => resolved.push((b, (opt, path, dest))),
+                None if b.optional => {}
+                None => return Err(Error::usage(format!("binds: source {} does not exist", b.src))),
+            },
+            None => crate::debug(&format!("optional bind {} does not exist", b.src)),
+        }
+    }
+    Ok(resolved)
 }
 
 /// The `readOnly` paths of a `binds` entry (docs/cli-sandbox.md 5.5): the
