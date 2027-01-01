@@ -39,6 +39,7 @@ from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import engine as G  # noqa: E402
 from flatnix_mkprofile import exports as X  # noqa: E402
+from flatnix_mkprofile import fhsmode as FM  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
 from flatnix_mkprofile import units as U  # noqa: E402
 from flatnix_mkprofile import wrap as W  # noqa: E402
@@ -254,7 +255,7 @@ class OverridePrecedence(unittest.TestCase):
                 self.spec = {"profileDefaults": {"options": options or {}}, **(spec or {})}
                 self.overrides = {}
                 self.nix_overrides = {}
-                self.fhs_env = None
+                self.fhs = FM.FhsMode(None, self.pkg)
                 self.mode = "classify"
                 self.arch = "x86_64"
                 self.scanner = D.ExecScanner()

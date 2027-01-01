@@ -32,16 +32,14 @@ from .context import (
     parse_finish_args,
     x11_policy_conflict,
 )
+from .fhsmode import FHS_GLIBC_ETC_MAX, FHS_MULTIARCH_LAYER
 from .store import STORE_PATH_RE, BuildError, log, store_name, store_root
-from .untrusted import printable, shown, to_json
+from .untrusted import nix_attr_name, printable, shown, to_json
 from .wrap import (
     BINARY_SOURCE_TYPES,
-    FHS_GLIBC_ETC_MAX,
-    FHS_MULTIARCH_LAYER,
     UNKNOWN_METHODS,
     BroadGrantsError,
     Plan,
-    nix_attr_name,
     source_types,
     write_outputs,
     write_profile_only,

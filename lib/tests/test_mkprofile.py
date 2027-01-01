@@ -81,6 +81,7 @@ from flatnix_mkprofile import component as D  # noqa: E402
 from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import engine as G  # noqa: E402
 from flatnix_mkprofile import exports as X  # noqa: E402
+from flatnix_mkprofile import fhsmode as FM  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
 from flatnix_mkprofile import scripts  # noqa: E402
 from flatnix_mkprofile import store as S  # noqa: E402
@@ -2218,9 +2219,9 @@ class DependencyServices(unittest.TestCase):
             for pname, attr in (("with", '"with"'), ("gtk+3", '"gtk+3"'), ("fake", "fake")):
                 p = Plan.__new__(Plan)
                 p.pkg = {"name": f"{pname}-1.0", "pname": pname}
-                p.fhs_env = {"launchers": d, "rootfs": "/nix/store/x-rootfs"}
+                p.fhs = FM.FhsMode({"launchers": d, "rootfs": "/nix/store/x-rootfs"}, p.pkg)
                 with self.assertRaises(W.BuildError) as e:
-                    p.find_fhs_launchers()
+                    p.fhs.find_fhs_launchers()
                 self.assertIn(f"apps.{attr}.enable = false", str(e.exception))
 
 
@@ -4132,8 +4133,7 @@ class FhsMode(unittest.TestCase):
         from flatnix_mkprofile.wrap import Plan
 
         p = Plan.__new__(Plan)
-        p.fhs_env = fhs_env
-        p.fhs_inits = {}
+        p.fhs = FM.FhsMode(fhs_env, None)
         return p
 
     def test_no_bwrap_option_is_known(self):
@@ -4147,14 +4147,14 @@ class FhsMode(unittest.TestCase):
                 ]
             }
         )
-        out, check = p.fhs_dropped()
+        out, check = p.fhs.fhs_dropped()
         self.assertTrue(check)
         self.assertEqual(len(out), 2)
         self.assertIn("extraBwrapArgs --bind-try /tmp/dumps /tmp/dumps: not applied", out[1])
         for d in out:
             self.assertIn("not applied", d)
-        self.assertEqual(self.plan({}).fhs_dropped(), ([], False))
-        out, check = self.plan({"extraPreBwrapCmds": " x "}).fhs_dropped()
+        self.assertEqual(self.plan({}).fhs.fhs_dropped(), ([], False))
+        out, check = self.plan({"extraPreBwrapCmds": " x "}).fhs.fhs_dropped()
         self.assertTrue(check)
 
     def test_launcher_by_absolute_path(self):
@@ -4181,7 +4181,7 @@ class FhsMode(unittest.TestCase):
 
             g = G()
             p = self.plan({"rootfs": "/r"})
-            p.fhs_inits = {real: init}
+            p.fhs.fhs_inits = {real: init}
             self.assertEqual(p.own_program(g, own), init)
             self.assertEqual(p.own_program(g, real), init)
             self.assertEqual(p.own_program(g, "app"), init)
@@ -4196,7 +4196,7 @@ class FhsMode(unittest.TestCase):
             # outside FHS mode nothing is rewritten in unparsed lines, and an
             # absolute path stays as written
             q = self.plan(None)
-            q.fhs_inits = {}
+            q.fhs.fhs_inits = {}
             self.assertEqual(q.own_exec_line(g, f"{own} --x"), f"{own} --x")
             self.assertEqual(q.own_program(g, own), own)
             self.assertEqual(q.own_program(g, "app"), init)
@@ -4218,17 +4218,17 @@ class FhsMode(unittest.TestCase):
             store_closure = [launchers, "/nix/store/" + "e" * 32 + "-app"]
 
         p = self.plan({"rootfs": "/r"})
-        p.pkg = {"name": "app-1.0"}
-        p.fhs_inits = {script: init, other: "/nix/store/" + "f" * 32 + "-x/bin/y"}
-        self.assertEqual(p.fhs_launcher_inits(G()), {script: init})
+        p.fhs.pkg = {"name": "app-1.0"}
+        p.fhs.fhs_inits = {script: init, other: "/nix/store/" + "f" * 32 + "-x/bin/y"}
+        self.assertEqual(p.fhs.fhs_launcher_inits(G()), {script: init})
         G.store_closure = G.store_closure + [script]
-        self.assertEqual(p.fhs_launcher_inits(G()), {})
+        self.assertEqual(p.fhs.fhs_launcher_inits(G()), {})
         G.store_closure = [launchers]
-        p.fhs_inits = {
-            f"/nix/store/{i:032d}-s-bwrap": init for i in range(W.FHS_LAUNCHER_INITS_MAX + 1)
+        p.fhs.fhs_inits = {
+            f"/nix/store/{i:032d}-s-bwrap": init for i in range(FM.FHS_LAUNCHER_INITS_MAX + 1)
         }
         with self.assertRaises(W.BuildError) as cm:
-            p.fhs_launcher_inits(G())
+            p.fhs.fhs_launcher_inits(G())
         # the error says what to do, as the other FHS build errors do
         self.assertIn("apps.app.enable = false", str(cm.exception))
         self.assertIn('exclude = [ "app" ]', str(cm.exception))
@@ -4236,7 +4236,7 @@ class FhsMode(unittest.TestCase):
 
     def test_multiarch_filter_flag(self):
         # F2: the root's grant is flagged while it is in effect
-        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER, Plan
+        from flatnix_mkprofile.fhsmode import FHS_MULTIARCH_LAYER, FhsMode
 
         def prof(layers, feats):
             return {
@@ -4244,7 +4244,7 @@ class FhsMode(unittest.TestCase):
                 "permissions": {"context": {"features": feats}},
             }
 
-        f = Plan.fhs_multiarch_filter
+        f = FhsMode.fhs_multiarch_filter
         self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["multiarch"])))
         self.assertTrue(f(prof(["strict", FHS_MULTIARCH_LAYER], ["if:multiarch:true"])))
         # removed again by the user's --disallow=multiarch
@@ -4290,10 +4290,8 @@ class FhsMode(unittest.TestCase):
                 def plan(out):
                     res = F.write_launchers(out, [pkg], rootfs, init, "/bin/sh")
                     p = self.plan({"rootfs": rootfs, "launchers": out})
-                    p.pkg = {"name": "p-1.0", "pname": "p"}
-                    p.self_roots = {pkg}
-                    p.fhs_launchers = set()
-                    p.find_fhs_launchers()
+                    p.fhs.pkg = {"name": "p-1.0", "pname": "p"}
+                    p.fhs.find_fhs_launchers()
                     return res, p
 
                 res, p = plan(tmp + "/o1")
@@ -4306,9 +4304,9 @@ class FhsMode(unittest.TestCase):
                         (store + "/l2-launch", ["bin/b"]),
                     ],
                 )
-                self.assertEqual(p.fhs_launchers, {store + "/l1-launch", store + "/l2-launch"})
+                self.assertEqual(p.fhs.fhs_launchers, {store + "/l1-launch", store + "/l2-launch"})
                 for n in ("l1", "l2"):
-                    with open(p.fhs_inits[f"{store}/{n}-launch"]) as fh:
+                    with open(p.fhs.fhs_inits[f"{store}/{n}-launch"]) as fh:
                         # flatnix's init, then the launcher's own /init
                         # without the host's setuid wrapper directory
                         self.assertTrue(
@@ -4319,7 +4317,7 @@ class FhsMode(unittest.TestCase):
                             )
                         )
                 self.assertEqual(
-                    p.fhs_inits,
+                    p.fhs.fhs_inits,
                     {
                         store + "/l1-launch": tmp + "/o1/bin/a",
                         store + "/l2-launch": tmp + "/o1/bin/b",
@@ -4362,10 +4360,9 @@ class FhsMode(unittest.TestCase):
                     self.assertIn(want, msg)
                 self.assertNotIn("separate packages", msg)
                 p = self.plan({"rootfs": rootfs, "launchers": tmp + "/o2"})
-                p.pkg = {"name": "p-1.0"}
-                p.self_roots = {pkg}
+                p.fhs.pkg = {"name": "p-1.0"}
                 with self.assertRaises(W.BuildError) as cm:
-                    p.find_fhs_launchers()
+                    p.fhs.find_fhs_launchers()
                 self.assertIn("apps.p.enable = false", str(cm.exception))
                 self.assertNotIn("apps.p-1.0", str(cm.exception))
             finally:
@@ -4484,10 +4481,10 @@ class FhsMode(unittest.TestCase):
             autostart = []
 
         p = self.plan({"rootfs": "/r"})
-        p.fhs_programs = {launch: [prog], bare: []}
+        p.fhs.fhs_programs = {launch: [prog], bare: []}
         self.assertEqual(p.group_programs(G()), [prog, bare, "/nix/store/x-plain/bin/plain"])
         q = self.plan(None)
-        q.fhs_programs = {launch: [prog]}
+        q.fhs.fhs_programs = {launch: [prog]}
         self.assertEqual(q.group_programs(G()), [launch, bare, "/nix/store/x-plain/bin/plain"])
 
     def test_group_engine_follows_runscript(self):
@@ -4520,7 +4517,7 @@ class FhsMode(unittest.TestCase):
 
         def plan(fhs_env):
             p = self.plan(fhs_env)
-            p.fhs_programs = {launch: [prog], bare: []}
+            p.fhs.fhs_programs = {launch: [prog], bare: []}
             p.orig = p.given = {"out": own}
             p.oti, p.scanner = ["out"], None
             return p
@@ -4572,7 +4569,7 @@ class FhsMode(unittest.TestCase):
 
                 def plan(fhs_env):
                     p = self.plan(fhs_env)
-                    p.fhs_programs = {launch: [prog]}
+                    p.fhs.fhs_programs = {launch: [prog]}
                     p.orig, p.oti, p.self_roots = {"out": pkg}, ["out"], {pkg}
                     p.items, p.scanner = [], Scanner()
                     return p
@@ -4619,13 +4616,13 @@ class FhsMode(unittest.TestCase):
                     owners = {SELF}
 
                 p = self.plan({"rootfs": rootfs, "triplet": "x86_64-linux-gnu"})
-                look = p.fhs_root_lib(G())
+                look = p.fhs.fhs_root_lib(G())
                 self.assertEqual(look("libtk.so.3"), pkg + "/libtk.so.3")
                 self.assertEqual(look("libgl.so.1"), pkg + "/libgl.so.1")
                 self.assertEqual(look("/lib64/libtk.so.3"), pkg + "/libtk.so.3")
                 for name in ("libnone.so", "libhost.so", "x/libtk.so.3"):
                     self.assertIsNone(look(name), name)
-                self.assertIsNone(self.plan(None).fhs_root_lib(G()))
+                self.assertIsNone(self.plan(None).fhs.fhs_root_lib(G()))
             finally:
                 set_store(old)
 
@@ -4736,10 +4733,10 @@ class FhsMode(unittest.TestCase):
                 os.symlink("/usr/lib32/libc.so.6", rootfs + "/usr/lib64/libc32-alias")
                 p = self.plan({"rootfs": rootfs, "triplet": "aarch64-linux-gnu"})
                 closure = [l64, l32, decoy, rootfs]
-                self.assertEqual(p.fhs_glibc_etc(rootfs, closure), [l64 + "/etc", l32 + "/etc"])
+                self.assertEqual(p.fhs.fhs_glibc_etc(rootfs, closure), [l64 + "/etc", l32 + "/etc"])
                 # a loader outside the closure is never named
-                self.assertEqual(p.fhs_glibc_etc(rootfs, [l64, rootfs]), [l64 + "/etc"])
-                conf = W.fhs_ld_so_conf(p.fhs_env)
+                self.assertEqual(p.fhs.fhs_glibc_etc(rootfs, [l64, rootfs]), [l64 + "/etc"])
+                conf = FM.fhs_ld_so_conf(p.fhs.fhs_env)
                 self.assertIn("/usr/lib/aarch64-linux-gnu", conf)
                 self.assertFalse(any("x86_64" in d for d in conf))
 
@@ -4755,7 +4752,7 @@ class FhsMode(unittest.TestCase):
                 os.symlink("/usr/lib32", linked + "/lib32")
                 p = self.plan({"rootfs": linked, "triplet": "x86_64-linux-gnu"})
                 self.assertEqual(
-                    p.fhs_glibc_etc(linked, [l64, l32, linked]), [l64 + "/etc", l32 + "/etc"]
+                    p.fhs.fhs_glibc_etc(linked, [l64, l32, linked]), [l64 + "/etc", l32 + "/etc"]
                 )
 
                 # no loader at all: empty, with a warning
@@ -4764,7 +4761,7 @@ class FhsMode(unittest.TestCase):
                 p = self.plan({"rootfs": empty, "triplet": "x86_64-linux-gnu"})
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
-                    self.assertEqual(p.fhs_glibc_etc(empty, [empty]), [])
+                    self.assertEqual(p.fhs.fhs_glibc_etc(empty, [empty]), [])
                 self.assertIn("fhs.glibcEtc is empty", err.getvalue())
             finally:
                 set_store(old)
@@ -4780,14 +4777,14 @@ class FhsMode(unittest.TestCase):
                 "triplet": "x86_64-linux-gnu",
             }
         )
-        p.fhs_dropped = lambda: ([], False)
-        many = [f"/nix/store/{i}-g/etc" for i in range(W.FHS_GLIBC_ETC_MAX + 1)]
-        p.fhs_glibc_etc = lambda rootfs, closure: many
+        p.fhs.fhs_dropped = lambda: ([], False)
+        many = [f"/nix/store/{i}-g/etc" for i in range(FM.FHS_GLIBC_ETC_MAX + 1)]
+        p.fhs.fhs_glibc_etc = lambda rootfs, closure: many
         g = type("G", (), {"store_closure": []})()
         with self.assertRaisesRegex(W.BuildError, "at most 8"):
-            p.fhs_profile(g)
-        p.fhs_glibc_etc = lambda rootfs, closure: many[:2]
-        self.assertEqual(p.fhs_profile(g)["glibcEtc"], many[:2])
+            p.fhs.fhs_profile(g)
+        p.fhs.fhs_glibc_etc = lambda rootfs, closure: many[:2]
+        self.assertEqual(p.fhs.fhs_profile(g)["glibcEtc"], many[:2])
 
 
 def _elf_with_interp(cls, interp):
@@ -5116,7 +5113,7 @@ class CompatPrograms(unittest.TestCase):
         set_store(self.store.rstrip("/"))
         self.addCleanup(set_store, old)
         p = W.Plan.__new__(W.Plan)
-        p.fhs_env = None
+        p.fhs = FM.FhsMode(None, None)
         p.arch = "x86_64"
         p.self_roots = {self.store + "a-app"}
         p.scanner = D.ExecScanner(store=self.store)
@@ -5173,13 +5170,13 @@ class CompatPrograms(unittest.TestCase):
         # a multi-arch FHS root gets multiarch with the root; a single-arch
         # one has no 32-bit loader in /lib, but a program whose loader is a
         # store path still starts there: searched
-        p.fhs_env = {"rootfs": "/nix/store/r", "multiArch": True}
+        p.fhs = FM.FhsMode({"rootfs": "/nix/store/r", "multiArch": True}, None)
         self.assertIsNone(p.compat_programs(g, ctx()))
-        p.fhs_env = {"rootfs": "/nix/store/r", "multiArch": False}
+        p.fhs = FM.FhsMode({"rootfs": "/nix/store/r", "multiArch": False}, None)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(p.compat_programs(g, ctx())["programs"], ["lib/app/helper32"])
         # arches without a 32-bit companion: not searched
-        p.fhs_env, p.arch = None, "riscv64"
+        p.fhs, p.arch = FM.FhsMode(None, None), "riscv64"
         self.assertIsNone(p.compat_programs(g, ctx()))
 
     def test_build_permissions_reads_final_features(self):
@@ -5360,7 +5357,7 @@ class DisplayPolicyLayer(unittest.TestCase):
                 self.spec = {"profileDefaults": {"options": options or {}}}
                 self.overrides = overrides or {}
                 self.nix_overrides = {}
-                self.fhs_env = fhs_env
+                self.fhs = FM.FhsMode(fhs_env, self.pkg)
                 self.arch = "x86_64"
                 self.scanner = D.ExecScanner()
 
@@ -5466,7 +5463,7 @@ class DisplayPolicyLayer(unittest.TestCase):
             with self.subTest(x11=bad), self.assertRaises(W.BuildError) as cm:
                 W.Plan(dict(base, fhsEnv={"rootfs": "/nix/store/r", "x11": bad}))
             self.assertIn("fhs.x11", str(cm.exception))
-        for ok in W.FHS_X11_MODES:
+        for ok in FM.FHS_X11_MODES:
             W.Plan(dict(base, fhsEnv={"rootfs": "/nix/store/r", "x11": ok}))
         W.Plan(dict(base, fhsEnv={"disabled": True, "x11": "always"}))
 
@@ -7532,7 +7529,7 @@ class MultiarchGrants(unittest.TestCase):
         if nix_ov:
             p.nix_overrides = {self.APP: nix_ov}
         if fhs:
-            p.fhs_env = {"multiArch": True}
+            p.fhs = FM.FhsMode({"multiArch": True}, p.pkg)
         _source, layers, perms, _env, _ctx = p.build_permissions(g)
         return g, layers, perms["context"].get("features") or []
 
@@ -7560,7 +7557,7 @@ class MultiarchGrants(unittest.TestCase):
         self.assertEqual((feats, g.multiarch_from), ([], []))
 
     def test_fhs_and_flathub(self):
-        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER
+        from flatnix_mkprofile.fhsmode import FHS_MULTIARCH_LAYER
 
         g, layers, _f = self.build(["multiarch"], fhs=True)
         self.assertIn(FHS_MULTIARCH_LAYER, layers)
@@ -7598,7 +7595,7 @@ class MultiarchGrants(unittest.TestCase):
 
     def test_report_check(self):
         from flatnix_mkprofile.cli import _row_lines, multiarch_check
-        from flatnix_mkprofile.wrap import FHS_MULTIARCH_LAYER
+        from flatnix_mkprofile.fhsmode import FHS_MULTIARCH_LAYER
 
         g = {"appId": self.APP, "method": "metainfo", "source": "flathub"}
         r = {"package": "multi-1.0", "pname": "multi", "decision": "wrapped", "reason": None}
@@ -9809,7 +9806,7 @@ class EscapeRegressions(unittest.TestCase):
             g.units.append(u)
         plan = W.Plan.__new__(W.Plan)
         plan.launcher = "/L"
-        plan.fhs_env = None
+        plan.fhs = FM.FhsMode(None, None)
         plan.group_roots = lambda g: set()
         plan.service_exportable = lambda g, n: False
         it = It()

@@ -19,7 +19,7 @@
 # from the others, and an /init flatnix cannot run that way (not a bash or
 # sh script, or not exactly one plain `source /etc/profile` line) is not
 # understood: it is listed in `errors` and the wrapper build fails
-# (wrap.py find_fhs_launchers).
+# (fhsmode.py find_fhs_launchers).
 
 import json
 import os

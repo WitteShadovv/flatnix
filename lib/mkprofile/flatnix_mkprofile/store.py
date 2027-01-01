@@ -11,6 +11,8 @@ import sys
 from .untrusted import printable, realpath
 
 STORE = "/nix/store"
+# The owner of the files of the package itself, in place of a store path
+SELF = "SELF"
 STORE_PATH_RE = re.compile(r"^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+\Z")
 STORE_REF_RE = re.compile(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+")
 STORE_NAME_RE = re.compile(r"[A-Za-z0-9+._?=-]+\Z")
