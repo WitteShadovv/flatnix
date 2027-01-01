@@ -1105,6 +1105,63 @@ fn holds_mounts(bw: &Bwrap, ex: &Exports, h: &Host, path: &str) -> bool {
         || bw.mounts().iter().any(|m| util::has_path_prefix(&m.dest, path))
 }
 
+/// The `persistent` paths of an app without access to the home: each is a
+/// directory of its own data (`app_dir`) where the app looks for it in the
+/// home. One that cannot be created is left out with a warning.
+fn add_persistent(
+    bw: &mut Bwrap,
+    persistent: &[String],
+    ex: &mut Exports,
+    h: &Host,
+    app_dir: &str,
+    app_dir_fd: Option<&OwnedFd>,
+) {
+    for persist in persistent {
+        // checked before the dry-run shortcut, so that a dry run shows
+        // what a launch binds (mkdir_open_beneath refuses the same)
+        if persist.split('/').any(|c| c == "..") {
+            crate::warn(&format!(
+                "Failed to create persist path {}: '..' not supported in --persist paths",
+                persist
+            ));
+            continue;
+        }
+        let dest = util::build_filename(&h.home, persist);
+        let path = util::build_filename(app_dir, persist);
+        let src = match app_dir_fd {
+            Some(dfd) => match mkdir_open_beneath(dfd.as_raw_fd(), persist, 0o755) {
+                Ok(fd) => FdSource::Owned(fd),
+                Err(e) => {
+                    crate::warn(&format!("Failed to create persist path {}: {}", persist, e));
+                    continue;
+                }
+            },
+            None => FdSource::Dry,
+        };
+        // flatpak_bwrap_add_bind_arg: realpath of the destination's
+        // parent. [+] As the sandbox resolves it: a link that only the
+        // host's home has does not lead there. bwrap creates a missing
+        // directory in the sandbox's own home.
+        let at = util::build_filename(&ex.follow_inside(&util::dirname(&dest)), &util::basename(&dest));
+        // [+] A grant can bring a link along that stands there. The
+        // app finds the directory where the link leads.
+        let dest_real = match ex.makes_link(&at).then(|| ex.follow_inside(&at)) {
+            Some(to) if holds_mounts(bw, ex, h, &to) => {
+                crate::warn(&format!(
+                    "{} is a symbolic link to {}, where nothing else can be mounted. This app keeps its own \
+                     {} and does not see the link",
+                    at, to, persist
+                ));
+                ex.leave_out_link(&at);
+                at
+            }
+            Some(to) => to,
+            None => at,
+        };
+        bw.add_host_fd("--bind-fd", &format!("persist:{}", persist), src, &path, &dest_real);
+    }
+}
+
 /// The deepest directory that `a` and `b` are both in or at.
 fn common_dir(a: &str, b: &str) -> String {
     let mut p = util::canonicalize_filename(a);
@@ -2859,50 +2916,7 @@ fn prepare_full(
         None
     };
     if !home_access && !is_cli {
-        for persist in &ctx.persistent {
-            // checked before the dry-run shortcut, so that a dry run shows
-            // what a launch binds (mkdir_open_beneath refuses the same)
-            if persist.split('/').any(|c| c == "..") {
-                crate::warn(&format!(
-                    "Failed to create persist path {}: '..' not supported in --persist paths",
-                    persist
-                ));
-                continue;
-            }
-            let dest = util::build_filename(&h.home, persist);
-            let path = util::build_filename(&app_dir, persist);
-            let src = match &app_dir_fd {
-                Some(dfd) => match mkdir_open_beneath(dfd.as_raw_fd(), persist, 0o755) {
-                    Ok(fd) => FdSource::Owned(fd),
-                    Err(e) => {
-                        crate::warn(&format!("Failed to create persist path {}: {}", persist, e));
-                        continue;
-                    }
-                },
-                None => FdSource::Dry,
-            };
-            // flatpak_bwrap_add_bind_arg: realpath of the destination's
-            // parent. [+] As the sandbox resolves it: a link that only the
-            // host's home has does not lead there. bwrap creates a missing
-            // directory in the sandbox's own home.
-            let at = util::build_filename(&ex.follow_inside(&util::dirname(&dest)), &util::basename(&dest));
-            // [+] A grant can bring a link along that stands there. The
-            // app finds the directory where the link leads.
-            let dest_real = match ex.makes_link(&at).then(|| ex.follow_inside(&at)) {
-                Some(to) if holds_mounts(&bw, &ex, &h, &to) => {
-                    crate::warn(&format!(
-                        "{} is a symbolic link to {}, where nothing else can be mounted. This app keeps its own \
-                         {} and does not see the link",
-                        at, to, persist
-                    ));
-                    ex.leave_out_link(&at);
-                    at
-                }
-                Some(to) => to,
-                None => at,
-            };
-            bw.add_host_fd("--bind-fd", &format!("persist:{}", persist), src, &path, &dest_real);
-        }
+        add_persistent(&mut bw, &ctx.persistent, &mut ex, &h, &app_dir, app_dir_fd.as_ref());
     }
     {
         let src = format!("{}/app/{}", h.real_rt, app_id);
