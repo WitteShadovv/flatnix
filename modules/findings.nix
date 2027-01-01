@@ -26,6 +26,9 @@
   broadDb,
 }:
 let
+  # The package that the wrapper `p` is made of, or `p` itself.
+  originalOf = p: p.unwrapped or p;
+
   # The wrappers (`wrapped`) or the plain packages among `ps`.
   ofKind =
     wrapped:
@@ -37,10 +40,41 @@ let
   launcherOnly =
     p:
     let
-      u = p.unwrapped or p;
+      u = originalOf p;
     in
     (u.preferLocalBuild or false) && (u.allowSubstitutes or true) == false
     || (p.flatnixSpec.package.userLauncher or null) != null;
+
+  # A wrapper that holds an app ID of its own. Also one of another module
+  # system (a user's Home Manager in the NixOS check of that user's list), so
+  # by flatnixWrapped and not isGuiWrapper.
+  ownsAppId =
+    p: lib.isDerivation p && p.flatnixWrapped or false && !(p ? flatnixCli) && !(launcherOnly p);
+
+  # The wrappers among `ps` that have one `keyOf`, as
+  # [ { <key>; packages = [ { name; pname; path; } ]; } ] about their
+  # originals. Those with one `pathOf` are one package (listed twice). A list
+  # whose wrappers throw (a refused bind, a bad tool path) has an assertion or
+  # an error of its own for that, so nothing is found in it.
+  clashes =
+    key: keyOf: pathOf: ps:
+    let
+      entry = p: {
+        name = builtins.unsafeDiscardStringContext (originalOf p).name;
+        pname = builtins.unsafeDiscardStringContext (lib.getName (originalOf p));
+        path = outPathOf (originalOf p);
+      };
+      distinct = same: lib.attrValues (lib.listToAttrs (map (p: lib.nameValuePair (pathOf p) p) same));
+      groups = lib.mapAttrs (_: distinct) (lib.groupBy keyOf ps);
+      found = lib.mapAttrsToList (value: same: {
+        ${key} = value;
+        packages = lib.sort (a: b: if a.name == b.name then a.path < b.path else a.name < b.name) (
+          map entry same
+        );
+      }) (lib.filterAttrs (_: same: builtins.length same > 1) groups);
+      checked = builtins.tryEval (builtins.deepSeq found found);
+    in
+    if checked.success then checked.value else [ ];
 
   # A package name as a Nix attribute name (quoted where it must be), for
   # the `security.flatnix.apps.<name>` lines of messages.
@@ -366,7 +400,7 @@ let
   deferredLauncher =
     p:
     let
-      u = if p.flatnixWrapped or false then p.unwrapped or p else p;
+      u = if p.flatnixWrapped or false then originalOf p else p;
       nameOf = n: if builtins.isString n && n != "" then builtins.unsafeDiscardStringContext n else null;
       r = builtins.tryEval (
         let
@@ -464,7 +498,7 @@ let
         p:
         let
           l = deferredLauncher p;
-          u = if p.flatnixWrapped or false then p.unwrapped or p else p;
+          u = if p.flatnixWrapped or false then originalOf p else p;
           exe = u.deferred.exe or null;
           pname = plain (lib.getName l.package);
           used = lib.filter (f: startsWrapper [ f ] l) wrapFns;
@@ -602,7 +636,7 @@ in
     }:
     let
       refs =
-        map (p: buildRefs (if p.flatnixWrapped or false then p.unwrapped or p else p)) (
+        map (p: buildRefs (if p.flatnixWrapped or false then originalOf p else p)) (
           lib.filter lib.isDerivation candidates
         )
         ++ map (s: storeRefs s.value) (lib.attrValues sources);
@@ -781,56 +815,20 @@ in
   # One package per app ID (docs/architecture.md 6.15), as far as evaluation
   # knows it: the GUI wrappers of `packages` (one installation's list) whose
   # app ID is set explicitly (`apps.<name>.appId`, a wrapPackage `appId`),
-  # grouped by that ID, where more than one package has it. Launcher-only
-  # packages (local-only builds, `userLaunchers`) take another app's
-  # identity and are not counted, nor is an ID whose `apps.<appId>.enable`
-  # is false (its groups pass through unsandboxed). IDs resolved at build
-  # time (Flathub matches, aliases, desktop IDs) are checked by the app
-  # index (modules/app-index.py), which fails the build with the same
-  # message. [ { appId; packages = [ { name; pname; path; } ]; } ]
+  # grouped by that ID, where more than one package has it. An ID whose
+  # `apps.<appId>.enable` is false does not count (its groups pass through
+  # unsandboxed). IDs resolved at build time (Flathub matches, aliases,
+  # desktop IDs) are checked by the app index (modules/app-index.py), which
+  # fails the build with the same message.
+  # [ { appId; packages = [ { name; pname; path; } ]; } ]
   explicitAppIdClashes =
     packages:
     let
-      idOf =
-        p:
-        if
-          lib.isDerivation p
-          && (p.flatnixWrapped or false)
-          && !(p ? flatnixCli)
-          && (p.flatnixSpec.appIdOverride or null) != null
-        then
-          p.flatnixSpec.appIdOverride
-        else
-          null;
-      u = p: p.unwrapped or p;
-      counted = lib.filter (
-        p:
-        let
-          id = idOf p;
-        in
-        id != null && !(launcherOnly p) && ((apps.${id} or { }).enable or true)
-      ) packages;
-      # one entry per store path (a package listed twice is one package)
-      byId = lib.mapAttrs (
-        _: ps: lib.attrValues (lib.listToAttrs (map (p: lib.nameValuePair (outPathOf p) p) ps))
-      ) (lib.groupBy idOf counted);
-      entry = p: {
-        name = builtins.unsafeDiscardStringContext (u p).name;
-        pname = builtins.unsafeDiscardStringContext (lib.getName (u p));
-        path = outPathOf (u p);
-      };
-      clashes = lib.mapAttrsToList (appId: ps: {
-        inherit appId;
-        packages = lib.sort (a: b: if a.name == b.name then a.path < b.path else a.name < b.name) (
-          map entry ps
-        );
-      }) (lib.filterAttrs (_: ps: builtins.length ps > 1) byId);
-      # A list whose wrappers throw (a refused bind, a bad tool path) has an
-      # assertion or error of its own for that; this check then reports
-      # nothing rather than replace that message with the throw.
-      checked = builtins.tryEval (builtins.deepSeq clashes clashes);
+      idOf = p: p.flatnixSpec.appIdOverride or null;
     in
-    if checked.success then checked.value else [ ];
+    clashes "appId" idOf outPathOf (
+      lib.filter (p: ownsAppId p && idOf p != null && (apps.${idOf p} or { }).enable or true) packages
+    );
 
   # The message for one entry of explicitAppIdClashes, in `where` (the
   # list's option). The same text as modules/app-index.py conflict_message.
@@ -931,30 +929,13 @@ in
   # in the list. Only names that are probably graphical apps (likelyGui):
   # two builds of a tool that the builder leaves without a profile of its
   # own clash with nothing, and are left to the app index, like every
-  # other ID resolved at build time. Not counted, as in
-  # explicitAppIdClashes: launcher-only packages, CLI sandboxes, packages
-  # left unsandboxed, and packages with an explicit app ID (that check
-  # reports those).
+  # other ID resolved at build time. Packages with an explicit app ID are
+  # explicitAppIdClashes' to report.
   # [ { pname; packages = [ { name; pname; path; } ]; } ]
   sameNameClashes =
     packages:
     let
-      u = p: p.unwrapped or p;
-      # as explicitAppIdClashes: flatnixWrapped, not isGuiWrapper, so that
-      # the wrappers of another module system (a user's Home Manager in the
-      # NixOS check of that user's list) count too
-      counted = lib.filter (
-        p:
-        lib.isDerivation p
-        && (p.flatnixWrapped or false)
-        && !(p ? flatnixCli)
-        && (p.flatnixSpec.appIdOverride or null) == null
-        && !(launcherOnly p)
-        && likelyGui (lib.getName (u p))
-      ) packages;
-      # one entry per store path of the original (a package listed twice
-      # is one package)
-      distinct = ps: lib.attrValues (lib.listToAttrs (map (p: lib.nameValuePair (outPathOf (u p)) p) ps));
+      nameOf = p: lib.getName (originalOf p);
       # An app left unsandboxed by its app ID (`apps.<appId>.enable =
       # false`) passes through at build time and clashes with nothing:
       # skipped when the name's ID is known here (the curated aliases), or
@@ -968,25 +949,16 @@ in
           id = broadAliases.${n} or broadAliases.${stripSuffixes n} or null;
         in
         if id == null then disabledIds != [ ] else builtins.elem id disabledIds;
-      byName = lib.filterAttrs (n: ps: builtins.length ps > 1 && !(maybeDisabled n)) (
-        lib.mapAttrs (_: distinct) (lib.groupBy (p: lib.getName (u p)) counted)
-      );
-      entry = p: {
-        name = builtins.unsafeDiscardStringContext (u p).name;
-        pname = builtins.unsafeDiscardStringContext (lib.getName (u p));
-        path = outPathOf (u p);
-      };
-      clashes = lib.mapAttrsToList (pname: ps: {
-        inherit pname;
-        packages = lib.sort (a: b: if a.name == b.name then a.path < b.path else a.name < b.name) (
-          map entry ps
-        );
-      }) byName;
-      # as explicitAppIdClashes: a list whose wrappers throw has a message
-      # of its own
-      checked = builtins.tryEval (builtins.deepSeq clashes clashes);
     in
-    if checked.success then checked.value else [ ];
+    clashes "pname" nameOf (p: outPathOf (originalOf p)) (
+      lib.filter (
+        p:
+        ownsAppId p
+        && (p.flatnixSpec.appIdOverride or null) == null
+        && likelyGui (nameOf p)
+        && !(maybeDisabled (nameOf p))
+      ) packages
+    );
 
   # The enabled `programs.<n>` options of a module system's `config`, for
   # package name `pname` (n is the name, or the name without -bin and the
@@ -1015,7 +987,7 @@ in
           paths = lib.unique (
             lib.concatMap (p: [
               (outPathOf p)
-              (outPathOf (p.unwrapped or p))
+              (outPathOf (originalOf p))
             ]) installs
           );
           found = builtins.tryEval (
@@ -1199,9 +1171,9 @@ in
       ];
       # every installed package (wrapped or not), as its original; a cli
       # wrapper has none
-      installed = lib.genAttrs (map (p: drvKey (p.unwrapped or p)) (
-        lib.filter lib.isDerivation packages
-      )) (_: true);
+      installed = lib.genAttrs (map (p: drvKey (originalOf p)) (lib.filter lib.isDerivation packages)) (
+        _: true
+      );
       found =
         label: src:
         let
