@@ -70,7 +70,7 @@ MARKER = re.compile(
     r"<!--\s*security-core:\s*(core|outside|uncounted|sizes|end)\b\s*([^>]*?)\s*-->"
 )
 ROW_PATH = re.compile(r"^\|\s*`([^`]+)`\s*\|")
-TABLE_COUNT = re.compile(r"^This table lists (\d+) files\.$")
+TABLE_COUNT = re.compile(r"^This table lists (\d+) files\.\Z")
 ROW_SIZE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*about\s+([\d,]+)\s*\|")
 
 

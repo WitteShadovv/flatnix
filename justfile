@@ -166,9 +166,8 @@ hygiene:
     # (scripts/app-matrix tested-apps, tests/apps/appmatrix/testedapps.py)
     python3 -I scripts/app-matrix tested-apps --check || rc=1
     # every file under the core's directories is listed in
-    # docs/security-core.md as core or outside it, a move out of the core
-    # changes a number there, and the sizes the page gives are roughly the
-    # measured ones (scripts/security-core.py)
+    # docs/security-core.md as core or outside it, and the sizes the page
+    # gives are roughly the measured ones (scripts/security-core.py)
     python3 -I scripts/security-core.py --self-test || rc=1
     python3 -I scripts/security-core.py --check docs/security-core.md > /dev/null || rc=1
     exit $rc
