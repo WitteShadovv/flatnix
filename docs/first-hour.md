@@ -15,6 +15,8 @@ security.flatnix.enable = true;
 - For a new system, use
   [the template](faq.md#how-do-i-start-a-new-system-with-flatnix). Its
   `#home-manager` variant is for standalone Home Manager.
+- To start with one or a few apps, [list them](configuration.md#sandbox-only-some-apps).
+  Every other package then runs as it does without flatnix.
 - There are separate steps for [Home Manager](configuration.md#home-manager)
   and for a configuration [without flakes](configuration.md#without-flakes).
 - [`examples/`](../examples/README.md) has small configurations to copy from.
@@ -74,6 +76,9 @@ notification. `flatnix doctor` and `journalctl -t flatnix-run` show the advice
 again. The full log of that start is in
 `$XDG_RUNTIME_DIR/.flatnix/last-failure/<appId>.log`
 ([more](troubleshooting.md#when-an-app-fails-at-start)).
+
+If a file that you saved is gone after the app closed, see
+[Saved files are gone](troubleshooting.md#saved-files-are-gone).
 
 ### The app lacks a permission
 

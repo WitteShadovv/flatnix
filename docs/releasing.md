@@ -178,9 +178,9 @@ when the next one is released.
    (`https://github.com/WitteShadovv/flatnix/blob/v<version>/docs/configuration.md`).
    Links to other sites stay as they are.
 7. **For the first release of a new line** (a `.0` patch number, such as
-   `0.2.0`), create its branch from the tag, put its row in the table in
-   section 1 in place of the old line's, and name it in
-   [`SECURITY.md`](../SECURITY.md#supported-versions):
+   `0.2.0`), create its branch from the tag. `just version` has named the line
+   in the table in section 1 and in
+   [`SECURITY.md`](../SECURITY.md#supported-versions) already:
 
    ```sh
    git push origin "v<version>^{commit}:refs/heads/release-<line>.x"

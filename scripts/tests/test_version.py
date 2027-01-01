@@ -45,7 +45,21 @@ TREE = {
     "lib/mkprofile/flatnix_mkprofile/__init__.py": '"""doc"""\n\nVERSION = "{v}"\n',
     "migrate/flatnix_migrate.py": 'import os\n\nVERSION = "{v}"\nGLIB_VERSION = "2.0"\n',
     "docs/configuration.md": 'url = "https://github.com/o/flatnix/archive/v{v}.tar.gz";\n',
+    # these name the release line
+    "README.md": "## Status\n\nflatnix is at version {line}. Options may change.\n",
+    "SECURITY.md": "line, currently {line} (`release-{line}.x`). Older lines\n",
+    "docs/comparison.md": "| | flatnix |\n| Maturity | {line}, first release 2026 | since 2022 |\n",
+    "docs/faq.md": "\nflatnix is at version {line} and most\n",
+    "docs/flatpak-comparison.md": "\n| maturity and review | long | {line}, first release 2026 |\n",
+    "docs/releasing.md": (
+        "\nflatnix is at version {line}. The first release was `v0.1.0`.\n"
+        "|---|---|---|\n| {line} | `release-{line}.x` | fixes |\n"
+    ),
 }
+
+
+def text_of(rel, v):
+    return TREE[rel].format(v=v, line=v.rpartition(".")[0])
 
 
 class Version(unittest.TestCase):
@@ -58,18 +72,19 @@ class Version(unittest.TestCase):
         self._tmp.cleanup()
 
     def write(self, v, only=None):
-        for rel, text in TREE.items():
+        for rel in TREE:
             if only is None or rel == only:
                 p = self.root / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(text.format(v=v))
+                p.write_text(text_of(rel, v))
 
     def read(self, rel):
         return (self.root / rel).read_text()
 
     def test_every_copy_is_listed(self):
         self.assertEqual(
-            sorted(rel for rel, _ in version.COPIES), sorted(r for r in TREE if r != "VERSION")
+            sorted({rel for rel, _ in version.COPIES + version.LINES}),
+            sorted(r for r in TREE if r != "VERSION"),
         )
 
     def test_matching_tree_passes(self):
@@ -83,12 +98,17 @@ class Version(unittest.TestCase):
                 self.write("0.1.0")
                 self.write("0.2.0", only=rel)
                 errors = version.check(self.root)
-                self.assertEqual(1, len(errors), errors)
-                self.assertTrue(errors[0].startswith(rel + ":"), errors)
+                listed = [r for r, _ in version.COPIES + version.LINES if r == rel]
+                self.assertEqual(len(listed), len(errors), errors)
+                self.assertTrue(all(e.startswith(rel + ":") for e in errors), errors)
+
+    def test_a_patch_release_leaves_the_lines(self):
+        self.write("0.1.9", only="VERSION")
+        self.assertEqual(len(version.COPIES), len(version.check(self.root)))
 
     def test_version_file_differs(self):
         self.write("0.2.0", only="VERSION")
-        self.assertEqual(len(version.COPIES), len(version.check(self.root)))
+        self.assertEqual(len(version.COPIES + version.LINES), len(version.check(self.root)))
 
     def test_bad_version_file(self):
         for text in ["0.1\n", "0.1.0", "v0.1.0\n", "0.1.0\n0.2.0\n", "01.1.0\n", ""]:
@@ -109,8 +129,8 @@ class Version(unittest.TestCase):
     def test_set_writes_every_copy_and_nothing_else(self):
         version.set_version(self.root, "1.2.3")
         self.assertEqual([], version.check(self.root))
-        for rel, text in TREE.items():
-            self.assertEqual(text.format(v="1.2.3"), self.read(rel))
+        for rel in TREE:
+            self.assertEqual(text_of(rel, "1.2.3"), self.read(rel))
 
     def test_set_refuses_a_bad_version_or_tree(self):
         with self.assertRaises(SystemExit):

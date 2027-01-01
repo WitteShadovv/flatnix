@@ -323,7 +323,7 @@ def render(expected: dict[str, Any], popular: dict[str, Any], apps: dict[str, An
         *(f"| {lab} | {counts[lab]} | {MEANING[lab]} |" for lab in LABELS),
         "",
         f"{started} of the {len(rows)} apps were launched under flatnix in the",
-        "test VM. That includes the known issue. It also includes the apps",
+        "test VM. That includes every known issue. It also includes the apps",
         'under "fails without flatnix too" and "not tested" that failed only',
         "after their launch. The others had no package, open no window, were",
         "not built, or are left unsandboxed.",

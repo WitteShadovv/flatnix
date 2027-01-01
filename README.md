@@ -166,10 +166,10 @@ the most common fixes.
 ## Which apps work?
 
 A weekly CI job tests Flathub's 300 most installed apps in a VM, and the next
-700 once in four weeks. As of December 2026, 200 of the top 300 open a window
-in their sandbox, 93 of those with warnings. The test only checks that they start. Look yours up in
-[Tested apps](docs/tested-apps.md). Steam needs
-[two settings](docs/apps.md#steam).
+700 once in four weeks. As of December 2026, about 200 of the top 300 open a
+window in their sandbox, about 90 of those with warnings. The test only checks
+that they start. Look yours up in [Tested apps](docs/tested-apps.md). Steam
+needs [two settings](docs/apps.md#steam).
 
 With a warm cache an app starts about 50 to 75 ms later than without flatnix
 ([measurements](docs/performance.md)).

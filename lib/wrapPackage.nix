@@ -104,6 +104,8 @@ let
   profileParts = (lib.importJSON ../launcher/profile.schema.json)."$defs";
   checkProfileNames =
     prefix: part: checkNames "${prefix}${part}" (lib.attrNames profileParts.${part}.properties);
+  # wrapPackage and mkProfile have this setting under another name
+  checkChromiumSandbox = where: checkNames where (lib.attrNames defaultChromiumSandbox);
   optionsOf = cfg: defaultOptions // checkProfileNames "" "options" (cfg.options or { });
 
   # The settings (`cfg`) of mkWrapFn and the functions around it. The modules
@@ -662,8 +664,7 @@ let
       outs = outputsOf package;
       built = builtOutputsOf package;
       chromiumSandbox =
-        defaultChromiumSandbox
-        // checkNames "chromiumSandbox" (lib.attrNames defaultChromiumSandbox) (cfg.chromiumSandbox or { });
+        defaultChromiumSandbox // checkChromiumSandbox "chromiumSandbox" (cfg.chromiumSandbox or { });
       # The zypak package is an input only when some app may use it.
       usesZypak =
         builtins.elem "zypak" (builtins.attrValues chromiumSandbox)
@@ -1136,7 +1137,7 @@ let
           broadGrantsCheck
           permissionOrigins
           ;
-        chromiumSandbox = chromiumSandboxDefaults;
+        chromiumSandbox = checkChromiumSandbox "chromiumSandboxDefaults" chromiumSandboxDefaults;
       }
       // userLauncherCfg { inherit package userLauncher; };
     in
@@ -1227,7 +1228,9 @@ let
         hostClosures = args.hostClosures or defaultHostClosures;
         tools = args.tools or { };
         desktopComponents = args.desktopComponents or "sandboxed";
-        chromiumSandbox = args.chromiumSandboxDefaults or { };
+        chromiumSandbox = checkChromiumSandbox "chromiumSandboxDefaults" (
+          args.chromiumSandboxDefaults or { }
+        );
         fhs = args.fhs or { };
         broadGrantsCheck = args.broadGrantsCheck or "off";
         permissionOrigins = args.permissionOrigins or false;
