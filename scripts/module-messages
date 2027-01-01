@@ -11,12 +11,12 @@
 #
 # REF is a flake reference of flatnix, `.` for the working tree. CHECK names
 # single checks (default: every check but the VM tests). The configurations
-# come in the order in which their check evaluates them, and one that throws
-# is printed as `throws`. Store paths of the flake itself are printed as
-# <flatnix>. A check that does not evaluate is named and the exit status is
-# 1, the others are still printed. Nothing is built. FLATNIX_EVAL_CHUNKS
-# (default 8) is the number of processes, one after the other, to keep the
-# memory of each small.
+# come in the order in which their check evaluates them. If its warnings or
+# its assertions throw, that is printed in their place. Store paths of the
+# flake itself are printed as <flatnix>. A check that does not evaluate is
+# named and the exit status is 1, the others are still printed. Nothing is
+# built. FLATNIX_EVAL_CHUNKS (default 8) is the number of processes, one
+# after the other, to keep the memory of each small.
 set -euo pipefail
 
 [ $# -ge 1 ] || { sed -n '4,19s/^# \{0,1\}//p' "$0" >&2; exit 2; }
@@ -36,16 +36,21 @@ let
   record =
     r:
     let
-      said = builtins.tryEval (
+      # null: throws. Each list on its own, one that throws must not hide the other.
+      attempt =
+        list:
         let
-          s = builtins.toJSON {
-            warnings = r.config.warnings or [ ];
-            failed = map (a: a.message) (builtins.filter (a: !a.assertion) (r.config.assertions or [ ]));
-          };
+          said = builtins.tryEval (builtins.deepSeq list list);
         in
-        builtins.seq s s
+        if said.success then said.value else null;
+      text = builtins.unsafeDiscardStringContext (
+        builtins.toJSON {
+          warnings = attempt (r.config.warnings or [ ]);
+          failed = attempt (
+            map (a: a.message) (builtins.filter (a: !a.assertion) (r.config.assertions or [ ]))
+          );
+        }
       );
-      text = if said.success then builtins.unsafeDiscardStringContext said.value else "throws";
     in
     builtins.trace "messages ${builtins.replaceStrings [ "${self}" ] [ "<flatnix>" ] text}" (
       r // { extendModules = args: record (r.extendModules args); }
@@ -80,9 +85,10 @@ messages() { # CHECK...: what their configurations say, nothing if one fails
       )) \"\" (builtins.fromJSON ''$list'')" 2> "$log" || return 1
     jq -Rr '
         if startswith("trace: check ") then "\n=== " + .[13:]
-        elif . == "trace: messages throws" then "--- throws"
         elif startswith("trace: messages ") then
-            .[16:] | fromjson | "--- configuration", (.warnings[] | "warning: " + .), (.failed[] | "failed: " + .)
+            .[16:] | fromjson | "--- configuration",
+                (if .warnings then .warnings[] | "warning: " + . else "warnings: throws" end),
+                (if .failed then .failed[] | "failed: " + . else "assertions: throws" end)
         else empty end' "$log"
 }
 
