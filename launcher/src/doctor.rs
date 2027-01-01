@@ -126,6 +126,7 @@ pub fn run(h: &dyn Host) -> Vec<Item> {
     v.push(x11_tcp(h));
     v.push(database(h));
     v.push(spawn(h));
+    v.extend(only_listed(h));
     v.push(desktop_components(h));
     v.push(shadows(h));
     v.push(old_overrides(h));
@@ -1254,6 +1255,19 @@ pub fn spawn(h: &dyn Host) -> Item {
 }
 
 // ---------------------------------------------------------------------------
+// onlyListedApps (docs/configuration.md, "Sandbox only some apps")
+
+/// The user chose the mode, so it is no warning. `None`: it is off.
+fn only_listed(h: &dyn Host) -> Option<Item> {
+    let n = crate::inspect::left_alone(&h.reports())?;
+    let detail = format!(
+        "only the apps you list are sandboxed (onlyListedApps). Packages left alone: {}",
+        n
+    );
+    Some(item(Status::Pass, "listed apps", detail, None))
+}
+
+// ---------------------------------------------------------------------------
 // Desktop components (docs/security-tradeoffs/05-what-stays-unsandboxed.md
 // 5.1): sandboxed by default, which may break a real panel or launcher;
 // unsandboxed only with `desktopComponents = "unsandboxed"`.
@@ -1261,14 +1275,18 @@ pub fn spawn(h: &dyn Host) -> Item {
 const COMPONENTS: &str = "desktop components";
 
 /// `key`'s entries in a report.json and in its appended sections (the Home
-/// Manager users' reports): `(owner, name for exclude)`.
-fn report_components(v: &Value, key: &str, out: &mut Vec<(String, String)>) {
+/// Manager users' reports): `(owner, name for exclude)`. No name with
+/// onlyListedApps: evaluation warns about a listed app that `exclude` names.
+fn report_components(v: &Value, key: &str, out: &mut Vec<(String, Option<String>)>) {
     for c in v.get(key).and_then(Value::as_array).into_iter().flatten() {
         let Some(owner) = c.get("owner").and_then(Value::as_str) else {
             continue;
         };
         let pname = c.get("pname").and_then(Value::as_str).unwrap_or(owner);
-        let e = (owner.to_string(), pname.to_string());
+        let e = (
+            owner.to_string(),
+            v["onlyListedApps"].is_null().then(|| pname.to_string()),
+        );
         if !out.contains(&e) {
             out.push(e);
         }
@@ -1295,7 +1313,8 @@ pub fn desktop_components(h: &dyn Host) -> Item {
     if !any {
         return item(Status::Skip, COMPONENTS, "no installed flatnix report", None);
     }
-    let owners = |v: &[(String, String)]| v.iter().map(|(o, _)| o.as_str()).collect::<Vec<_>>().join(", ");
+    let owners = |v: &[(String, Option<String>)]| v.iter().map(|(o, _)| o.as_str()).collect::<Vec<_>>().join(", ");
+    let listed = |v: &[(String, Option<String>)]| v.iter().all(|(_, name)| name.is_none());
     if !unsandboxed.is_empty() {
         return item(
             Status::Warn,
@@ -1304,28 +1323,39 @@ pub fn desktop_components(h: &dyn Host) -> Item {
                 "UNSANDBOXED by package-declared signals (desktopComponents = \"unsandboxed\"): {}",
                 owners(&unsandboxed)
             ),
-            Some(
-                "remove desktopComponents = \"unsandboxed\" and list only the components you trust in \
-                 security.flatnix.exclude. `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)"
-                    .into(),
-            ),
+            Some(format!(
+                "remove desktopComponents = \"unsandboxed\" and {}. `flatnix report` shows the evidence \
+                 (docs/security-tradeoffs.md 5.1)",
+                if listed(&unsandboxed) {
+                    "take only the components you trust off the list of apps"
+                } else {
+                    "list only the components you trust in security.flatnix.exclude"
+                }
+            )),
         );
     }
     if !sandboxed.is_empty() {
         let names = sandboxed
             .iter()
-            .map(|(_, p)| format!("\"{}\"", p))
+            .filter_map(|(_, p)| Some(format!("\"{}\"", p.as_ref()?)))
             .collect::<Vec<_>>()
             .join(" ");
+        let way_out = if listed(&sandboxed) {
+            "take it off the list of apps".to_string()
+        } else {
+            format!(
+                "list it in security.flatnix.exclude (exclude = [ {} ] for all of them)",
+                names
+            )
+        };
         return item(
             Status::Warn,
             COMPONENTS,
             format!("sandboxed, they may not work: {}", owners(&sandboxed)),
             Some(format!(
-                "if one is your panel, launcher or notification daemon and you trust it, list it in \
-                 security.flatnix.exclude (exclude = [ {} ] for all of them) and rebuild: it then runs \
-                 unsandboxed. `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)",
-                names
+                "if one is your panel, launcher or notification daemon and you trust it, {} and rebuild: it \
+                 then runs unsandboxed. `flatnix report` shows the evidence (docs/security-tradeoffs.md 5.1)",
+                way_out
             )),
         );
     }

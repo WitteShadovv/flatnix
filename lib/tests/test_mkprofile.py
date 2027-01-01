@@ -13273,9 +13273,10 @@ class ReportText(unittest.TestCase):
         rows = [r for r in self.rows() if r["reason"] != "no-gui-entry"]
         off = report_entries(report_text(rows))
         on = report_entries(report_text(rows, only_listed={"leftAlone": 412}))
-        # one line below the summary, and nothing else changes
+        # one line below the summary, and only the way out changes
         self.assertTrue(on[1].startswith(line), on[1])
         self.assertIn("apps.<package name>.enable = true", on[1])
+        on = [line.replace("take it off the list", "exclude it") for line in on]
         self.assertEqual(on[:1] + on[2:], off)
 
     def test_only_listed_apps_without_gui_entry(self):
@@ -13289,6 +13290,40 @@ class ReportText(unittest.TestCase):
                 look, rf"(?m)^{name} +passthrough +no-gui-entry\n +\(CHECK: .*UNSANDBOXED"
             )
         self.assertIn("skipped 0 (no GUI entry)", text.splitlines()[0])
+
+    def test_only_listed_apps_that_stay_as_they_are(self):
+        """The way out is the list: evaluation warns about a listed app that
+        `exclude` names."""
+        from flatnix_mkprofile.cli import REPORT_LEGEND, report_text
+
+        def row(name, decision="wrapped", **kw):
+            return {"package": f"{name}-1.0", "pname": name, "decision": decision} | {
+                "reason": None,
+                "groups": [],
+                **kw,
+            }
+
+        bar = {"owner": "bar-1.0", "pname": "bar", "evidence": ["layer-shell"]}
+        refused = [{"id": "org.gtk.Demo", "reason": "reserved"}]
+        member = {"package": "x-daemon-1.0", "reason": "system-component:x", "files": []}
+        rows = [
+            row("optout", "not-wrapped", selfOptOut=True),
+            row("foreign", "not-wrapped", foreignWrappers=["foreign-1.0"]),
+            row("bundle", unwrappedMembers=[member]),
+            row("bar", desktopComponents=[bar | {"sandboxed": True}]),
+            row("demo", groups=[self.group("org.example.Demo", refusedOwnIds=refused)]),
+            row(
+                "strict",
+                groups=[self.group("org.flatnix.s", method="synthesized", source="strict")],
+            ),
+        ]
+        for listed, there, n, gone in (
+            (None, "exclude", 8, "off the list"),
+            ({"leftAlone": 1}, "off the list", 7, "exclude"),
+        ):
+            text = report_text(rows, only_listed=listed, sandboxed_components=[bar])
+            text = " ".join(text.replace("\n".join(REPORT_LEGEND), "").split())
+            self.assertEqual((text.count(there), text.count(gone)), (n, 0), text)
 
     def test_only_listed_apps_json(self):
         from flatnix_mkprofile.cli import cmd_report
