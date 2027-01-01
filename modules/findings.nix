@@ -14,8 +14,6 @@
   common, # ./common-options.nix
   # the rest as in ./wrap.nix
   apps,
-  exclude,
-  extraPackagesToWrap,
   flatnixLib,
   wrapCfg,
   reportCfg,
@@ -72,7 +70,6 @@ let
   # Eval-time diagnostics. Used only by `warnings`, never on the apply path,
   # so they may read the (already hooked) package lists.
 
-  excludeNames = map (e: if lib.isString e then e else lib.getName e) exclude;
   isSkipped = p: p.flatnixSkip or (p.passthru.flatnixSkip or false);
 
   # Whether a package name is probably a graphical app. Whether a package
@@ -80,14 +77,10 @@ let
   # data: the curated pname aliases, the last component of every Flathub app
   # ID (org.flameshot.Flameshot -> flameshot) and the `apps` keys.
   guiNames =
-    let
-      db = cfg.database.permissions or (lib.importJSON ../db/flathub-permissions.json);
-      aliases = (lib.importJSON ../lib/data/aliases.json).byPname or { };
-    in
-    lib.genAttrs (map (id: lib.toLower (lib.last (lib.splitString "." id))) (builtins.attrNames db)) (
-      _: true
-    )
-    // lib.mapAttrs (_: _: true) aliases;
+    broadAliases
+    // lib.genAttrs (map (id: lib.toLower (lib.last (lib.splitString "." id))) (
+      builtins.attrNames broadDb
+    )) (_: true);
   stripSuffixes =
     n:
     builtins.foldl' (acc: suf: lib.removeSuffix suf acc) n [
@@ -267,12 +260,11 @@ let
   # the `apps` keys), for store references to packages that are not
   # installed: the last components of Flathub app IDs also name many
   # command-line tools and services.
-  knownGuiNames = (lib.importJSON ../lib/data/aliases.json).byPname or { };
-  knownGui = n: apps ? ${n} || knownGuiNames ? ${n} || knownGuiNames ? ${stripSuffixes n};
+  knownGui = n: apps ? ${n} || broadAliases ? ${n} || broadAliases ? ${stripSuffixes n};
   excludedName =
     n:
     !(builtins.elem n forcedNames)
-    && (builtins.elem n excludeNames || (cfg.useBuiltinExcludes && excludesData ? ${n}));
+    && (builtins.elem n wrapCfg.exclude || (cfg.useBuiltinExcludes && excludesData ? ${n}));
   # The nixpkgs package a store reference `d` is, if it is a graphical app
   # by the curated data that flatnix would sandbox: `pkgs.<name>` with
   # exactly that derivation. A wrapper (config.security.flatnix.wrapPackage)
@@ -521,7 +513,7 @@ let
     { matches, suggest }:
     keys: candidates:
     let
-      packages = lib.filter lib.isDerivation (candidates ++ extraPackagesToWrap);
+      packages = lib.filter lib.isDerivation (candidates ++ wrapCfg.extraPackagesToWrap);
       deferred = lib.partition (x: x.launcher == null) (
         map (package: {
           inherit package;
@@ -1092,7 +1084,7 @@ in
           excludesData ? ${n}
           && lib.any (c: lib.hasPrefix c excludesData.${n}) warnExcludeCategories
           && !(builtins.elem n quietExcludes)
-          && !(builtins.elem n excludeNames)
+          && !(builtins.elem n wrapCfg.exclude)
           && !(builtins.elem n forcedNames)
         ) (map lib.getName (lib.filter (p: lib.isDerivation p && !(isSkipped p)) candidates))
       );

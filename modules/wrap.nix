@@ -251,8 +251,6 @@ let
       cfg
       common
       apps
-      exclude
-      extraPackagesToWrap
       flatnixLib
       wrapCfg
       reportCfg
