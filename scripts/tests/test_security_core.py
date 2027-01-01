@@ -26,10 +26,10 @@ PAGE = textwrap.dedent(
     # Core
 
     <!-- security-core: sizes -->
-    | Area | Files | Lines of code |
-    |---|---|---|
-    | Launcher | 2 | about 1,000 |
-    | **Total** | 2 | about 1,000 |
+    | Area | Lines of code |
+    |---|---|
+    | Launcher | about 1,000 |
+    | **Total** | about 1,000 |
     <!-- security-core: end -->
 
     <!-- security-core: core Launcher -->
@@ -58,7 +58,7 @@ class Page(unittest.TestCase):
         self.assertEqual(uncounted, [])
         self.assertEqual(c, {"Launcher": ["launcher/src/a.rs", "launcher/src/b.rs"]})
         self.assertEqual(outside, ["launcher/src/c.rs"])
-        self.assertEqual(sizes, {"Launcher": (2, 1000), "Total": (2, 1000)})
+        self.assertEqual(sizes, {"Launcher": 1000, "Total": 1000})
 
     def test_unclosed_marker(self):
         with self.assertRaises(ValueError):
@@ -102,12 +102,23 @@ class Check(unittest.TestCase):
         self.assertEqual(len(errors), 2, errors)
         self.assertTrue(all("update the page" in e for e in errors))
 
-    def test_file_count(self):
-        page = PAGE.replace("| Launcher | 2 |", "| Launcher | 3 |")
-        self.assertTrue(any("says 3 files" in e for e in self.run_check(page=page)))
+    def test_new_file_listed(self):
+        # a small new core file needs its line in the list and no new size
+        page = PAGE.replace(
+            "| `launcher/src/b.rs` | b |",
+            "| `launcher/src/b.rs` | b |\n| `launcher/src/new.rs` | new |",
+        )
+        measured = {**MEASURED, "launcher/src/new.rs": 50}
+        tree = TREE + ["launcher/src/new.rs"]
+        self.assertEqual(self.run_check(page=page, tree=tree, measured=measured), [])
+
+    def test_row_with_a_file_count(self):
+        # the old form of a row, as a merge can bring it back, is not read
+        page = PAGE.replace("| Launcher | about", "| Launcher | 2 | about")
+        self.assertTrue(any("no row for `Launcher`" in e for e in self.run_check(page=page)))
 
     def test_missing_size_row(self):
-        page = PAGE.replace("| **Total** | 2 | about 1,000 |\n", "")
+        page = PAGE.replace("| **Total** | about 1,000 |\n", "")
         self.assertTrue(any("no row for `Total`" in e for e in self.run_check(page=page)))
 
 
@@ -130,7 +141,7 @@ class Uncounted(unittest.TestCase):
 
     def test_listed_and_not_counted(self):
         c, outside, sizes, uncounted = core.parse_doc(self.PAGE)
-        # the sizes stay those of PAGE: an uncounted file adds no lines or files
+        # the sizes stay those of PAGE: an uncounted file adds no lines
         self.assertEqual(core.check(c, outside, sizes, MEASURED, self.TREE, uncounted), [])
 
     def test_unlisted_without_the_table(self):

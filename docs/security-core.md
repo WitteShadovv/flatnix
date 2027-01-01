@@ -63,17 +63,17 @@ These are the sizes when this was written. `just security-core` prints the
 current numbers.
 
 <!-- security-core: sizes -->
-| Area | Files | Lines of code |
-|---|---|---|
-| Launcher | 36 | about 18,800 |
-| D-Bus proxy | 3 | about 1,800 |
-| Spawn and shim | 18 | about 4,800 |
-| Seccomp | 3 | about 900 |
-| Builder | 16 | about 11,300 |
-| Curated data | 6 | about 900 |
-| Module guards | 8 | about 6,500 |
-| Flathub database | 3 | about 1,100 |
-| **Total** | 93 | about 46,500 |
+| Area | Lines of code |
+|---|---|
+| Launcher | about 18,800 |
+| D-Bus proxy | about 1,800 |
+| Spawn and shim | about 4,800 |
+| Seccomp | about 900 |
+| Builder | about 11,300 |
+| Curated data | about 900 |
+| Module guards | about 6,500 |
+| Flathub database | about 1,100 |
+| **Total** | about 46,500 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,

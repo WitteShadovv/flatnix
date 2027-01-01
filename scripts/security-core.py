@@ -18,7 +18,9 @@
 #                                          sizes: generated data and keys
 #   <!-- security-core: outside -->        rows of files under a watched root
 #                                          that are not in the core
-#   <!-- security-core: sizes -->          rows `| AREA | files | about N |`
+#   <!-- security-core: sizes -->          rows `| AREA | about N |`, N in lines.
+#                                          No file counts: every branch that
+#                                          adds a file would change the same rows
 #   <!-- security-core: end -->            closes any of them
 #
 # --check fails when:
@@ -63,13 +65,13 @@ MARKER = re.compile(
     r"<!--\s*security-core:\s*(core|outside|uncounted|sizes|end)\b\s*([^>]*?)\s*-->"
 )
 ROW_PATH = re.compile(r"^\|\s*`([^`]+)`\s*\|")
-ROW_SIZE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|\s*about\s+([\d,]+)\s*\|")
+ROW_SIZE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*about\s+([\d,]+)\s*\|")
 
 
 def parse_doc(text):
     """(core, outside, sizes, uncounted): core maps area -> [paths],
     outside and uncounted are lists of paths, sizes maps area (or "Total")
-    -> (files, lines). Raises ValueError on a malformed page."""
+    -> lines. Raises ValueError on a malformed page."""
     core, outside, sizes, uncounted = {}, [], {}, []
     mode, area = None, None
     for n, line in enumerate(text.splitlines(), 1):
@@ -94,7 +96,7 @@ def parse_doc(text):
         elif mode == "sizes":
             m = ROW_SIZE.match(line)
             if m:
-                sizes[m.group(1).strip("* ")] = (int(m.group(2)), int(m.group(3).replace(",", "")))
+                sizes[m.group(1).strip("* ")] = int(m.group(2).replace(",", ""))
     if mode is not None:
         raise ValueError(f"security-core marker `{mode}` without an `end`")
     if not core:
@@ -326,16 +328,11 @@ def check(core, outside, sizes, measured, tree, uncounted=()):
         errors.append(f"{p}: not listed: add it to a core table or to the outside table")
     totals = {area: sum(measured.get(p, 0) for p in paths) for area, paths in core.items()}
     totals["Total"] = sum(totals.values())
-    counts = {area: len(paths) for area, paths in core.items()}
-    counts["Total"] = sum(counts.values())
     for area in list(core) + ["Total"]:
         if area not in sizes:
             errors.append(f"sizes: no row for `{area}`")
             continue
-        files, lines = sizes[area]
-        if files != counts[area]:
-            errors.append(f"sizes: `{area}` says {files} files, the table lists {counts[area]}")
-        got = totals[area]
+        lines, got = sizes[area], totals[area]
         if abs(lines - got) > max(TOLERANCE * got, SLACK):
             errors.append(
                 f"sizes: `{area}` says about {lines} lines, measured {got}: update the page"
