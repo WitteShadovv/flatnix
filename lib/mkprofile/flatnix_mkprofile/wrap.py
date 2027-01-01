@@ -3037,6 +3037,23 @@ class Plan:
                 {"layer": name, "permissions": layer_ctx.profile_permissions(), **extra}
             )
 
+        def add(name, layer):
+            """Merge `layer` and note it under its name."""
+            ctx.merge(layer)
+            layers.append(name)
+            record(name, layer)
+            multiarch.append((name, multiarch_layer(layer)))
+
+        def withhold(name, pattern):
+            """Revoke each filesystem grant so far that matches, in any mode:
+            a read-only bind does not stop connect()."""
+            found = sorted(
+                fs for fs, m in ctx.filesystems.items() if m != MODE_NONE and pattern.fullmatch(fs)
+            )
+            if found:
+                add(name, parse_finish_args(["--nofilesystem=" + fs for fs in found]))
+            return found
+
         if replace:
             ctx = Context()
             source, layers = "empty", ["empty"]
@@ -3059,37 +3076,24 @@ class Plan:
         nix_ov = self.nix_overrides.get(g.app_id)
         if nix_ov:
             try:
-                layer = parse_finish_args(nix_ov)
-                ctx.merge(layer)
+                add("nix-overrides:" + g.app_id, parse_finish_args(nix_ov))
             except ContextError as e:
                 raise BuildError(f"lib/data/nix-overrides.json[{g.app_id}]: {e}") from e
-            layers.append("nix-overrides:" + g.app_id)
-            record(layers[-1], layer)
-            multiarch.append(("nix-overrides:" + g.app_id, multiarch_layer(layer)))
         for v in (g.res or {}).get("ownIdVariants") or []:
             # the package's own ID in another case (appid.own_id_variants):
             # part of the app's identity, like the implicit --own=<appId>.*
-            layer = parse_finish_args([f"--own-name={v}.*"])
-            ctx.merge(layer)
-            layers.append("nix-own-id:" + v)
-            record(layers[-1], layer)
+            add("nix-own-id:" + v, parse_finish_args([f"--own-name={v}.*"]))
         # docs/security-tradeoffs.md 4.11: before narrowing and the user's
         # layers, after every layer that the claimed identity brings
         identity_withheld = []
         if source == "flathub" and not g.res.get("confirmed"):
             layer, identity_withheld = unconfirmed_id_layer(ctx)
             if layer is not None:
-                ctx.merge(layer)
-                layers.append(UNCONFIRMED_ID_LAYER)
-                record(layers[-1], layer)
+                add(UNCONFIRMED_ID_LAYER, layer)
         if self.fhs.is_fhs_group(g) and self.fhs.fhs_env.get("multiArch"):
             # i386 programs of the FHS root (and its 32-bit ldconfig) need
             # the multiarch seccomp filter (seccomp/README.md)
-            layer = parse_finish_args(FHS_MULTIARCH_ARGS)
-            ctx.merge(layer)
-            layers.append(FHS_MULTIARCH_LAYER)
-            record(layers[-1], layer)
-            multiarch.append((FHS_MULTIARCH_LAYER, multiarch_layer(layer)))
+            add(FHS_MULTIARCH_LAYER, parse_finish_args(FHS_MULTIARCH_ARGS))
         # strictness = "narrowed" (docs/security-tradeoffs.md 4.14): after
         # the generated layers that widen, before the user's apps.<name>
         # layers, so that a grant the user adds is never narrowed
@@ -3107,50 +3111,25 @@ class Plan:
             layer = Context()
             if helper and helper != ZYPAK_DEFAULT_HELPER and HELPER_NAME_RE.match(helper):
                 layer = parse_finish_args([f"--env=ZYPAK_SANDBOX_FILENAME={helper}"])
-                ctx.merge(layer)
-            layers.append("nix-zypak:" + why)
-            record(layers[-1], layer)
+            add("nix-zypak:" + why, layer)
         elif kind == "electron":
-            layer = parse_finish_args(ELECTRON_NO_SANDBOX_ARGS)
-            ctx.merge(layer)
-            layers.append("nix-electron:" + why)
-            record(layers[-1], layer)
+            add("nix-electron:" + why, parse_finish_args(ELECTRON_NO_SANDBOX_ARGS))
         elif kind == "chromium":
             g.extra_args = list(CHROMIUM_NO_SANDBOX_ARGS)
             layers.append("nix-chromium:" + why)
         withheld = []
         if g.userns and not g.passthrough:
             # docs/apps.md, "Firefox-based browsers": with chroot the app could
-            # hide or forge its identity towards PipeWire; any mode counts,
-            # since a read-only bind does not stop connect(). After every
+            # hide or forge its identity towards PipeWire. After every
             # generated layer, before the user's apps.<name> layers
-            withheld = sorted(
-                fs
-                for fs, m in ctx.filesystems.items()
-                if m != MODE_NONE and USERNS_PIPEWIRE_SOCKET_RE.fullmatch(fs)
-            )
-            if withheld:
-                layer = parse_finish_args(["--nofilesystem=" + fs for fs in withheld])
-                ctx.merge(layer)
-                layers.append(USERNS_PIPEWIRE_LAYER)
-                record(layers[-1], layer)
+            withheld = withhold(USERNS_PIPEWIRE_LAYER, USERNS_PIPEWIRE_SOCKET_RE)
         # apps.<name>.audio = "playback-only" (docs/configuration.md, "Audio:
         # playback only"): the session's sound server sockets that a lower
-        # layer grants; any mode counts (connect() works through a read-only
-        # bind). After every generated layer, before the user's apps.<name>
-        # layers; a grant they add is a build error below
+        # layer grants. After every generated layer, before the user's
+        # apps.<name> layers; a grant they add is a build error below
         audio_withheld = []
         if g.audio == "playback-only" and not g.passthrough:
-            audio_withheld = sorted(
-                fs
-                for fs, m in ctx.filesystems.items()
-                if m != MODE_NONE and AUDIO_PLAYBACK_SOCKET_RE.fullmatch(fs)
-            )
-            if audio_withheld:
-                layer = parse_finish_args(["--nofilesystem=" + fs for fs in audio_withheld])
-                ctx.merge(layer)
-                layers.append(AUDIO_PLAYBACK_LAYER)
-                record(layers[-1], layer)
+            audio_withheld = withhold(AUDIO_PLAYBACK_LAYER, AUDIO_PLAYBACK_SOCKET_RE)
         extra_binds = []
         passthrough_env = []
         # writable home grants the apps.<name> entries add: filesystem ->
