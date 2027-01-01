@@ -1962,7 +1962,8 @@ module, declared in `modules/common-options.nix`. It is independent of
 entry `flatnix-shell` uses without `-s`.
 
 The library function is `wrapCli { package ? null; name; programs ? null;
-... }` in `lib/default.nix`, with the same arguments as the module entry.
+... }` in `lib/default.nix`, with the same arguments as the module entry. An
+unknown argument or bind field fails the evaluation.
 
 #### Outputs
 

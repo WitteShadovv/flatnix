@@ -1990,8 +1990,26 @@ let
           network = true;
         };
       cliW = cliOf pkgs.hello;
-      refused = d: !(builtins.tryEval d.drvPath).success;
+      refused = d: !(builtins.tryEval (d.drvPath or d)).success;
       unknownNames = import ../unknown-names.nix { inherit lib; };
+      # Nix itself refuses an unknown argument of a function without `...`
+      closed = f: lib.functionArgs f != { } && !(lib.hasInfix "ellipsis=" (builtins.toXML f));
+      # The library's other functions, called with the names in `x`. null: it
+      # takes no names.
+      calls = {
+        cliReport = null;
+        parseFinishArgs = null;
+        mkProfile = x: fl.mkProfile ({ package = te; } // x);
+        resolveAppId = x: fl.resolveAppId ({ package = te; } // x);
+        mkWrapFn = x: fl.mkWrapFn x te;
+        wrapPackages = x: lib.head (fl.wrapPackages x [ te ]);
+        report = x: fl.report x [ te ];
+        reportWithSections = x: fl.reportWithSections x [ te ] [ ];
+        evalSkipReason = x: fl.evalSkipReason x te;
+        genuineWrapper = x: fl.genuineWrapper x wte;
+        isClaimedWrapper = x: fl.isClaimedWrapper x wte;
+        isSelfOptOut = x: fl.isSelfOptOut x te;
+      };
       # report entries (evalReason, selfOptOut) of `ps` under `cfg`
       entries = cfg: ps: (fl.report cfg ps).flatnix.report;
       optOut = cfg: (builtins.head (entries cfg [ skip ])).selfOptOut or false;
@@ -2128,6 +2146,85 @@ let
               userLauncher = false;
             }
           ));
+        "a misspelled field of a bind is refused" =
+          let
+            bind = field: [
+              {
+                src = "~/x";
+                ${field} = "ro";
+              }
+            ];
+            forms = field: [
+              (fl.wrapPackage {
+                package = te;
+                extraBinds = bind field;
+              })
+              (fl.mkProfile {
+                package = te;
+                extraBinds = bind field;
+              })
+              (fl.mkWrapFn { overrides.${te.pname}.extraBinds = bind field; } te)
+              (fl.mkWrapFn { overrides."org.gnome.TextEditor".extraBinds = bind field; } te)
+              (fl.wrapCli {
+                name = "eval-cli";
+                binds = bind field;
+              })
+            ];
+            cli =
+              field:
+              fl.wrapCli {
+                name = "eval-cli";
+                binds = [
+                  {
+                    src = "~/x";
+                    mode = "rw";
+                    ${field} = [ ".git" ];
+                  }
+                ];
+              };
+          in
+          lib.all refused (forms "mdoe" ++ [ (cli "readonly") ])
+          && !(lib.any refused (forms "mode" ++ [ (cli "readOnly") ]));
+        "a misspelled name in a setting that is a set is refused" =
+          let
+            forms =
+              suffix:
+              lib.concatLists (
+                lib.mapAttrsToList
+                  (
+                    set: field:
+                    let
+                      cfg.${set}.${field + suffix} = "x";
+                      args = lib.mapAttrs' (
+                        n: lib.nameValuePair (if n == "chromiumSandbox" then "chromiumSandboxDefaults" else n)
+                      ) cfg;
+                    in
+                    [
+                      (fl.mkWrapFn cfg te)
+                      (fl.report cfg [ te ])
+                      (fl.wrapPackage ({ package = te; } // args))
+                      (fl.mkProfile ({ package = te; } // args))
+                      (fl.wrapImperative {
+                        package = te;
+                        settings = cfg;
+                      })
+                    ]
+                    ++ lib.optional (lib.functionArgs fl.wrapCli ? ${set}) (fl.wrapCli ({ name = "eval-cli"; } // cfg))
+                  )
+                  {
+                    options = "landlock";
+                    tools = "bwrap";
+                    hostClosures = "fallback";
+                    fhs = "x11";
+                    chromiumSandbox = "browsers";
+                  }
+              );
+          in
+          lib.all refused (forms "s") && !(lib.any refused (forms ""));
+        # `spawn` is the report's alone: as a wrapper's setting it would be
+        # dropped without a word
+        "mkWrapFn refuses the settings of the report" =
+          refused (fl.mkWrapFn { spawn = null; } te) && !(refused (fl.report { spawn = null; } [ te ]));
         "the message names the entry, the wrong name and the closest one or all" =
           unknownNames "overrides.\"swayimg\"" [ "audio" "network" "permissions" ] {
             netwrok = "no-lan";
@@ -2346,7 +2443,20 @@ let
           in
           r.flatnixWrapped && r.meta.priority == 10 && same r wte;
         "a shell-only cli wrapper has no override" = !(fl.wrapCli { name = "eval-shell"; } ? override);
-      };
+      }
+      # a new function is covered by itself, or fails here until `calls` has it
+      // lib.mapAttrs' (
+        n: f:
+        lib.nameValuePair "${n} refuses an unknown name" (
+          closed f
+          || (
+            calls ? ${n}
+            && (
+              calls.${n} == null || (refused (calls.${n} { unknownName = 1; }) && !(refused (calls.${n} { })))
+            )
+          )
+        )
+      ) (lib.filterAttrs (_: lib.isFunction) fl);
       failed = lib.attrNames (lib.filterAttrs (_: v: !v) results);
     in
     pkgs.runCommand "flatnix-lib-eval-rules" { } (

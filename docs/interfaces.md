@@ -566,8 +566,7 @@ zypak and FHS mode add.
     , desktopComponents ? "sandboxed"  # or "unsandboxed" (architecture.md 5.1.1)
     , force ? false               # ignore no-gui/system-component/builtin-exclude passthrough
     , userLauncher ? false        # the caller wrote this launcher package (as security.flatnix.userLaunchers; architecture.md 5.1.2)
-    , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or app ID);
-                                  #   an unknown option name in an entry that applies fails the evaluation
+    , overrides ? { }             # module apps.* (attrsOf the same shape as above, keyed by pname or app ID)
     , options ? { }               # { readOnlyRoot ? true; waylandSecurityContext ? "auto"; systemdScope ? true;
                                   #   documentPortal ? true; a11yBus ? true; runtimeOverrides ? false; hostTheming ? true;
                                   #   x11 ? "wayland-preferred"; landlock ? "auto"; ioUring ? "allow"; extraEnvPassthrough ? [ ];
@@ -591,6 +590,7 @@ zypak and FHS mode add.
     { overrides ? { }, policy ? "strict", desktopComponents ? "sandboxed", exclude ? [ ]
     , useBuiltinExcludes ? true, extraPackagesToWrap ? [ ], options ? { }, hostClosures ? { ... }
     , tools ? { }, fhs ? { }, chromiumSandbox ? { }, zypak ? <the zypak argument above>
+    , broadGrantsCheck ? "off", strictness ? "flathub", permissionOrigins ? false
     , userLaunchers ? { paths = [ /* store paths */ ];
                         # Home Manager: what each xdg.desktopEntries.<key> says (architecture.md 5.1.2)
                         desktopEntries = { "<key>.desktop" = { exec; name; icon; path; actions = { "<action>" = exec; }; }; }; } }:
@@ -604,8 +604,9 @@ zypak and FHS mode add.
   # `imperativeRun = true`: app ID org.flatnix.run.<pname> unless `appId`.
   wrapImperative = { package, appId ? null, settings ? { } }: <derivation>;
   # Profiles only ($out/<appId>.profile.json, <appId>.closure, manifest.json at the top of $out).
-  # The arguments of wrapPackage. An unknown one fails the evaluation.
+  # The arguments of wrapPackage.
   mkProfile = args: <derivation>;
+  # It takes the other arguments of wrapPackage too, they change nothing here.
   resolveAppId = { package, appId ? null, overrides ? { }, policy ? "strict", desktopComponents ? "sandboxed", userLauncher ? false, force ? false }: <classification JSON derivation>;
   parseFinishArgs = [ "--share=network" ... ]: <context layer JSON derivation>;   # the build fails on invalid strings
   strictContext = { shared = [ "ipc" ]; sockets = [ "fallback-x11" "wayland" ]; devices = [ "dri" ]; features = [ ]; filesystems = [ ]; persistent = [ ]; };
@@ -648,6 +649,18 @@ zypak and FHS mode add.
 The flake exposes the library as `lib.mkFlatnix pkgs`, as `lib.<system>`
 (instantiated with the flake's nixpkgs) and as
 `lib.wrapPackage { pkgs, package, ... }`.
+
+A name that the library does not know fails the evaluation, and the message
+suggests the closest valid one. This covers arguments, the settings in `cfg`,
+the options of an `overrides` entry that applies, the fields of a bind entry
+and the names in `options`, `tools`, `hostClosures`, `fhs` and the Chromium
+defaults. Three things are not checked:
+
+* `wrapImperative` ignores the other `settings`, as described above.
+* A key of `overrides` that matches no package is no error, because no function
+  sees every package. The modules warn about such a key in `apps`.
+* `wrapCli` takes every name of `options` but reads only `systemdScope`,
+  `landlock` and `ioUring`.
 
 ### 4.1 Wrapper derivation attributes
 
