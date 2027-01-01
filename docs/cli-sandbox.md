@@ -1280,6 +1280,11 @@ a missing source (`create`). The symlinks of a read-only bind may lead into
 the store, as in a NixOS `environment.etc` directory. The sandbox then gets
 those store paths with their closures, as for `extraBinds`.
 
+The launch is refused for a `dest` at or under `/.flatpak-info`, `/proc`,
+`/run/flatpak`, `/run/host`, `/nix`, `/dev`, `/usr` and flatnix's own directories
+in the runtime directory. The same goes for `/`, `/run`, `/run/user` and the
+runtime directory as a whole. [`/etc`](#etc) has rules of its own.
+
 Use `{ src = "~/.ssh/known_hosts"; }` for `git push` over SSH and
 `{ src = "~/.gitconfig"; optional = true; }` for your git identity. The
 tool can read a bound configuration file, including any token in it (an

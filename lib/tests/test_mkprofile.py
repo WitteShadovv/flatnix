@@ -8,7 +8,7 @@
 #   python3 -I -B lib/tests/test_mkprofile.py <path to lib/mkprofile> <fixture db dir> \
 #     [<db/flathub-permissions.json> [<lib/data/aliases.json> \
 #     [<launcher/profile.schema.json> [<lib/data/nix-overrides.json> \
-#     [<tests/fixtures/size-format.json>]]]]]
+#     [<tests/fixtures/size-format.json> [<tests/fixtures/bind-destinations.json>]]]]]]
 # Permission tests are ports of Flatpak's own internal tests
 # (common/flatpak-context.c, flatpak_permissions_test_*).
 #   Copyright © 2014-2018 Red Hat, Inc
@@ -73,6 +73,16 @@ SIZE_CASES = (
     if len(sys.argv) > 1
     else os.path.join(
         os.path.dirname(__file__), "..", "..", "tests", "fixtures", "size-format.json"
+    )
+)
+
+# where an extraBinds entry may be mounted (tests/fixtures/bind-destinations.json),
+# shared with the launcher's check_extra_bind (launcher/src/run/mod.rs)
+BIND_DESTINATIONS = (
+    sys.argv.pop(1)
+    if len(sys.argv) > 1
+    else os.path.join(
+        os.path.dirname(__file__), "..", "..", "tests", "fixtures", "bind-destinations.json"
     )
 )
 
@@ -3291,6 +3301,35 @@ class EnvAndPaths(unittest.TestCase):
         for fs in ["/var/run/user/1000/.flatpak", "/var/run", "/run//user/1000/./.dbus-proxy"]:
             self.assertIsNotNone(C.refused_filesystem_reason(fs), fs)
         self.assertIsNone(C.refused_filesystem_reason("/run/media"))
+
+    def test_bind_destinations(self):
+        """The launcher's test reads the same file (refusal_tests.rs): both
+        sides refuse the same destinations."""
+        from flatnix_mkprofile.wrap import BuildError, Plan
+
+        class P(Plan):
+            def __init__(self):
+                self.pkg = {"name": "x"}
+                self.spec = {}
+
+        def refused(row):
+            bind = {"src": "/srv/src", "mode": "ro"}
+            bind.update((k, row[k]) for k in ("src", "dest", "mode") if k in row)
+            try:
+                P().check_bind("k", bind)
+            except BuildError:
+                return True
+            return False
+
+        with open(BIND_DESTINATIONS) as f:
+            table = json.load(f)
+        self.assertTrue(table["refused"] and table["accepted"])
+        for row in table["refused"]:
+            with self.subTest(row):
+                self.assertEqual(refused(row), not row.get("buildAccepts", False))
+        for row in table["accepted"]:
+            with self.subTest(row):
+                self.assertFalse(refused(row))
 
     def test_spawn_access(self):
         from types import SimpleNamespace

@@ -4418,7 +4418,9 @@ class Plan:
         return e is not None and e.kind == "gecko"
 
     BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*\Z")
-    # compared after canonicalization (canonical_bind_path)
+    # compared after canonicalization (canonical_bind_path). The launcher
+    # refuses the same destinations (check_extra_bind in
+    # launcher/src/run/mod.rs, tests/fixtures/bind-destinations.json)
     FORBIDDEN_DEST = [
         "/",
         "/.flatpak-info",

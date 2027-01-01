@@ -813,6 +813,11 @@ pub fn filesystem_is_refused(token: &str) -> bool {
         let first = sub.trim_start_matches('/').split('/').next().unwrap_or("");
         return SHARED_LISTS.refused_xdg_run.contains(&first);
     }
+    run_path_is_refused(&path)
+}
+
+/// The part of it for an absolute path.
+pub fn run_path_is_refused(path: &str) -> bool {
     let Some(abs) = path.strip_prefix('/') else {
         return false;
     };

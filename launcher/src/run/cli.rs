@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, OwnedFd};
 
 use super::exports::{ExportError, Exports};
-use super::{bind_refusal, etcfiles, expand_bind_path, homes_real, Host};
+use super::{bind_refusal, etcfiles, expand_bind_path, homes_real, is_reserved_destination, Host};
 use crate::context::FsMode;
 use crate::profile::{Cli, CliBind, SHARED_LISTS};
 use crate::util::{self, Error};
@@ -1041,19 +1041,9 @@ pub fn user_bind(
     if let Some(why) = etcfiles::refused_dest(&dest, &b.mode) {
         return Err(format!("binds: destination {} is {}", dest, why));
     }
-    for f in [
-        "/",
-        "/.flatpak-info",
-        "/proc",
-        "/run/flatpak",
-        "/run/host",
-        "/nix",
-        "/dev",
-        "/usr",
-    ] {
-        if dest == f || (f != "/" && util::has_path_prefix(&dest, f)) {
-            return Err(format!("binds: destination {} is reserved", dest));
-        }
+    let filled = ["/nix", "/dev", "/usr"]; // the launcher sets them up
+    if is_reserved_destination(&dest) || filled.iter().any(|f| util::has_path_prefix(&dest, f)) {
+        return Err(format!("binds: destination {} is reserved", dest));
     }
     let opt = match (b.mode.as_str(), b.optional) {
         ("rw", false) => "--bind",
@@ -2652,11 +2642,26 @@ mod tests {
         }
         // below /etc read-only, and not where flatnix has files of its own
         // (etcfiles.rs, which also checks who can change the source)
-        let etc = |dest: &str, mode: &str| user_bind(&b("~/.ssh", Some(dest), mode, false), &home, &sh, "/run/user/1");
-        assert!(etc("/etc/tool", "ro").is_ok());
-        assert!(etc("/etc/tool", "rw").unwrap_err().contains("read-only"));
+        let at = |dest: &str, mode: &str| user_bind(&b("~/.ssh", Some(dest), mode, false), &home, &sh, "/run/user/1");
+        assert!(at("/etc/tool", "ro").is_ok());
+        assert!(at("/etc/tool", "rw").unwrap_err().contains("read-only"));
         for d in ["/etc", "/etc/passwd", "/etc/../etc/passwd", "/etc/shadow"] {
-            assert!(etc(d, "ro").unwrap_err().contains("reserved"), "{}", d);
+            assert!(at(d, "ro").unwrap_err().contains("reserved"), "{}", d);
+        }
+        // nor anywhere else (tests/fixtures/bind-destinations.json has more)
+        for d in [
+            "/",
+            "/run",
+            "/run/user/1",
+            "/var/run/host/x",
+            "/nix/store",
+            "/dev/x",
+            "/usr",
+        ] {
+            assert!(at(d, "ro").unwrap_err().contains("reserved"), "{}", d);
+        }
+        for d in ["/run/media", "/var", "/var/lib/x", "/run/user/1/x", "~/.flatnix"] {
+            assert!(at(d, "ro").is_ok(), "{}", d);
         }
         // the runtime directory, a directory above it (every host socket
         // in it, flatpak's and flatnix's state) and one above Nix's state
