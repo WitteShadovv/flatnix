@@ -60,9 +60,9 @@ mod launch_tests;
 mod refusal_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CString, OsString};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 
 use crate::context::*;
 use crate::keyfile::KeyFile;
@@ -3823,72 +3823,14 @@ fn prepare_full(
 
     // command + file forwarding (add_rest_args). Arguments are kept as raw
     // bytes: filenames from `@@ %F @@` need not be UTF-8.
-    let mut rest: Vec<Vec<u8>> = Vec::new();
-    if let Some(r) = &rl {
+    let rest: Vec<Vec<u8>> = match &rl {
         // never file forwarding for sub-instances (CVE-2021-21381 class)
-        rest = r.args.clone();
-    } else {
-        let mut forwarding = false;
-        let mut forwarding_uri = false;
-        let can_forward = opts.file_forwarding && doc_portal_available;
-        if opts.file_forwarding && !doc_portal_available {
-            crate::warn("Can't get document portal mount path");
+        Some(r) => r.args.clone(),
+        None if opts.file_forwarding => {
+            portal::forward_files(&command_args, doc_portal_available, &ex, &mut session, &app_id, dry)?
         }
-        for a in &command_args {
-            let ab = a.as_bytes();
-            if opts.file_forwarding && (ab == b"@@" || ab == b"@@u") {
-                forwarding_uri = ab == b"@@u";
-                forwarding = !forwarding;
-                continue;
-            }
-            let mut file: Option<Vec<u8>> = None;
-            if can_forward && forwarding {
-                if forwarding_uri {
-                    if let Some(p) = ab.strip_prefix(b"file:") {
-                        file =
-                            Some(file_uri_to_path(p).ok_or_else(|| {
-                                Error::usage(format!("Invalid path ‘{}’", String::from_utf8_lossy(ab)))
-                            })?);
-                    } else if ab.starts_with(b"/") {
-                        file = Some(ab.to_vec());
-                    }
-                } else {
-                    let p = if ab.starts_with(b"/") {
-                        ab.to_vec()
-                    } else {
-                        let mut cwd = std::env::current_dir()
-                            .map(|p| p.into_os_string().into_vec())
-                            .unwrap_or_else(|_| b"/".to_vec());
-                        cwd.push(b'/');
-                        cwd.extend_from_slice(ab);
-                        cwd
-                    };
-                    file = Some(canonicalize_bytes(&p));
-                }
-            }
-            // Visibility is decided on the lossy form: a wrong answer either
-            // forwards a visible file (harmless) or passes an invisible
-            // path unchanged (the app cannot open it).
-            match file {
-                Some(f) if !ex.path_is_visible(&String::from_utf8_lossy(&f)) => {
-                    let doc_id = if dry {
-                        "{doc-id}".to_string()
-                    } else {
-                        portal::forward_file(&mut session, &app_id, std::path::Path::new(OsStr::from_bytes(&f)))
-                            .map_err(Error::setup)?
-                    };
-                    let mut doc_path = format!("/run/flatpak/doc/{}/", doc_id).into_bytes();
-                    doc_path.extend_from_slice(basename_bytes(&f));
-                    rest.push(if forwarding_uri {
-                        path_to_file_uri(&doc_path).into_bytes()
-                    } else {
-                        doc_path
-                    });
-                }
-                _ => rest.push(ab.to_vec()),
-            }
-        }
-    }
+        None => command_args.iter().map(|a| a.as_bytes().to_vec()).collect(),
+    };
 
     if dry {
         return Ok((
@@ -4025,41 +3967,6 @@ fn prepare_full(
     Ok((Outcome::Exec(Box::new(launch)), None))
 }
 
-/// `g_canonicalize_filename` on raw bytes (absolute input).
-fn canonicalize_bytes(path: &[u8]) -> Vec<u8> {
-    let mut out: Vec<&[u8]> = Vec::new();
-    for comp in path.split(|b| *b == b'/') {
-        match comp {
-            b"" | b"." => {}
-            b".." => {
-                out.pop();
-            }
-            c => out.push(c),
-        }
-    }
-    if out.is_empty() {
-        return b"/".to_vec();
-    }
-    let mut v = Vec::new();
-    for c in out {
-        v.push(b'/');
-        v.extend_from_slice(c);
-    }
-    v
-}
-
-fn basename_bytes(path: &[u8]) -> &[u8] {
-    let mut end = path.len();
-    while end > 1 && path[end - 1] == b'/' {
-        end -= 1;
-    }
-    let t = &path[..end];
-    match t.iter().rposition(|b| *b == b'/') {
-        Some(i) if t.len() > 1 => &t[i + 1..],
-        _ => t,
-    }
-}
-
 /// `flatpak_bwrap_add_bind_arg`: resolve the destination's parent on the
 /// host. Returns whether the bind was added.
 /// [+] `add_bind_arg` for a destination that may lie in the app's data
@@ -4137,54 +4044,6 @@ fn mirror_refusal(real: &str, base_dir: &str, hidden: &[String], rt_guard: &[Str
         return Some(format!("{} is never exported", hp));
     }
     None
-}
-
-/// `file:` URI (after the scheme) to raw path bytes. Accepts the forms
-/// GLib accepts: `file:///p`, `file://localhost/p` and `file:/p`.
-fn file_uri_to_path(rest: &[u8]) -> Option<Vec<u8>> {
-    let p: &[u8] = if let Some(r) = rest.strip_prefix(b"//") {
-        if r.starts_with(b"/") {
-            r
-        } else {
-            r.strip_prefix(b"localhost")?
-        }
-    } else if rest.starts_with(b"/") {
-        rest
-    } else {
-        return None;
-    };
-    if !p.starts_with(b"/") {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < p.len() {
-        if p[i] == b'%' {
-            let h = std::str::from_utf8(p.get(i + 1..i + 3)?).ok()?;
-            let v = u8::from_str_radix(h, 16).ok()?;
-            if v == 0 || v == b'/' {
-                return None;
-            }
-            out.push(v);
-            i += 3;
-        } else {
-            out.push(p[i]);
-            i += 1;
-        }
-    }
-    Some(out)
-}
-
-fn path_to_file_uri(p: &[u8]) -> String {
-    let mut s = String::from("file://");
-    for &b in p {
-        if b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b) {
-            s.push(b as char);
-        } else {
-            s.push_str(&format!("%{:02X}", b));
-        }
-    }
-    s
 }
 
 /// Other Nix profiles whose `share/icons` (and, with host theming,
@@ -6362,15 +6221,5 @@ mod tests {
         // another program of the closure is left alone
         let sh = p.fhs.bin_sh.clone();
         assert_eq!(with_wrapper(&p, sh.clone(), args(), &closure).unwrap(), (sh, args()));
-    }
-
-    #[test]
-    fn file_uris() {
-        assert_eq!(file_uri_to_path(b"///a/b%20c").unwrap(), b"/a/b c");
-        assert_eq!(file_uri_to_path(b"//localhost/a").unwrap(), b"/a");
-        assert_eq!(file_uri_to_path(b"/a/%E9.txt").unwrap(), b"/a/\xe9.txt");
-        assert!(file_uri_to_path(b"//host/a").is_none());
-        assert!(file_uri_to_path(b"/a%2Fb").is_none());
-        assert!(file_uri_to_path(b"a").is_none());
     }
 }

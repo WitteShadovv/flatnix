@@ -914,3 +914,15 @@ fn document_mount_and_a11y_address_use_the_checks() {
     let mut s = bus().session_with(&rt, vec![("GetAddress", "s", body_str(&good))]);
     assert_eq!(a11y_address(&mut s, &["/nonexistent", &rt]), Some(good));
 }
+
+/// File names need not be UTF-8: the app gets them as they are, with or
+/// without the portal.
+#[test]
+fn forwarded_arguments_keep_their_bytes() {
+    let odd = OsString::from_vec(b"/gone/\xff".to_vec());
+    let args = ["@@".into(), odd.clone(), "@@".into(), odd];
+    let (ex, mut s) = (Exports::new(vec![]), Session::default());
+    let mut forward = |available| forward_files(&args, available, &ex, &mut s, "org.example.App", true).unwrap();
+    assert_eq!(forward(false), [b"/gone/\xff", b"/gone/\xff"]);
+    assert_eq!(forward(true), [&b"/run/flatpak/doc/{doc-id}/\xff"[..], b"/gone/\xff"]);
+}

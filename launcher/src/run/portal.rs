@@ -10,11 +10,14 @@
 //! and common/flatpak-run-dbus.c (a11y bus address).
 //   Copyright © 2014-2019 Red Hat, Inc
 
+use std::ffi::{OsStr, OsString};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::time::{Duration, Instant};
 
+use super::exports::Exports;
 use crate::dbus::{Connection, DbusError, Value, SIGNAL};
-use crate::util;
+use crate::util::{self, Error};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -765,6 +768,164 @@ pub fn forward_file(s: &mut Session, app_id: &str, file: &std::path::Path) -> Re
     }
 }
 
+/// The arguments of a launch with `--file-forwarding` (add_rest_args). The
+/// files between two `@@`, or as URIs between `@@u` and `@@`, are exported
+/// through the document portal if the app does not see them, and the app gets
+/// their paths there. `available`: the sandbox has the portal's mount.
+/// Without it the arguments stay as they are. A dry run exports nothing.
+pub(super) fn forward_files(
+    args: &[OsString],
+    available: bool,
+    ex: &Exports,
+    session: &mut Session,
+    app_id: &str,
+    dry: bool,
+) -> util::Result<Vec<Vec<u8>>> {
+    let mut rest: Vec<Vec<u8>> = Vec::new();
+    let mut forwarding = false;
+    let mut forwarding_uri = false;
+    if !available {
+        crate::warn("Can't get document portal mount path");
+    }
+    for a in args {
+        let ab = a.as_bytes();
+        if ab == b"@@" || ab == b"@@u" {
+            forwarding_uri = ab == b"@@u";
+            forwarding = !forwarding;
+            continue;
+        }
+        let mut file: Option<Vec<u8>> = None;
+        if available && forwarding {
+            if forwarding_uri {
+                if let Some(p) = ab.strip_prefix(b"file:") {
+                    file = Some(
+                        file_uri_to_path(p)
+                            .ok_or_else(|| Error::usage(format!("Invalid path ‘{}’", String::from_utf8_lossy(ab))))?,
+                    );
+                } else if ab.starts_with(b"/") {
+                    file = Some(ab.to_vec());
+                }
+            } else {
+                let p = if ab.starts_with(b"/") {
+                    ab.to_vec()
+                } else {
+                    let mut cwd = std::env::current_dir()
+                        .map(|p| p.into_os_string().into_vec())
+                        .unwrap_or_else(|_| b"/".to_vec());
+                    cwd.push(b'/');
+                    cwd.extend_from_slice(ab);
+                    cwd
+                };
+                file = Some(canonicalize_bytes(&p));
+            }
+        }
+        // Visibility is decided on the lossy form: a wrong answer either
+        // forwards a visible file (harmless) or passes an invisible
+        // path unchanged (the app cannot open it).
+        match file {
+            Some(f) if !ex.path_is_visible(&String::from_utf8_lossy(&f)) => {
+                let doc_id = if dry {
+                    "{doc-id}".to_string()
+                } else {
+                    forward_file(session, app_id, std::path::Path::new(OsStr::from_bytes(&f))).map_err(Error::setup)?
+                };
+                let mut doc_path = format!("/run/flatpak/doc/{}/", doc_id).into_bytes();
+                doc_path.extend_from_slice(basename_bytes(&f));
+                rest.push(if forwarding_uri {
+                    path_to_file_uri(&doc_path).into_bytes()
+                } else {
+                    doc_path
+                });
+            }
+            _ => rest.push(ab.to_vec()),
+        }
+    }
+    Ok(rest)
+}
+
+/// `g_canonicalize_filename` on raw bytes (absolute input).
+fn canonicalize_bytes(path: &[u8]) -> Vec<u8> {
+    let mut out: Vec<&[u8]> = Vec::new();
+    for comp in path.split(|b| *b == b'/') {
+        match comp {
+            b"" | b"." => {}
+            b".." => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    if out.is_empty() {
+        return b"/".to_vec();
+    }
+    let mut v = Vec::new();
+    for c in out {
+        v.push(b'/');
+        v.extend_from_slice(c);
+    }
+    v
+}
+
+fn basename_bytes(path: &[u8]) -> &[u8] {
+    let mut end = path.len();
+    while end > 1 && path[end - 1] == b'/' {
+        end -= 1;
+    }
+    let t = &path[..end];
+    match t.iter().rposition(|b| *b == b'/') {
+        Some(i) if t.len() > 1 => &t[i + 1..],
+        _ => t,
+    }
+}
+
+/// `file:` URI (after the scheme) to raw path bytes. Accepts the forms
+/// GLib accepts: `file:///p`, `file://localhost/p` and `file:/p`.
+fn file_uri_to_path(rest: &[u8]) -> Option<Vec<u8>> {
+    let p: &[u8] = if let Some(r) = rest.strip_prefix(b"//") {
+        if r.starts_with(b"/") {
+            r
+        } else {
+            r.strip_prefix(b"localhost")?
+        }
+    } else if rest.starts_with(b"/") {
+        rest
+    } else {
+        return None;
+    };
+    if !p.starts_with(b"/") {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < p.len() {
+        if p[i] == b'%' {
+            let h = std::str::from_utf8(p.get(i + 1..i + 3)?).ok()?;
+            let v = u8::from_str_radix(h, 16).ok()?;
+            if v == 0 || v == b'/' {
+                return None;
+            }
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(p[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+fn path_to_file_uri(p: &[u8]) -> String {
+    let mut s = String::from("file://");
+    for &b in p {
+        if b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{:02X}", b));
+        }
+    }
+    s
+}
+
 /// `systemd_unit_name_escape`.
 pub fn unit_name_escape(s: &str) -> String {
     let mut out = String::new();
@@ -902,6 +1063,16 @@ mod decision_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_uris() {
+        assert_eq!(file_uri_to_path(b"///a/b%20c").unwrap(), b"/a/b c");
+        assert_eq!(file_uri_to_path(b"//localhost/a").unwrap(), b"/a");
+        assert_eq!(file_uri_to_path(b"/a/%E9.txt").unwrap(), b"/a/\xe9.txt");
+        assert!(file_uri_to_path(b"//host/a").is_none());
+        assert!(file_uri_to_path(b"/a%2Fb").is_none());
+        assert!(file_uri_to_path(b"a").is_none());
+    }
 
     /// Only flatpak-session-helper's own paths in the user's .flatpak-helper
     /// directory are bound into the sandbox.

@@ -159,7 +159,7 @@ would start one for it.
 | File | What it decides |
 |---|---|
 | `launcher/src/run/proxy.rs` | the proxy's arguments: Flatpak's default rules, the profile's `talk`, `own`, `see` and `call` rules, and the proxy's own `bwrap` |
-| `launcher/src/run/portal.rs` | the document portal mount, the USB portal check, the accessibility bus address and the transient systemd unit |
+| `launcher/src/run/portal.rs` | the document portal mount, file forwarding, the USB portal check, the accessibility bus address and the transient systemd unit |
 | `launcher/src/run/busconf.rs` | the session bus's service directories, used to refuse owning a name the bus would start another program for |
 <!-- security-core: end -->
 
