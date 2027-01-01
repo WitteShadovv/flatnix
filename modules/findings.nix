@@ -26,6 +26,16 @@
   broadDb,
 }:
 let
+  # `value`, or `fallback` if its evaluation throws.
+  tryOr =
+    fallback: value:
+    let
+      r = builtins.tryEval value;
+    in
+    if r.success then r.value else fallback;
+  # The same, where a part of `value` may throw.
+  tryAllOr = fallback: value: tryOr fallback (builtins.deepSeq value value);
+
   # The package that the wrapper `p` is made of, or `p` itself.
   originalOf = p: p.unwrapped or p;
 
@@ -72,9 +82,8 @@ let
           map entry same
         );
       }) (lib.filterAttrs (_: same: builtins.length same > 1) groups);
-      checked = builtins.tryEval (builtins.deepSeq found found);
     in
-    if checked.success then checked.value else [ ];
+    tryAllOr [ ] found;
 
   # A package name as a Nix attribute name (quoted where it must be), for
   # the `security.flatnix.apps.<name>` lines of messages.
@@ -224,23 +233,16 @@ let
   storeRefs =
     v:
     let
-      r = builtins.tryEval (
-        let
-          s = lib.concatMapStringsSep "\n" toString (stringsOf v);
-          drvs = builtins.attrNames (builtins.getContext s);
-        in
-        builtins.deepSeq drvs {
-          inherit drvs;
-          text = builtins.unsafeDiscardStringContext s;
-        }
-      );
+      s = lib.concatMapStringsSep "\n" toString (stringsOf v);
     in
-    if r.success then
-      r.value
-    else
+    tryAllOr
       {
         drvs = [ ];
         text = "";
+      }
+      {
+        drvs = builtins.attrNames (builtins.getContext s);
+        text = builtins.unsafeDiscardStringContext s;
       };
 
   # Whether `text` runs a program of one of the store paths `outs`:
@@ -270,14 +272,11 @@ let
     ) outs;
   outPathsOf =
     p:
-    let
-      r = builtins.tryEval (
-        map builtins.unsafeDiscardStringContext (
-          if p ? outputs then map (o: p.${o}.outPath) (lib.filter (o: p ? ${o}) p.outputs) else [ p.outPath ]
-        )
-      );
-    in
-    if r.success then r.value else [ ];
+    tryOr [ ] (
+      map builtins.unsafeDiscardStringContext (
+        if p ? outputs then map (o: p.${o}.outPath) (lib.filter (o: p ? ${o}) p.outputs) else [ p.outPath ]
+      )
+    );
   drvKey = p: builtins.unsafeDiscardStringContext p.drvPath;
 
   # The name of a derivation path: /nix/store/<hash>-firefox-133.0.drv -> firefox
@@ -306,23 +305,10 @@ let
     d:
     let
       n = drvPname d;
-      p = builtins.tryEval pkgs.${n};
-      same = builtins.tryEval (drvKey p.value == d);
+      p = pkgs.${n};
+      isIt = tryOr false (lib.isDerivation p && !(isSkipped p) && drvKey p == d);
     in
-    if
-      knownGui n
-      && listed n
-      && !(excludedName n)
-      && pkgs ? ${n}
-      && p.success
-      && lib.isDerivation p.value
-      && !(isSkipped p.value)
-      && same.success
-      && same.value
-    then
-      p.value
-    else
-      null;
+    if knownGui n && listed n && !(excludedName n) && pkgs ? ${n} && isIt then p else null;
 
   # Editors, FHS launchers and admin tools are excluded by default but are
   # sandboxed on Flathub; these members of those categories are CLI-only or
@@ -402,13 +388,8 @@ let
     let
       u = if p.flatnixWrapped or false then originalOf p else p;
       nameOf = n: if builtins.isString n && n != "" then builtins.unsafeDiscardStringContext n else null;
-      r = builtins.tryEval (
-        let
-          alias = nameOf (u.deferred.name or null);
-        in
-        if alias == null then null else { inherit alias; }
-      );
-      package = builtins.tryEval (
+      alias = tryOr null (nameOf (u.deferred.name or null));
+      package = tryOr null (
         let
           q = u.deferred.package or null;
           outputs = q.outputs or [ "out" ];
@@ -423,16 +404,14 @@ let
         in
         if ok && nameOf (lib.getName q) != null then q else null
       );
-      known = package.success && package.value != null;
     in
-    if !(u ? deferred) || !r.success || r.value == null then
+    if alias == null then
       null
     else
       {
-        inherit (r.value) alias;
+        inherit alias package;
         own = lib.getName u;
-        app = if known then nameOf (lib.getName package.value) else r.value.alias;
-        package = if known then package.value else null;
+        app = if package == null then alias else nameOf (lib.getName package);
         usesFlatnix = u ? deferredFlatnixRecipe;
         recipe = u.deferredFlatnixRecipe or null;
       };
@@ -442,28 +421,25 @@ let
   # another configuration) does not count.
   startsWrapper =
     wrapFns: l:
-    let
-      r = builtins.tryEval (
-        l.usesFlatnix
-        && l.package != null
-        && lib.isDerivation l.recipe
-        && (
+    tryOr false (
+      l.usesFlatnix
+      && l.package != null
+      && lib.isDerivation l.recipe
+      && (
+        let
+          inherit (buildRefs l.recipe) text;
+        in
+        lib.any (
+          f:
           let
-            inherit (buildRefs l.recipe) text;
+            w = f l.package;
+            spec = builtins.unsafeDiscardStringContext (builtins.toJSON w.flatnixSpec);
           in
-          lib.any (
-            f:
-            let
-              w = f l.package;
-              spec = builtins.unsafeDiscardStringContext (builtins.toJSON w.flatnixSpec);
-            in
-            # not lib.hasInfix: a regular expression of this size
-            (w.flatnixWrapped or false) && builtins.replaceStrings [ spec ] [ "" ] text != text
-          ) wrapFns
-        )
-      );
-    in
-    r.success && r.value;
+          # not lib.hasInfix: a regular expression of this size
+          (w.flatnixWrapped or false) && builtins.replaceStrings [ spec ] [ "" ] text != text
+        ) wrapFns
+      )
+    );
 
   # What the element `p` of a package list starts: itself, or for a launcher
   # that fetches its app the wrapper it starts the app in, if any.
@@ -501,37 +477,28 @@ let
           u = if p.flatnixWrapped or false then originalOf p else p;
           exe = u.deferred.exe or null;
           pname = plain (lib.getName l.package);
-          used = lib.filter (f: startsWrapper [ f ] l) wrapFns;
-          wrapper = (builtins.head used) l.package;
+          wrapFn = lib.findFirst (f: startsWrapper [ f ] l) null wrapFns;
+          wrapper = if wrapFn == null then null else wrapFn l.package;
           override = wrapper.flatnixSpec.appIdOverride or null;
-          e = {
-            name = l.alias;
-            package =
-              if l.package == null then
-                null
-              else
-                {
-                  name = plain l.package.name;
-                  inherit pname;
-                };
-            program = if builtins.isString exe && exe != "" then plain exe else null;
-            sandbox = if used == [ ] then null else plain wrapper.outPath;
-            appId =
-              if used == [ ] then
-                null
-              else if override != null then
-                override
-              else
-                broadAliases.${pname} or null;
-            recipe = "${l.recipe}";
-          };
-          r = builtins.tryEval (
-            if l != null && l.usesFlatnix && lib.isDerivation l.recipe then builtins.deepSeq e e else null
-          );
         in
-        lib.optional (r.success && r.value != null) r.value;
+        tryAllOr null (
+          if l == null || !l.usesFlatnix || !(lib.isDerivation l.recipe) then
+            null
+          else
+            {
+              name = l.alias;
+              package = lib.mapNullable (q: {
+                name = plain q.name;
+                inherit pname;
+              }) l.package;
+              program = if builtins.isString exe && exe != "" then plain exe else null;
+              sandbox = lib.mapNullable (w: plain w.outPath) wrapper;
+              appId = if wrapper == null || override != null then override else broadAliases.${pname} or null;
+              recipe = "${l.recipe}";
+            }
+        );
     in
-    lib.unique (lib.concatMap entry (lib.filter lib.isDerivation packages));
+    lib.unique (lib.remove null (map entry (lib.filter lib.isDerivation packages)));
 
   # The names among `keys` that match no `lib.getName` of `candidates`
   # (originals) or `extraPackagesToWrap`, each with up to five installed
@@ -580,7 +547,7 @@ let
       isAttrOf =
         k: n:
         cfg.onlyListedApps
-        && (builtins.tryEval (lib.isDerivation (pkgs.${k} or null) && lib.getName pkgs.${k} == n)).value;
+        && tryOr false (lib.isDerivation (pkgs.${k} or null) && lib.getName pkgs.${k} == n);
       meansLauncher =
         lk: l:
         typo lk l.own
@@ -648,22 +615,20 @@ in
       usesWrapper =
         k:
         let
-          r = builtins.tryEval (
-            let
-              p = pkgs.${k};
-            in
-            lib.isDerivation p
-            && lib.getName p == k
-            && lib.any (
-              f:
-              let
-                w = f p;
-              in
-              (w.flatnixWrapped or false) && drvKey w != drvKey p && used w
-            ) wrapFns
-          );
+          p = pkgs.${k};
         in
-        pkgs ? ${k} && r.success && r.value;
+        pkgs ? ${k}
+        && tryOr false (
+          lib.isDerivation p
+          && lib.getName p == k
+          && lib.any (
+            f:
+            let
+              w = f p;
+            in
+            (w.flatnixWrapped or false) && drvKey w != drvKey p && used w
+          ) wrapFns
+        );
       found = lib.partition (u: u.launchers == [ ]) (
         lib.filter (u: !(usesWrapper u.key)) (
           unmatchedNames {
@@ -980,27 +945,18 @@ in
         n:
         let
           c = (config.programs or { }).${n} or { };
-          installs = lib.filter lib.isDerivation [
-            (c.finalPackage or c.package or null)
-          ];
-          # the original too: a `package` set to a flatnix wrapper
-          paths = lib.unique (
-            lib.concatMap (p: [
+          p = c.finalPackage or c.package or null;
+        in
+        tryAllOr [ ] (
+          lib.optional (c.enable or false == true) {
+            option = "${prefix}programs.${n}";
+            # the original too: a `package` set to a flatnix wrapper
+            paths = lib.optionals (lib.isDerivation p) [
               (outPathOf p)
               (outPathOf (originalOf p))
-            ]) installs
-          );
-          found = builtins.tryEval (
-            let
-              v = {
-                option = "${prefix}programs.${n}";
-                paths = if c ? enable && c.enable == true then paths else null;
-              };
-            in
-            builtins.deepSeq v v
-          );
-        in
-        lib.optional (found.success && found.value.paths != null) found.value
+            ];
+          }
+        )
       )
       (
         lib.unique [
