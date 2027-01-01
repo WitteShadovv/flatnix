@@ -46,9 +46,11 @@ misspelled name in the Nix library or at `/run` as `dest` in a CLI sandbox.
   | Master PDF Editor | `org.flatnix.masterpdfeditor` | `net.code_industry.MasterPDFEditor` |
 
   - Spotube follows its new ID on Flathub and keeps its permissions. The other five had
-    the strict profile and now get what Flathub grants them, such as the network. Arduino
-    IDE also gets your home directory. Arduino IDE, Proton Mail and Threema get all
-    devices.
+    the strict profile and now get what Flathub grants them, such as the network. Two
+    broad permissions stay off until you set `apps.<name>.appId` to the new ID. These are
+    your home directory for Arduino IDE and all devices for Arduino IDE, Proton Mail and
+    Threema
+    ([why](docs/security-tradeoffs/04-identity-permissions-and-data.md#411-a-flathub-id-the-package-ships-what-corroborates-it)).
   - Jan also needs X11 in a Wayland session
     ([two settings](docs/apps.md#apps-that-need-x11)).
 - The launcher and `flatnix-migrate` read only `/etc/nix` when they ask Nix for store
