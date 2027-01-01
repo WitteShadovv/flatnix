@@ -4448,6 +4448,8 @@ class Plan:
         "$XDG_RUNTIME_DIR/.dbus-proxy",
         "$XDG_RUNTIME_DIR/.flatnix",
     ]
+    # refused anywhere in a path, not only in the runtime directory: a common
+    # name such as `doc` in that list would refuse far more here
     RESERVED_COMPONENTS = REFUSED_RUNTIME_SUBDIRS
     # sources that hold every user's runtime directory, with its .flatpak
     # and .dbus-proxy directories, which a bind does not mask (--filesystem
