@@ -218,6 +218,21 @@ fn extra_bind_destinations_and_modes() {
     }
 }
 
+/// A home directory may have a reserved name in its path. A directory next to
+/// it whose name begins like it is no part of it.
+#[test]
+fn the_home_directory_may_have_any_name() {
+    let d = tmp("home-name");
+    let mut h = host(&d.0);
+    let at = |h: &Host, dest: &str| check("/srv/src", dest, "ro", h).is_ok();
+    assert!(at(&h, &format!("{}.flatnix/x", h.home)));
+    assert!(!at(&h, &format!("{}/.flatnix/x", h.home)));
+    h.home = "/srv/.flatnix/u".into();
+    assert!(at(&h, "/srv/.flatnix/u/x"));
+    assert!(!at(&h, "/srv/.flatnix/u/.flatpak"));
+    assert!(!at(&h, "/srv/.flatnix/u2/x"));
+}
+
 /// The builder's test reads the same file (lib/tests/test_mkprofile.py): both
 /// sides refuse the same destinations.
 #[test]
@@ -233,11 +248,7 @@ fn the_shared_bind_destinations() {
             let dest = expand_bind_path(row["dest"].as_str().unwrap(), &h, true);
             let (src, mode) = (row["src"].as_str(), row["mode"].as_str());
             let got = check_extra_bind(src.unwrap_or("/srv/src"), &dest, mode.unwrap_or("ro"), &h);
-            let extra_only = !refused || row["cli"] == true;
-            // cli.rs has /nix and /dev in a list of its own
-            let other_list = ["/nix", "/dev"].iter().any(|d| util::has_path_prefix(&dest, d));
-            let ok = other_list || mode == Some("dev") || is_reserved_destination(&dest) != extra_only;
-            got.is_err() != refused || !ok
+            got.is_err() != refused
         });
         let wrong: Vec<String> = wrong.map(|row| row.to_string()).collect();
         assert!(wrong.is_empty(), "not {}:\n{}", list, wrong.join("\n"));

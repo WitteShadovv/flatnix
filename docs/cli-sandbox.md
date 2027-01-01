@@ -1280,10 +1280,11 @@ a missing source (`create`). The symlinks of a read-only bind may lead into
 the store, as in a NixOS `environment.etc` directory. The sandbox then gets
 those store paths with their closures, as for `extraBinds`.
 
-The launch is refused for a `dest` at or under `/.flatpak-info`, `/proc`,
+The build refuses a `dest` at or under `/.flatpak-info`, `/proc`,
 `/run/flatpak`, `/run/host`, `/nix`, `/dev`, `/usr` and flatnix's own directories
 in the runtime directory. The same goes for `/`, `/run`, `/run/user` and the
-runtime directory as a whole. [`/etc`](#etc) has rules of its own.
+runtime directory as a whole. [`/etc`](#etc) has rules of its own. Without a
+`dest` they apply to `src`. The launcher checks them again.
 
 Use `{ src = "~/.ssh/known_hosts"; }` for `git push` over SSH and
 `{ src = "~/.gitconfig"; optional = true; }` for your git identity. The
@@ -1383,7 +1384,7 @@ launcher walks the directory and binds each file from where its links lead,
 as it does for `/etc/nix`. The store paths of the files come with their
 closures. A rule can then name a program in the store.
 
-* The bind is read-only. `mode = "rw"` refuses the launch, and the tool
+* The bind is read-only. `mode = "rw"` is refused at build time, and the tool
   cannot add a file to the directory.
 * Only root may be able to change the source. The launcher checks the owner
   and the mode of every directory, link and file on the way, also of those

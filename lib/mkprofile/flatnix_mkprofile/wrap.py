@@ -35,6 +35,7 @@ from .context import (
     Context,
     ContextError,
     apply_x11_policy,
+    at_or_below,
     broad_filesystem_grants,
     bus_policy,
     canonical_host_path,
@@ -42,6 +43,7 @@ from .context import (
     escape_grants_kept,
     flathub_base_context,
     home_filesystem,
+    is_reserved_destination,
     is_valid_app_id,
     parse_finish_args,
     refused_filesystem_reason,
@@ -4418,38 +4420,6 @@ class Plan:
         return e is not None and e.kind == "gecko"
 
     BIND_RE = re.compile(r"^(/|~/|\$XDG_RUNTIME_DIR/)[^\x00\n]*\Z")
-    # compared after canonicalization (canonical_bind_path). The launcher
-    # refuses the same destinations (check_extra_bind in
-    # launcher/src/run/mod.rs, tests/fixtures/bind-destinations.json)
-    FORBIDDEN_DEST = [
-        "/",
-        "/.flatpak-info",
-        "/proc",
-        "/run",
-        "/run/user",
-        "/run/flatpak",
-        "/run/host",
-        "/nix",
-        "/nix/store",
-        "/var",
-        "$XDG_RUNTIME_DIR",
-        "$XDG_RUNTIME_DIR/.flatpak",
-        "$XDG_RUNTIME_DIR/.flatpak-helper",
-        "$XDG_RUNTIME_DIR/.dbus-proxy",
-        "$XDG_RUNTIME_DIR/.flatnix",
-        "$XDG_RUNTIME_DIR/flatpak-info",
-    ]
-    FORBIDDEN_DEST_PREFIX = [
-        "/.flatpak-info",
-        "/proc",
-        "/run/flatpak",
-        "/run/host",
-        "/nix/store",
-        "$XDG_RUNTIME_DIR/.flatpak",
-        "$XDG_RUNTIME_DIR/.flatpak-helper",
-        "$XDG_RUNTIME_DIR/.dbus-proxy",
-        "$XDG_RUNTIME_DIR/.flatnix",
-    ]
     # refused anywhere in a path, not only in the runtime directory: a common
     # name such as `doc` in that list would refuse far more here
     RESERVED_COMPONENTS = REFUSED_RUNTIME_SUBDIRS
@@ -4492,18 +4462,21 @@ class Plan:
             raise BuildError(f"{where}: '..' is not allowed")
         norm = self.canonical_bind_path(dest)
         nsrc = self.canonical_bind_path(src)
-        if norm in self.FORBIDDEN_DEST:
+        # the launcher refuses the same destinations (check_extra_bind in
+        # launcher/src/run/mod.rs, tests/fixtures/bind-destinations.json)
+        at = re.sub(r"^\$XDG_RUNTIME_DIR", "/run/user/0", norm)
+        itself = mode == "ro" and nsrc == norm and store_root(norm)
+        if (
+            is_reserved_destination(at)
+            or norm in ("/nix", "/var")
+            or (at_or_below(norm, STORE) and not itself)
+        ):
             raise BuildError(f"{where}: destination {dest} is forbidden")
         if nsrc in self.FORBIDDEN_SRC:
             raise BuildError(
                 f"{where}: source {src} holds the runtime directory's .flatpak and"
                 " .dbus-proxy directories. Bind the directories the app needs"
             )
-        for f in self.FORBIDDEN_DEST_PREFIX:
-            if norm == f or norm.startswith(f + "/"):
-                if f == "/nix/store" and mode == "ro" and nsrc == norm and store_root(norm):
-                    continue
-                raise BuildError(f"{where}: destination {dest} is forbidden")
         for comp in self.RESERVED_COMPONENTS:
             if comp in nsrc.split("/"):
                 raise BuildError(f"{where}: source {src} is forbidden")

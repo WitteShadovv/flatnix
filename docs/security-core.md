@@ -263,7 +263,7 @@ them.
 | File | What it decides |
 |---|---|
 | `lib/data/escape-bus-names.json` | the bus names whose grants the host-escape filter drops |
-| `lib/data/shared-lists.json` | the lists that the builder, the launcher and the modules decide by: refused names, directories and bind sources, broad filesystems, accepted finish-args |
+| `lib/data/shared-lists.json` | the lists that the builder, the launcher and the modules decide by: refused names and directories, bind sources and destinations, broad filesystems, accepted finish-args |
 | `lib/data/host-exec-locations.json` | the writable locations whose grants the host-escape filter drops, or keeps with a `NOTE` |
 | `lib/data/narrowing.json` | the narrowing rules, keyed by broad Flathub grant |
 | `lib/data/excludes.json` | the built-in excludes, which stay unsandboxed |

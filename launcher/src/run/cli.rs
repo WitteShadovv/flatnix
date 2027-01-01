@@ -1004,7 +1004,9 @@ enum Found {
 pub type Bind = (String, String, String);
 
 /// One `cli.binds` entry: `~/` in `src` is the real home, in `dest` the
-/// sandbox home. Returns the bind or why it is refused.
+/// sandbox home. Returns the bind or why it is refused. The builder refuses
+/// the same destinations (`refused_bind_dest` in
+/// lib/mkprofile/flatnix_mkprofile/wrapcli.py).
 /// `None` in the Ok case: an optional source that does not exist. `create`
 /// makes the directory of a `create` entry. `homes`: as in `refuse_root`.
 pub fn user_bind(
@@ -1041,8 +1043,8 @@ pub fn user_bind(
     if let Some(why) = etcfiles::refused_dest(&dest, &b.mode) {
         return Err(format!("binds: destination {} is {}", dest, why));
     }
-    let filled = ["/nix", "/dev", "/usr"]; // the launcher sets them up
-    if is_reserved_destination(&dest) || filled.iter().any(|f| util::has_path_prefix(&dest, f)) {
+    let mut dirs = SHARED_LISTS.cli_reserved_destinations.iter();
+    if is_reserved_destination(&dest) || dirs.any(|d| util::has_path_prefix(&dest, d)) {
         return Err(format!("binds: destination {} is reserved", dest));
     }
     let opt = match (b.mode.as_str(), b.optional) {
@@ -2648,20 +2650,21 @@ mod tests {
         for d in ["/etc", "/etc/passwd", "/etc/../etc/passwd", "/etc/shadow"] {
             assert!(at(d, "ro").unwrap_err().contains("reserved"), "{}", d);
         }
-        // nor anywhere else (tests/fixtures/bind-destinations.json has more)
-        for d in [
-            "/",
-            "/run",
-            "/run/user/1",
-            "/var/run/host/x",
-            "/nix/store",
-            "/dev/x",
-            "/usr",
-        ] {
-            assert!(at(d, "ro").unwrap_err().contains("reserved"), "{}", d);
-        }
-        for d in ["/run/media", "/var", "/var/lib/x", "/run/user/1/x", "~/.flatnix"] {
-            assert!(at(d, "ro").is_ok(), "{}", d);
+        // the builder refuses the same: its test reads this file too
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/bind-destinations.json")).unwrap();
+        for verdict in ["refused", "accepted"] {
+            for row in table[verdict].as_array().unwrap() {
+                let (dest, mode) = (row["dest"].as_str().unwrap(), row["mode"].as_str().unwrap_or("ro"));
+                let extra_only = mode == "dev" || dest.starts_with("$XDG_RUNTIME_DIR/");
+                let got = ["accepted", "refused"][at(dest, mode).is_err() as usize];
+                assert!(
+                    extra_only || got == row["cli"].as_str().unwrap_or(verdict),
+                    "{} {}",
+                    got,
+                    row
+                );
+            }
         }
         // the runtime directory, a directory above it (every host socket
         // in it, flatpak's and flatnix's state) and one above Nix's state

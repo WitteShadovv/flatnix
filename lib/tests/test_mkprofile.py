@@ -8391,6 +8391,37 @@ class CliWrapper(unittest.TestCase):
         with self.assertRaises(W.BuildError):
             WC.plan(spec, closures)
 
+    def test_bind_destinations(self):
+        """A `dest` that the launcher refuses is refused at build time. The
+        launcher's test reads the same file (user_binds in cli.rs)."""
+
+        def refusal(**bind):
+            try:
+                WC.plan(*self.full_spec(binds=[{"src": "/srv/src", **bind}]))
+            except W.BuildError as e:
+                return str(e)
+            return None
+
+        with open(BIND_DESTINATIONS) as f:
+            table = json.load(f)
+        for verdict in ("refused", "accepted"):
+            for row in table[verdict]:
+                dest, mode = row["dest"], row.get("mode", "ro")
+                if mode == "dev" or dest.startswith("$XDG_RUNTIME_DIR/"):
+                    continue
+                with self.subTest(row):
+                    got = refusal(dest=dest, mode=mode)
+                    want = row.get("cli", verdict)
+                    self.assertEqual("refused" if got else "accepted", want, got)
+                    if got:
+                        self.assertIn(f"cli.t.binds: destination {dest} is ", got)
+        # without a dest the source is the place, and an optional entry is
+        # refused before anybody knows whether its source exists
+        self.assertIn("destination /usr/share/x is ", refusal(src="/usr/share/x") or "")
+        self.assertIn("destination /usr is ", refusal(dest="/usr", optional=True) or "")
+        self.assertIsNone(refusal(src="/usr/share/x", dest="/srv/x"))
+        self.assertIsNone(refusal(src="~/x"))
+
     def test_cli_report(self):
         # flatnix-mkprofile cli-report: the eval-time grants of each entry,
         # then its CHECKs, in report.txt and report.json

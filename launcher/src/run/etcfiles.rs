@@ -18,51 +18,10 @@
 use std::collections::BTreeSet;
 
 use super::storelinks::{self, Op, Trust, Unresolved};
+use crate::profile::SHARED_LISTS;
 use crate::util;
 
 const ETC: &str = "/etc";
-
-/// What flatnix makes in `/etc` itself, below it (docs/cli-sandbox.md 5.5).
-/// `static` is all of a NixOS `/etc`.
-const OWN: &[&str] = &[
-    "alsa",
-    "asound.conf",
-    "fonts",
-    "gai.conf",
-    "glib-2.0",
-    "group",
-    "host.conf",
-    "hostname",
-    "hosts",
-    "ld.so.cache",
-    "ld.so.conf",
-    "localtime",
-    "machine-id",
-    "nix",
-    "nsswitch.conf",
-    "os-release",
-    "passwd",
-    "pkcs11",
-    "pki/tls/certs",
-    "resolv.conf",
-    "ssl",
-    "static",
-    "timezone",
-    "zoneinfo",
-];
-
-/// Never bound, whatever their mode (a copy in the Nix store is one that
-/// every user can read).
-const SECRETS: &[&str] = &[
-    "gshadow",
-    "gshadow-",
-    "passwd-",
-    "group-",
-    "shadow",
-    "shadow-",
-    "sudoers",
-    "sudoers.d",
-];
 
 /// Files and directories one bind may have.
 const MAX_FILES: usize = 256;
@@ -82,7 +41,8 @@ fn below_etc(path: &str) -> Option<&str> {
 
 fn is_secret(path: &str) -> bool {
     below_etc(path).is_some_and(|rel| {
-        SECRETS.iter().any(|s| util::has_path_prefix(rel, s))
+        let mut secrets = SHARED_LISTS.cli_etc_secrets.iter();
+        secrets.any(|s| util::has_path_prefix(rel, s))
             || (util::has_path_prefix(rel, "ssh") && util::basename(rel).starts_with("ssh_host_"))
     })
 }
@@ -98,7 +58,8 @@ pub fn refused_dest(dest: &str, mode: &str) -> Option<String> {
     if rel.is_empty() {
         return Some("reserved (name a file or directory below /etc)".into());
     }
-    if let Some(own) = OWN
+    if let Some(own) = SHARED_LISTS
+        .cli_reserved_etc
         .iter()
         .find(|o| util::has_path_prefix(rel, o) || util::has_path_prefix(o, rel))
     {

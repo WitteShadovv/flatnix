@@ -706,14 +706,18 @@ fn homes_real(h: &Host) -> Vec<String> {
     v
 }
 
-/// Whether flatnix or Flatpak has files of its own at `dest`, so that neither
-/// an extraBinds nor a cli `binds` entry may cover it. Any uid counts, as for
-/// a filesystem grant.
+/// Whether neither an extraBinds nor a cli `binds` entry may be mounted at
+/// `dest`: `/`, the `reserved_destinations` of SHARED_LISTS, `/run`,
+/// `/run/user` and the runtime directory themselves, and in the runtime
+/// directory the `refused_runtime_subdirs` and `flatpak-info`. Any uid counts,
+/// as for a filesystem grant. The builder has the same function
+/// (lib/mkprofile/flatnix_mkprofile/context.py).
 fn is_reserved_destination(dest: &str) -> bool {
     let dest = without_var_run(&util::canonicalize_filename(dest));
     let in_runtime_dir = dest.strip_prefix("/run/user/").and_then(|r| r.split_once('/'));
     dest == "/"
-        || ["/.flatpak-info", "/proc", "/run/flatpak", "/run/host"]
+        || SHARED_LISTS
+            .reserved_destinations
             .iter()
             .any(|r| util::has_path_prefix(&dest, r))
         || crate::profile::run_path_is_refused(&dest)
@@ -727,7 +731,8 @@ fn check_extra_bind(src: &str, dest: &str, mode: &str, h: &Host) -> Result<()> {
     let refuse = |why: &str| Err(Error::usage(format!("extraBinds: destination {} {}", dest, why)));
     let dest_c = util::canonicalize_filename(dest);
     // the home directory itself may have any name
-    let given = dest.strip_prefix(h.home.as_str()).unwrap_or(dest);
+    let in_home = util::has_path_prefix(dest, &h.home);
+    let given = dest.strip_prefix(h.home.as_str()).filter(|_| in_home).unwrap_or(dest);
     let forbidden = |c: &str| c == ".." || SHARED_LISTS.refused_runtime_subdirs.contains(&c);
     if is_reserved_destination(dest) || dest_c == "/var" || given.split('/').any(forbidden) {
         return refuse("is forbidden");

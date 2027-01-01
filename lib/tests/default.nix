@@ -2407,6 +2407,12 @@ let
               mode = "rwx";
             }
           ];
+          "cli.bad.binds: destination /run is reserved".binds = [
+            {
+              src = "~/x";
+              dest = "/run";
+            }
+          ];
           "cli.bad.env: invalid variable name 'A=B'".env."A=B" = "x";
           "cli.bad.envPassthrough: invalid variable name '1A'".envPassthrough = [ "1A" ];
         };

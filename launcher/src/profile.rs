@@ -230,6 +230,18 @@ pub struct SharedLists {
     pub runtime_secret_prefixes: Vec<&'static str>,
     /// Host paths an extraBinds source may not be at, under or above.
     pub system_secrets: Vec<&'static str>,
+    /// Where no bind may be mounted, at or under: the sandbox's identity,
+    /// its processes, and what Flatpak and flatnix show there.
+    pub reserved_destinations: Vec<&'static str>,
+    /// The same for a cli `binds` entry only: the launcher sets them up.
+    pub cli_reserved_destinations: Vec<&'static str>,
+    /// What flatnix makes in `/etc` itself, below it (docs/cli-sandbox.md
+    /// 5.5). No cli bind is mounted at, under or above it. `static` is all of
+    /// a NixOS `/etc`.
+    pub cli_reserved_etc: Vec<&'static str>,
+    /// Files of `/etc` that no cli bind shows, whatever their mode (a copy in
+    /// the Nix store is one that every user can read).
+    pub cli_etc_secrets: Vec<&'static str>,
     /// Bus-name namespaces of the D-Bus and freedesktop.org specifications,
     /// the accessibility bus, GLib/GTK's own services and flatnix itself.
     /// The session proxy lets every app own, and so talk to, `<appId>.*` and
