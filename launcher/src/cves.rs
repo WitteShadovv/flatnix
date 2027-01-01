@@ -23,22 +23,7 @@ use std::ffi::OsString;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::profile::{Profile, ProfilePermissions};
-
-/// Filesystem grants that count as broad. Mirrors
-/// lib/mkprofile/flatnix_mkprofile/context.py `BROAD_FILESYSTEMS` (the
-/// `cves-command` check compares the two).
-pub const BROAD_FILESYSTEMS: &[&str] = &[
-    "host",
-    "host-os",
-    "host-root",
-    "home",
-    "xdg-config",
-    "xdg-data",
-    "~/.config",
-    "~/.local",
-    "~/.local/share",
-];
+use crate::profile::{Profile, ProfilePermissions, SHARED_LISTS};
 
 /// The line every text output ends with: what the matching can and
 /// cannot tell.
@@ -155,7 +140,7 @@ pub fn broad_grants(perm: &ProfilePermissions) -> Vec<String> {
                     f.as_str()
                 }
             });
-            !f.starts_with('!') && BROAD_FILESYSTEMS.contains(&key)
+            !f.starts_with('!') && SHARED_LISTS.broad_filesystems.contains(&key)
         })
         .map(|f| format!("filesystem={}", f))
         .collect();

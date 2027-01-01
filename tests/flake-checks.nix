@@ -396,6 +396,7 @@ in
               (lib.fileset.fileFilter (f: f.hasExt "py") (root + "/lib/mkprofile/flatnix_mkprofile"))
               (root + "/lib/data/escape-bus-names.json")
               (root + "/lib/data/host-exec-locations.json")
+              (root + "/lib/data/shared-lists.json")
             ];
           }
         }/. .
@@ -2928,21 +2929,10 @@ in
         cmdOn = "${cmdOn}";
         reportOff = "${enabled.config.system.build.flatnixReport}";
         reportOn = "${on.config.system.build.flatnixReport}";
-        broad = builtins.toFile "broad.py" ''
-          import ast, re, sys
-          py = open(sys.argv[1]).read()
-          want = ast.literal_eval(re.search(r"^BROAD_FILESYSTEMS = (\([^)]*\))", py, re.M).group(1))
-          rs = open(sys.argv[2]).read()
-          body = re.search(r"pub const BROAD_FILESYSTEMS: &\[&str\] = &\[(.*?)\];", rs, re.S).group(1)
-          got = tuple(re.findall(r'"([^"]*)"', body))
-          assert got == want, (got, want)
-        '';
       }
       ''
         export HOME=$TMPDIR/home XDG_RUNTIME_DIR=$TMPDIR/rt
         mkdir -p $HOME $XDG_RUNTIME_DIR
-        # cves.rs mirrors context.py's broad filesystems
-        python3 -I $broad ${../lib/mkprofile/flatnix_mkprofile/context.py} ${../launcher/src/cves.rs}
         # off: the command says how to turn it on; the report has no line
         if $cmdOff/bin/flatnix cves > off.txt 2> off.err; then exit 1; fi
         grep -F 'security.flatnix.cves.enable = true' off.err

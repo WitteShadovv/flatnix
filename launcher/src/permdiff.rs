@@ -18,14 +18,13 @@
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::profile::SHARED_LISTS;
+
 pub const MANIFEST_KIND: &str = "flatnix-permissions";
 pub const MANIFEST_SCHEMA: u64 = 1;
 /// Where a manifest lives inside a NixOS system and a Home Manager generation.
 pub const SYSTEM_MANIFEST: &str = "etc/flatnix/permissions.json";
 pub const HOME_MANIFEST: &str = "flatnix-permissions.json";
-/// The Flathub entry keys copied into `apps.<id>.flathub` (the modules'
-/// baseline check reads the same keys, modules/wrap.nix).
-pub const FLATHUB_KEYS: [&str; 5] = ["context", "sessionBus", "systemBus", "usb", "policy"];
 const STORE: &str = "/nix/store/";
 const STORE_PLACEHOLDER: &str = "/nix/store/<path>";
 
@@ -79,7 +78,7 @@ pub fn flathub_permissions(entry: &Value, arch: &str) -> Value {
         .and_then(|o| o.get(arch))
         .and_then(Value::as_object);
     let mut out = Map::new();
-    for k in FLATHUB_KEYS {
+    for &k in &SHARED_LISTS.flathub_keys {
         let v = match ov.and_then(|o| o.get(k)) {
             Some(v) => Some(v),
             None => entry.get(k),

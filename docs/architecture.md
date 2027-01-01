@@ -1233,8 +1233,8 @@ sockets are matched before that, on the path as granted.
   `org.freedesktop.impl.portal.*` or `org.a11y.Bus`, or of a wildcard over
   one (context.py `REFUSED_OWN_NAMES`), with a `refused:` reason. This one is
   refused in every layer. An override that grants it fails the build, and the
-  launcher refuses a profile or an app ID that owns one
-  (`profile::REFUSED_OWN_NAMES`).
+  launcher refuses a profile or an app ID that owns one. Both read the names
+  from `lib/data/shared-lists.json`.
 * Filesystems naming docker, podman, libvirt, containerd, incus or lxd
   sockets or the user manager's `xdg-run/systemd`.
 * Compositor IPC sockets in any mode (context.py `_COMPOSITOR_IPC_RE`), and
@@ -1453,13 +1453,14 @@ layout (`/var/data/...`, `/var/config/...`, `/var/cache/...`, `/tmp`,
 
 **Refused filesystems.** These paths expose other instances' `info` files and
 proxy sockets. With them an app could change its own identity or impersonate
-another app. So these are refused:
+another app. So these are refused, by the builder and by the launcher
+(`refusedXdgRun` and `refusedRuntimeSubdirs` in `lib/data/shared-lists.json`):
 
 * any `xdg-run/<sub>` whose first component of `<sub>` is `.flatpak`,
   `.flatpak-helper`, `.dbus-proxy`, `.flatnix` or `flatpak-info`
 * any absolute or `~` path that lexically lies under
-  `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy}` (checked again at
-  launch after realpath, §6.3 H)
+  `$XDG_RUNTIME_DIR/{.flatpak,.flatpak-helper,.dbus-proxy,.flatnix}` (checked
+  again at launch after realpath, §6.3 H)
 * everything Flatpak itself refuses (`dont_export_in`, `..`, `/`), so the
   profile is clean
 
@@ -2980,8 +2981,8 @@ accessibility proxy connects to. xdg-desktop-portal calls the backends under
 So a session-bus `own` grant of a name in `org.freedesktop.portal.*`,
 `org.freedesktop.impl.portal.*` or `org.a11y.Bus`, or of a wildcard over one,
 is refused in every layer. An app ID whose implicit `--own=<appId>.*` covers
-one is refused too (`profile::REFUSED_OWN_NAMES`, lib/mkprofile
-`REFUSED_OWN_NAMES`). Flatpak allows both.
+one is refused too (`refusedOwnNames` in `lib/data/shared-lists.json`).
+Flatpak allows both.
 
 An app with the whole session bus can still take a name that is free, so the
 answers are checked too (`portal.rs`). The mount point must be

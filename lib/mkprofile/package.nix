@@ -13,13 +13,14 @@ let
   # the project version (VERSION; flatnix_mkprofile/__init__.py keeps a
   # copy that scripts/version.py checks)
   version = lib.fileContents ../../VERSION;
-  # the module, and the curated data it reads at build time (also read by
-  # the launcher, launcher/src/profile.rs)
+  # the module, and the curated data it reads at build time (the launcher
+  # embeds two of the files, launcher/src/profile.rs)
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
       ./flatnix_mkprofile
       ../data/escape-bus-names.json
+      ../data/shared-lists.json
       # host-escape locations (context.py PERSIST_LOCATIONS)
       ../data/host-exec-locations.json
       # strictness = "narrowed" (narrowing.py)
@@ -46,9 +47,7 @@ runCommand "flatnix-mkprofile-${version}"
     cp -r ${src}/mkprofile/flatnix_mkprofile $out/lib/flatnix-mkprofile/
     chmod u+w $out/lib/flatnix-mkprofile/flatnix_mkprofile
     mkdir $out/lib/flatnix-mkprofile/flatnix_mkprofile/data
-    cp ${src}/data/escape-bus-names.json ${src}/data/host-exec-locations.json \
-      ${src}/data/narrowing.json \
-      $out/lib/flatnix-mkprofile/flatnix_mkprofile/data/
+    cp ${src}/data/*.json $out/lib/flatnix-mkprofile/flatnix_mkprofile/data/
     cat > $out/bin/flatnix-mkprofile <<EOF
     #!${python3}/bin/python3 -IB
     import sys

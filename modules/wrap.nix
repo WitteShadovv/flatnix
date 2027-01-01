@@ -464,13 +464,7 @@ let
   # a reviewed manifest recorded against the current database. The keys and
   # the archOverrides rule are those of launcher/src/permdiff.rs
   # (flathub_permissions), which writes the manifests.
-  flathubKeys = [
-    "context"
-    "sessionBus"
-    "systemBus"
-    "usb"
-    "policy"
-  ];
+  inherit (lib.importJSON ../lib/data/shared-lists.json) flathubKeys;
   flathubPermissions =
     e:
     let

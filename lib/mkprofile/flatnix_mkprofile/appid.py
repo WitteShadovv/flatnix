@@ -7,7 +7,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 
-from .context import ESCAPE_BUS_NAMES, _bus_name_covers, is_valid_app_id
+from .context import ESCAPE_BUS_NAMES, SHARED_LISTS, _bus_name_covers, is_valid_app_id
 from .untrusted import read_file
 
 APP_COMPONENT_TYPES = ("desktop-application", "desktop")
@@ -30,10 +30,9 @@ def strip_desktop(s):
 # files under that name are exported. These namespaces hold the bus itself,
 # the freedesktop.org services (systemd1, Flatpak, portal, secrets,
 # Notifications, ...), the accessibility bus, GLib/GTK's services and
-# flatnix's own IDs (org.flatnix.<pname>, org.flatnix.cli.<name>). Mirrors
-# RESERVED_ID_NAMESPACES in launcher/src/profile.rs, which refuses such a
-# profile at launch.
-RESERVED_ID_NAMESPACES = ("org.freedesktop", "org.a11y", "org.mpris", "org.gtk", "org.flatnix")
+# flatnix's own IDs (org.flatnix.<pname>, org.flatnix.cli.<name>). The
+# launcher refuses such a profile too.
+RESERVED_ID_NAMESPACES = tuple(SHARED_LISTS["reservedIdNamespaces"])
 
 
 def reserved_namespace(app_id):

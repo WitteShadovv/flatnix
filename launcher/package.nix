@@ -27,8 +27,8 @@ let
   # parser vectors shared with the Python builder) and
   # ../tests/fixtures/size-format.json (the size formatter's cases, shared
   # likewise), and the crate embeds
-  # ../lib/data/escape-bus-names.json (shared with lib/mkprofile); a test
-  # reads ./profile.schema.json. So the
+  # ../lib/data/escape-bus-names.json and ../lib/data/shared-lists.json
+  # (shared with lib/mkprofile); a test reads ./profile.schema.json. So the
   # source is the repository root restricted to what the crate needs.
   src = lib.fileset.toSource {
     root = ../.;
@@ -42,6 +42,7 @@ let
       ../tests/fixtures/flatpak-vectors.json
       ../tests/fixtures/size-format.json
       ../lib/data/escape-bus-names.json
+      ../lib/data/shared-lists.json
     ];
   };
 in

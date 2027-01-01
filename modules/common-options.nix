@@ -20,6 +20,9 @@
 let
   inherit (lib) mkOption types literalExpression;
 
+  # the lists that the builder and the launcher use too
+  shared = lib.importJSON ../lib/data/shared-lists.json;
+
   isNixOS = variant == "nixos";
   inherit' = osCfg != null;
 
@@ -41,37 +44,7 @@ let
   # finish-args accepted for `apps.<name>.permissions` (interfaces.md 5.3).
   # The build-time parser is authoritative; this list only gives an early,
   # readable eval-time error.
-  acceptedFinishArgs = [
-    "share"
-    "unshare"
-    "share-if"
-    "socket"
-    "nosocket"
-    "socket-if"
-    "device"
-    "nodevice"
-    "device-if"
-    "allow"
-    "disallow"
-    "allow-if"
-    "filesystem"
-    "nofilesystem"
-    "persist"
-    "env"
-    "unset-env"
-    "own-name"
-    "talk-name"
-    "no-talk-name"
-    "system-own-name"
-    "system-talk-name"
-    "system-no-talk-name"
-    "a11y-own-name"
-    "add-policy"
-    "remove-policy"
-    "usb"
-    "nousb"
-    "usb-list"
-  ];
+  acceptedFinishArgs = shared.finishArgs;
 
   finishArgType =
     types.addCheck types.str (
@@ -111,8 +84,8 @@ let
   # ---------------------------------------------------------------------
   # extraBinds validation (architecture.md 6.11). Purely lexical: it cannot
   # see symlinks or an absolute spelling of $HOME / $XDG_RUNTIME_DIR, so the
-  # launcher must repeat these checks on realpath(src) at launch (the rule
-  # list is exported as `bindRules` for that purpose).
+  # launcher repeats these checks on realpath(src) at launch, with the same
+  # lists.
 
   # "/a/b", "~/a", "$XDG_RUNTIME_DIR/a" -> { base = "/" | "~" | "run"; comps = [ ... ]; }
   # or null when the path is malformed: empty, "." or ".." components,
@@ -178,19 +151,11 @@ let
   #   at-spi      raw accessibility bus (read / inject input in other apps)
   #   doc         the whole document store instead of doc/by-app/<appId>
   #   app         $XDG_RUNTIME_DIR/app/<other appId>
-  #   wayland-*   raw compositor socket (matched as a prefix, see isRuntimeSecret)
-  runtimeSecret = [
-    ".flatpak"
-    ".flatpak-helper"
-    ".dbus-proxy"
-    ".flatnix"
-    "bus"
-    "systemd"
-    "at-spi"
-    "doc"
-    "app"
-  ];
-  isRuntimeSecret = c: builtins.elem c runtimeSecret || lib.hasPrefix "wayland-" c;
+  #   wayland-*   raw compositor socket (a prefix)
+  isRuntimeSecret =
+    c:
+    builtins.elem c shared.runtimeSecrets
+    || lib.any (p: lib.hasPrefix p c) shared.runtimeSecretPrefixes;
 
   # Absolute source paths that are refused, together with everything below
   # them and every directory above them (`/tmp` holds `/tmp/.X11-unix`).
@@ -203,29 +168,7 @@ let
   #   /nix/var         the nix-daemon socket (root-equivalent for trusted users)
   #                    and the profiles / GC roots
   #   /tmp/.X11-unix   raw X11 sockets (bypasses `--nosocket=x11`)
-  sysSecret = [
-    [
-      "run"
-      "dbus"
-    ]
-    [
-      "run"
-      "systemd"
-    ]
-    [
-      "run"
-      "flatpak"
-    ]
-    [ "proc" ]
-    [
-      "nix"
-      "var"
-    ]
-    [
-      "tmp"
-      ".X11-unix"
-    ]
-  ];
+  sysSecret = map (p: lib.tail (lib.splitString "/" p)) shared.systemSecrets;
 
   under = prefix: comps: lib.take (builtins.length prefix) comps == prefix;
   # `comps` names a strict ancestor of `p` (binding it would expose `p` too).
@@ -881,18 +824,7 @@ let
     "deny"
   ];
   # Filesystems whose grant is broad (docs/security-tradeoffs.md 4.2).
-  # Mirrors context.py BROAD_FILESYSTEMS.
-  broadFilesystems = [
-    "host"
-    "host-os"
-    "host-root"
-    "home"
-    "xdg-config"
-    "xdg-data"
-    "~/.config"
-    "~/.local"
-    "~/.local/share"
-  ];
+  inherit (shared) broadFilesystems;
 
   landlockType = types.enum [
     "auto"
@@ -1346,7 +1278,6 @@ let
 in
 {
   inherit
-    acceptedFinishArgs
     broadFilesystems
     finishArgType
     bindErrors
@@ -1407,21 +1338,6 @@ in
         unsandboxed are listed in sections of their own, with the evidence.
       '';
     };
-
-  # Machine-readable form of the extraBinds refusal rules, for the launcher's
-  # realpath() re-check (see the comment above parseBindPath). A sysSecret
-  # entry refuses the path itself, everything below it and every ancestor.
-  bindRules = {
-    inherit runtimeSecret sysSecret;
-    runtimeSecretPrefixes = [ "wayland-" ];
-    homeSecret = [
-      [ ".var" ]
-      [
-        ".var"
-        "app"
-      ]
-    ];
-  };
 
   options = {
     enable = mkOption (
