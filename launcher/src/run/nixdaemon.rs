@@ -24,6 +24,12 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+use super::bwrap::Bwrap;
+use super::{cli, etcfiles};
+use crate::context::Context;
+use crate::profile::Cli;
+use crate::util::{self, Error};
+
 /// `WORKER_MAGIC_1`, sent by the client.
 pub const MAGIC_CLIENT: u64 = 0x6e69_7863;
 /// `WORKER_MAGIC_2`, the daemon's answer.
@@ -251,6 +257,99 @@ pub fn warn_if_trusted(socket: &str, why: &str) {
         },
         Err(e) => crate::debug(&format!("allowNixDaemon: no handshake with the daemon: {}", e)),
     }
+}
+
+/// Gives the cli sandbox of `cfg` the Nix daemon: the socket, the host's Nix
+/// configuration and `NIX_PATH`. Returns the proxy if there is one. It has to
+/// live as long as the sandbox.
+pub(super) fn add_daemon(
+    bw: &mut Bwrap,
+    cfg: &Cli,
+    ctx: &Context,
+    bwrap_path: &str,
+    instance_dir: &str,
+) -> util::Result<Option<Box<Proxy>>> {
+    let mut running = None;
+    let sock_dir = HOST_SOCKET_DIR;
+    if !util::is_dir(sock_dir) {
+        crate::warn("allowNixDaemon: /nix/var/nix/daemon-socket does not exist");
+    } else {
+        // With a proxy the tool reaches the daemon as an untrusted
+        // client, through a per-instance `nix daemon
+        // --force-untrusted` (docs/cli-sandbox.md 5.9). A proxy
+        // that does not start or does not answer "untrusted"
+        // refuses the launch: it never falls back to the socket
+        // with the user's trust.
+        let socket = choose(
+            cfg.nix_daemon_proxy.as_deref(),
+            cfg.nix_daemon_trust.as_deref(),
+            &format!("{}-private/nix-daemon", instance_dir),
+            |nix, dir| {
+                if bw.dry {
+                    return Ok(None);
+                }
+                util::mkdir_p(dir, 0o700).map_err(|e| format!("{}: {}", dir, e))?;
+                let conf = etcfiles::nix_config("/etc/nix", "/").files();
+                let argv = proxy_argv(bwrap_path, nix, dir, &conf);
+                crate::debug(&format!(
+                    "allowNixDaemon: starting the untrusted daemon proxy: {}",
+                    argv.join(" ")
+                ));
+                let sock = format!("{}/socket", dir);
+                Proxy::start(&argv, &sock, START_TIMEOUT).map(Some)
+            },
+        )
+        .map_err(|e| Error::setup(refusal(&cfg.name, &e)))?;
+        bw.add(&["--ro-bind", socket.source(), sock_dir]);
+        bw.set_env("NIX_REMOTE", "daemon");
+        match socket {
+            Socket::Proxy { proxy, .. } => running = proxy.map(Box::new),
+            Socket::Direct { why } => {
+                if !bw.dry {
+                    warn_if_trusted(&format!("{}/socket", sock_dir), why);
+                }
+            }
+        }
+    }
+    // the host's Nix configuration, file by file at its resolved
+    // target: on NixOS /etc/nix/* are links into /etc/static, which
+    // the sandbox does not have (docs/cli-sandbox.md 5.9)
+    let conf = etcfiles::nix_config("/etc/nix", "/");
+    let files = conf.files();
+    for (real, dest) in &files {
+        bw.add(&["--ro-bind", real, dest]);
+    }
+    for w in etcfiles::nix_config_warnings(&conf, "/", &util::may_read) {
+        crate::warn(&format!("allowNixDaemon: {}", w));
+    }
+    if !conf.left.is_empty() {
+        let left: Vec<&str> = conf.left.iter().map(|(p, _)| p.as_str()).collect();
+        crate::debug(&format!(
+            "allowNixDaemon: not bound (not a file every user can read): {}",
+            left.join(" ")
+        ));
+    }
+    // the search path of nix-shell and <nixpkgs>, unless the user
+    // set or unset it (env, envPassthrough)
+    if !bw.env.contains_key("NIX_PATH") && !ctx.env.contains_key("NIX_PATH") {
+        let host = match std::env::var("NIX_PATH") {
+            Ok(v) => Some(v),
+            Err(std::env::VarError::NotPresent) => None,
+            // nothing of it is kept
+            Err(std::env::VarError::NotUnicode(_)) => Some(":".into()),
+        };
+        let (value, dropped) = cli::nix_path(host.as_deref(), cli::nix_conf_sets_path(&files), &util::realpath);
+        if let Some(v) = value {
+            bw.set_env("NIX_PATH", &v);
+        }
+        if !dropped.is_empty() {
+            crate::debug(&format!(
+                "allowNixDaemon: left out of NIX_PATH (not in the store or the flake registry): {}",
+                cli::nix_path_names(&dropped)
+            ));
+        }
+    }
+    Ok(running)
 }
 
 /// The proxy's command line: bwrap with the store and the host daemon's

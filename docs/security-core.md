@@ -130,7 +130,7 @@ Invariants: I1 to I7 and C1 to C5. Two more apply:
 | `launcher/src/run/storelinks.rs` | read-only binds of host paths whose symbolic links lead into the store |
 | `launcher/src/run/fhs.rs` | the root of a `buildFHSEnv` package, without the host directories its own script would bind |
 | `launcher/src/run/cli.rs` | a CLI sandbox's project root (C1), private home (C3), read-only paths (C4) and user binds |
-| `launcher/src/run/nixdaemon.rs` | the untrusted Nix daemon proxy a CLI sandbox gets with `allowNixDaemon` |
+| `launcher/src/run/nixdaemon.rs` | the Nix daemon a CLI sandbox gets with `allowNixDaemon`, and its untrusted proxy |
 | `launcher/src/run/ephemeral.rs` | the throwaway data directory of an ephemeral run |
 | `launcher/src/run/appdata.rs` | which earlier data directory a renamed app takes over |
 | `launcher/src/run/theming.rs` | the host theme and toolkit files mounted read-only with `hostTheming` |
