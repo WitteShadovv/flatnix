@@ -410,7 +410,7 @@ scope](security-audit-scope.md#3-in-scope). They are listed here because a
 bug in them does not widen a sandbox by itself.
 
 <!-- security-core: outside -->
-This table lists 44 files.
+This table lists 45 files.
 
 | File | Why it is outside |
 |---|---|
@@ -446,6 +446,7 @@ This table lists 44 files.
 | `lib/mkprofile/flatnix_mkprofile/__init__.py` | the version string |
 | `lib/mkprofile/flatnix_mkprofile/cli.py` | subcommand dispatch, the profile checks for the tests, and the report, which flags grants but changes none |
 | `lib/mkprofile/flatnix_mkprofile/fhs.py` | which program an FHS launcher runs inside its sandbox, grants nothing |
+| `lib/mkprofile/flatnix_mkprofile/scripts.py` | which scripts start another tool's bubblewrap or only the URL opener. The report and one warning name them, no grant depends on it. |
 | `lib/mkprofile/flatnix_mkprofile/unichar.py` | a generated table of GLib's printable characters |
 | `modules/deprecated-options.json` | renamed and removed options |
 | `modules/deprecated-options.nix` | applies the renames |

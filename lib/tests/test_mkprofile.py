@@ -82,6 +82,7 @@ from flatnix_mkprofile import context as C  # noqa: E402
 from flatnix_mkprofile import engine as G  # noqa: E402
 from flatnix_mkprofile import exports as X  # noqa: E402
 from flatnix_mkprofile import keyfile as K  # noqa: E402
+from flatnix_mkprofile import scripts  # noqa: E402
 from flatnix_mkprofile import store as S  # noqa: E402
 from flatnix_mkprofile import wrap as W  # noqa: E402
 from flatnix_mkprofile import wrapcli as WC  # noqa: E402
@@ -12871,7 +12872,7 @@ class OtherBubblewrap(unittest.TestCase):
         self.assertIsNone(W.bwrap_launcher(other))
         # a script too large to be a launcher
         big = self.put(
-            "dddd-big/bin/big", "#!/bin/sh\n" + "#" * W.BWRAP_SCRIPT_MAX + self.bwrap, 0o755
+            "dddd-big/bin/big", "#!/bin/sh\n" + "#" * scripts.BWRAP_SCRIPT_MAX + self.bwrap, 0o755
         )
         self.assertIsNone(W.bwrap_launcher(big))
 
@@ -13744,7 +13745,7 @@ class ReportFirstHour(unittest.TestCase):
 
 
 class UrlOpener(unittest.TestCase):
-    """wrap.url_opener: the generic signal for a program that only hands
+    """scripts.url_opener: the generic signal for a program that only hands
     a link or a file to the desktop's URL opener (the xdg-utils `xdg-open`
     or the `$BROWSER` convention), such as NixOS's `nixos-help`."""
 

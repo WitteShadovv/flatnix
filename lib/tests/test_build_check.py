@@ -26,8 +26,9 @@ sys.path[:0] = [BUILDCHECK, MKPROFILE]
 
 import flatnix_build_check as B  # noqa: E402
 from flatnix_mkprofile import cli as builder  # noqa: E402
-from flatnix_mkprofile import store as S  # noqa: E402
 from flatnix_mkprofile import wrap as W  # noqa: E402
+
+BUILDER = [m for n, m in sys.modules.items() if n.startswith("flatnix_mkprofile.")]
 
 UNITS = ("lib/systemd/user", "share/systemd/user", "etc/xdg/systemd/user")
 SYSTEM = "lib/systemd/system"
@@ -43,7 +44,7 @@ class Build(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.store = self.tmp + "/nix/store"
         self.patch(B, "STORE", self.store + "/")
-        for mod in (S, W):
+        for mod in [m for m in BUILDER if hasattr(m, "STORE")]:
             self.patch(mod, "STORE", self.store)
             for name, v in list(vars(mod).items()):
                 if isinstance(v, re.Pattern) and "/nix/store/" in str(v.pattern):
@@ -920,9 +921,10 @@ class AnyBytes(Build):
         self.link(f"{self.pkg}/{SYSTEM}/tty.service", "/dev/ptmx")
         code = (
             "import sys\n"
-            "from flatnix_mkprofile import store as S\n"
             "from flatnix_mkprofile import wrap as W\n"
-            "S.STORE = W.STORE = sys.argv[1]\n"
+            "for m in list(sys.modules.values()):\n"
+            "    if hasattr(m, 'STORE'):\n"
+            "        m.STORE = sys.argv[1]\n"
             "root = sys.argv[2]\n"
             "spec = {'package': {'name': 'app-1.0', 'outputs': {'out': root}}, 'launcher': '/x'}\n"
             "W.Plan(spec, mode='classify').classify()\n"

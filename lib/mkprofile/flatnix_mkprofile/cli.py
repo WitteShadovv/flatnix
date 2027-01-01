@@ -1492,7 +1492,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
             flags.append("launcher: " + "; ".join(g["evidence"]))
         if unknown_app(g) and g.get("urlOpener"):
             # a package whose programs only hand a link or file to the
-            # desktop's URL opener (wrap.url_opener): nothing of its own
+            # desktop's URL opener (scripts.url_opener): nothing of its own
             # runs in the sandbox, the opener reaches the host's apps
             # through the OpenURI portal, which the strict profile allows
             flags.append(
