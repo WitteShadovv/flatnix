@@ -1609,7 +1609,8 @@ def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
             )
         if g.get("innerSandbox") == "zypak":
             flags.append(
-                "NOTE: Chromium's own sandbox kept through zypak (renderers in Spawn sub-sandboxes)"
+                "NOTE: Chromium's own sandbox kept through zypak"
+                " (renderers share a Spawn sub-sandbox)"
             )
         if g.get("gecko") and g.get("userNamespaces"):
             flags.append(

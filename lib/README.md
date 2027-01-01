@@ -12,7 +12,7 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 | Attribute | What it is |
 |---|---|
 | `wrapPackage { package, appId?, permissions?, replacePermissions?, extraBinds?, environment?, envPassthrough?, spawn?, chromiumSandbox?, hostTheming?, x11?, landlock?, ioUring?, dynamicLauncher?, allowUserNamespaces?, acknowledgedBroadGrants?, strictness?, ephemeral?, limits?, network?, audio?, notifyBlocked?, policy?, desktopComponents?, force?, userLauncher?, overrides?, options?, hostClosures?, tools?, chromiumSandboxDefaults?, fhs?, broadGrantsCheck?, permissionOrigins? }` | the wrapper derivation, without the evaluation-time identity rules |
-| `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip` unless in `extraPackagesToWrap`, a wrapper made with this `cfg` or listed in `cfg.knownWrappers`, Home Manager's environment by the exact name `home-manager-path` or with `cfg.homeManagerPaths` by a store path in that list, excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function. An unknown option name in an `overrides` entry that applies is an error |
+| `mkWrapFn cfg`, `wrapPackages cfg` | the evaluation-time identity rules (not a derivation, `flatnixSkip` unless in `extraPackagesToWrap`, a wrapper made with this `cfg` or listed in `cfg.knownWrappers`, Home Manager's environment by the exact name `home-manager-path` or with `cfg.homeManagerPaths` by a store path in that list, excludes, `apps.<pname>.enable = false`), then `wrapPackage`. Propagated user-environment packages are wrapped with the same function |
 | `mkProfile args` | the arguments of `wrapPackage`, profiles only: `$out/<appId>.profile.json`, `<appId>.closure` and `manifest.json`, at the top of `$out` |
 | `resolveAppId { package, appId?, overrides?, policy? }` | the classification as JSON: decision, groups, app IDs, match methods |
 | `parseFinishArgs [ "--share=network" ... ]` | the parsed context layer as JSON. The build fails on invalid strings |
@@ -24,6 +24,9 @@ flatnix.mkWrapFn { overrides = { ... }; exclude = [ ... ]; }   # for `apply = ma
 | `evalSkipReason cfg p` | why `cfg` leaves `p` unwrapped (`excluded`, `builtin-exclude`, `flatnixSkip`, `disabled`, ...), or null |
 | `genuineWrapper cfg p`, `isClaimedWrapper cfg p`, `isSelfOptOut cfg p` | the rules behind the modules' warnings about packages that decide their own sandbox ([`docs/security-tradeoffs.md`](../docs/security-tradeoffs.md) 5.6) |
 | `mkprofile`, `build-check`, `zypak` | the wrapper builder package, the check of a finished wrapper, the zypak package |
+
+An unknown argument, setting, option or bind field is an error
+([interfaces.md section 4](../docs/interfaces.md#4-nix-library-libdefaultnix)).
 
 ## Builder
 

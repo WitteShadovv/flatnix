@@ -498,7 +498,9 @@ A Flatpak and a flatnix app with the same app ID share `~/.var/app/<appId>`.
 ## What about Chromium and Electron apps?
 
 They are sandboxed and keep Chromium's own sandbox. flatnix starts them through
-zypak, which runs every renderer in a sandbox of its own
+zypak, which runs Chromium's sandboxed processes, such as its renderers,
+together in a second sandbox without network, home directory or D-Bus.
+Chromium's own system-call filter applies there too
 ([Chromium and Electron apps](apps.md#chromium-and-electron-apps)). `vm-zypak`
 checks this for chromium, element-desktop and signal-desktop.
 

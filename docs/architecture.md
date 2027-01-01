@@ -266,7 +266,7 @@ read-only project paths and an environment allowlist.
 | `lib/` | `wrapPackage` and related functions (Nix), curated data in `lib/data/*.json`, and the wrapper builder `flatnix-mkprofile` in `lib/mkprofile/` | Nix, Python (standard library only) |
 | `modules/nixos.nix` | NixOS module `security.flatnix` | Nix |
 | `modules/home-manager.nix` | Home Manager module | Nix |
-| `modules/common-options.nix`, `modules/wrap.nix` | option declarations and the wrap and warning code shared by both modules | Nix |
+| `modules/common-options.nix`, `modules/wrap.nix`, `modules/diagnostics.nix` | option declarations, the wrap code and the warnings shared by both modules | Nix |
 | `seccomp/` | port of Flatpak's `setup_seccomp()`, 48 pre-generated `.bpf` files (Flatpak's 16, plus 16 each with the flatnix-only flags `userns` and `nsnomount`) | C, Nix |
 | `db/` | Flathub database and scraper | Python, JSON |
 | `tests/vm/` | NixOS VM tests | Nix, Python |

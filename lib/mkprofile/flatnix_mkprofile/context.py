@@ -1539,8 +1539,8 @@ def broad_filesystem_grants(ctx, keys=BROAD_FILESYSTEMS):
 # programs of the same configuration keep their data too
 # (docs/configuration.md, "Sharing data with unsandboxed programs"). Which
 # host program reads which path is not known at build time, so every writable
-# one an apps.<name> entry adds is listed (`userHomeGrants`) and the report
-# says CHECK. xdg-run (the runtime directory) and the host-os/host-etc trees
+# one an apps.<name> entry adds is listed (`userHomeGrants`) in a NOTE of
+# the report. xdg-run (the runtime directory) and the host-os/host-etc trees
 # are not the home directory. An absolute path under /home or /root is in
 # some user's home directory: the build does not know whose, and a grant
 # into another user's home is no safer.
