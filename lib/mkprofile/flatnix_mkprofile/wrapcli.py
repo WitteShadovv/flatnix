@@ -29,6 +29,7 @@ from .context import (
     LANDLOCK_MODES,
     MODE_RO,
     MODE_RW,
+    SHARED_LISTS,
     Context,
     ContextError,
     canonical_host_path,
@@ -59,18 +60,10 @@ REL_RE = re.compile(r"^[^/\x00\n]+\Z")
 # bind sources refused (after canonical_host_path): the runtime directory,
 # a path in it or a directory above it; /nix, above Nix's state
 REFUSED_SRC_RE = re.compile(r"^(/run(/user(/.*)?)?|/nix)\Z")
-# host paths a bind source may not be at, under or above, as for extraBinds
-# (sysSecret in modules/common-options.nix, SYSTEM_SECRETS in the launcher):
+# host paths a bind source may not be at, under or above, as for extraBinds:
 # the raw system bus, systemd's sockets, Flatpak's state, host processes,
 # Nix's state (the daemon socket) and the raw X11 sockets
-SYSTEM_SECRETS = (
-    "/run/dbus",
-    "/run/systemd",
-    "/run/flatpak",
-    "/proc",
-    "/nix/var",
-    "/tmp/.X11-unix",
-)
+SYSTEM_SECRETS = tuple(SHARED_LISTS["systemSecrets"])
 
 
 def refused_bind_source(src):

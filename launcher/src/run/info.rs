@@ -257,30 +257,20 @@ pub fn render_options(profile: &Profile) -> String {
     s
 }
 
-/// The password stores of the session: the Secret Service API and KWallet
-/// (docs/security-tradeoffs.md 4.18). lib/mkprofile/flatnix_mkprofile/
-/// context.py SECRET_SERVICE_NAMES keeps the same list for the report (a
-/// unit test there compares them).
-const SECRET_SERVICE_NAMES: [&str; 4] = [
-    "org.freedesktop.secrets",
-    "org.kde.kwalletd",
-    "org.kde.kwalletd5",
-    "org.kde.kwalletd6",
-];
-
 /// [+] A keyfile comment after the permissions for each session bus grant
-/// that reaches a password store (talk or own of a SECRET_SERVICE_NAMES
+/// that reaches a password store (talk or own of a `secret_service_names`
 /// name, or of a wildcard that covers one): neither service tells one
 /// client's secrets from another's. Nothing when there is none.
 pub fn render_secret_service(ctx: &Context) -> String {
+    let stores = &SHARED_LISTS.secret_service_names;
     let mut s = String::new();
     for (name, pol) in &ctx.session_bus {
         if *pol < Policy::Talk {
             continue;
         }
         let hit = match name.strip_suffix('*') {
-            Some(prefix) if prefix.ends_with('.') => SECRET_SERVICE_NAMES.iter().any(|n| n.starts_with(prefix)),
-            _ => SECRET_SERVICE_NAMES.contains(&name.as_str()),
+            Some(prefix) if prefix.ends_with('.') => stores.iter().any(|n| n.starts_with(prefix)),
+            _ => stores.contains(&name.as_str()),
         };
         if !hit {
             continue;

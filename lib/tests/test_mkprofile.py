@@ -288,6 +288,7 @@ class FinishArgs(unittest.TestCase):
             ["--filesystem=xdg-run/.flatpak/123"],
             ["--filesystem=xdg-run/.dbus-proxy:ro"],
             ["--filesystem=/run/user/1000/.flatpak"],
+            ["--filesystem=/run/user/1000/.flatpak-helper"],
             ["--filesystem=/run/user/1000"],
             ["--nofilesystem=xdg-run/flatpak-info"],
             ["--socket-if=fallback-x11:true"],
@@ -1443,6 +1444,44 @@ class DbLayer(unittest.TestCase):
         # none of the kept names is itself an escape name
         for n in items:
             self.assertFalse(any(C._bus_name_covers(n, e) for e in C.ESCAPE_BUS_NAMES))
+
+    def test_schema_names(self):
+        """The permissions, conditions, bus policies and filesystems that the
+        profile schema spells out are the ones the builder knows. The
+        launcher's unit test `schema_names` compares all but the bus policies
+        with its own, so a name that only one of the two knows fails here or
+        there."""
+        with open(SCHEMA) as f:
+            defs = json.load(f)["$defs"]
+        ctx = defs["context"]["properties"]
+
+        def same(what, schema, names, file="lib/mkprofile/flatnix_mkprofile/context.py"):
+            diff = sorted(set(schema) ^ set(names))
+            self.assertEqual(
+                diff, [], f"{what}: only in one of launcher/profile.schema.json and {file}"
+            )
+
+        for key, names in (
+            ("shared", C.SHARES),
+            ("sockets", C.SOCKETS),
+            ("devices", C.DEVICES),
+            ("features", C.FEATURES),
+        ):
+            plain, cond_name, cond = re.findall(r"\(([^()]+)\)", ctx[key]["items"]["pattern"])
+            same(key, plain.split("|"), names)
+            same(key + " (if:)", cond_name.split("|"), names)
+            same(key + " (condition)", cond.split("|"), C.CONDITIONS)
+        cond = re.findall(r"\(([^()]+)\)", defs["condition"]["pattern"])[0]
+        same("condition", cond.split("|"), C.CONDITIONS)
+        same("busPolicy", ["none", *defs["busPolicy"]["additionalProperties"]["enum"]], C.POLICIES)
+        fs = ctx["filesystems"]["items"]
+        special, xdg = re.match(r"\^!\?\(([a-z|-]+)\|xdg-\(([a-z|-]+)\)", fs["pattern"]).groups()
+        same("filesystems", special.split("|"), C.SPECIAL_FILESYSTEMS)
+        xdg_dirs = C.XDG_USER_DIR_PREFIXES + C.XDG_DIR_PREFIXES + ["xdg-run"]
+        same("filesystems (xdg-*)", ["xdg-" + x for x in xdg.split("|")], xdg_dirs)
+        refused = re.match(r"\^!\?xdg-run/\(([^()]+)\)", fs["not"]["pattern"]).group(1)
+        refused = refused.replace("\\", "").split("|")
+        same("refused xdg-run", refused, C.REFUSED_XDG_RUN, "lib/data/shared-lists.json")
 
     def test_dropped_entries_fit_the_profile_schema(self):
         # every match.dropped entry the Flathub layer gives, for every app of
@@ -7399,6 +7438,9 @@ class SecretService(unittest.TestCase):
             ),
             ["org.freedesktop.secrets=talk", "org.kde.kwalletd6=talk"],
         )
+        for n in ("secrets", "kwalletd", "kwalletd5", "kwalletd6"):
+            n = ("org.freedesktop." if n == "secrets" else "org.kde.") + n
+            self.assertEqual(secret_service_grants({n: "talk"}), [n + "=talk"])
         # a wildcard that covers one counts; one that does not, not
         self.assertEqual(
             secret_service_grants(
@@ -7456,22 +7498,6 @@ class SecretService(unittest.TestCase):
             {"secretService": ["org.freedesktop.secrets=talk"], "passthrough": "excluded"},
         ):
             self.assertNotIn("Secret Service", self.lines(**off))
-
-    def test_launcher_knows_the_same_names(self):
-        # flatnix info --show-permissions marks the same names
-        # (launcher/src/run/info.rs SECRET_SERVICE_NAMES)
-        import re
-
-        from flatnix_mkprofile.context import SECRET_SERVICE_NAMES
-
-        here = os.path.dirname(os.path.abspath(__file__))
-        rs = os.path.join(here, "..", "..", "launcher", "src", "run", "info.rs")
-        if not os.path.isfile(rs):
-            self.skipTest("not run from a source tree")
-        with open(rs) as f:
-            src = f.read()
-        block = src.split("const SECRET_SERVICE_NAMES", 1)[1].split("= [", 1)[1].split("]", 1)[0]
-        self.assertEqual(sorted(re.findall(r'"([^"]+)"', block)), sorted(SECRET_SERVICE_NAMES))
 
 
 class MultiarchGrants(unittest.TestCase):
@@ -8290,8 +8316,8 @@ class CliWrapper(unittest.TestCase):
         self.assertIn("X server", off(network=True, **landlock_off)[0])
 
     def test_bind_source_refused_like_extra_binds(self):
-        # the extraBinds source rules (common-options.nix sysSecret) apply to
-        # cli binds as well: the raw system bus, systemd's sockets, Flatpak's
+        # the extraBinds source rules (shared-lists.json systemSecrets) apply
+        # to cli binds as well: the raw system bus, systemd's sockets, Flatpak's
         # state, /proc, Nix's state and the raw X11 sockets, at, under or
         # above them; the whole home and ~/.var (other sandboxes' data)
         for src in (

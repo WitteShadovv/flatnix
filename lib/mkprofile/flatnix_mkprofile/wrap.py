@@ -30,6 +30,7 @@ from .context import (
     IDENTITY_GATED_FILESYSTEMS,
     LANDLOCK_MODES,
     MODE_NONE,
+    REFUSED_RUNTIME_SUBDIRS,
     X11_MODES,
     Context,
     ContextError,
@@ -4447,7 +4448,9 @@ class Plan:
         "$XDG_RUNTIME_DIR/.dbus-proxy",
         "$XDG_RUNTIME_DIR/.flatnix",
     ]
-    RESERVED_COMPONENTS = (".flatpak", ".dbus-proxy", ".flatpak-helper", ".flatnix")
+    # refused anywhere in a path, not only in the runtime directory: a common
+    # name such as `doc` in that list would refuse far more here
+    RESERVED_COMPONENTS = REFUSED_RUNTIME_SUBDIRS
     # sources that hold every user's runtime directory, with its .flatpak
     # and .dbus-proxy directories, which a bind does not mask (--filesystem
     # refuses /run and /run/user; host binds / with them masked)

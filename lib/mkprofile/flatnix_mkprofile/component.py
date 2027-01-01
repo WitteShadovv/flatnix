@@ -25,7 +25,9 @@ from .untrusted import realpath, shown
 # tests/vm/wayland.nix checks) and that ordinary applications do not bind,
 # grouped by the capability they give. A program is a desktop component when
 # it carries the client code of privileged protocols of at least two of
-# these families (MIN_FAMILIES).
+# these families (MIN_FAMILIES). The launcher warns about these globals too
+# (PRIVILEGED_GLOBALS in launcher/src/run/wayland.rs, a unit test there reads
+# this table), but not about workspaces and transient seats.
 PRIVILEGED_WAYLAND = {
     # panels, bars, docks, launchers, OSDs, wallpapers
     "zwlr_layer_shell_v1": "layer-shell",

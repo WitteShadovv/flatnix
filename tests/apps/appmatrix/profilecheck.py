@@ -311,7 +311,7 @@ def identity_replacements(d: dict[str, list[str]], group: dict[str, Any]) -> Non
 
 def flathub_dconf(db_path: str, app_id: str, arch: str) -> dict[str, Any]:
     """The dconf paths of a Flathub entry. The manifest's `flathub` leaves
-    them out (FLATHUB_KEYS in launcher/src/permdiff.rs)."""
+    them out (flathubKeys in lib/data/shared-lists.json)."""
     with open(db_path, encoding="utf-8") as f:
         entry = json.load(f).get(app_id) or {}
     override = (entry.get("archOverrides") or {}).get(arch) or {}

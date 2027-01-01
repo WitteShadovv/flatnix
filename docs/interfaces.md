@@ -59,6 +59,7 @@ lib/buildcheck/                   flatnix-build-check, the check of a finished w
 lib/data/aliases.json             curated nixpkgs -> Flathub app ID table
 lib/data/excludes.json            built-in excluded pnames, each with a reason
 lib/data/nix-overrides.json       app ID -> extra finish-args for nixpkgs builds
+lib/data/shared-lists.json        security lists that the builder, the launcher and the modules use
 lib/tests/                        wrapper builder test suite (check lib-tests)
 modules/common-options.nix        option declarations, shared by the NixOS and Home Manager modules
 modules/wrap.nix                  wrap function and warning helpers, shared

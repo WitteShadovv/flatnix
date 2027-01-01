@@ -497,18 +497,28 @@ pub struct FsParseError {
     pub msg: String,
 }
 
+/// The `xdg-*` filesystem tokens that stand alone, unlike `xdg-run/<sub>`.
+pub const XDG_DIRS: &[&str] = &[
+    "xdg-desktop",
+    "xdg-documents",
+    "xdg-download",
+    "xdg-music",
+    "xdg-pictures",
+    "xdg-public-share",
+    "xdg-templates",
+    "xdg-videos",
+    "xdg-data",
+    "xdg-cache",
+    "xdg-config",
+];
+
 /// Prefix kinds for `xdg-*` filesystem tokens.
 pub fn xdg_user_dir_prefix(filesystem: &str) -> Option<(&str, &str)> {
     let (prefix, rest) = match filesystem.find('/') {
         Some(i) => (&filesystem[..i], filesystem[i..].trim_start_matches('/')),
         None => (filesystem, ""),
     };
-    match prefix {
-        "xdg-desktop" | "xdg-documents" | "xdg-download" | "xdg-music" | "xdg-pictures" | "xdg-public-share"
-        | "xdg-templates" | "xdg-videos" | "xdg-data" | "xdg-cache" | "xdg-config" => Some((prefix, rest)),
-        "xdg-run" if !rest.is_empty() => Some((prefix, rest)),
-        _ => None,
-    }
+    (XDG_DIRS.contains(&prefix) || (prefix == "xdg-run" && !rest.is_empty())).then_some((prefix, rest))
 }
 
 /// `parse_filesystem_flags`. `strict`: an unknown mode suffix is an error

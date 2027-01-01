@@ -74,7 +74,7 @@ current numbers.
 | Spawn and shim | about 4,800 |
 | Seccomp | about 900 |
 | Builder | about 11,300 |
-| Curated data | about 900 |
+| Curated data | about 1,100 |
 | Module guards | about 6,500 |
 | Flathub database | about 1,100 |
 | **Total** | about 46,500 |
@@ -263,6 +263,7 @@ them.
 | File | What it decides |
 |---|---|
 | `lib/data/escape-bus-names.json` | the bus names whose grants the host-escape filter drops |
+| `lib/data/shared-lists.json` | the lists that the builder, the launcher and the modules decide by: refused names, directories and bind sources, broad filesystems, accepted finish-args |
 | `lib/data/host-exec-locations.json` | the writable locations whose grants the host-escape filter drops, or keeps with a `NOTE` |
 | `lib/data/narrowing.json` | the narrowing rules, keyed by broad Flathub grant |
 | `lib/data/excludes.json` | the built-in excludes, which stay unsandboxed |

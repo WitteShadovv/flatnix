@@ -17,7 +17,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use super::exports::{ExportError, Exports};
 use super::{bind_refusal, etcfiles, expand_bind_path, homes_real, Host};
 use crate::context::FsMode;
-use crate::profile::{Cli, CliBind};
+use crate::profile::{Cli, CliBind, SHARED_LISTS};
 use crate::util::{self, Error};
 
 /// The directories that every launch creates in a tool's private home.
@@ -1067,7 +1067,7 @@ pub fn user_bind(
 /// Why a resolved cli bind source `real` is refused, or None
 /// (docs/cli-sandbox.md 5.5): your home directory or above it; in or above
 /// `~/.var` (the data of the sandboxes) or the runtime directory; at, under
-/// or above a path of the extraBinds source rules (SYSTEM_SECRETS).
+/// or above a path of the extraBinds source rules (`system_secrets`).
 /// `homes`: as in `refuse_root`.
 pub fn refused_bind_source(real: &str, homes: &[String], runtime_dir: &str) -> Option<String> {
     let mut bad = vec![(runtime_dir.to_string(), "the runtime directory".to_string())];
@@ -1077,7 +1077,7 @@ pub fn refused_bind_source(real: &str, homes: &[String], runtime_dir: &str) -> O
         }
         bad.push((util::build_filename(home, ".var"), "sandbox data".to_string()));
     }
-    for s in super::SYSTEM_SECRETS {
+    for s in &SHARED_LISTS.system_secrets {
         for p in std::iter::once(s.to_string()).chain(util::realpath(s)) {
             bad.push((p, "never bound".to_string()));
         }
@@ -2687,7 +2687,7 @@ mod tests {
 
     #[test]
     fn bind_sources_refused_like_extra_binds() {
-        // the extraBinds source rules (SYSTEM_SECRETS: the raw system bus,
+        // the extraBinds source rules (`system_secrets`: the raw system bus,
         // systemd's sockets, Flatpak's state, /proc, Nix's state, the raw
         // X11 sockets) hold for cli binds too, at, under or above them,
         // judged on the resolved source

@@ -89,6 +89,11 @@ sandbox ([security-core.md 3.10](../docs/security-core.md#310-the-check-of-a-fin
   `kept.<grant>` why a broad grant has no rule. Keyed by grant, never by
   app. The builder package installs it next to the module, and its build
   fails when the table does not validate (`narrowing.validate`).
+- `data/shared-lists.json`: the lists that the builder, the launcher and the
+  modules decide by, such as refused names, bind sources that are never
+  bound, broad filesystems and the accepted finish-args. The launcher embeds
+  the file, and the comments on `SharedLists` in `launcher/src/profile.rs`
+  say what each list is for.
 - `data/flatpak-proxy-rules.json`: `{ buses, busDriver }`, the
   xdg-dbus-proxy rules Flatpak gives every app whatever its metadata says
   (its own and its MPRIS names, the portals, the accessibility bus) and

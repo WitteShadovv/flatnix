@@ -66,7 +66,7 @@ use std::os::unix::ffi::OsStrExt;
 
 use crate::context::*;
 use crate::keyfile::KeyFile;
-use crate::profile::Profile;
+use crate::profile::{Profile, SHARED_LISTS};
 use crate::util::{self, Error, Result};
 
 use self::base::{
@@ -629,38 +629,11 @@ fn expand_bind_path(s: &str, h: &Host, sandbox: bool) -> String {
     }
 }
 
-/// Entries of the runtime directory an extraBinds source may not be at or
-/// under (`bindRules.runtimeSecret` and `runtimeSecretPrefixes` of
-/// modules/common-options.nix): instance data, other apps' data and the raw
-/// sockets the launcher only exposes filtered.
-const RUNTIME_SECRETS: &[&str] = &[
-    ".flatpak",
-    ".flatpak-helper",
-    ".dbus-proxy",
-    ".flatnix",
-    "bus",
-    "systemd",
-    "at-spi",
-    "doc",
-    "app",
-];
-const RUNTIME_SECRET_PREFIXES: &[&str] = &["wayland-"];
-/// Host paths an extraBinds source may not be at, under or above
-/// (`bindRules.sysSecret`).
-const SYSTEM_SECRETS: &[&str] = &[
-    "/run/dbus",
-    "/run/systemd",
-    "/run/flatpak",
-    "/proc",
-    "/nix/var",
-    "/tmp/.X11-unix",
-];
-
 /// [+] The launch-time half of the modules' extraBinds source rules
-/// (`bindRules`; the evaluation-time check is lexical and cannot see
-/// symbolic links or an absolute spelling of `$HOME` or
+/// (`bindErrors` in modules/common-options.nix; that check is lexical and
+/// cannot see symbolic links or an absolute spelling of `$HOME` or
 /// `$XDG_RUNTIME_DIR`). `src_real` is the source's realpath. Returns the
-/// protected path it reaches: one of the paths above or `~/.var/app`, by
+/// protected path it reaches: a secret of SHARED_LISTS or `~/.var/app`, by
 /// being at or under it, or by being above it (a bind of a parent shows
 /// everything below).
 fn secret_bind_source(src_real: &str, h: &Host) -> Option<String> {
@@ -688,11 +661,16 @@ fn secret_bind_source(src_real: &str, h: &Host) -> Option<String> {
         else {
             continue;
         };
-        if RUNTIME_SECRETS.contains(&first) || RUNTIME_SECRET_PREFIXES.iter().any(|p| first.starts_with(p)) {
+        if SHARED_LISTS.runtime_secrets.contains(&first)
+            || SHARED_LISTS
+                .runtime_secret_prefixes
+                .iter()
+                .any(|p| first.starts_with(p))
+        {
             return Some(format!("{}/{}", rt, first));
         }
     }
-    for s in SYSTEM_SECRETS {
+    for s in &SHARED_LISTS.system_secrets {
         for p in std::iter::once(s.to_string()).chain(util::realpath(s)) {
             if reaches(&p) {
                 return Some(p);
@@ -4614,7 +4592,8 @@ pub fn flatpak_installations(data_home: &str) -> Vec<String> {
 /// the real and the logical `$XDG_RUNTIME_DIR`. Shared with `--file-access`
 /// (run/info.rs).
 fn export_guard(h: &Host) -> Vec<String> {
-    [".flatpak", ".flatpak-helper", ".dbus-proxy", ".flatnix"]
+    SHARED_LISTS
+        .refused_runtime_subdirs
         .iter()
         .flat_map(|g| [format!("{}/{}", h.real_rt, g), format!("{}/{}", h.runtime_dir, g)])
         .collect()

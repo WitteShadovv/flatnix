@@ -56,8 +56,9 @@ fn check(src: &str, dest: &str, mode: &str, h: &Host) -> std::result::Result<(),
 }
 
 /// A source that is a link to (or below, or above) a path the modules
-/// refuse is refused at launch too, under the module's `bindRules`: the
-/// evaluation-time check cannot see links.
+/// refuse is refused at launch too: the evaluation-time check cannot see
+/// links. The secrets are written out here, so that one that
+/// lib/data/shared-lists.json loses fails.
 #[test]
 fn extra_bind_sources_are_checked_on_their_realpath() {
     let d = tmp("secret");
@@ -76,10 +77,22 @@ fn extra_bind_sources_are_checked_on_their_realpath() {
         symlink(target, &l).unwrap();
         l
     };
-    // every runtime-directory entry of bindRules, as a file or directory,
+    // every secret of the runtime directory, as a file or directory,
     // and a path below it
     let mut refused: Vec<String> = Vec::new();
-    for e in RUNTIME_SECRETS.iter().copied().chain(["wayland-0", "wayland-1.lock"]) {
+    for e in [
+        ".flatpak",
+        ".flatpak-helper",
+        ".dbus-proxy",
+        ".flatnix",
+        "bus",
+        "systemd",
+        "at-spi",
+        "doc",
+        "app",
+        "wayland-0",
+        "wayland-1.lock",
+    ] {
         let p = format!("{}/rt/{}", d, e);
         if e == "bus" || e.starts_with("wayland-") {
             std::fs::write(&p, "").unwrap();
@@ -95,8 +108,15 @@ fn extra_bind_sources_are_checked_on_their_realpath() {
     refused.push(link_to(&format!("{}/rt", d)));
     refused.push(link_to(d));
     refused.push("/".into());
-    // the host paths of bindRules.sysSecret, at, below and above them
-    for s in SYSTEM_SECRETS {
+    // the secret host paths, at, below and above them
+    for s in [
+        "/run/dbus",
+        "/run/systemd",
+        "/run/flatpak",
+        "/proc",
+        "/nix/var",
+        "/tmp/.X11-unix",
+    ] {
         refused.push(s.to_string());
         refused.push(format!("{}/x", s));
         refused.push(util::dirname(s));
@@ -115,7 +135,7 @@ fn extra_bind_sources_are_checked_on_their_realpath() {
         assert!(e.contains("never bound"), "{}: {}", src, e);
         assert!(check(src, "/srv/x", "rw", &h).is_err(), "{}", src);
     }
-    // what bindRules allows stays allowed
+    // what the rules allow stays allowed
     for src in [
         format!("{}/ok", d),
         link_to(&format!("{}/ok/sub", d)),
