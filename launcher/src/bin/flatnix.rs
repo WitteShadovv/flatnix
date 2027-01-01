@@ -207,6 +207,10 @@ fn find(cfg: &CommandConfig, name: &str) -> Result<Found, Error> {
              if you mean one of them, start it once and try again",
         );
     }
+    let reports = inspect::reports(&cfg.report_dirs, &cfg.store_dir, true, &mut |_| {});
+    if inspect::left_alone(&reports).is_some() {
+        msg.push_str(". With onlyListedApps only the apps you list have a sandbox");
+    }
     Err(Error { code: 1, msg })
 }
 

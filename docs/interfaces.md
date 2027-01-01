@@ -18,6 +18,7 @@ launcher/                         Cargo package, crate "flatnix"
   src/lib.rs  src/dbus.rs  src/keyfile.rs  src/profile.rs  src/util.rs
   src/context/                    port of flatpak-context.c: parse, merge, evaluate, serialise; finish-args parser
   src/run/                        instance, bwrap argv, host closures, exports, proxy, Wayland, X11, sockets, portal, env
+  src/run/base.rs                 what a launch and a sub-sandbox have in common
   src/run/sub.rs                  sandbox-mode sub-instances (spawn.md 5.2)
   src/run/notice.rs               the first-start, failed-start and lost-files notices, rate-limited (troubleshooting.md)
   src/run/userdirs.rs             which user directories an app may write to and does not get (troubleshooting.md)
@@ -47,6 +48,7 @@ launcher/                         Cargo package, crate "flatnix"
   fuzz/                           cargo-fuzz targets for the parsers (launcher/fuzz/README.md)
 lib/default.nix                   the Nix library (section 4)
 lib/wrapPackage.nix               the wrapper derivation and the eval-time rules
+lib/app-options.nix               the options of an `apps.<name>` entry and how two entries merge
 lib/wrapCli.nix                   CLI sandbox wrappers (cli-sandbox.md)
 lib/imperative-run.nix            what `flatnix run` evaluates (the modules apply it to their settings)
 lib/cli-host-executed.nix         default of the CLI sandbox option protectHostExecuted

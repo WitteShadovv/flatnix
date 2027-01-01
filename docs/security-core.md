@@ -65,15 +65,15 @@ current numbers.
 <!-- security-core: sizes -->
 | Area | Files | Lines of code |
 |---|---|---|
-| Launcher | 35 | about 18,600 |
+| Launcher | 36 | about 18,800 |
 | D-Bus proxy | 3 | about 1,800 |
-| Spawn and shim | 17 | about 4,900 |
+| Spawn and shim | 17 | about 4,700 |
 | Seccomp | 3 | about 900 |
-| Builder | 14 | about 11,300 |
+| Builder | 15 | about 11,300 |
 | Curated data | 6 | about 900 |
 | Module guards | 8 | about 6,500 |
 | Flathub database | 3 | about 1,100 |
-| **Total** | 89 | about 46,100 |
+| **Total** | 91 | about 46,400 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -108,6 +108,7 @@ Invariants: I1 to I7 and C1 to C5. Two more apply:
 |---|---|
 | `launcher/src/bin/flatnix-run.rs` | the command line of `flatnix-run`: which profile is launched and with which run-time options |
 | `launcher/src/run/mod.rs` | the whole `bwrap` argv in Flatpak's order: filesystem, devices, sockets, namespaces, the seccomp filter, `/.flatpak-info`, and the abort on any failed step |
+| `launcher/src/run/base.rs` | what a launch and a sub-sandbox have in common: `/etc`, `/sys`, the devices, the host's GPU drivers and ALSA files, the files of the instance |
 | `launcher/src/run/bwrap.rs` | how arguments, fds and data files reach `bwrap` (sealed memfds, never host files for `/.flatpak-info`) |
 | `launcher/src/run/exports.rs` | the filesystem grants as mounts, the reserved paths (`/nix`, `/usr` and others) and the export guard against paths at, under or above them |
 | `launcher/src/run/linktrust.rs` | which links on granted paths are followed: what this launch can write, and other sandboxes' data by every path that shows it |
@@ -240,6 +241,7 @@ Invariants: I8, and these:
 | `lib/mkprofile/flatnix_mkprofile/engine.py` | Chromium, Electron and Gecko detection, which sets the Chromium sandbox handling |
 | `lib/mkprofile/flatnix_mkprofile/wrapcli.py` | a CLI sandbox's profile and the build-time refusal of its binds |
 | `lib/wrapPackage.nix` | the attribute signals read before the build (`flatnixSkip`, Home Manager paths) and the builder's inputs |
+| `lib/app-options.nix` | how the entries of `apps.<name>` that apply to one package are merged before the build |
 | `lib/wrapCli.nix` | a CLI sandbox's options turned into the builder's input |
 | `lib/imperative-run.nix` | the sandbox of `flatnix run <installable>`: its settings and app ID, and the `bwrap` and `xdg-dbus-proxy` it uses |
 | `lib/cli-host-executed.nix` | the default `protectHostExecuted` paths |

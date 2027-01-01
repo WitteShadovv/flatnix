@@ -325,13 +325,13 @@ class OverridePrecedence(unittest.TestCase):
         # opt-ins: any entry that sets them turns them on
         for by_id, by_pname in ((True, False), (False, True), (True, None), (None, True)):
             p, g = self.plan({"allowUserNamespaces": by_id}, {"allowUserNamespaces": by_pname})
-            self.assertTrue(p.user_namespaces(g))
+            self.assertTrue(p.option(g, "allowUserNamespaces"))
             p, g = self.plan({"dynamicLauncher": by_id}, {"dynamicLauncher": by_pname})
-            self.assertTrue(p.dynamic_launcher(g))
+            self.assertTrue(p.option(g, "dynamicLauncher"))
             p, g = self.plan({"replacePermissions": by_id}, {"replacePermissions": by_pname})
             self.assertEqual(p.build_permissions(g)[0], "empty")
         p, g = self.plan({"allowUserNamespaces": False}, None)
-        self.assertFalse(p.user_namespaces(g))
+        self.assertFalse(p.option(g, "allowUserNamespaces"))
         # enable = false in any entry turns the sandbox off for the group
         for by_id, by_pname in ((False, True), (True, False), (False, None)):
             p, g = self.plan({"enable": by_id}, {"enable": by_pname})

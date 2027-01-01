@@ -1297,7 +1297,11 @@ def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
     or None; `shim`: the module's `flatpak` shim ({active}) or None.
     `starts`: a list, or None; the apps.<key> of each app with a line
     that says it is likely not to start (StartCheck) is appended.
-    `only_listed`: with onlyListedApps the user chose every package here."""
+    `only_listed`: with onlyListedApps the user chose every package here,
+    and the list is the way out (evaluation warns when `exclude` names one)."""
+    drop, dropping = ("exclude it", "exclude")
+    if only_listed:
+        drop, dropping = ("take it off the list", "taking it off the list")
     out = ["{!s:<40} {!s:<12} {}".format(r["package"], r["decision"], r["reason"] or "").rstrip()]
     if only_listed and r["reason"] == "no-gui-entry":
         out.append(
@@ -1307,14 +1311,14 @@ def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
     if r.get("selfOptOut"):
         out.append(
             "    (CHECK: opts itself out of sandboxing (passthru.flatnixSkip)."
-            " List it in exclude to acknowledge)"
+            " {} to acknowledge)".format(drop.capitalize() if only_listed else "List it in exclude")
         )
     foreign = r.get("foreignWrappers") or []
     if r["package"] in foreign:
         out.append(
             "    (CHECK: passed through as a flatnix wrapper that this configuration did"
             " not make. Its own files decide its sandbox. extraPackagesToWrap wraps it,"
-            " exclude acknowledges it)"
+            f" {dropping} acknowledges it)"
         )
     members = [x for x in foreign if x != r["package"]]
     if members:
@@ -1388,7 +1392,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
         if files:
             line += ". systemd or a browser can start these files of it: " + names(files)
         if why.startswith("system-component:"):
-            line += ". exclude acknowledges it"
+            line += f". {dropping} acknowledges it"
         out.append(f"    ({line})")
     for c in r.get("desktopComponents") or []:
         if r["reason"] == "desktop-component" and c["owner"] == r["package"]:
@@ -1417,8 +1421,10 @@ def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
                     ""
                     if forced
                     else ". If it is your panel or launcher and you trust it,"
-                    ' exclude = [ "{}" ] runs it unsandboxed'.format(
-                        c.get("pname") or exempt_name(c["owner"])
+                    " {} runs it unsandboxed".format(
+                        dropping
+                        if only_listed
+                        else 'exclude = [ "{}" ]'.format(c.get("pname") or exempt_name(c["owner"]))
                     ),
                 )
             )
@@ -1504,11 +1510,12 @@ def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
             flags.append(
                 "CHECK: unknown app sandboxed with the strict profile (no network, no bus"
                 f" names, no host files): grant permissions with apps.{key}.permissions or"
-                " exclude it{}".format(
+                " {}{}".format(
+                    drop,
                     ". If your configuration wrote this launcher, list its package in"
                     " security.flatnix.userLaunchers"
                     if g.get("launcherDefault")
-                    else ""
+                    else "",
                 )
             )
         if g.get("source") == "strict" and g.get("heuristicCandidates"):
@@ -1534,7 +1541,7 @@ def _row_lines(r, spawn=None, shim=None, starts=None, only_listed=None):
                         "CHECK: own ID {c} refused ({why}). The app runs as {a}, and an app that"
                         " registers {c} on D-Bus (GApplication, KDBusService) cannot start. Set"
                         " apps.<name>.appId to an ID the app uses that is not refused, or"
-                        " exclude it".format(c=ref["id"], why=ref["reason"], a=g["appId"])
+                        " {drop}".format(c=ref["id"], why=ref["reason"], a=g["appId"], drop=drop)
                     )
                 )
             for c in g.get("declaredIdsNotOwned") or []:
@@ -2117,13 +2124,18 @@ def report_text(
             "CHECK: Sandboxed: desktop components",
             "package-declared signals of a bar, launcher, notification daemon or other"
             ' part of the session. Sandboxed (desktopComponents = "sandboxed", the'
-            " default), they may not work. Exempt one you trust with `exclude`: it then"
-            " runs unsandboxed",
+            " default), they may not work. {}: it then runs unsandboxed".format(
+                "Take one you trust off the list"
+                if only_listed
+                else "Exempt one you trust with `exclude`"
+            ),
         )
         for c in sandboxed_components:
             out.append(
-                '    {!s:<40} {}, exempt: exclude = [ "{}" ]'.format(
-                    c["owner"], "; ".join(c["evidence"]), c["pname"]
+                "    {!s:<40} {}{}".format(
+                    c["owner"],
+                    "; ".join(c["evidence"]),
+                    "" if only_listed else ', exempt: exclude = [ "{}" ]'.format(c["pname"]),
                 )
             )
     if components:

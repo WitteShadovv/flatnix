@@ -15,6 +15,7 @@
 #   Copyright © 2024 GNOME Foundation, Inc.
 
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -3008,6 +3009,143 @@ class UpdateTrust(unittest.TestCase):
         )
 
 
+class AppOptionTable(unittest.TestCase):
+    """APP_OPTIONS (wrap.py): what each row says. eval-option-plumbing
+    compares its names with the options of the module."""
+
+    # what the option is without any setting, with true for the app ID and
+    # false for the package name, the other way round, with true for all
+    # apps, and with that and false for the package name
+    SWITCHES = {
+        "dynamicLauncher": (False, True, True, True, True),
+        "allowUserNamespaces": (False, True, True, False, False),
+        "ephemeral": (False, True, True, False, False),
+        "notifyBlocked": (False, False, True, True, False),
+    }
+    CHOICES = {
+        "x11": "wayland-preferred",
+        "landlock": "auto",
+        "strictness": "flathub",
+        "network": "host",
+        "ioUring": "allow",
+        "audio": "full",
+    }
+
+    class Plan(W.Plan):
+        def __init__(self, by_id=None, by_pname=None, for_all=None):
+            self.entries = [("org.x.A", by_id or {}), ("a", by_pname or {})]
+            for_all = dict(for_all or {})
+            self.spec = {"strictness": for_all.pop("strictness", None)}
+            self.spec["profileDefaults"] = {"options": for_all}
+
+        def override_entries(self, g):
+            return self.entries
+
+    def value(self, name, *settings):
+        return self.Plan(*({} if v is None else {name: v} for v in settings)).option(None, name)
+
+    def test_switches(self):
+        for name, want in self.SWITCHES.items():
+            got = tuple(
+                self.value(name, *settings)
+                for settings in (
+                    (),
+                    (True, False),
+                    (False, True),
+                    (None, None, True),
+                    (None, False, True),
+                )
+            )
+            self.assertEqual(got, want, name)
+            # null in an entry: not set
+            unset = self.Plan({name: True}, {name: None})
+            self.assertTrue(unset.option(None, name), name)
+
+    def test_choices(self):
+        for name, default in self.CHOICES.items():
+            self.assertEqual(self.value(name), default, name)
+            for a in W.APP_OPTIONS[name].allowed:
+                self.assertEqual(self.value(name, None, None, a), a, name)
+                # null in an entry: not set
+                unset = self.Plan({name: a}, {name: None})
+                self.assertEqual(unset.option(None, name), a, name)
+                for b in W.APP_OPTIONS[name].allowed:
+                    self.assertEqual(self.value(name, a, b), b, name)
+                    self.assertEqual(self.value(name, b, None, a), b, name)
+
+    def test_errors(self):
+        def error(name, *settings):
+            with self.assertRaises(W.BuildError) as cm:
+                self.value(name, *settings)
+            return str(cm.exception)
+
+        for name in self.CHOICES:
+            allowed = f"is not one of {', '.join(W.APP_OPTIONS[name].allowed)}"
+            for bad in ("x", "", True):
+                self.assertEqual(error(name, None, bad), f"apps.a.{name}: {bad!r} {allowed}")
+            for bad in ("x", True):
+                self.assertEqual(error(name, None, None, bad), f"{name}: {bad!r} {allowed}")
+            # only the value that wins counts
+            self.assertEqual(self.value(name, "x", self.CHOICES[name]), self.CHOICES[name])
+        for name in ("dynamicLauncher", "ephemeral", "notifyBlocked"):
+            for bad in ("x", ""):
+                text = f'apps."org.x.A".{name}: invalid value {bad!r}'
+                self.assertEqual(error(name, bad, True), text)
+        for name in ("dynamicLauncher", "notifyBlocked"):
+            for bad in ("x", ""):
+                text = f"options.{name}: invalid value {bad!r}"
+                self.assertEqual(error(name, None, True, bad), text)
+        # as they are today: null for all apps, and no check
+        P = self.Plan
+        self.assertFalse(P(for_all={"dynamicLauncher": None}).option(None, "dynamicLauncher"))
+        with self.assertRaises(W.BuildError):
+            P(for_all={"notifyBlocked": None}).option(None, "notifyBlocked")
+        self.assertFalse(self.value("allowUserNamespaces", "x", 1))
+
+    def test_profile(self):
+        opts = {"a11yBus": True, "audio": "full", "ephemeral": True, "ioUring": "allow"}
+        self.Plan().set_profile_options(None, opts)
+        self.assertEqual(opts, {"a11yBus": True})
+        # build() writes x11, landlock and network itself
+        settings = dict.fromkeys(self.SWITCHES, True) | {
+            name: next(v for v in W.APP_OPTIONS[name].allowed if v != default)
+            for name, default in self.CHOICES.items()
+        }
+        self.Plan(settings).set_profile_options(None, opts)
+        # in this order: profiles are compared byte by byte
+        self.assertEqual(
+            list(opts.items()),
+            [
+                ("a11yBus", True),
+                ("dynamicLauncher", True),
+                ("userNamespaces", True),
+                ("ioUring", "deny"),
+                ("ephemeral", True),
+                ("audio", "playback-only"),
+                ("notifyBlocked", True),
+            ],
+        )
+
+    def test_every_row(self):
+        with open(SCHEMA) as f:
+            schema = json.load(f)["$defs"]["options"]["properties"]
+        for name, o in W.APP_OPTIONS.items():
+            with self.subTest(name):
+                if o.method:
+                    # the method exists and reads this option
+                    self.assertIn(f'"{name}"', inspect.getsource(getattr(W.Plan, o.method)))
+                    self.assertEqual(o, W.AppOption(method=o.method))
+                elif name in self.CHOICES:
+                    self.assertEqual(o.merge, W.LAST)
+                    if name != "strictness":
+                        # what the launcher takes. The default may be absent
+                        enum = schema[o.profile or name]["enum"]
+                        self.assertEqual({*enum, o.default}, set(o.allowed))
+                else:
+                    self.assertIn(name, self.SWITCHES)
+                    self.assertEqual(schema[o.profile]["type"], "boolean")
+
+
 class EnvAndPaths(unittest.TestCase):
     def test_env_prog_index(self):
         from flatnix_mkprofile.wrap import env_prog_index
@@ -3164,43 +3302,6 @@ class EnvAndPaths(unittest.TestCase):
         with self.assertRaises(BuildError):
             P([], "everything").spawn_access(g)
 
-    def test_dynamic_launcher_opt_in(self):
-        # architecture.md 6.7: off unless an apps.<key>.dynamicLauncher of
-        # the group (or the library's global option) turns it on
-        from types import SimpleNamespace
-
-        from flatnix_mkprofile.wrap import BuildError, Plan
-
-        class P(Plan):
-            def __init__(self, entries, default=None):
-                self.entries = entries
-                self.spec = {"profileDefaults": {"options": {"dynamicLauncher": default}}}
-
-            def override_entries(self, g):
-                return self.entries
-
-        g = SimpleNamespace(app_id="org.x.A")
-        self.assertFalse(P([]).dynamic_launcher(g))
-        self.assertFalse(
-            P([("org.x.A", {"x11": "deny"}), ("a", {"dynamicLauncher": False})]).dynamic_launcher(g)
-        )
-        # any entry opts in (a default false of the other entry does not undo it)
-        self.assertTrue(
-            P(
-                [("org.x.A", {"dynamicLauncher": False}), ("a", {"dynamicLauncher": True})]
-            ).dynamic_launcher(g)
-        )
-        self.assertTrue(
-            P(
-                [("org.x.A", {"dynamicLauncher": True}), ("a", {"dynamicLauncher": False})]
-            ).dynamic_launcher(g)
-        )
-        self.assertTrue(P([], True).dynamic_launcher(g))
-        with self.assertRaises(BuildError):
-            P([("a", {"dynamicLauncher": "yes"})]).dynamic_launcher(g)
-        with self.assertRaises(BuildError):
-            P([], "yes").dynamic_launcher(g)
-
     def test_dconf_opt_in(self):
         # security-tradeoffs.md 4.17: off unless
         # security.flatnix.dconf.enable sets it
@@ -3217,72 +3318,8 @@ class EnvAndPaths(unittest.TestCase):
         with self.assertRaises(BuildError):
             P({"dconf": "yes"}).dconf()
 
-    def test_io_uring_option(self):
-        # docs/security-tradeoffs.md 1.5: options.ioUring is the last
-        # apps.<key>.ioUring that is set (app ID, then package name), else
-        # the global hardening.ioUring, else "allow"; other values are refused
-        from types import SimpleNamespace
-
-        from flatnix_mkprofile.wrap import BuildError, Plan
-
-        class P(Plan):
-            def __init__(self, entries, default=None):
-                self.entries = entries
-                self.spec = {"profileDefaults": {"options": {"ioUring": default}}}
-
-            def override_entries(self, g):
-                return self.entries
-
-        g = SimpleNamespace(app_id="org.x.A")
-        self.assertEqual(P([]).io_uring(g), "allow")
-        self.assertEqual(P([], "deny").io_uring(g), "deny")
-        self.assertEqual(P([("org.x.A", {"ioUring": "deny"})]).io_uring(g), "deny")
-        self.assertEqual(P([("org.x.A", {"ioUring": "allow"})], "deny").io_uring(g), "allow")
-        self.assertEqual(P([("org.x.A", {"ioUring": None})], "deny").io_uring(g), "deny")
-        self.assertEqual(
-            P([("org.x.A", {"ioUring": "allow"}), ("a", {"ioUring": "deny"})]).io_uring(g), "deny"
-        )
-        for bad in ("off", True):
-            with self.assertRaises(BuildError):
-                P([("a", {"ioUring": bad})]).io_uring(g)
-        with self.assertRaises(BuildError):
-            P([], "yes").io_uring(g)
-
-    def test_notify_blocked_option(self):
-        # docs/roadmap-v2.md 6.3: off unless the global option or an
-        # apps.<key>.notifyBlocked says so; the last entry that is set wins
-        # (app ID, then package name), null keeps the global value
-        from types import SimpleNamespace
-
-        from flatnix_mkprofile.wrap import BuildError, Plan
-
-        class P(Plan):
-            def __init__(self, entries, default=None):
-                self.entries = entries
-                opts = {} if default is None else {"notifyBlocked": default}
-                self.spec = {"profileDefaults": {"options": opts}}
-
-            def override_entries(self, g):
-                return self.entries
-
-        g = SimpleNamespace(app_id="org.x.A")
-        self.assertFalse(P([]).notify_blocked(g))
-        self.assertTrue(P([], True).notify_blocked(g))
-        self.assertTrue(P([("org.x.A", {"notifyBlocked": True})]).notify_blocked(g))
-        self.assertFalse(P([("org.x.A", {"notifyBlocked": False})], True).notify_blocked(g))
-        self.assertTrue(P([("org.x.A", {"notifyBlocked": None})], True).notify_blocked(g))
-        self.assertFalse(
-            P(
-                [("org.x.A", {"notifyBlocked": True}), ("a", {"notifyBlocked": False})]
-            ).notify_blocked(g)
-        )
-        with self.assertRaises(BuildError):
-            P([("a", {"notifyBlocked": "yes"})]).notify_blocked(g)
-        with self.assertRaises(BuildError):
-            P([], "yes").notify_blocked(g)
-
-    def test_ephemeral_and_limits_options(self):
-        # docs/configuration.md, "Ephemeral runs" and "Resource limits":
+    def test_limits_option(self):
+        # docs/configuration.md, "Resource limits":
         # opt-in only; limits merge field by field (app ID entry, then
         # package name entry), sizes become bytes, bad values are refused
         from types import SimpleNamespace
@@ -3298,13 +3335,6 @@ class EnvAndPaths(unittest.TestCase):
                 return self.entries
 
         g = SimpleNamespace(app_id="org.x.A")
-        self.assertFalse(P([]).ephemeral(g))
-        self.assertFalse(P([("org.x.A", {"ephemeral": False})]).ephemeral(g))
-        self.assertTrue(
-            P([("org.x.A", {"ephemeral": False}), ("a", {"ephemeral": True})]).ephemeral(g)
-        )
-        with self.assertRaises(BuildError):
-            P([("a", {"ephemeral": "yes"})]).ephemeral(g)
         self.assertEqual(P([]).limits(g), {})
         self.assertEqual(P([("a", {"limits": {}})]).limits(g), {})
         self.assertEqual(
@@ -3336,38 +3366,6 @@ class EnvAndPaths(unittest.TestCase):
         ):
             with self.assertRaises(BuildError, msg=repr(bad)):
                 P([("a", {"limits": bad})]).limits(g)
-
-    def test_network_option(self):
-        # docs/configuration.md, "Network control": opt-in only, no global
-        # option; the last entry that sets it wins (app ID, then package
-        # name); bad values are refused
-        from types import SimpleNamespace
-
-        from flatnix_mkprofile.wrap import NETWORK_MODES, BuildError, Plan
-
-        class P(Plan):
-            def __init__(self, entries):
-                self.entries = entries
-                self.spec = {"profileDefaults": {"options": {}}}
-
-            def override_entries(self, g):
-                return self.entries
-
-        g = SimpleNamespace(app_id="org.x.A")
-        self.assertEqual(NETWORK_MODES[0], "host")
-        self.assertEqual(P([]).network(g), "host")
-        self.assertEqual(P([("a", {"network": None})]).network(g), "host")
-        for m in NETWORK_MODES:
-            self.assertEqual(P([("org.x.A", {"network": m})]).network(g), m)
-        self.assertEqual(
-            P([("org.x.A", {"network": "no-lan"}), ("a", {"network": "host"})]).network(g), "host"
-        )
-        self.assertEqual(
-            P([("org.x.A", {"network": "no-lan"}), ("a", {"network": None})]).network(g), "no-lan"
-        )
-        for bad in ("private", "none", "", True):
-            with self.assertRaises(BuildError, msg=repr(bad)):
-                P([("a", {"network": bad})]).network(g)
 
     def test_report_io_uring(self):
         from flatnix_mkprofile.cli import GROUP_KEYS, _row_lines
@@ -3817,13 +3815,17 @@ class EnvAndPaths(unittest.TestCase):
             )
 
         g = SimpleNamespace(app_id="org.x.A")
-        self.assertFalse(P([]).user_namespaces(g))
-        self.assertFalse(P([("org.x.A", {"allowUserNamespaces": False})]).user_namespaces(g))
-        self.assertTrue(P([("org.x.A", {"allowUserNamespaces": True})]).user_namespaces(g))
+        self.assertFalse(P([]).option(g, "allowUserNamespaces"))
+        self.assertFalse(
+            P([("org.x.A", {"allowUserNamespaces": False})]).option(g, "allowUserNamespaces")
+        )
+        self.assertTrue(
+            P([("org.x.A", {"allowUserNamespaces": True})]).option(g, "allowUserNamespaces")
+        )
         self.assertTrue(
             P(
                 [("org.x.A", {"allowUserNamespaces": False}), ("a", {"allowUserNamespaces": True})]
-            ).user_namespaces(g)
+            ).option(g, "allowUserNamespaces")
         )
         # a Gecko app without the option: no user namespaces
         g1 = group()
@@ -7718,31 +7720,6 @@ class AudioPlaybackOnlyLayer(unittest.TestCase):
             "xdg-download",
         ):
             self.assertFalse(Plan.sound_server_fs(fs), fs)
-
-    def test_audio_option(self):
-        from types import SimpleNamespace
-
-        from flatnix_mkprofile.wrap import AUDIO_MODES, BuildError, Plan
-
-        class P(Plan):
-            def __init__(self, entries):
-                self.entries = entries
-                self.spec = {"profileDefaults": {"options": {}}}
-
-            def override_entries(self, g):
-                return self.entries
-
-        g = SimpleNamespace(app_id="org.x.A")
-        self.assertEqual(AUDIO_MODES[0], "full")
-        self.assertEqual(P([]).audio(g), "full")
-        self.assertEqual(P([("a", {"audio": None})]).audio(g), "full")
-        self.assertEqual(P([("org.x.A", {"audio": "playback-only"})]).audio(g), "playback-only")
-        self.assertEqual(
-            P([("org.x.A", {"audio": "playback-only"}), ("a", {"audio": "full"})]).audio(g), "full"
-        )
-        for bad in ("none", "record", "", True):
-            with self.assertRaises(BuildError, msg=repr(bad)):
-                P([("a", {"audio": bad})]).audio(g)
 
 
 class UsernsPipewireLayer(unittest.TestCase):
@@ -12883,9 +12860,6 @@ class OtherBubblewrap(unittest.TestCase):
             def is_gecko(self, g):
                 return False
 
-            def user_namespaces(self, g):
-                return False
-
         g = SimpleNamespace(
             app_id="io.example.Other",
             passthrough=None,
@@ -13273,9 +13247,10 @@ class ReportText(unittest.TestCase):
         rows = [r for r in self.rows() if r["reason"] != "no-gui-entry"]
         off = report_entries(report_text(rows))
         on = report_entries(report_text(rows, only_listed={"leftAlone": 412}))
-        # one line below the summary, and nothing else changes
+        # one line below the summary, and only the way out changes
         self.assertTrue(on[1].startswith(line), on[1])
         self.assertIn("apps.<package name>.enable = true", on[1])
+        on = [line.replace("take it off the list", "exclude it") for line in on]
         self.assertEqual(on[:1] + on[2:], off)
 
     def test_only_listed_apps_without_gui_entry(self):
@@ -13289,6 +13264,40 @@ class ReportText(unittest.TestCase):
                 look, rf"(?m)^{name} +passthrough +no-gui-entry\n +\(CHECK: .*UNSANDBOXED"
             )
         self.assertIn("skipped 0 (no GUI entry)", text.splitlines()[0])
+
+    def test_only_listed_apps_that_stay_as_they_are(self):
+        """The way out is the list: evaluation warns about a listed app that
+        `exclude` names."""
+        from flatnix_mkprofile.cli import REPORT_LEGEND, report_text
+
+        def row(name, decision="wrapped", **kw):
+            return {"package": f"{name}-1.0", "pname": name, "decision": decision} | {
+                "reason": None,
+                "groups": [],
+                **kw,
+            }
+
+        bar = {"owner": "bar-1.0", "pname": "bar", "evidence": ["layer-shell"]}
+        refused = [{"id": "org.gtk.Demo", "reason": "reserved"}]
+        member = {"package": "x-daemon-1.0", "reason": "system-component:x", "files": []}
+        rows = [
+            row("optout", "not-wrapped", selfOptOut=True),
+            row("foreign", "not-wrapped", foreignWrappers=["foreign-1.0"]),
+            row("bundle", unwrappedMembers=[member]),
+            row("bar", desktopComponents=[bar | {"sandboxed": True}]),
+            row("demo", groups=[self.group("org.example.Demo", refusedOwnIds=refused)]),
+            row(
+                "strict",
+                groups=[self.group("org.flatnix.s", method="synthesized", source="strict")],
+            ),
+        ]
+        for listed, there, n, gone in (
+            (None, "exclude", 8, "off the list"),
+            ({"leftAlone": 1}, "off the list", 7, "exclude"),
+        ):
+            text = report_text(rows, only_listed=listed, sandboxed_components=[bar])
+            text = " ".join(text.replace("\n".join(REPORT_LEGEND), "").split())
+            self.assertEqual((text.count(there), text.count(gone)), (n, 0), text)
 
     def test_only_listed_apps_json(self):
         from flatnix_mkprofile.cli import cmd_report

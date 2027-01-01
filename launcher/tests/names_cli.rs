@@ -153,6 +153,36 @@ fn a_mistyped_name_gets_did_you_mean() {
     assert!(stderr(&o).contains("flatnix list"), "{}", stderr(&o));
 }
 
+/// With onlyListedApps an installed app can be unknown because nobody listed it.
+#[test]
+fn an_unknown_name_may_be_an_app_that_is_not_listed() {
+    let d = tmp("listed");
+    let cfg = setup(&d.0, |_| {});
+    let rep = d.0.join("store/0000000000000000000000000000000c-report");
+    std::fs::create_dir_all(&rep).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    v["reportDirs"] = serde_json::json!([rep]);
+    std::fs::write(&cfg, v.to_string()).unwrap();
+    for (mode, says) in [("null", false), (r#"{"leftAlone":3}"#, true)] {
+        std::fs::write(rep.join("report.json"), format!(r#"{{"onlyListedApps":{}}}"#, mode)).unwrap();
+        for args in [
+            ["info", "zzzzqqq"],
+            ["permissions", "gnome-text-edit"],
+            ["info", "org.example.None"],
+        ] {
+            let o = run(&d.0, Some(&cfg), &args);
+            assert_eq!(o.status.code(), Some(1), "{:?}", args);
+            assert_eq!(
+                stderr(&o).contains("onlyListedApps"),
+                says,
+                "{:?}: {}",
+                args,
+                stderr(&o)
+            );
+        }
+    }
+}
+
 #[test]
 fn a_name_of_two_apps_is_refused_with_both_ids() {
     let d = tmp("ambiguous");
