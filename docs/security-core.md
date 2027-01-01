@@ -436,6 +436,7 @@ bug in them does not widen a sandbox by itself.
 | `modules/deprecated-options.json` | renamed and removed options |
 | `modules/deprecated-options.nix` | applies the renames |
 | `modules/options-doc.nix` | renders the option documentation |
+| `modules/diagnostics.nix` | the warnings and assertions that both modules have in common, from what `wrap.nix` finds. `wrap.nix` itself makes no wrapper with a refused bind or tool. |
 | `seccomp/default.nix` | package set glue |
 | `seccomp/package.nix` | builds the generator |
 | `seccomp/sanitizers.nix` | the generator under sanitizers, for tests |
@@ -514,6 +515,10 @@ Landlock ABI 6 (Linux 6.12) the launcher refuses `x11 = "deny"` with the host
 network. That case then compares two refusals instead of two launches. Some
 paths need a listener on the host, such as the warning about an X server on a
 TCP port. They run only where one exists.
+
+A step in `modules/` that should change no message is checked with
+[`scripts/module-messages`](../scripts/module-messages). It prints every warning
+and failed assertion of the evaluation checks, for a `diff` with the base.
 
 ### 6.2 Done
 
