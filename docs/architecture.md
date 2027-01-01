@@ -465,8 +465,8 @@ to run them.
 The VM tests enable the module and start wrapped apps, under a headless
 compositor where the test needs a display. They run the probe and assert the
 invariants of §1. They check the argv of real launches, so there is no
-golden-argv suite. `tests/vm/ci-groups.json` lists the VM tests and
-`tests/vm/README.md` describes them.
+golden-argv suite. `tests/vm/README.md` lists the VM tests, and the header of
+each test file says what it checks.
 
 The differential test is not a flake check, because it needs a real
 Flatpak. For each reference app, this command must report no
@@ -4260,8 +4260,8 @@ the other. The wrapper's `exec` line names it.
 ## 9. Spawn, sub-sandboxes, zypak and FHS apps
 
 This section summarises [`docs/spawn.md`](spawn.md), which has the full
-design, the source analysis of the clients and the test plan. spawn.md §13
-has the implementation notes. Everything here is implemented:
+design, the source analysis of the clients and the tests. Everything here is
+implemented:
 
 * Spawn sandbox mode and relaunch mode (§9.1), tested by `spawn-units`,
   `vm-spawn` and `vm-spawn-intercept`
@@ -4322,7 +4322,7 @@ Spawn adds these invariants (spawn.md §9.2):
 flatnix packages zypak (BSD-3-Clause, two patches). It starts Chromium-family
 browsers and Electron apps through `flatnix-zypak-launch` (profile
 `command.wrapper`). This hands the Chromium binary at the end of nixpkgs'
-wrapper scripts to zypak (spawn.md §13). Chromium's sandboxed zygote runs in a
+wrapper scripts to zypak (spawn.md §6.2). Chromium's sandboxed zygote runs in a
 sandbox-mode sub-instance, and so does every renderer and sandboxed utility it
 forks. Chromium's own seccomp-bpf layer is on top of Flatpak's there.
 Processes Chromium starts unsandboxed (GPU, network service) stay in the
@@ -4403,5 +4403,5 @@ Steam runs as `com.valvesoftware.Steam` with Flathub's permissions
 `persistent=.`) and the 32-bit GPU closure. If you set
 `apps.steam.spawn = "all"`, pressure-vessel can start Steam Linux Runtime
 containers through Spawn with `usr-fd`. This is not derived from the app
-(spawn.md §5.1). Steam is not in the built-in excludes (spawn.md §7.8, §13).
+(spawn.md §5.1). Steam is not in the built-in excludes (spawn.md §7.8).
 spawn.md §10.5 and `tests/vm/README.md` list what no test covers offline.

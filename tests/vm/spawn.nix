@@ -79,6 +79,9 @@
 #     records and instance directories are removed;
 #   * pass-through: a non-flatnix call reaches the real flatpak (a recording
 #     stub) with argv, environment and fds unchanged.
+#
+# Not covered here: relaunches in FHS mode (vm-steam-fhs) and zypak
+# (vm-zypak).
 {
   pkgs,
   flatnixModule,
@@ -151,8 +154,8 @@ let
           with open("${prefix}" + ext, "w") as f:
               f.write("".join(x + "\n" for x in lines))
     '';
-  # Recording stub for the pass-through check (docs/spawn.md 10.2 item 11),
-  # and the same recorder for the caller's side.
+  # Recording stub for the pass-through check, and the same recorder for the
+  # caller's side.
   stub = recorder "vmtest-flatpak-stub" "/tmp/vmtest-stub";
   callerRecorder = recorder "vmtest-spawn-caller-recorder" "/tmp/vmtest-caller";
   stubConfig = pkgs.writeText "vmtest-spawn-stub-config.json" (

@@ -29,7 +29,7 @@ Flatpak.
 | 1 | Background portal and autostart | works through the shim (`vm-background`) | |
 | 2 | DynamicLauncher portal | works through the shim (`vm-background`) | `TryExec` |
 | 3a | `flatpak-spawn --host` (session helper) | `flatpak-spawn` is on the sandbox `PATH`. The permission must be granted per app | a VM test with the permission |
-| 3b | portal Spawn (sub-sandboxes, relaunches, zypak, Steam's pressure-vessel) | implemented ([spawn.md](spawn.md) §12, §13) | |
+| 3b | portal Spawn (sub-sandboxes, relaunches, zypak, Steam's pressure-vessel) | implemented ([spawn.md](spawn.md)) | |
 | 4 | `flatpak ps`, `kill`, `enter` | `ps` and `kill` tested with the real `flatpak` and natively in the shim | an `enter` test |
 | 5 | per-user overrides (`flatpak override`, Flatseal) | opt-in with `security.flatnix.runtimeOverrides`, default `false` | `host.json` switch, the shim's `override` subcommand, the grants in Flatpak's own override files |
 

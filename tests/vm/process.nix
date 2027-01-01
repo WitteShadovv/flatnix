@@ -25,7 +25,9 @@
 #     kill(0) and killpg in): the launcher (its
 #     cleanup removes the instance record) and the `sh -c` that started it
 #     survive and get the app's death status (137), and a host process in
-#     the launcher's own process group lives on;
+#     the launcher's own process group lives on. Without the pid namespace
+#     or without the signal scope the check still passes. Without both,
+#     kill(-1) kills the `sh -c` and the host process and it fails;
 #   * the D-Bus proxy dies under a running app (SIGKILL; it ignores the
 #     termination signals): the app and the launcher keep running, the
 #     launcher reports it on stderr and in the journal, no bus socket the
