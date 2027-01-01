@@ -12906,6 +12906,31 @@ class ForeignWrappers(unittest.TestCase):
         )
 
 
+class ComponentHint(unittest.TestCase):
+    """How to exempt a desktop component."""
+
+    setUp, tearDown = ForeignWrappers.setUp, ForeignWrappers.tearDown
+    root, put = ForeignWrappers.root, staticmethod(ForeignWrappers.put)
+    OWN, app, spec = ForeignWrappers.OWN, ForeignWrappers.app, ForeignWrappers.spec
+
+    def test_exclude_takes_the_pname(self):
+        """`exclude` compares lib.getName, which is the pname. The name can
+        have more in front of the version (bar-unstable-2026-01-01)."""
+        from flatnix_mkprofile.cli import classify_spec
+
+        for h, pname, want in (("a", "bar", "bar"), ("b", None, "bar-unstable")):
+            r = self.app(h, "bar-unstable-2026-01-01", "bar", "bar")
+            unit = "[Unit]\nPartOf=graphical-session.target\n[Service]\nExecStart=bar\n"
+            self.put(r, "lib/systemd/user/bar.service", unit)
+            spec = self.spec(r)
+            if pname:
+                spec["package"]["pname"] = pname
+            with self.subTest(pname=pname), contextlib.redirect_stderr(io.StringIO()) as err:
+                (found,) = classify_spec(spec)["desktopComponents"]["detected"]
+                self.assertEqual((found["pname"], found["sandboxed"]), (want, True))
+                self.assertIn(f'exclude = [ "{want}" ] runs it', err.getvalue())
+
+
 class StorePaths(unittest.TestCase):
     """store.py on a small store of its own."""
 
