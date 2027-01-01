@@ -783,12 +783,9 @@ count. Neither do packages left unsandboxed (`apps.<name>.enable = false`,
 To fix it:
 
 - **Keep one package.** Usually two builds of one app were installed by
-  accident, such as two versions, or a `-bin` and a source build. Two
-  packages of one name are usually one app listed twice. It may come from an
-  option (`programs.firefox.enable` installs its own Firefox build) and from
-  `environment.systemPackages`. It may also be in both
-  `users.users.<name>.packages` and that user's `home.packages`. Remove the
-  second listing.
+  accident, such as two versions, or a `-bin` and a source build. One app may
+  also be in both `users.users.<name>.packages` and that user's
+  `home.packages`. Remove the second listing.
 - **Give the other its own app ID**, with the line the message prints. That
   app then has its own `~/.var/app/<new ID>`, which starts empty. Such an ID
   is normally not on Flathub, so the app gets the strict profile. Grant what
@@ -946,6 +943,8 @@ The report opens with these lines, then a blank line:
   <date> (<source>)`. This is the age of the Flathub snapshot. An indented
   `(CHECK: older than security.flatnix.databaseMaxAgeDays = <n>: ...)`
   follows when it is too old ([Database age](updates.md#1-database-age)).
+- `CVEs: ...`, with `security.flatnix.cves.enable`. It names the command that
+  lists known vulnerabilities per app ([cves.md](cves.md)).
 - `NOTE: runtimeOverrides is on: ...`, when that option is on, because
   override files read at launch can grant more than the report shows.
   `NOTE: these apps can write ~/.local/share/flatnix/overrides ...` follows
@@ -957,8 +956,8 @@ Then come:
 1. The legend, which explains the decisions, `method=`, `source=` and the
    two markers.
 2. The packages, in three groups:
-   - `=== Need a look ===`: every package with a `CHECK` line, an
-     unsandboxed desktop component or an error. Read this group first.
+   - `=== Need a look ===`: the packages that need a look. Read this group
+     first.
    - `=== Sandboxed ===`: the other sandboxed packages, with their `NOTE`
      lines.
    - `=== Not sandboxed ===`: the other packages, each with the reason it
@@ -987,12 +986,14 @@ reason. Lines about the whole package follow in parentheses, indented four
 columns.
 
 Each app of a sandboxed package then has a line indented four columns, with
-its app ID and two fields:
+its app ID and three fields:
 
 - `method=` is how the app ID was found: `alias`, `desktop-id`, `metainfo`,
   `override`, `synthesized` and others.
 - `source=` is where the permissions come from: `flathub`, `strict` and
   others.
+- `provenance=` is what the package's `meta.sourceProvenance` says: `source`,
+  `binary` or `unknown`.
 
 Its `CHECK` and `NOTE` lines follow, indented eight columns.
 
@@ -1010,9 +1011,10 @@ package name has a dot. The tables below list every line by topic.
 
 | Report line | Meaning | What to do |
 |---|---|---|
-| `(CHECK: opts itself out of sandboxing (passthru.flatnixSkip); ...)` | The package sets `passthru.flatnixSkip`, so it is not wrapped. The package decided this, not your configuration. | List it in `exclude` to accept this, or in `extraPackagesToWrap` to sandbox it ([Packages that opt themselves out](configuration.md#packages-that-opt-themselves-out)). |
-| `(CHECK: passed through as a flatnix wrapper that this configuration did not make; ...)` | The package has the shape of a flatnix wrapper, made with other settings (for example with the library). Its own files decide its sandbox. | Install the plain package instead, or list it in `extraPackagesToWrap` to wrap it, or in `exclude` to accept it. |
-| `(CHECK: leaves alone flatnix wrappers that this configuration did not make: <names>; ...)` | The same, for wrappers inside this package. | The same. |
+| `(CHECK: opts itself out of sandboxing (passthru.flatnixSkip). ...)` | The package sets `passthru.flatnixSkip`, so it is not wrapped. The package decided this, not your configuration. | List it in `exclude` to accept this, or in `extraPackagesToWrap` to sandbox it ([Packages that opt themselves out](configuration.md#packages-that-opt-themselves-out)). |
+| `(CHECK: passed through as a flatnix wrapper that this configuration did not make. ...)` | The package has the shape of a flatnix wrapper, made with other settings (for example with the library). Its own files decide its sandbox. | Install the plain package instead, or list it in `extraPackagesToWrap` to wrap it, or in `exclude` to accept it. |
+| `(CHECK: leaves alone flatnix wrappers that this configuration did not make: <names>. ...)` | The same, for wrappers inside this package. | The same. |
+| `(CHECK: no desktop entry of an app, so it runs UNSANDBOXED. ...)` | Only with [`onlyListedApps`](configuration.md#sandbox-only-some-apps): you listed a package that has no desktop entry of an app. | List it in `extraPackagesToWrap` to sandbox it, or use a [CLI sandbox](cli-sandbox.md) for a command-line tool. |
 | `(Home Manager's packages are wrapped by its own module: ...)` | The package is Home Manager's `home-manager-path`. | Read that user's Home Manager section at the end of the report. |
 | `CHECK: starts another tool's bubblewrap sandbox (<evidence>). Sandboxed by flatnix, where that bubblewrap cannot start: ...` | The package's desktop entries start a bubblewrap sandbox of their own (nixpak and similar tools). flatnix still sandboxes it. The inner bubblewrap can't start there, so the app fails. | Install the plain package, or set `apps.<name>.enable = false` to leave only the other tool's sandbox. See [Do not stack the two sandboxes](migrating.md#do-not-stack-the-two-sandboxes) and [trade-off 7.3](security-tradeoffs/07-fhs-mode-and-steam.md#73-apps-already-sandboxed-by-another-bubblewrap-wrapper). |
 | `error` as the decision | The build of this package's wrapper fails, with the message shown, for example under `broadGrantsCheck = "error"`. | Follow the message. It names the lines that fix it. |
@@ -1036,6 +1038,7 @@ package name has a dot. The tables below list every line by topic.
 | `NOTE: write access to your home (<grants>): can run code outside the sandbox (as under Flatpak)` | The app keeps a writable `home`, `xdg-config` or `xdg-data` grant (or `~/.config`, `~/.local`, `~/.local/share`) of its Flathub entry. It can change shell start-up files, autostart entries and user units. | Narrow it with `apps.<name>.permissions = [ "--nofilesystem=<grant>" ]` (the grant the line names) and the directories the app needs. |
 | `NOTE: broad Flathub filesystem grant: <grants>` | The app keeps another broad grant of its Flathub entry: a read-only `home`, `xdg-config` or `xdg-data`, or `host-os`. flatnix applies these as Flatpak does. | If the app does not need it, revoke each grant listed, by name (`apps.<name>.permissions = [ "--nofilesystem=home" ]` for `home`), and add back the directories it needs. See [security-tradeoffs.md 4.2](security-tradeoffs/04-identity-permissions-and-data.md#42-flathubs-broad-grants-and-warnbroadgrants). |
 | `NOTE: write access to files of other programs (<grants>): those programs may run code from there (as under Flatpak)` | The app keeps a writable grant of its Flathub entry. It reaches another app's data directory, a Snap app's home, a host tool's files such as `~/.kube` or a home directory by its absolute path ([security-tradeoffs.md 4.3](security-tradeoffs/04-identity-permissions-and-data.md#43-host-escape-grants-are-not-taken-from-flathub)). | Nothing if you use the app for those files. A game launcher needs `xdg-data/umu` for its runtime. Otherwise revoke each grant listed, by name (`apps.<name>.permissions = [ "--nofilesystem=~/.kube" ]`). |
+| `NOTE: binary app (<kind>) with broad grants: <grants>` | The package's `meta.sourceProvenance` says that it repackages binaries, and the app keeps broad grants ([security-tradeoffs.md 4.13](security-tradeoffs/04-identity-permissions-and-data.md#413-source-provenance-is-the-package-maintainers-claim)). | Nothing if you trust the vendor with these files. Otherwise revoke the grants as above. |
 | `NOTE: Secret Service access (<name>=talk): can read every password stored in your unlocked keyrings, not only its own (as under Flatpak)` | The app may talk to the Secret Service (`org.freedesktop.secrets`) or KWallet, from its Flathub entry or your configuration. These services do not keep one app's secrets from another's ([security-tradeoffs.md 4.18](security-tradeoffs/04-identity-permissions-and-data.md#418-secret-service-access-every-unlocked-password-as-under-flatpak)). | Nothing if you trust the app with your stored passwords. Otherwise add the `--no-talk-name=<name>` the line gives to `apps.<name>.permissions`. The app then keeps its own logins elsewhere or asks again. |
 | `NOTE: provides the Secret Service (org.freedesktop.secrets=own)` | The app is a password manager that can serve the Secret Service. While it runs, other apps' stored passwords go to it. | Nothing, if that is why you installed it. |
 | `NOTE: narrowed: <grant> -> <replacement>, FileChooser portal (...)` | With `strictness = "narrowed"`, a rule of `lib/data/narrowing.json` replaced this broad Flathub grant. The evidence names the program and the library that carry the FileChooser portal's client code. | If the app no longer finds files it opens by path, add the folders it needs with `apps.<name>.permissions`, or set `apps.<name>.strictness = "flathub"`. See [Narrowing by rule](configuration.md#narrowing-by-rule-strictness--narrowed). |
@@ -1065,6 +1068,11 @@ which names the lines that fix it.
 | `CHECK: desktop component <package> is SANDBOXED` | A detected desktop component, sandboxed by default (`desktopComponents = sandboxed`) or by `extraPackagesToWrap`. | It may not work. If it is your panel, launcher or notification daemon and you trust it, add the `exclude` entry the line names. It then runs unsandboxed. |
 | `(desktop component <name> stays UNSANDBOXED: <evidence>)` | A desktop component inside this package stays unsandboxed. | Check the evidence, as above. |
 | `CHECK: udev rules <files> start programs outside the sandbox` | udev runs these programs as root if the package is in `services.udev.packages`. | Read the rules before you add the package there. |
+| `CHECK: system units <files> run outside the sandbox` | systemd runs these units without the sandbox if the package is in `systemd.packages`. | Read the units before you add the package there. |
+| `CHECK: left out of the wrapper: <files>. systemd would run them outside the sandbox` | The wrapper leaves out systemd files that would start the package's programs without the sandbox ([security-tradeoffs.md 5.8](security-tradeoffs/05-what-stays-unsandboxed.md#58-system-units-boot-hooks-and-browser-hosts-of-a-sandboxed-package)). | Nothing if you don't need them. Otherwise take the files from the original package, as that page shows. |
+| `NOTE: left out of the wrapper: native messaging hosts <files>` | A browser would start the programs of these hosts without the sandbox. | See [A browser extension no longer finds its program](#a-browser-extension-no-longer-finds-its-program). |
+| `CHECK: systemd can start these files of the flatnix wrapper <name> outside the sandbox: <files>` | A combined package holds an app that is already wrapped, with systemd files of it. | Keep the package out of `systemd.packages` if you don't need these units. |
+| `NOTE: <name> stays UNSANDBOXED (<reason>)` | A package inside a combined package stays unsandboxed. You or flatnix's own list excludes it, or `onlyListedApps` is on and you did not list it. It is a `CHECK` for any other reason, such as a system component. | Nothing for your own `exclude` or `enable = false`. Otherwise list the package in `exclude` to accept it. |
 | `NOTE: programs of <package>, which has no app, run outside the sandbox: <files>` | A combined package holds programs of a package without an app. | Wrap a program with a [CLI sandbox](cli-sandbox.md) if you want it confined. |
 | `launcher entries <files> start an already sandboxed app: <evidence>` | Launcher entries that start an app which is already sandboxed, for example through its flatnix wrapper. | Nothing. |
 
@@ -1083,7 +1091,7 @@ explains the signals.
 | `CHECK: Chromium-family app NOT sandboxed by flatnix (chromium-own-sandbox)` | `chromiumSandbox = "unsandboxed-app"`: the browser is not wrapped and has your files and session. | Set `chromiumSandbox.browsers = "disabled"`, or make Spawn available for `zypak`. |
 | `CHECK: Chromium's own sandbox is DISABLED` | `chromiumSandbox = "disabled"`: renderers are isolated only by the flatnix sandbox. | `chromiumSandbox = "zypak"` keeps it. It needs Spawn. |
 | `CHECK: Chromium/Electron app (...). Its own sandbox cannot start in flatnix without zypak. It may need --no-sandbox` | The package carries Chromium's sandbox code, but none of its apps got a Chromium sandbox mode (`zypak` or `disabled`). | The program may need `--no-sandbox`. See [Chromium and Electron apps](apps.md#chromium-and-electron-apps). |
-| `NOTE: Chromium's own sandbox kept through zypak` | Renderers run in Spawn sub-sandboxes. | Nothing. |
+| `NOTE: Chromium's own sandbox kept through zypak` | The renderers share a Spawn sub-sandbox, where Chromium's own filter applies too. | Nothing. |
 | `NOTE: Gecko app: ...` | Gecko's own sandbox works partly or fully. | See [Firefox-based browsers](apps.md#firefox-based-browsers). |
 | `CHECK: user namespaces allowed (allowUserNamespaces)` | The app can create user namespaces and `chroot`. | See [Report lines for Gecko apps](apps.md#report-lines-for-gecko-apps). |
 | `NOTE: direct PipeWire socket withheld because of allowUserNamespaces (...)` | The app's profile granted PipeWire's socket, and flatnix took it away because the app can `chroot`. | Nothing for Gecko browsers. If the app needs a direct connection, see [The PipeWire socket is withheld](apps.md#the-pipewire-socket-is-withheld). |
@@ -1105,6 +1113,7 @@ explains the signals.
 | `NOTE: X11 app: can read input of other X11 apps` | An app without Wayland keeps X11. | Consider a Wayland-capable alternative, or `x11 = "deny"`. |
 | `NOTE: X11 kept: <program> uses X11 (imports <symbol>) and has no Wayland client code` | The app declares Wayland and X11, and keeps X11 because it is an X11-only client. | If it has a Wayland backend, set `apps.<name>.x11 = "wayland-preferred"`. |
 | `NOTE: X11 kept: <wrapper> sets <NAME>=<value>, which selects X11 whatever Wayland code the app has` | The app declares Wayland and X11, and its wrapper, desktop entry or own environment selects the toolkit's X11 backend. | If the app works on Wayland without that setting, set `apps.<name>.x11 = "wayland-preferred"`. A value in its own environment can be unset with `apps.<name>.environment.<NAME> = null`. |
+| `NOTE: X11 kept (fhs.x11 = declared)` | An FHS-mode app that declares Wayland and X11 keeps X11, because your configuration sets [`fhs.x11 = "declared"`](apps.md#apps-that-need-x11). | If it works on Wayland, set `apps.<name>.x11 = "wayland-preferred"`. |
 | `NOTE: x11 -> fallback-x11 (<mode>): ... (Wayland client support: <evidence>)` | The X11 policy rewrote the app's X11 grant: no X11 while Wayland is available. The build found Wayland client code, so the app most likely opens a Wayland window. | If the app shows no window, set `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)). |
 | `CHECK: x11 -> fallback-x11 (<mode>)` | The same, without the build's search for Wayland client code. | If the app shows no window, set `apps.<name>.x11 = "flatpak"` ([Apps that need X11](apps.md#apps-that-need-x11)). |
 | `CHECK: X11 removed (<mode>)` | The same, and the build found neither Wayland window code nor X11-only evidence (or its search was incomplete), so the app may need X11. | The same. |
@@ -1136,7 +1145,7 @@ explains the signals.
 
 | Report line | Meaning | What to do |
 |---|---|---|
-| `NOTE: the multiarch seccomp filter is on (granted by: <layers>; ...)` | The matched Flathub entry or your configuration turned on the filter for 32-bit code, as Flatpak does. A `CHECK` when one of the layers is flatnix's own data (`nix-overrides:`, `nix-fhs:`). It also stops socket-family filtering and allows `modify_ldt`. | If no 32-bit program runs, remove the multiarch grant with `apps.<name>.permissions = [ "--disallow=multiarch" ]`. A wrong guess shows up as `Bad system call` in the 32-bit program ([security-tradeoffs.md 1.3](security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)). |
+| `NOTE: the multiarch seccomp filter is on (granted by: <layers>, ...)` | The matched Flathub entry or your configuration turned on the filter for 32-bit code, as Flatpak does. A `CHECK` when one of the layers is flatnix's own data (`nix-overrides:`, `nix-fhs:`). It also stops socket-family filtering and allows `modify_ldt`. | If no 32-bit program runs, remove the multiarch grant with `apps.<name>.permissions = [ "--disallow=multiarch" ]`. A wrong guess shows up as `Bad system call` in the 32-bit program ([security-tradeoffs.md 1.3](security-tradeoffs/01-kernel-surface.md#13-seccomp-the-multiarch-filter-and-i386)). |
 | `CHECK: <path> is a 32-bit program: without multiarch seccomp kills it (Bad system call)` | The package ships a dynamically linked 32-bit program, and the profile has no multiarch grant. | Add `apps.<name>.permissions = [ "--allow=multiarch" ]` only if that program must run ([32-bit programs outside FHS mode](apps.md#32-bit-programs-outside-fhs-mode)). |
 | `CHECK: <path> is a 32-bit program: multiarch is granted only if <conditions>, ...` | The same, but a `--allow-if=multiarch:<condition>` grant turns the filter on only where the condition holds at run time. | Add `--allow=multiarch` if the program must also run where the condition is false. |
 | `NOTE: the search for 32-bit programs stopped at a bound` | The search stopped at a limit, so there may be more 32-bit programs than the ones named. It stops after eight programs, after four wrapper hops and at the per-package file and depth limits. It also stops at a wrapper that names more store programs than it follows. This line only appears together with a named program. | The same. |
@@ -1224,10 +1233,10 @@ flatnix audit of org.example.App: what the session bus proxy refused in this run
 Permission lines that would have allowed it. Read each one before you add it, because the app chose what it asked for. The key can be the package name or the app ID (apps.<name>.permissions):
   security.flatnix.apps."org.example.App".permissions = [
     "--talk-name=org.example.Service"  # org.example.Service.Frob refused 2 times
-    "--own-name=org.example.App.Helper"  # RequestName refused once
+    "--own-name=org.kde.StatusNotifierItem-2-1"  # RequestName refused once. CHECK: not under org.example.App, owning it lets the app answer as that service to every program that calls it
   ];
 Not suggested, on purpose:
-  org.kde.KWin (--talk-name, refused once): host-escape name (...; docs/security-tradeoffs/04-identity-permissions-and-data.md, 4.3)
+  org.kde.KWin (--talk-name, refused once): host-escape name (the service behind org.kde.KWin runs code or injects input on the host for its caller, see docs/security-tradeoffs/04-identity-permissions-and-data.md, 4.3)
 This covers only what this run did: a feature you did not use is missing. Not recorded: the system and accessibility buses, files, the network (docs/troubleshooting.md#audit-mode).
 end of the flatnix audit of org.example.App (printed after the sandbox exited, text the app printed is above it)
 ```
