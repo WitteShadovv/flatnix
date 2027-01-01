@@ -977,7 +977,11 @@ let
         rel = lib.removePrefix (toString ../. + "/") (toString p);
         under = d: rel == d || lib.hasPrefix "${d}/" rel;
       in
-      (under "lib" && !(under "lib/tests")) || under "modules";
+      (under "lib" && !(under "lib/tests"))
+      || under "modules"
+      # the names lib/wrapPackage.nix takes in `options`, `tools` and `hostClosures`
+      || rel == "launcher"
+      || rel == "launcher/profile.schema.json";
   };
   imperativeRunSettings = pkgs.writeText "flatnix-imperative-run.json" (
     builtins.toJSON {
@@ -1045,6 +1049,7 @@ let
     ''
     # for the evaluation test (tests/eval/imperative-run.nix)
     // {
+      source = imperativeRunSource;
       settings = imperativeRunSettings;
       globalSettings = lib.attrNames wrapCfg;
     };
