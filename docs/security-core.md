@@ -75,9 +75,9 @@ current numbers.
 | Seccomp | about 900 |
 | Builder | about 11,300 |
 | Curated data | about 1,100 |
-| Module guards | about 6,500 |
+| Module guards | about 5,200 |
 | Flathub database | about 1,100 |
-| **Total** | about 46,500 |
+| **Total** | about 45,300 |
 <!-- security-core: end -->
 
 That is about three quarters of the code under `launcher/src/`, `lib/`,
@@ -294,7 +294,8 @@ Invariants:
 | File | What it decides |
 |---|---|
 | `modules/common-options.nix` | the options and their defaults, the accepted permission syntax, and the bind and tool checks (`bindErrors`, `toolErrors`) |
-| `modules/wrap.nix` | which packages are wrapped, the enforcement of the bind and tool checks for every path in, and the permission-change checks |
+| `modules/wrap.nix` | which packages are wrapped, and the enforcement of the bind and tool checks for every path in |
+| `modules/updates.nix` | the permission-change checks and the age of the database |
 | `modules/nixos.nix` | the NixOS assertions (user namespaces, refused binds and tools, the Spawn portal version) and what is installed system-wide |
 | `modules/home-manager.nix` | the same for Home Manager |
 | `modules/cli.nix` | which CLI sandboxes are built, from their options |
@@ -412,7 +413,7 @@ scope](security-audit-scope.md#3-in-scope). They are listed here because a
 bug in them does not widen a sandbox by itself.
 
 <!-- security-core: outside -->
-This table lists 46 files.
+This table lists 47 files.
 
 | File | Why it is outside |
 |---|---|
@@ -453,7 +454,8 @@ This table lists 46 files.
 | `modules/deprecated-options.json` | renamed and removed options |
 | `modules/deprecated-options.nix` | applies the renames |
 | `modules/options-doc.nix` | renders the option documentation |
-| `modules/diagnostics.nix` | the warnings and assertions that both modules have in common, from what `wrap.nix` finds. `wrap.nix` itself makes no wrapper with a refused bind or tool. |
+| `modules/findings.nix` | what the package lists say about a configuration, such as programs that run unsandboxed and settings that apply to nothing. Also the list of apps that a launcher sandboxes at its first start, which `launcher/src/deferred.rs` checks again. |
+| `modules/diagnostics.nix` | the warnings and assertions that both modules have in common, from what `findings.nix` finds. `wrap.nix` itself makes no wrapper with a refused bind or tool. |
 | `seccomp/default.nix` | package set glue |
 | `seccomp/package.nix` | builds the generator |
 | `seccomp/sanitizers.nix` | the generator under sanitizers, for tests |

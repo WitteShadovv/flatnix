@@ -497,7 +497,7 @@ let
   );
 
   # ---------------------------------------------------------------------
-  # diagnostics (warnings only; see wrap.nix and diagnostics.nix)
+  # diagnostics (warnings only; see findings.nix and diagnostics.nix)
 
   diagnostics = import ./diagnostics.nix {
     inherit lib cfg glue;
@@ -508,11 +508,7 @@ let
     config.environment.systemPackages
     ++ lib.concatMap (u: u.packages) (lib.attrValues config.users.users);
   permissionsManifest = glue.permissionsManifest hookedPackages;
-  candidates = glue.unwrapped hookedPackages;
-  # Names only (a wrapper has the name of its package): the Home Manager
-  # module's wrappers are not this module's to unwrap.
   hmPackages = lib.concatMap (u: u.home.packages or [ ]) (lib.attrValues hmUsers);
-  hmCandidates = lib.filter (p: lib.isDerivation p && !(p ? flatnixCli)) hmPackages;
 
   # The packages of every list the hooks wrap, for the warnings about
   # packages that decide their own sandbox (security-tradeoffs.md 5.6):
@@ -521,10 +517,6 @@ let
     lib.optionals cfg.wrapServicePackages dbusPackages
     ++ lib.optionals cfg.wrapSystemdPackages config.systemd.packages;
   dbusPackages = lib.filter (p: !(isSystemPath p)) config.services.dbus.packages;
-  serviceCandidates = glue.unwrapped servicePackages;
-  # What an `apps` or `exclude` entry can be about: they also apply to every
-  # Home Manager user.
-  usedPackages = candidates ++ serviceCandidates ++ hmCandidates;
   # `onlyListedApps`: every list, also with the hooks for services off
   allPackages = hookedPackages ++ dbusPackages ++ config.systemd.packages;
   plainServices = (glue.listedUnwrapped dbusPackages).unhooked;
@@ -945,30 +937,6 @@ in
           `flatnix.homeManagerModules.default` into those configurations or set
           `homeManager.enable = true`.
         ''
-        # environment.etc files (NixOS `programs.*` policies too, such as
-        # programs.chromium.extraOpts) for a sandboxed app, whose /etc is the
-        # sandbox's own (docs/security-tradeoffs.md 4.20). flatnix's own files
-        # are never an app's.
-        ++ diagnostics.ignoredConfig {
-          packages = hookedPackages;
-          etcFiles = lib.filter (t: !(lib.hasPrefix "flatnix/" t)) (
-            lib.mapAttrsToList (n: e: e.target or n) (lib.filterAttrs (_: e: e.enable) etc)
-          );
-        }
-        ++ diagnostics.rawReferences (
-          hookedPackages
-          ++ lib.concatMap (u: glue.packagesOf (u.security.flatnix or { }) (u.home.packages or [ ])) (
-            lib.attrValues hmUsers
-          )
-        ) rawSources
-        ++ diagnostics.unusedApps {
-          candidates =
-            usedPackages ++ glue.variantOrigins false hookedPackages ++ glue.variantOrigins true hmCandidates;
-          sources = rawSources;
-          wrapFns = [ glue.wrap ] ++ hmWrapFns;
-        }
-        ++ diagnostics.unlistedAppIds (hookedPackages ++ hmPackages)
-        ++ diagnostics.listedUnwrapped allPackages
         ++ lib.optional (plainServices != [ ]) ''
           security.flatnix: `services.dbus.packages` has a plain copy of these listed
           apps:
@@ -983,24 +951,30 @@ in
             ${lib.concatStringsSep "\n  " plainUnits}
           Set `security.flatnix.wrapSystemdPackages = true`.
         ''
-        ++ diagnostics.plainCopies allPackages [ ]
-        ++ diagnostics.unusedExcludes usedPackages rawSources
-        ++ diagnostics.builtinExcluded candidates
-        ++ diagnostics.selfDeciding (candidates ++ serviceCandidates)
-        ++ diagnostics.fhsDisabled hookedPackages
-        ++ diagnostics.broadGrants hookedPackages
         ++ lib.optional (fhs32Apps != [ ] && !(config.hardware.graphics.enable32Bit or false)) ''
           security.flatnix: these sandboxed FHS environments have 32-bit
           libraries, but `hardware.graphics.enable32Bit` is false, so their
           32-bit programs get no GPU driver (/run/opengl-driver-32):
             ${lib.concatStringsSep ", " fhs32Apps}
         ''
-        ++ diagnostics.fhsSpawnNone hookedPackages
-        ++ lib.optional (cfg.defaultPolicy == "unsandboxed" && !cfg.onlyListedApps) ''
-          security.flatnix: `defaultPolicy = "unsandboxed"`: graphical apps without
-          a Flathub entry run without any sandbox, unless `apps.<name>.appId` gives
-          them an app ID. See `system.build.flatnixReport` for which ones.
-        ''
+        ++ diagnostics.warnings {
+          packages = hookedPackages;
+          services = servicePackages;
+          everywhere = allPackages;
+          users = hmPackages;
+          installed = lib.concatMap (
+            u: glue.packagesOf (u.security.flatnix or { }) (u.home.packages or [ ])
+          ) (lib.attrValues hmUsers);
+          sources = rawSources;
+          wrapFns = [ glue.wrap ] ++ hmWrapFns;
+          # environment.etc files (NixOS `programs.*` policies too, such as
+          # programs.chromium.extraOpts) for a sandboxed app, whose /etc is the
+          # sandbox's own (docs/security-tradeoffs.md 4.20). flatnix's own files
+          # are never an app's.
+          files.etcFiles = lib.filter (t: !(lib.hasPrefix "flatnix/" t)) (
+            lib.mapAttrsToList (n: e: e.target or n) (lib.filterAttrs (_: e: e.enable) etc)
+          );
+        }
         ++ diagnostics.desktopComponents
         ++ spawnWiring.defaultAccessWarnings "system.build.flatnixReport";
     })

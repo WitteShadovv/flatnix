@@ -62,7 +62,9 @@ lib/data/nix-overrides.json       app ID -> extra finish-args for nixpkgs builds
 lib/data/shared-lists.json        security lists that the builder, the launcher and the modules use
 lib/tests/                        wrapper builder test suite (check lib-tests)
 modules/common-options.nix        option declarations, shared by the NixOS and Home Manager modules
-modules/wrap.nix                  wrap function and warning helpers, shared
+modules/wrap.nix                  wrap function, shared
+modules/findings.nix              what the package lists say about a configuration, for the warnings
+modules/updates.nix               age of the Flathub database and changes against a permission baseline
 modules/diagnostics.nix           the warnings and assertions that both modules have in common
 modules/spawn.nix                 Spawn wiring: config JSON, flatnix-spawn program, portal unit and D-Bus file
 modules/flatpak-shim.nix          the `flatpak` shim, shared
@@ -614,6 +616,7 @@ zypak and FHS mode add.
   parseFinishArgs = [ "--share=network" ... ]: <context layer JSON derivation>;   # the build fails on invalid strings
   strictContext = { shared = [ "ipc" ]; sockets = [ "fallback-x11" "wayland" ]; devices = [ "dri" ]; features = [ ]; filesystems = [ ]; persistent = [ ]; };
   builtinExcludes = [ /* pnames from lib/data/excludes.json */ ];
+  flatpakArch = "x86_64";   # Flatpak's name of the architecture, the keys of archOverrides
   defaultChromiumSandbox = { browsers = "unsandboxed-app"; electron = "disabled"; };   # library default; the modules pass their own (6.5)
   # Report derivation (builder: `flatnix-mkprofile report`): report.json and report.txt.
   report = cfg: packages: <derivation>;

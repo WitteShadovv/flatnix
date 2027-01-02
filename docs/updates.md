@@ -81,7 +81,7 @@ with nixpkgs (`nix flake update`).
 - `tests/flake-checks.nix` `eval-updates`: a database dated 2001 warns,
   `null` does not, and the current database does not warn with the nixpkgs it
   is tested with. The date arithmetic (`daysOf`, `dateOf` in
-  `modules/wrap.nix`) is tested against known dates.
+  `modules/updates.nix`) is tested against known dates.
 - `lib/tests/test_mkprofile.py` `UpdateTrust.test_database_lines`: the
   report lines.
 - `eval-no-impure-builtins` fails when a module or library file reads the

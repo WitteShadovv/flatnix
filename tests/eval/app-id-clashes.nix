@@ -188,7 +188,7 @@ let
   };
   path = p: builtins.unsafeDiscardStringContext (toString p);
   # the same without an app ID: a name that is probably an app (it has an
-  # `apps` entry) fails the evaluation (wrap.nix sameNameClashes); one that
+  # `apps` entry) fails the evaluation (findings.nix sameNameClashes); one that
   # is not is left to the app index, whose lines show the store paths
   sameNameGui = sys {
     apps.fakefox.permissions = [ "--share=network" ];

@@ -99,7 +99,7 @@ def suggested_app_id(app_id, pname):
     """An app ID for package `pname` next to `app_id`, derived from both:
     the package name with the ID's last component taken off its front
     (firefox-esr next to org.mozilla.firefox: org.mozilla.firefox.esr), as
-    an ID component. modules/wrap.nix suggestedAppId does the same."""
+    an ID component. modules/diagnostics.nix appIdClashMessage does the same."""
     last = app_id.rsplit(".", 1)[-1].lower()
     n = pname.lower()
     if n.startswith(last) and len(n) > len(last) + 1 and n[len(last)] in "-_.":

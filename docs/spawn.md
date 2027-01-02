@@ -723,7 +723,7 @@ Steam Linux Runtime, pressure-vessel and the start-up check of
 
 **Multi-arch FHS environments get a warning.** The NixOS and Home Manager
 modules warn about a sandboxed `buildFHSEnv` package when all of these are
-true (`glue.fhsSpawnNoneApps` in `modules/wrap.nix`, check
+true (`fhsSpawnNoneApps` in `modules/findings.nix`, check
 `eval-warnings`):
 
 * It has 32-bit libraries (`fhsEnv.multiArch`, FHS mode on, §7.2).
@@ -2119,7 +2119,7 @@ the hostile-identity cases.
 * `lib/mkprofile/flatnix_mkprofile/engine.py` (detection) and `wrap.py`
   (`inner_sandbox_kind`, `inner_sandbox_policy`, the `nix-zypak` layer)
 * `lib/wrapPackage.nix` (`chromiumSandbox`, `zypak` in the spec)
-* `modules/wrap.nix` (`zypakByDefault`, the automatic values,
+* `modules/wrap.nix` (`autoChromiumSandbox`, the automatic values,
   `zypakRequests`)
 * `launcher/src/run/mod.rs` (`with_wrapper`)
 * `launcher/src/spawn/expose.rs` (`check_store`)

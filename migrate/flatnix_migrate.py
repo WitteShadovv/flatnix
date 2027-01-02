@@ -237,9 +237,9 @@ class App:
 # deferred apps
 #
 # A launcher can fetch its app at the first start and make the flatnix
-# wrapper then, from a recipe in the store (modules/wrap.nix deferredLauncher
-# and deferredApps, docs/architecture.md 6.15). No index of installed apps
-# has such an app. The modules list the launchers, and Nix says which store
+# wrapper then, from a recipe in the store (deferredLauncher and deferredApps
+# in modules/findings.nix, docs/architecture.md 6.15). No index of installed
+# apps has such an app. The modules list the launchers, and Nix says which store
 # paths a recipe leads to. That only evaluates: nothing is built, fetched or
 # written to the store.
 
